@@ -38,8 +38,9 @@ Check it:
 
 ### Engine extras
 
-The core install pulls two libraries and no database driver at all: `cryptography` for the
-encrypted secret store, and `PyYAML` for reading legacy inventory files. **A DBA who runs only
+The core install pulls four libraries and no database driver at all: `cryptography` for the
+encrypted secret store, `pyrage` for the age-sealed files of the certificate vault, `PyYAML` for
+reading legacy inventory files, and `tzdata` so that an IANA `timezone` resolves on Windows too. **A DBA who runs only
 PostgreSQL must not be made to install an ODBC driver and an Oracle client to start**, which is
 why every driver is an extra.
 
@@ -51,8 +52,10 @@ why every driver is an extra.
 | `[mssql]` | `pyodbc`, `pymssql` | SQL Server. **Also needs a system ODBC driver** — see below. |
 | `[ssh]` | `paramiko` | OS-level metrics and backup scripts on Linux targets. |
 | `[winrm]` | `pypsrp` | OS-level metrics and maintenance on Windows targets. |
+| `[ai]` | `anthropic` | The AI assistant. |
+| `[mcp]` | `mcp`, `websockets` | `dbabrain mcp serve` and `dbabrain mcp connect`. |
 | `[all]` | all of the above | |
-| `[dev]` | `pytest` | Running the test suite. |
+| `[dev]` | `pytest`, `mypy` | Running the test suite. |
 
 Combine them: `pip install 'dbabrain[postgres,mssql,ssh,winrm]'`.
 
@@ -152,8 +155,8 @@ docker build -t dbabrain:local .
 ```
 
 Configuration and secrets are **not** baked in. The image carries the code; `config.json`, `data/`
-and `assets/` are mounted at run time, and the secret passphrase is supplied on the command line
-or in the environment. That is what lets one image serve several estates, and it is why an image
+and `assets/` are mounted at run time, and the secret passphrase is supplied on the command line,
+in the environment, or through an unlock file (below). That is what lets one image serve several estates, and it is why an image
 someone else built is not a copy of your credentials.
 
 ```bash
@@ -166,6 +169,13 @@ docker run -d --name dbabrain_daemon \
   -e DBABRAIN_SECRET_KEY='<passphrase>' \
   dbabrain:local daemon
 ```
+
+Docker keeps a container's environment in its configuration, in clear on the host's disk
+(`docker inspect` prints it). To keep the passphrase out of it, set `DBABRAIN_UNLOCK_FILE` to a
+path in a `tmpfs` instead of `DBABRAIN_SECRET_KEY`: the daemon starts **locked**, runs nothing, and
+waits for the passphrase to be written there (`control unlock-worker` does it from the master); it
+reads the file, removes it, and holds the passphrase in memory only - so every restart waits for
+it again. See [`docs/03_app_command_daemon.md`](./03_app_command_daemon.md).
 
 **It runs as uid 10001, not root.** A monitoring daemon reads databases over the network and
 writes logs; it needs no privilege in the container. The one thing that follows is the mounts: they
@@ -194,22 +204,29 @@ file works in both.
 The five-minute version, against a throwaway PostgreSQL container, is
 [`examples/postgres-quickstart/`](../examples/postgres-quickstart). Against your own estate:
 
-0. **First, if you have an Anthropic API key: the AI assistant** (0.39.0). It then walks you through
-   every step below and answers questions about this install; it only reads, and proposes each command
-   for you to run. After step 1 and the passphrase:
+0. **First, a dbabrain key for this node** (1.0.0) - free, an email sign-in on dbabrain.dev.
+   Reports, backup / restore, the SRE commands, `dbabrain mcp connect` and the AI assistant need
+   one; metrics, alerts, SLA and SQL tasks run without it. The assistant then answers through
+   dbabrain.dev (no Anthropic key of yours), walks you through every step below and answers
+   questions about this install; it only reads, and proposes each command for you to run. After
+   step 1 and the passphrase:
 
    ```bash
    pip install "dbabrain[ai]"
    export DBABRAIN_SECRET_KEY='<passphrase>'          # PowerShell: $env:DBABRAIN_SECRET_KEY = '<passphrase>'
-   dbabrain ai-key                                    # paste the key; it is not shown
+   dbabrain key-request                               # open the link it prints, sign in, approve
    dbabrain telegram ai-ask "What do I set up next?"
    ```
 
-   `ai-key` stores the key in the encrypted store and switches the assistant on in
-   `data/ai_assist.json`; a script pipes `{"value": "<key>"}` to `dbabrain common ai-key -` instead.
-1. **Create a tool root.** `dbabrain init` writes one — twelve files, and it prints the next six
-   commands. Four of them arrive complete because they are product data rather than your estate:
-   the 93-metric catalogue, the report definitions, the bot commands, and the daemon's schedule. A directory holding `data/` or `config.json` *is* a tool root: stand in it, or point
+   `key-request` stores the key in the encrypted store; `dbabrain key-status` says how long it has
+   left and `dbabrain key-renew` gets the next. To answer on your own Anthropic key instead,
+   `dbabrain ai-key` (paste the key; it is not shown) stores it and sets `provider: anthropic` in
+   `data/ai_assist.json` - the dbabrain key is still needed. A script pipes `{"value": "<key>"}` to
+   `dbabrain common ai-key -` instead.
+1. **Create a tool root.** `dbabrain init` writes one — `config.json`, `AGENTS.md`,
+   `secrets/secret_text.json` and every `data/*.json` the toolkit reads — and it prints the next
+   steps. Four of them arrive complete because they are product data rather than your estate:
+   the 108-metric catalogue, the report definitions, the bot commands, and the daemon's schedule. A directory holding `data/` or `config.json` *is* a tool root: stand in it, or point
    `DBABRAIN_HOME` at it. Do not build one by hand.
 2. **Declare one target and one credential.** `data/db_instances.json` and `data/users.json`.
 3. **Put the password in the secret store.** Write `secrets/secret_text.json`, then

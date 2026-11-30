@@ -1,10 +1,11 @@
-# DBA Ops Assistant — Ubuntu runtime image.
+# DBA Brain (dbabrain) — Ubuntu runtime image.
 #
 # The image mirrors the repository layout under /app/tools/dbabrain so that the
 # daemon's REPO_ROOT/TOOL_ROOT path math and the app_commands "working_dir"
 # values ("tools/dbabrain") resolve exactly as they do on a developer checkout.
 # Secrets are read (encrypted) from the mounted data/ dir; the passphrase is
-# supplied at runtime via --key and is never baked into the image.
+# supplied at runtime - --key / DBABRAIN_SECRET_KEY, or handed to a locked daemon
+# through DBABRAIN_UNLOCK_FILE (control unlock-worker) - and never baked into the image.
 FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive \

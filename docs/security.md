@@ -219,7 +219,7 @@ certificates sealed with it in the runtime store, so neither the encrypted backu
 offline recovery key, docs/08) nor the certificate-protected SQL Server backups restore. Treat it as
 the root password it effectively is: hold it where you hold root passwords.
 
-### Changing the passphrase (0.42.0)
+### Changing the passphrase (1.0.0)
 
 **Everything the passphrase opens moves together, or nothing does**: the secret store(s) and every
 active row of `repository_keys` and `backup_certificates`. `control rotate-passphrase` does it for a
@@ -234,7 +234,7 @@ certificates in the runtime store stay sealed with the old one, and the next off
 cannot open them. **On a single node there is no command for this yet** - keep its passphrase, or move
 the node under a master (`control rotate-passphrase`).
 
-### The worker's passphrase (0.42.0)
+### The worker's passphrase (1.0.0)
 
 A login on the worker's machine must not yield the passphrase:
 
@@ -311,12 +311,13 @@ account for afterwards is a worse problem than an operation nobody was allowed t
 
 ## 5. Running with no outbound network access
 
-Every capability except message delivery works with no route off the machines you monitor.
+Every capability except message delivery and the AI assistant works with no route off the machines
+you monitor - the ones that need a dbabrain key given one copied in (the last paragraph below).
 
 - **Metrics, reports, SLA validation, backup and restore** connect only to the targets in
   `db_instances.json`.
-- **Delivery** is off unless `data/telegram_config.json` sets `"enabled": true`, and it is the only
-  thing that reaches a third party.
+- **Delivery** sends nothing until a bot token is stored and a chat has a level (`"enabled"` in
+  `data/telegram_config.json` ships `true`, and is a routing switch - see the top of this page).
 - **Reports are files.** They are rendered under `runtime/reports`; the web host serves them from
   disk and generates nothing. It can be left off entirely.
 - **Installation** needs PyPI once, or a wheel you carry in. The container image needs a registry
@@ -324,17 +325,19 @@ Every capability except message delivery works with no route off the machines yo
 - **The test suite is offline** — no database, no network, no delivery. That is what lets it run
   anywhere, and it is checked rather than promised.
 
-- **The AI assistant** (0.34.0, `data/ai_assist.json`) is off until a node switches it on. On, it
-  reaches `api.anthropic.com` **outward only**: tools run on the node and their results go up in the
-  next request, so nothing on the internet ever connects in. What leaves is the question, its
+- **The AI assistant** (0.34.0, `data/ai_assist.json`) ships switched on since 1.0.0 and answers
+  nothing until the node has a dbabrain key; `"enabled": false` turns it off. It reaches
+  `mcp.dbabrain.dev` (`provider: dbabrain`, the relay to the model's API), or `api.anthropic.com`
+  on your own key (`provider: anthropic`, set by `ai-key`), **outward only**: tools run on the node
+  and their results go up in the next request, so nothing on the internet ever connects in. What leaves is the question, its
   context, the conversation so far and what the read-only tools returned - **redacted of every value
   in the encrypted secret store** and of password/token shapes; files on `file_denied` and tables on
   `store_query_blocked_tables` are never read. Rows a `run_sql` or `store_query` returns do leave:
   that is the tool's purpose, and each tool has its own switch.
 - **No public IP, no inbound port, no server** for any way a model reaches the estate (0.39.0 - the
   operator, 2026-11-14: *say clearly in the docs which path, whether a public IP or a server is
-  needed*). The assistant: outbound HTTPS to `api.anthropic.com:443` (or through `http_proxy` in
-  `ai_assist.json`). Telegram: polled outbound (`getUpdates`), no webhook. An MCP app on the same
+  needed*). The assistant: outbound HTTPS to `mcp.dbabrain.dev:443`, or `api.anthropic.com:443` on
+  your own key (either through `http_proxy` in `ai_assist.json`). Telegram: polled outbound (`getUpdates`), no webhook. An MCP app on the same
   machine: stdin/stdout of a child process, no network from dbabrain. claude.ai through
   `mcp.dbabrain.dev`: one WebSocket the node opens outward (`dbabrain mcp connect`). Only
   `dbabrain mcp serve --http` listens, behind a bearer token, for whoever chooses to serve MCP
@@ -344,8 +347,9 @@ Every capability except message delivery works with no route off the machines yo
   node (`secret-set`, `ai-key`) and the model names it by its reference. Every answer is redacted.
 
 **A node without a network** (1.0.0): metrics and their grading, scheduled SQL, the SLA checks and
-the console run with no network at all. Reports, backup / restore, the SRE commands, the MCP server and
-the assistant need a dbabrain key, and a key comes from dbabrain.dev: `key-request`, and `key-renew`
+the console run with no network at all, and so do the read-only tools of a local `dbabrain mcp serve`
+(1.1.0). Reports, backup / restore, the SRE commands, the MCP server's destructive tools and
+`dbabrain mcp connect`, and the assistant need a dbabrain key, and a key comes from dbabrain.dev: `key-request`, and `key-renew`
 every 14 days, need the network for their email sign-in. The key is then checked on the node, offline
 (`lib/dbabrain_key.py`: its signature and its term), and a daily check that cannot reach dbabrain.dev
 is not a revocation - so a key asked for on a connected machine and copied into the node's store

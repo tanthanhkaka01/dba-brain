@@ -905,7 +905,7 @@ def create_db_docker_on_worker(
             db_password, _source = registry.resolve_password_value(
                 spec.password_env, key=key, key_base64=key_base64, data_dir=data_dir,
                 allow_missing=dry_run)
-        # The worker's sshd takes no password from the master (0.42.0, 1.413): its key, when the node
+        # The worker's sshd takes no password from the master (1.0.0, 1.413): its key, when the node
         # names one; the password still rides along - it is what `sudo -S` is fed there.
         from dbabrain.control._support import worker_key_login
 

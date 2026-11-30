@@ -1501,10 +1501,47 @@ def refuse_before_copy(prep: Prepared, *, catalog: Any) -> dict[str, dict[str, A
     """A name the target already holds, asked BEFORE anything is copied (0.39.0, 1.362), and a whole
     instance replace under a lockdown. Answers the databases a run goes on from, where this entry's
     own unfinished restore left them (1.372)."""
+    _refuse_an_older_target(prep.job, data_dir=prep.data_dir)
     resume = _refuse_a_name_already_held(prep.job, prep.secrets, host=prep.host, data_dir=prep.data_dir,
                                          catalog=catalog)
     _refuse_a_whole_instance_replace_under_a_lockdown(prep.job, restore_id=prep.restore_id)
     return resume
+
+
+def _sqlserver_major(server_id: str, *, data_dir: Any) -> int | None:
+    """The ``major_version`` a SQL Server inventory record states, or ``None`` - absent, or not a number."""
+    from dbabrain.lib import data_sources
+
+    for record in data_sources.load_db_instances(data_dir):
+        if str(record.get("server_id") or "").strip() != server_id:
+            continue
+        if str(record.get("db_type") or "").strip().lower() not in ("sqlserver", "mssql"):
+            return None
+        try:
+            return int(record.get("major_version"))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _refuse_an_older_target(job: Any, *, data_dir: Any) -> None:
+    """A SQL Server backup goes onto the same major version or a newer one - never an older one, which SQL Server
+    refuses at the first RESTORE (Msg 3169), after the whole chain was copied (1.4.0, 1.446: a 65.7 GiB copy took
+    50 minutes before anything was restored). Read from the inventory's ``major_version`` of the source and the
+    target, before the copy. Either one unstated is not a refusal: the engine still refuses what it cannot read."""
+    if str(getattr(job, "db_type", "") or "").lower() != "sqlserver":
+        return
+    source_id = str(getattr(job, "server_id", "") or "").strip()
+    target_id = str(getattr(job, "target_server_id", "") or "").strip()
+    source = _sqlserver_major(source_id, data_dir=data_dir) if source_id else None
+    target = _sqlserver_major(target_id, data_dir=data_dir) if target_id else None
+    if source is None or target is None or target >= source:
+        return
+    raise RestoreByIdError(
+        f"{job.restore_id}: the target {target_id} is SQL Server major version {target} and the backups come from "
+        f"{source_id}, major version {source} - SQL Server restores a backup only onto the same version or a newer "
+        "one. Nothing was copied or restored. Restore onto an instance of version "
+        f"{source} or later, or correct major_version in db_instances.json if it is wrong.")
 
 
 def copy(prep: Prepared, *, catalog: Any) -> tuple[dict[str, Any], Any]:

@@ -1,4 +1,4 @@
-"""Change the secret store's passphrase on the master and the worker, in one run (0.42.0, item 1.411).
+"""Change the secret store's passphrase on the master and the worker, in one run (1.0.0, item 1.411).
 
 The operator, 2026-11-21 (translated): *change the worker's key; the secrets need not change*; *do not
 update the important data and lose its trace - set the old one inactive, then make the new one active*;

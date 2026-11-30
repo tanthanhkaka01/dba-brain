@@ -136,7 +136,7 @@ def run_worker_status(*, host: str, user: str, password: str | None, port: int =
         client.close()
 
 
-#: What has to stay closed on the worker once 0.42.0's plan is in (audits/20261120_plan_worker_secret_exposure.md,
+#: What has to stay closed on the worker once 1.0.0's plan is in (audits/20261120_plan_worker_secret_exposure.md,
 #: S6): each check prints `name|ok|detail` or `name|BAD|detail`, names and modes only - never a value.
 #: The passphrase is looked for by its NAME in the container's configuration (F1/F2), the keys by mode
 #: (F4) and by whether they open with no passphrase (1.410), what deploys leave behind by its folders.

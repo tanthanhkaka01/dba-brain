@@ -187,6 +187,62 @@ def test_the_store_tools_are_kebab_case_and_their_old_names_answer_the_new(tmp_p
 
 
 # --------------------------------------------------------------------------- #
+# The same answers over the protocol, not only from call_tool
+# --------------------------------------------------------------------------- #
+def _over_mcp(node, name, arguments):
+    """One ``tools/call`` frame through the relay's own SDK server - the path dbabrain.dev's connector takes.
+
+    The tests above call ``call_tool`` directly; the SDK refused every name it had not registered before
+    ``call_tool`` was reached, so a client opened before a node's upgrade (still listing ``store_query``) was answered
+    ``Unknown tool`` and never which tool to call (1.4.0, 1.447)."""
+    import asyncio
+
+    from dbabrain.mcp.relay import LocalMcp
+
+    local = LocalMcp(node)
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": name, "arguments": arguments}})
+
+    async def run():
+        async with local.running():
+            return await local.answer({"id": "f1", "body": body})
+
+    reply = asyncio.run(run())
+    assert reply["status"] == 200, reply
+    return json.loads(reply["body"])["result"]
+
+
+@pytest.mark.parametrize("name, arguments, says", [
+    ("store_query", {"sql": "select 1"}, "store-query"),
+    ("list-databases", {"request": {"server_id": "X"}}, "list-objects with kind 'databases'"),
+    ("restore-log", {"request": {}}, "restore with step 'log'"),
+    ("delete-verified-file", {"request": {}}, "not an MCP tool"),
+])
+def test_an_old_or_covered_name_called_over_mcp_says_which_tool_and_runs_nothing(tmp_path, ran, name, arguments, says):
+    pytest.importorskip("mcp")
+    _S, node = _node(tmp_path)
+    result = _over_mcp(node, name, arguments)
+    text = result["content"][0]["text"]
+    assert result["isError"] is True and says in text and "Unknown tool" not in text
+    assert ran == []
+
+
+def test_a_tool_switched_off_called_over_mcp_says_so(tmp_path, ran):
+    pytest.importorskip("mcp")
+    _S, node = _node(tmp_path, disabled_tools=["run-cmd"])
+    text = _over_mcp(node, "run-cmd", {"request": {"server_id": "X"}})["content"][0]["text"]
+    assert "switched off" in text and ran == []
+
+
+def test_a_registered_tool_called_over_mcp_still_runs_its_command(tmp_path, ran):
+    pytest.importorskip("mcp")
+    _S, node = _node(tmp_path)
+    result = _over_mcp(node, "list-targets", {"request": {}})
+    assert result.get("isError") is not True and json.loads(result["content"][0]["text"])["success"] is True
+    assert [command for command, _request in ran] == ["list-targets"]
+
+
+# --------------------------------------------------------------------------- #
 # What a tool says
 # --------------------------------------------------------------------------- #
 def test_every_offered_tool_has_its_own_text_and_no_text_is_for_a_tool_not_offered(tmp_path):

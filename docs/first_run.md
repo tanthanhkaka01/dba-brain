@@ -33,12 +33,15 @@ mkdir my-estate && cd my-estate
 dbabrain init
 ```
 
-It writes nine files and then prints the next six commands. It **never overwrites** — the files it
-writes are the ones you edit immediately afterwards, so a second `init` cannot destroy your work.
+It writes `config.json`, `AGENTS.md`, `secrets/secret_text.json` and every `data/*.json` the toolkit
+reads, and then prints the next steps. It **never overwrites** a file you edit — those are the ones
+you edit immediately afterwards, so a second `init` cannot destroy your work (`AGENTS.md`, below, is
+the one it replaces).
 
 **The first thing to do: get this node a dbabrain key** (1.0.0) - free, an email sign-in on
-dbabrain.dev. Reports, backup / restore, SRE, the MCP server and the AI assistant need it; metrics,
-instant alerts, SLA and SQL tasks run without one. The assistant then answers **through dbabrain.dev**
+dbabrain.dev. Reports, backup / restore, SRE, `dbabrain mcp connect` and the AI assistant need it
+(a local `dbabrain mcp serve` starts without one: its read-only tools answer, a destructive one says
+how to get a key); metrics, instant alerts, SLA and SQL tasks run without one. The assistant then answers **through dbabrain.dev**
 - no Anthropic key of yours, $1 of AI a month free (Claude Haiku 5.5) - and walks you through
 everything below: the passphrase, the clock, the first database, Telegram, backups. It only reads,
 and proposes each command for you to run. With the passphrase set (`DBABRAIN_SECRET_KEY`):
@@ -58,7 +61,7 @@ same lines first. **With your own Anthropic key instead** - another model, anoth
 `dbabrain ai-key` (paste the key; it is not shown): it stores it and sets `provider: anthropic` in
 `data/ai_assist.json`. The dbabrain key is still needed.
 
-One of the nine is **`AGENTS.md`, written into the tool root rather than into any repository**: an
+One of them is **`AGENTS.md`, written into the tool root rather than into any repository**: an
 agent that has just run `init` is standing in that directory, and a guide in a repository it never
 cloned is a guide it will not read.
 
@@ -105,7 +108,7 @@ failure below is silent in a different way.
 | `data/db_instances.json` | **the estate**: one record per monitored instance | **yes** |
 | `data/users.json` | credentials by name — never a password, only a `password_ref` | **yes** |
 | `secrets/secret_text.json` | the plaintext passwords, encrypted in 2.3 and then deletable | **yes** |
-| `data/metric_definitions.json` | which metrics exist and how each grades — **all 90** | only to add metrics |
+| `data/metric_definitions.json` | which metrics exist and how each grades — **all 108** | only to add metrics |
 | `data/reports_config.json` | which reports exist and how often — daily, hourly warning, hourly critical | only to retime them |
 | `data/telegram_support_commands.json` | the bot commands the toolkit answers in a chat | — |
 | `data/app_commands.json` | **what the daemon runs and how often** | to enable or retime |
@@ -134,7 +137,7 @@ discovery of which fields exist.
 example when you want to know what a field is for; edit the scaffold when you want to run.
 
 **Four of those files are product data and arrive complete**, because they describe what the
-toolkit can do rather than what you monitor: the metric catalogue and its 90 collectors, the report
+toolkit can do rather than what you monitor: the metric catalogue and its 108 metrics, the report
 definitions, the bot commands, and the schedule. You never write them from scratch. Before
 2026-08-23 three of the four were missing after `init`, and the daemon failed on every cycle
 against a file nobody had been told to create.
@@ -289,7 +292,8 @@ dbabrain telegram send-message --chat-id <id> --text "<that text>"
 collection found and costs the monitored instance nothing.
 
 **Or the scheduled way**, which is what you want once this runs unattended — it dedupes, splits
-messages over Telegram's 4096-character limit, and routes by severity level:
+messages over Telegram's 4096-character limit, and routes by severity level. It is the reports app,
+so it needs the dbabrain key from §1:
 
 ```bash
 dbabrain reports  --config config.json queue-metrics-reports
@@ -314,8 +318,10 @@ dbabrain daemon --config config.json --delay-seconds 10 --key-base64 <your passp
 ```
 
 Each entry is one app on its own interval, inside its own allowed hours. Trim the list to what you
-actually run: the default includes SQL tasks, SLA, backup/restore and the web console, and an app
-you have not configured fails every cycle rather than doing nothing.
+actually run: the default includes SQL tasks, SLA, backup/restore, the assistant and the web
+console. An app you have not configured finishes `done` saying what is missing, and on a node with
+no dbabrain key the reports and backup/restore entries are skipped, said once - quiet, but a line
+in every cycle's log for something you never meant to run.
 
 **Two things to know when it appears to do nothing.**
 
@@ -349,7 +355,7 @@ That is one database, monitored and delivering. **2.8 adds the other kind of tar
 itself, which needs no database credential at all.
 ### 2.8 The OS metrics: monitoring a host with no database on it
 
-`dbabrain init` writes the whole catalogue — 93 metrics, of which **14 read the operating system
+`dbabrain init` writes the whole catalogue — 108 metrics, of which **14 read the operating system
 rather than a database**: CPU, memory, disk, uptime, load, service state, the top processes by
 memory. They are worth doing early for a reason that is easy to miss: **they need no database
 credential and no database at all.** A host you cannot log into yet still answers them, and "the

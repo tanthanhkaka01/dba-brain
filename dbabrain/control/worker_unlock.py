@@ -1,4 +1,4 @@
-"""Hand the worker's daemon its passphrase without leaving it anywhere (0.42.0, item 1.409).
+"""Hand the worker's daemon its passphrase without leaving it anywhere (1.0.0, item 1.409).
 
 The worker's container used to be started with ``DBABRAIN_SECRET_KEY`` in its environment, and
 Docker keeps that in the container's configuration: ``docker inspect`` showed it to the ``docker``

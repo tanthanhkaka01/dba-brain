@@ -1,4 +1,4 @@
-"""Rows whose secret is an envelope sealed with the store's passphrase - re-sealed as a NEW row (0.42.0, 1.411).
+"""Rows whose secret is an envelope sealed with the store's passphrase - re-sealed as a NEW row (1.0.0, 1.411).
 
 Two tables keep something only the secret store's passphrase opens: ``repository_keys`` (an age key's
 private half) and ``backup_certificates`` (a SQL Server backup certificate and its private key). When

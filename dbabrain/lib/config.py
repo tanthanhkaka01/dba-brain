@@ -88,7 +88,8 @@ def resolve_config_path(app_name: str, cli_path: str | Path | None = None) -> Pa
         if candidate.exists():
             _print_config_source(app_name, "app_config", candidate)
             return candidate
-        # Then the current working directory (standalone EXE layout).
+        # Then the current working directory (standalone layout: one app run from a folder
+        # holding its own config file).
         cwd_candidate = Path.cwd() / app_config_name
         if cwd_candidate.exists():
             _print_config_source(app_name, "app_config_cwd", cwd_candidate)
@@ -344,7 +345,7 @@ class ClusterNode:
     description: str = ""
     user: str = ""  # default SSH username for master->this-node operations (control app)
     password_ref: str = ""  # secret_text ref for this node's SSH password (control app auto-resolves it)
-    #: The master's SSH key for this node, by name in data/ssh_keys/ (0.42.0, 1.413): set, the control
+    #: The master's SSH key for this node, by name in data/ssh_keys/ (1.0.0, 1.413): set, the control
     #: app logs in with it - sealed, its passphrase from passphrases.json - and the password above is
     #: still what `sudo -S` is fed. Empty: a password login, as before.
     key_file: str = ""
@@ -639,7 +640,7 @@ def _load_store_config(
     Three inputs, in priority order:
 
     1. ``sqlite_path`` set explicitly in the config being loaded. Still supported and still
-       documented (the standalone-EXE layouts point it at a local absolute path), so it
+       documented (the standalone layouts point it at a local absolute path), so it
        overrides the store file's path — an explicit value always wins, the same rule
        :func:`_resolve_path_setting` follows.
     2. An inline ``store`` block in the main config, merged key-by-key over the file — the same

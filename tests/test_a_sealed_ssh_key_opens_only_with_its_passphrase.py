@@ -1,4 +1,4 @@
-"""An SSH private key is kept sealed: encrypted in OpenSSH's format, its passphrase a secret (0.42.0, 1.410).
+"""An SSH private key is kept sealed: encrypted in OpenSSH's format, its passphrase a secret (1.0.0, 1.410).
 
 Read on the worker on 2026-11-20: four private keys lay unencrypted in `data/ssh_keys/` at 644/664,
 open to any login on the host and to any copy of the folder (plan

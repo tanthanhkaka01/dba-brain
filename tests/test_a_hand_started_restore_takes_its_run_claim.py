@@ -157,3 +157,42 @@ def test_an_entry_that_states_everything_runs_as_its_action_says():
     assert cli._decide_copy_only([_entry()], asked=False) is False
     assert cli._decide_copy_only([_entry(action="copy_only")], asked=False) is True
     assert cli._decide_copy_only([_entry()], asked=True) is True
+
+
+# --------------------------------------------------------------------------- #
+# restore-by-id - the script-driven door (1.4.0, 1.444)
+# --------------------------------------------------------------------------- #
+# `restore-by-id` took no claim either (read 2026-11-28, the restore of a production server's five databases
+# onto a lab target, started by hand): it could run beside the scheduled restore or `/spbot_restore` of the same
+# entry, and the entry's time_window.timeout meant nothing - the reaper closes only a claimed row. `active` still
+# does not stop it: running an inactive entry on demand is what such an entry is for.
+def _script_job(restore_id="LAB_DRILL"):
+    return SimpleNamespace(restore_id=restore_id, server_id="SRC-1", target_server_id="LAB-1", active=False)
+
+
+def test_restore_by_id_claims_its_entry_and_closes_the_row_with_the_outcome(store):
+    opened, log_id = cli._claim_restore_by_id(object(), _script_job())
+
+    row = _latest(store, "LAB_DRILL")
+    assert log_id is not None and str(row["status"]).lower() == "running" and "started by hand" in row["message"]
+    assert schedule.is_running(schedule.restore_job_code("LAB_DRILL"), store.fetch_latest_job_runs_by_job_code())
+
+    cli._close_restore_by_id(opened, log_id, restore_id="LAB_DRILL", started=time.monotonic(), status="done")
+    assert str(_latest(store, "LAB_DRILL")["status"]).lower() == "done"
+
+
+def test_restore_by_id_of_an_entry_already_running_starts_nothing(store):
+    schedule.start_run(store=store, job_code=schedule.restore_job_code("LAB_DRILL"), message="scheduled", metadata={})
+
+    with pytest.raises(cli.AlreadyRunning) as busy:
+        cli._claim_restore_by_id(object(), _script_job())
+    assert "restore_id=LAB_DRILL is already running" in str(busy.value) and "Nothing was started" in str(busy.value)
+
+
+def test_restore_by_id_with_no_store_goes_on_unclaimed(monkeypatch):
+    def down(cls, config, **_):
+        raise OSError("the store did not answer")
+    monkeypatch.setattr(DbaBrainStore, "from_config", classmethod(down))
+
+    assert cli._claim_restore_by_id(object(), _script_job()) == (None, None)
+    cli._close_restore_by_id(None, None, restore_id="LAB_DRILL", started=time.monotonic(), status="error", error="x")

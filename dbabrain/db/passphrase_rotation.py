@@ -1,7 +1,7 @@
 """The runtime store's half of a passphrase change: every envelope it keeps, re-sealed in ONE transaction.
 
 The store keeps two things only the secret store's passphrase opens - the repository's age keys and
-the SQL Server backup certificates (0.42.0, 1.411). Both are re-sealed on one connection, so the store
+the SQL Server backup certificates (1.0.0, 1.411). Both are re-sealed on one connection, so the store
 is either wholly on the new passphrase or wholly on the old one: half of it on each would leave a daemon
 with one passphrase unable to open the other half. Old rows are retired, never rewritten
 (:mod:`dbabrain.db.envelope_generations`).

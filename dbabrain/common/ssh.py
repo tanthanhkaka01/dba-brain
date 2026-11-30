@@ -60,7 +60,7 @@ def open_ssh_client(
     key auth outside dbabrain. For explicit key auth, agent/interactive fallbacks stay
     disabled so a wrong key fails loudly instead of silently trying something else.
 
-    ``passphrase`` opens a sealed key (0.42.0, 1.410: private keys are kept encrypted in OpenSSH's
+    ``passphrase`` opens a sealed key (1.0.0, 1.410: private keys are kept encrypted in OpenSSH's
     format, each with its own passphrase in the secret store). Without it paramiko falls back to
     ``password`` for that - the older spelling, where a key login's password was its passphrase.
 

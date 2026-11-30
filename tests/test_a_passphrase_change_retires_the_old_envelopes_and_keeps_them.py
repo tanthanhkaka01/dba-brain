@@ -1,4 +1,4 @@
-"""A passphrase change re-seals what it opens as NEW rows and keeps the old ones, retired (0.42.0, 1.411).
+"""A passphrase change re-seals what it opens as NEW rows and keeps the old ones, retired (1.0.0, 1.411).
 
 The runtime store keeps two things only the secret store's passphrase opens: the repository's age keys
 (every encrypted backup file names one by ``key_id``) and the SQL Server backup certificates. The

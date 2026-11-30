@@ -11,7 +11,7 @@ the written-down run to what made the hand run safe:
   0.29.0 rename moved, change - never a host folder or a docker network;
 - the way back is kept before anything is written;
 - the passphrase never reaches an argv, and not the one script line the remote gate echoes;
-- since 0.42.0 (1.409) it never reaches a container's configuration either: the compose file's
+- since 1.0.0 (1.409) it never reaches a container's configuration either: the compose file's
   passphrase entry becomes an unlock file on a tmpfs, and the new daemon is handed the passphrase
   after it starts.
 """

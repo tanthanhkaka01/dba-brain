@@ -29,7 +29,7 @@ windows, severity classification, notify routing, formatting or any other pure r
 
 **Most of `dbabrain/common/` is a library: built and shipped on its own, it runs anywhere with
 nothing beside it — no `data/`, no `config.json`, no repo layout.** That is the goal everything
-below serves, and it is true of 81 of the 90 modules. The other 9 are the resolver tier described
+below serves, and it is true of 99 of the 108 modules. The other 9 are the resolver tier described
 below; they are the exception, they are listed by name, and a new module is not one of them by
 default.
 
@@ -78,7 +78,7 @@ always present even when empty, always on stdout, whether the work succeeded or 
 | `metrics` | Numbers about the run: durations, counts, bytes. Charted; kept out of `data`. |
 
 Build it with `dbabrain/lib/response.py` (`ok()` / `fail()` / `emit()`) rather than by hand,
-so no command invents a sixth key or omits `data` when it has none — an absent key and an empty one
+so no command invents an eighth key or omits `data` when it has none — an absent key and an empty one
 are the same fact, and making them look different is how callers grow branches nobody tests.
 
 **This is now measured, and it is not yet true everywhere.** The input half of the contract held
@@ -88,8 +88,8 @@ else — 21 in an ad-hoc `{"ok": …}` and 2 in no JSON at all.
 
 | Guard | Covers |
 | --- | --- |
-| `tests/test_common_cli_response_shape.py` | all 43 `common.cli` commands |
-| `tests/test_db_cli_json_contract.py` | the 3 `db.cli` store commands |
+| `tests/test_common_cli_response_shape.py` | every `common.cli` command in `ALL_COMMANDS` (99; the stdin-only commands are listed apart) |
+| `tests/test_db_cli_json_contract.py` | the 9 `db.cli` JSON commands (`STORE_COMMANDS`) |
 
 Both carry a `NOT_YET_ENVELOPE` **shrinking baseline**: the test fails if the set grows *and* if an
 entry has been fixed, so converting a command means deleting its line in the same commit.
@@ -106,8 +106,8 @@ Then the four independent ad-hoc handlers — `run-cmd`, `rotate-password`, `met
 `queue-telegram-message` with its client; and last `run-sql`, together with all four of its
 callers.
 
-**Every command answers in the envelope — 43 in `common.cli`, 3 in `db.cli`.** Both baselines are
-empty and both guards hold them there.
+**Every command the two guards hold answers in the envelope — 99 in `common.cli`, 9 in `db.cli`.**
+Both baselines are empty and both guards hold them there.
 
 `run-sql` was last for a reason worth keeping: `sql_tasks`, `telegram` (twice) and
 `backup_restore` all read its answer, and `lib/common_cli` carried a third reader, `run_ok`,
@@ -172,7 +172,7 @@ without anyone noticing. It is two tiers:
 
 | Tier | Size | What it may read | Where it is pinned |
 | --- | --- | --- | --- |
-| **Library** — input in, result out | 81 of 90 modules | nothing | `tests/test_common_layers.py` |
+| **Library** — input in, result out | 99 of 108 modules | nothing | `tests/test_common_layers.py` |
 | **Resolver** — answers "which host is `ACME-192-0-2-248`", "what is that credential's password" | 9 modules, listed by name with a reason each: the CLI's composition root, 5 registrars and 3 commands whose job is the store or the estate's names | `config.json`, `data/*.json`, the store | `READS_LOCAL_CONFIG` in the same file |
 
 The library tier is the **default**: a new module belongs there unless its job is the
@@ -212,7 +212,7 @@ looked the rest up here. Now none does: the app that calls reads its own `data/`
 
 | Field | What it is | Commands |
 | --- | --- | --- |
-| `connection` | the SQL login, complete: db_type, host, port, username, password (and database, instance_name, sql_access) | `run-sql`, the emergency four, the three listings, `db-status`, `create-table-from-xlsx`, `trace-session`, `copy-schema` (per side), the patch three, the instance three |
+| `connection` | the SQL login, complete: db_type, host, port, username, password (and database, instance_name, sql_access) | `run-sql`, the emergency four, the three listings, `table-info` / `object-source` / `db-activity` / `query-plan` (1.1.0), `db-status`, `create-table-from-xlsx`, `trace-session`, `copy-schema` (per side), the patch three, the instance three |
 | `access` | the host login: an inline `cmd_access` with its password or an absolute key file | `run-cmd`, `fetch-file` / `send-file` / `pack-files`, `relay-file` (per side), `host-facts`, `host-service`, `host-restart`, the patch three |
 | `host` | the address to probe, with the OS facts that change the verdict | `probe-host` |
 | `policy` | the maintenance policy (defaults, then the server's own), or the instance policy | the host three and the patch three; the instance export and replay |
@@ -267,7 +267,7 @@ baseline where it is not:
 | Half of the rule | Held by | Exceptions |
 | --- | --- | --- |
 | imports no app | `test_a_shared_layer_never_imports_an_app` | none |
-| imports only `lib` (and `common`) | `test_common_imports_only_common_and_lib` | `cli.py`: `dbabrain.config` and the root package's `__version__` - `COMMON_OUTSIDE_IMPORTS`, which may only shrink |
+| imports only `lib` (and `common`) | `test_common_imports_only_common_and_lib` | none since 0.24.0 - `COMMON_OUTSIDE_IMPORTS` is empty: `cli.py`'s `dbabrain.config` and the root package's `__version__` are `lib/config.py` and `lib/version.py` now |
 | launches no CLI | `test_common_never_launches_a_dbabrain_cli` (a literal `dbabrain.x.cli`) and `test_common_launches_no_python_module_by_any_spelling` (`sys.executable`, a bare `-m`, `-m dbabrain.…` in a string, a module name built into an f-string, `lib.common_cli`, `runpy`) | usage text naming a command for a reader |
 | reads no config | **by name, without exception**, for every module behind backup, restore and `create-db-docker`/`move-db-docker` (`CONFIG_FREE_BY_NAME`): no config, store or data-folder read - directly or through a `lib` module that reads - and no import of the resolver tier. The transports (`ssh`, `remote_exec`) read nothing since 0.24.0, so they are held like any other module | the 9 resolver-tier modules left, of 18 frozen as `RESOLVER_TIER_AT_0_23_0` - every one a command whose job is the configuration (R09) |
 
@@ -291,8 +291,8 @@ now (below), and the app exports the metadata the way it always had, through
    not license the tier below it to look things up.
 4. **Never import an app.** Enforced by `tests/test_import_boundaries.py`.
 5. **`common/cli.py` routes; commands live in their own module** (`cli_restorestep.py`).
-6. **One response shape.** Every command returns `{success, operation, message, error, data,
-   metrics}` — see above. Built with `response.ok()` / `response.fail()`.
+6. **One response shape.** Every command returns `{success, operation, message, error,
+   error_kind, data, metrics}` — see above. Built with `response.ok()` / `response.fail()`.
 7. **Keep it plain.** No plugin registries, no indirection added for a second case that does not
    exist yet. `restorestep/__init__.py` picks the engine with an `if` per engine.
 
@@ -878,7 +878,7 @@ a catalog backfill needs.
 a repository, it would have deleted the only copy left on the day the server is wiped. This command
 copies exactly the files it is named, and removes nothing on either side. Since 0.38.0 it is also
 how a restore's staging is filled: `copy-backup-dir` is refused (1.329).
-`copy-backup-dir` in turn never selects a `<name>.dbabrain_partial` - this tool's name for a file not
+`prepare-staging` in turn never selects a `<name>.dbabrain_partial` - this tool's name for a file not
 yet whole - so a copy that died half way is never staged as a backup.
 
 - **Streamed, never staged.** The bytes cross this machine as one stream per file. An SSH source is
@@ -1241,15 +1241,14 @@ statement after an `EXPLAIN`. Run on SQL Server 2022, PostgreSQL 18, Oracle 23 a
 
 ### Where the layer does not meet this yet
 
-Stated plainly so packaging is not a surprise. These still resolve against `data/` today:
-`sql_run.resolve_sqlserver_target` (reads `db_instances.json`; only `rotate-password` and
-`check-secret` call it since `run-sql` stopped, 0.24.0), `lib.data_sources` (*is* the data-folder
-loader), and `secret_text` (reads the encrypted store). Each moves the same
-way the restore one did: take the resolved values as parameters, and let the app do the lookup.
-New code takes parameters; existing code moves when it is next touched.
-`sqlserver_instance.load_policy` was on this list and came off it on 2026-08-15 — the read is
-`data_sources.load_sqlserver_instance_policy` now, and what remains here is a two-line translation
-into this module's error type.
+Stated plainly so packaging is not a surprise. What still resolves against `data/` here is the
+resolver tier and nothing else: the 9 modules of `READS_LOCAL_CONFIG`, each a command whose subject
+is the configuration (R09). `rotate-password` and `check-secret` fill their own targets the way the
+apps do (`lib.data_sources.request_fill`) and read the store through `lib.data_sources` /
+`lib.secret_text`; `sql_run.resolve_sqlserver_target` went with that in 0.24.0. New code takes
+parameters and lets the app do the lookup. `sqlserver_instance.load_policy` reads nothing either:
+it takes the policy the request states (`policy`, filled by `request_fill.instance_policy`) and
+refuses a request without one.
 
 ---
 
@@ -1258,79 +1257,36 @@ into this module's error type.
 | Module | Responsibility | Key public API |
 | --- | --- | --- |
 | `cli.py` and what it was split into (2026-10-03, Q11) | `cli.py` is the entry point: `main` (every failure answered in the envelope, with its kind), `_dispatch` (every command name, in one place - two guards read it there), and the commands that read or write configuration (the registrars, `secret-set`, `rotate-password`, `check-secret`, `check-identifiers`, `check-secret-literals`, `metric-severity`, `list-targets`, `inventory-summary`, `self-status`, and `lift-example` beside `secret-set`). What reads nothing but its request moved out: `cli_usage.py` (the help text), `cli_request.py` (the request reader), `cli_sql.py` (`run-sql`, `trace-session`, `db-status`), `cli_host.py` (`run-cmd`, the four file transfers, `probe-host`), and `cli_gate.py` (the gated operations, `authorize`, `ask`). Those five are named config-free in `tests/test_common_layers.py`; `cli.py` re-exports every name they hold. `main` names the command it answers (`cli_request.COMMAND`), and the reader holds every request to that command's reference entry before the command sees it - a wrong value or a missing required field is refused with `error_kind` `request`, the field named (rules R49, `lib/request_check.py`; on since 0.27.0 - measured only before). | `main`, `_dispatch`, `_read_json_request` |
-| `shell.py` | Resolve the PowerShell executable at runtime so the same code runs on Windows and inside the Linux container. Prefers cross-platform `pwsh`, then `powershell.exe`. | `powershell_executable()`, `is_powershell_executable(name)`; env override `DBABRAIN_POWERSHELL` |
-| `secret_text.py` | Encrypt/decrypt the secret file at rest. PBKDF2-HMAC-SHA256 → 32-byte key, sealed with Fernet (AES-128-CBC + HMAC), random per-file salt. The passphrase is supplied at runtime; never stored. | `encrypt_secret_text`, `decrypt_secret_text`, `resolve_key`, `resolve_cli_key`, `decode_key_base64`, `set_key_env`; env `DBABRAIN_SECRET_KEY` |
 | `sql_execution.py` | SQL Server connection helpers: driver selection (ODBC 18/17/…), TLS-error fallback, the pymssql cursor adapter, output converters for types pyodbc cannot decode (`datetimeoffset`), batch splitting, JSON-safe row coercion, and credential/secret loading. It executes nothing since 0.25.0: its batch reader, `execute_cursor_batches`, was the metrics' second reader beside `sql_run.execute_capture` and is gone (rules R11). | `connect_sqlserver`, `build_sqlserver_conn_str`, `choose_sqlserver_driver`, `sqlserver_driver_candidates`, `register_output_converters`, `decode_timestampoffset`, `split_sql_batches`, `make_json_safe`, `resolve_password`, `load_credentials_file`, `load_secret_text`; `MAX_RESULT_ROWS`, `SQL_SS_TIMESTAMPOFFSET` |
-| `sql_run.py` | **Single source of truth** for *running SQL against one database target*, on **any** engine (sqlserver / postgresql / mysql / oracle): take the login the request states (`connection`, required since 0.24.0 - nothing is looked up), connect (via `db_connect`; **SQL Server always lands in `master`** unless the request names a database — scripts `USE` themselves), run the batches, capture the first result set with a row cap, and roll back unless `commit` is asked for. **Input is a JSON object** — the same shape a config file, a Telegram command, or the CLI passes through untranslated. See [the section below](#running-sql-on-one-database-sql_run). | `run_sql`, `SqlRunRequest.from_json`, `json_safe_result`, `resolve_sqlserver_target`, `connect_target`, `execute_capture_first`, `query_rows` / `query_value` (the one way a module holding a connection reads rows, rules R11); `SqlRunError`; `DEFAULT_MAX_ROWS`, `DEFAULT_TIMEOUT_SECONDS`, `QUERY_ROWS_CEILING` |
-| `data_sources.py` | **Single entry point** for loading connection inputs from `data/` (`users.json` = `database_credentials` + `remote_credentials` + `monitor_users`, plus `db_instances.json` and the encrypted secret file), **and for choosing which credential a target runs as** — required, never inferred (see [Credentials](#which-login-a-target-runs-as-credentials)). Apps import loaders here instead of reaching to the repo root. | `load_secret_text`, `load_credentials(db_type)`, `load_all_credentials`, `load_remote_credentials`, `load_db_instances`, `group_credentials_by_type`, `find_database_credential`; `CredentialNotFound`; path helpers `users_path` / `db_instances_path` / `secret_text_path` |
+| `sql_run.py` | **Single source of truth** for *running SQL against one database target*, on **any** engine (sqlserver / postgresql / mysql / oracle): take the login the request states (`connection`, required since 0.24.0 - nothing is looked up), connect (via `db_connect`; **SQL Server always lands in `master`** unless the request names a database — scripts `USE` themselves), run the batches, capture the first result set with a row cap, and roll back unless `commit` is asked for. **Input is a JSON object** — the same shape a config file, a Telegram command, or the CLI passes through untranslated. See [the section below](#running-sql-on-one-database-sql_run). | `run_sql`, `SqlRunRequest.from_json`, `json_safe_result`, `connect_target`, `execute_capture_first`, `query_rows` / `query_value` (the one way a module holding a connection reads rows, rules R11); `SqlRunError`; `DEFAULT_MAX_ROWS`, `DEFAULT_TIMEOUT_SECONDS`, `QUERY_ROWS_CEILING` |
 | `db_connect.py` | **Single source of truth** for *opening a connection to one database*, on every engine dbabrain supports (sqlserver / postgresql / mysql / oracle) — what `remote_exec` is for reaching a VM. Owns driver import (lazy, per engine), default port and database per engine, and the in-server statement timeout each engine spells differently (`statement_timeout` / `call_timeout` / `read_timeout` / `command_timeout`). This code used to live inside the metrics app, so `sql_run` could not reuse it and supported SQL Server only — which is why `/spbot_sql_to_xlsx` refused a PostgreSQL target. Running the SQL is separate and already shared (`sql_run.execute_capture`). | `connect_engine`, `normalize_db_type`, `default_database`, `parameter_style`; `DbConnectError`; `SUPPORTED_DB_TYPES` |
-| `ssh.py` | **Single source of truth** for the SSH *connection*: opening a paramiko client (key or password, no silent agent/interactive fallback unless asked). Connect failures are classified where the paramiko exception type is still available, so callers never pattern-match a message to tell "wrong password" from "host unreachable". Auth **resolution** left on 2026-08-15 — `resolve_ssh_key` (a bare name resolves inside **`data/ssh_keys/`**) and `resolve_ssh_password` (value > env var > encrypted-secret ref) are `data_sources.ssh_auth`, and the four exception names are `lib.ssh_errors`, because four app modules were importing this transport for a key path or one word. All of it is re-exported here. | `open_ssh_client`; re-exported: `resolve_ssh_password`, `resolve_ssh_key`, `ssh_keys_dir`, `SSH_KEYS_DIRNAME`, `SshError` + `SshAuthError` / `SshConnectError` / `SshTimeoutError` |
+| `ssh.py` | **Single source of truth** for the SSH *connection*: opening a paramiko client (key or password, no silent agent/interactive fallback unless asked). Connect failures are classified where the paramiko exception type is still available, so callers never pattern-match a message to tell "wrong password" from "host unreachable". Auth **resolution** left on 2026-08-15 — `resolve_ssh_key` (a bare name resolves inside **`data/ssh_keys/`**) and `resolve_ssh_password` are `lib.data_sources.ssh_auth`, and the exception names are `lib.ssh_errors`, because four app modules were importing this transport for a key path or one word. Only the exception names are re-exported here: re-exporting the finders put a reader of `data/` behind this name, and that stopped in 0.24.0 (R09) - the caller hands over a key path and a password. | `open_ssh_client`, `open_key_file`; re-exported from `lib.ssh_errors`: `SshError` + `SshAuthError` / `SshConnectError` / `SshTimeoutError` / `SshHostKeyChanged`; `KNOWN_HOSTS_ENV` |
 | `remote_exec.py` | **The one executor** (rules R44, 0.25.0): *everything run on a host* - a command, a script, a stream piped between two hosts, a file over SFTP - over `ssh` (paramiko), `winrm` (pypsrp, or a local `Invoke-Command` wrapper) or `local` (subprocess). A script is placed as a file and run with stdin closed; output can be handed on line by line. **Input is a JSON object** — the same `cmd_access` shape stored in `db_instances.json`, optionally plus a `remote_credentials` entry — so config travels into the API untranslated; output is a `RemoteResult` that is JSON-shaped too. Also owns the `Invoke-Command` *builder* for callers that compose a remote script and run it through their own runner. See [the section below](#reaching-a-vm-remote_exec). | `open_session`, `run_command`, `run_script`, `SshSession.open_stream` / `.sftp`, `stream_on` / `channel_on` / `sftp_on` / `raise_rekey_limits` (a session's connection, for the file copy - 0.38.0), `RemoteAccess.from_json`, `RemoteResult`, `shell_prelude`, `script_file_command`, `windows_path`, `build_invoke_command_script` / `build_invoke_command_argv`, `resolve_secret_value`; `RemoteExecError` and its subclasses `RemoteAuthError` / `RemoteConnectError` / `RemoteTimeoutError` (and its `RemoteCommandTimeoutError`) |
-| `time_window.py` | **Single source of truth** for the scheduling convention shared by the daemon, sql_tasks, metrics, and reports: allowed time windows, `repeat_interval`, retry/recover, and the `RUN_ONCE` (0) / `MANUAL_ONLY` (-1) semantics. Bounds are hours in the configured `timezone` — callers pass `dbabrain.lib.timezone.display_now()`, never the host clock — run-once still runs the first time, manual never runs unless forced. `from_* > to_*` is a **wrapping range** on every dimension (month/day/hour/minute): `from_hour=22, to_hour=6` = 22:00 through 06:00 the next morning; `from_day=25, to_day=5` = 25th through the 5th of the next month. No app may parse, evaluate, or explain a time window with its own comparisons — always these functions. | `parse_time_window_config`, `is_time_window_open`, `time_window_closed_reason` (human-readable skip reason), `repeat_due`, `job_due`; constants `RUN_ONCE = 0`, `MANUAL_ONLY = -1`, `ERROR_STATUSES` |
-| `listing.py` | **Single source of truth** for what a `/spbot_list_*` reply shows: the entries an operator can act on. A disabled entry is dropped (it cannot be run, and offering it invites someone to type an id that will be refused), and the listing then says **how many** it dropped — hiding without accounting is indistinguishable from losing. Five commands implement this rule (backups, restores, server targets, sql_tasks, metrics); before this module they spelled "off" four different ways and two of them showed disabled entries as if they were runnable. | `active_only(items, key=...) -> (kept, hidden)`, `hidden_note(hidden, noun=...)`, `is_active(item)` |
-| `policy_engine.py` | Report/severity policy: normalize a metric row's status, apply per-metric and per-instance severity overrides, and render policy events. Drives how reports and alerts classify a row. | `apply_report_policy`, `render_policy_event`, `normalize_status`, `row_status`; `STATUS_ORDER` (SUPPRESS<OK/LOGGING<NO_DATA<WARNING/ERROR<CRITICAL) |
-| `event_policy.py` | Normalize error messages into stable **error types** and **signatures**, and derive a report `event_code` from `(collector_type, category, error_type, metric_code)` for dedup/notification. | `normalize_error_type`, `normalize_error_signature`, `report_event_code`; pattern sets `CONNECT_FAILED_PATTERNS`, `AUTH_FAILED_PATTERNS`, `PERMISSION_DENIED_PATTERNS` |
-| `target_flags.py` | Read per-target feature toggles uniformly (dict or object), with sensible defaults, so every app agrees on whether a target has metrics/reports/alerts enabled. | `is_target_enabled`, `is_metrics_enabled`, `is_reports_enabled`, `is_alerts_enabled` |
-| `json_io.py` | **The one JSON reader.** `load_json_file` (BOM-tolerant `utf-8-sig`, root must be an object) and `looks_like_json_request` (does this CLI argument carry a JSON request?). Three byte-identical copies of the loader existed across `sql_execution`, `jobs/daemon` and `metrics/definitions` until 2026-08-06; `sql_execution` re-exports it so existing imports still work. | `load_json_file`, `looks_like_json_request` |
-| `telegram_severity.py` | The severity-emoji vocabulary and the tagging applied once at the Telegram send layer. Lives here, not in the Telegram app, because `telegram_queue` validates every queued `message_type` against it and `common/cli` echoes the resolved type — the shared layer may not import an app. `dbabrain/telegram/severity.py` remains a re-export shim. | `decorate_message`, `classify_message`, `normalize_message_type`; `MESSAGE_TYPES`, `SEVERITY_EMOJI`, `STATUS_EMOJI_CHARS`, `PLAIN` |
-| `telegram_queue.py` | **Single source of truth** for putting one outgoing message into `telegram_send_messages`. Validates the `message_type` against the severity vocabulary and derives it from level/phase/status when a caller does not state one, so every producer queues the same row shape. | `queue_telegram_message`, `message_type_for` |
-| `backup_policy.py` | Reads `data/backup_policy.json`: per-server backup expectations (which backup types, how often, how stale is too stale) that the backup metrics and the restore-drill status both judge against. | policy loading and per-server lookup |
-| `capacity_forecast.py` | Growth//headroom projection from stored metric history — when a disk or a database is expected to run out, rather than only whether it is full now. | forecast helpers |
 | `session_trace.py` | Every open transaction on a SQL Server, with the **application user** behind it. On a three-tier estate every session reads `login=<service account> host=<app server>`, naming nobody; Dynamics AX writes the caller into `sys.dm_exec_sessions.context_info` and this decodes it, then resolves the id through `USERINFO`. Returns age, log bytes written, locks held and who is blocked — `log_bytes_used` is what separates "a client walked away mid-transaction" from "work in progress", which need opposite responses. Runs through `sql_run`, so it is read-only by construction. **`sql_id` 18 runs a similar query as a SQL task, and that is deliberate, not duplication** — see `docs/05_sql_task_runner.md`. | `trace_sessions`, `describe` |
-| `interval_rates.py` | Pulling a collector's `key=value` fields back out of the message that carried them, and differencing two stored samples of a cumulative counter into a rate. Shared so the report and the alert split the same sample the same way. The arithmetic was withdrawn on 2026-08-11 with `PERFORMANCE_IO_LATENCY`'s interval *grading* and came back on 2026-09-03 for interval *reporting*, which no collector calls and no severity depends on — see `docs/04_metrics_engine.md`. | `message_fields`, `interval_delta`, `window_delta`, `per_second` |
-| `health_model.py` | The shared health roll-up: how individual metric statuses combine into a target's overall health. | health aggregation |
-| `state_transition.py` | Detecting that a status *changed* (OK -> CRITICAL and back), so alerting can fire on transitions rather than on every repeated observation. | transition detection |
-| `report_archive.py` | Retention/archival of generated reports under `runtime/reports`, so the folder does not grow without bound. | archive/prune helpers |
-| `metric_targets_config.py` | Resolve/enumerate config-defined metric targets from the data folder, honoring the `target_flags` toggles; used by the metrics and reports apps. | `resolve_config_metric_target`, `load_config_metric_targets` |
-| `metric_store.py` | The metric store (`metric_runs` / `metric_results` / archive), on SQLite or PostgreSQL via `db/backend.py`. **Moved here from `metrics/storage.py`** because three other apps read it — `jobs.status`, `reports.inventory_health`, `reports.server_report` — which made it the codebase's only standing exception to "apps depend on `common`, never on each other". Shared API living inside an app is what forces such an exception, so the store moved and the exception went away. `dbabrain/metrics/storage.py` remains as a re-export shim. The row shape it persists moved with it, to `common/metric_results.py` (in `dbabrain/db/` until that package was folded in on 2026-08-15), since `common` may not import an app. | `MetricStore`, `cutoff_text`, `ensure_sqlite_column`; `METRIC_SCHEMA_VERSION`, `SCHEMA_SQL` |
-| `sla_store.py` | The SLA store (`sla_runs` / `sla_results`). **Moved here from `sla/storage.py`** on 2026-08-11 for the reason above, plus a concrete one: `db/cli.py` composes the runtime store's schema from the four classes that own its tables, so two of them living in apps forced the `db` layer to import *up*. Its persisted shapes moved to `common/sla_results.py`; `SlaPolicy` stayed in the app, because a policy is config the app parses, not a row this writes. | `SlaStore`; `SLA_SCHEMA_VERSION`, `SCHEMA_SQL` |
-
-### The four shape modules — a tier of their own inside `common`
-
-`job_runs.py`, `metric_results.py`, `metric_definitions.py` and `sla_results.py` are the row
-shapes and predicates that a store and its writer both have to agree on. They were the package
-`dbabrain/db/` until **2026-08-15**, folded in because a whole package for 238 lines of
-frozen dataclasses was one layer more than the tree needed.
-
-**What did not change in the fold, and must not:** each of these four imports **nothing but
-stdlib** — no `dbabrain` module at all. That is why `db/store.py` can name `JobRun` without dragging
-the shared library in behind it (`import dbabrain.db.store` still reaches 7 modules, none of them
-library code). `common` imports `db` in three places; if a shape ever imported a helper, the store
-would start depending on that helper and the two lowest layers would become mutually entangled
-for real. A shared data shape goes in `common` as a dependency-free module of its own — never
-with an import in it.
-
-| Module | Responsibility | Key public API |
-| --- | --- | --- |
-| `job_runs.py` | One job-run record, and the metadata a Telegram-triggered run files. `metadata` is free-form JSON at the storage layer, which is why the audit shape is pinned here — it is what an operator greps `job_runs` with when asked "who ran this, against what". Two apps built the same dict independently until 2026-08-06. | `JobRun`, `telegram_log_metadata` |
-| `metric_results.py` | One collected metric row, shared between the metrics app and `metric_store.py`. | `MetricResult`, `rows_by_target` |
-| `metric_definitions.py` | What a metric definition promises to anyone filtering on engine type. The metrics app loads and validates definitions, but Reports also filters them (one section per engine) and may not import an app — both sides had the predicate written out twice until 2026-08-06. | `definition_supports_db_type` |
-| `sla_results.py` | The shapes the SLA app persists, shared with `sla_store.py`. `SlaPolicy` deliberately stayed in `sla/models.py`: a policy is config the app parses, not a row anything writes. | `SlaPolicyResult`, `SlaValidationSummary`, `state_key` |
-| `backup_restore_history.py` | The backup/restore history store (`backup_restore_history`). **Moved here from `backup_restore/history.py`** on 2026-08-11, same move and same reason. | `BackupRestoreHistory`; `HISTORY_SCHEMA_VERSION` |
-| `inventory_render.py` | Merging a health overlay into the canonical inventory and rendering the dated summary — shared by the master-side `control` app and the worker-side `reports` app, which each held a copy (265 identical lines) until 2.33.00. The copies had already drifted; the reports version was a strict superset (reads the newer `backup_evidence` block, takes disks from `merged_drives`, surfaces curated `findings`) and is the one kept, so the master-side output gained those sections rather than losing any. What stays app-side is what genuinely differs: `control` SSHes to the worker and SFTPs the overlay back, `reports` runs store-local. | `build_inventory_summary`, `merged_drives`, `merged_sql_resources`; `DEFAULT_INVENTORY`, `HEALTH_BLOCKS`, `DBTYPE_LABEL`, `DISK_WARN_PCT`, `DISK_CRIT_PCT` |
 | `secret_check.py` | **Single source of truth** for *proving a secret still logs in somewhere* — the read-only sibling of `password_rotation`, sharing its target resolution so an audit and a rotation can never disagree about where a secret lives. Resolves a ref by walking **every** config that can name it (`db_instances` database login or `cmd_access`, `docker_db_connections` — which carries the published non-default port — `restore_config`, `users.json` `remote_credentials`) and never reads a host from the ref's own name (0.26.0). When `cmd_access` does not state a method the protocol is **probed** (SSH 22, then WinRM 5985/5986) rather than assumed. Distinguishes the four things that all used to read "unreachable": `UNREACHABLE` (nothing answers), `NO_MANAGEMENT_PORT` (host is up on RDP but has no scriptable way in), `AUTH_FAILED` (the credential is wrong), `NOT_A_LOGIN` (key material or a service token). **Input is a JSON object**; `{}` checks the whole store. | `check`, `check_ref`, `resolve_check_target`, `oracle_service_for_host`; `SecretCheckError`; `NOT_A_LOGIN`, `HTTP_LOGINS`, `SSH_PORT`, `WINRM_PORTS` |
 | `password_rotation.py` | **Single source of truth** for *changing a database login's password* — on the server **and** in the secret store, as one operation. A rotation done as two steps drifts: an `ALTER LOGIN` nobody records leaves dbabrain authenticating with a dead password; a store edit nobody applies leaves a password the server never accepted. Fixed order per target: connect with the current password (a target whose current password already fails is **skipped**, never guessed at), issue the engine's change statement, **re-authenticate on a new connection** (the session that issued the change stays valid, so checking on it proves nothing), then store. A failed verify is rolled back inline with the value the process still holds. Every target gets its **own** generated password. **Input is a JSON object**, like `sql_run` and `remote_exec`. See [the section below](#rotating-a-login-password-password_rotation). | `rotate`, `rotate_ref`, `persist_rotated`, `strip_secrets`, `generate_password`, `build_change_statement`, `select_refs`, `resolve_ref_target`, `target_from_ref_name`; `PasswordRotationError`; `SUPPORTED_ENGINES`, `DEFAULT_PASSWORD_LENGTH = 28`, `MIN_PASSWORD_LENGTH = 12` |
 | `evidence.py` | The **gate model** every runbook-style operation reports through, and its JSON evidence file. One named check, a verdict (`OK` / `WARN` / `FAIL`), a sentence an operator can act on, and two independent flags: `blocking` (a failure stops the run) and `override` (a blocking failure an operator may accept deliberately). Gates are echoed as they run — a 30-minute restart that speaks only at the end is indistinguishable from a hung one — and written to `runtime/evidence/<operation>/<run_id>.json`, one file per run, never overwriting an older one. | `GateReport` (`add`, `note`, `say`, `blockers`, `passed`, `status`, `to_dict`, `write`), `Gate`, `new_run_id`; `OK`, `WARN`, `FAIL`, `SKIP`, `DEFAULT_EVIDENCE_ROOT` |
 | `confirm.py` | **The one place dbabrain asks a human before doing something it cannot undo.** Every dangerous operation — restart, service stop, cumulative update, and whatever is added next — calls `require_confirmation`, so the control behaves identically everywhere. Two locks that answer different questions: `"confirm": true` is *intent* (this payload means to change a machine), typing `yes` at the prompt is *presence* (a human is reading **this** target now). The prompt names the target and the consequence — "are you sure?" with no content trains people to answer without reading. With no terminal the run is refused unless the request declares `"assume_yes": true`. See [the section below](#asking-before-something-irreversible-confirm). | `require_confirmation`, `banner`, `is_interactive`, `open_terminal`, `read_answer`; `CONFIRM_WORD = "yes"`, `ANSWER_DEADLINE_SECONDS = 120` |
-| `sqlserver_instance.py` | **Single source of truth** for *what a SQL Server backup leaves behind*. Oracle and PostgreSQL are backed up physically — RMAN `DUPLICATE` rebuilds from the datafiles and users live inside the database; `pg_basebackup` copies the cluster and roles live in `pg_authid` — so a restore answers as the source did. SQL Server is backed up per user database (`WHERE database_id > 4`), so `master`/`msdb`/`model` and everything in them are absent after a restore: logins, server roles and permissions, credentials, linked servers, endpoints, `sp_configure`, Database Mail and the whole of SQL Agent. This exports them as deterministic, guarded SQL and replays them onto a newly installed instance, including a newer major version. **Input is a JSON object.** See [the section below](#sql-server-instance-metadata-sqlserver_instance). | `export_instance`, `replay_instance`, `verify_instance`; `load_policy` (a translation over `data_sources.load_sqlserver_instance_policy`), `read_bundle`, `resolve_secrets`, `major_version`; `SqlServerInstanceError`. The bundle's *shape* — `PRE_DATABASE`, `POST_DATABASE`, `SERVER_DIR`, `MANIFEST_NAME`, `artifacts_in_order` — is `lib.instance_bundle` since 2026-08-15: `backup_restore` reads all five while validating config, before there is anything to connect to |
-| `host_ops.py` | **Single source of truth** for *operating on a host* — read its state, control its services, restart it and prove it came back — on **Windows and Linux alike**. `remote_exec` reaches a machine; this is what maintenance actually asks for on top. `cmd_access` resolution used to live here too and is `lib.cmd_access` since 2026-08-15 — pure functions over a config block that `metrics` reads while loading its target list; the names are re-exported here because operating on a host is where callers look for them. **Input is a JSON object**; output is a `GateReport` dict. See [the section below](#operating-on-a-host-host_ops). | `host_facts`, `service_control`, `restart_host` (the JSON entry points); `resolve_host`, `open_host_session`, `read_facts`, `service_states`, `wait_for_services`, `wait_for_port`, `is_service_up`, `check_maintenance_window`, `load_maintenance_policy`, `parse_json_output`; re-exported from `lib.cmd_access`: `resolve_cmd_access`, `resolve_cmd_credential`, `resolve_platform`, `SUPPORTED_CMD_ACCESS_METHODS`, `SUPPORTED_PLATFORMS`; `HostTarget`, `HostOpsError`; `DEFAULT_POLICY` |
+| `sqlserver_instance.py` | **Single source of truth** for *what a SQL Server backup leaves behind*. Oracle and PostgreSQL are backed up physically — RMAN `DUPLICATE` rebuilds from the datafiles and users live inside the database; `pg_basebackup` copies the cluster and roles live in `pg_authid` — so a restore answers as the source did. SQL Server is backed up per user database (`WHERE database_id > 4`), so `master`/`msdb`/`model` and everything in them are absent after a restore: logins, server roles and permissions, credentials, linked servers, endpoints, `sp_configure`, Database Mail and the whole of SQL Agent. This exports them as deterministic, guarded SQL and replays them onto a newly installed instance, including a newer major version. **Input is a JSON object.** See [the section below](#sql-server-instance-metadata-sqlserver_instance). | `export_instance`, `replay_instance`, `verify_instance`; `load_policy` (the `policy` the request states - the app fills it from `sqlserver_instance_policy.json`; a request without one is refused), `read_bundle`, `resolve_secrets`, `major_version`; `SqlServerInstanceError`. The bundle's *shape* — `PRE_DATABASE`, `POST_DATABASE`, `SERVER_DIR`, `MANIFEST_NAME`, `artifacts_in_order` — is `lib.instance_bundle` since 2026-08-15: `backup_restore` reads all five while validating config, before there is anything to connect to |
+| `host_ops.py` | **Single source of truth** for *operating on a host* — read its state, control its services, restart it and prove it came back — on **Windows and Linux alike**. `remote_exec` reaches a machine; this is what maintenance actually asks for on top. `cmd_access` resolution used to live here too and is `lib.cmd_access` since 2026-08-15 — pure functions over a config block that `metrics` reads while loading its target list; the names are re-exported here because operating on a host is where callers look for them. **Input is a JSON object**; output is a `GateReport` dict. See [the section below](#operating-on-a-host-host_ops). | `host_facts`, `service_control`, `restart_host` (the JSON entry points); `resolve_host`, `open_host_session`, `read_facts`, `service_states`, `wait_for_services`, `wait_for_port`, `is_service_up`, `check_maintenance_window`, `maintenance_policy` (built-in defaults < the `policy` the request states < `wait`), `parse_json_output`; re-exported from `lib.cmd_access`: `resolve_cmd_access`, `resolve_cmd_credential`, `resolve_platform`, `SUPPORTED_CMD_ACCESS_METHODS`, `SUPPORTED_PLATFORMS`; `HostTarget`, `HostOpsError`; `DEFAULT_POLICY` |
 | `db_catalog.py` | **Single source of truth** for *what is in a server*: its databases and their state, and the schemas inside one database. Both were being answered ad hoc — four spellings of `SELECT name FROM sys.databases` across four engines — and the Telegram spreadsheet upload needs all of them just to prompt. Each engine answers in **its own vocabulary** rather than a flattened common one: SQL Server's `state_desc` and recovery model, PostgreSQL's owner/encoding/`datallowconn`, Oracle's **containers** (a CDB reports root + seed + every PDB with its `open_mode`; `kind` says which is which). Oracle has two shapes and the caller must not care: `v$containers` is 12c+, so a non-CDB falls back to `v$database` — and that query is itself tried richest-first, because `database_role` is 9i+ and an 8.1.7 host answers ORA-00904 for it. Oracle's upper-cased column names are folded so `row["name"]` reads the same on every engine. System objects are hidden unless asked for. **Input is a JSON object**; resolution and connection are `sql_run`'s, not this module's. **`databases(cursor, engine)`** is the same listing for a module of `common` that already holds a connection (0.25.0, rules R11): the instance export, the patch gate, the restore check and the PostgreSQL metric fan-out each had their own `sys.databases` / `pg_database` query, and filter these rows now (`is_system`, `state`, `has_access` - SQL Server's `HAS_DBACCESS` - `allow_connections`). SQL Server, PostgreSQL, MySQL; not Oracle, whose containers need `list_databases`' fallbacks. | `list_databases`, `list_schemas`, `databases`; `DbCatalogError` |
-| `xlsx_import.py` | **Single source of truth** for *reading a spreadsheet* — the mirror of `xlsx_export`, and **standard library only** for the same reason: openpyxl would be a new image dependency, so loading a file would need a rebuild and a redeploy first. Handles what the format actually does rather than what it looks like it does: Excel **omits empty cells**, so rows are placed by their `A1` reference (reading positionally shifts every later value one column left, on that row only); text is usually a pointer into a shared string pool and a formatted heading is split across runs; `sheet1.xml` is not reliably the first tab. Dates are the one interpretation: a date is *a number plus a style*, so `xl/styles.xml` is parsed far enough to know which cells are date-formatted and those are rendered ISO — otherwise the most common column in an operational sheet arrives as `45678`. Header blanks become `column_N` and duplicates get a suffix, because a header row is written for a human and column names cannot be either. | `read_sheet`, `header_names`, `decode_payload`, `generate_table_name`, `column_index`; `XlsxImportError`; `MAX_TEXT_LENGTH`, `DEFAULT_MAX_ROWS` |
-| `delimited_import.py` | **Single source of truth** for *reading a delimited text file* as a header row plus data rows — the sibling of `xlsx_import`, same output shape, same promise that every value stays text. It exists because what operators attach is rarely a clean `.xlsx`: it is a block selected in Excel and pasted into Notepad, or an export from a tool that only writes text, and those were refused with *"Not an XLSX file (it is not a zip)"* — true, and useless against a file that looks exactly like a spreadsheet. Three things are guessed, each with a wrong guess that corrupts silently: the **encoding** (Excel's "Unicode Text" is UTF-16 with a BOM and decodes under UTF-8 without raising, into NUL-riddled column names; plain "Text (Tab delimited)" is the Windows codepage; cp1252 is the last resort because it maps every byte), the **delimiter** (counted outside quotes on the header line, tab first — a comma is data in half the files that use tabs), and where the **header** is (the first line that says anything). Quoting is `csv`'s, not `str.split`'s: a cell containing the delimiter is written quoted by everything that writes these files. A trailing delimiter on the header does **not** become `column_N` (a pasted line always ends with one), but a blank heading *between* named ones does — dropping it would shift every column after it. A row with more values than the header names is **refused with its line number**, because padding or clipping loads the file one column out of step and says nothing. Header naming is `xlsx_import.header_names`, shared, so the same data gives the same table whichever format it arrived in. | `read_table`, `decode_text`, `sniff_delimiter`, `resolve_delimiter`, `describe_delimiter`; `DelimitedImportError` |
 | `table_load.py` | **Single source of truth** for *building a table from an uploaded file and loading it*, on any engine — an `.xlsx` **or** a delimited text file, decided by the file's first bytes and never by its name (a workbook is a zip; a renamed attachment is routine), then read through `xlsx_import` or `delimited_import` so nothing below this point knows which arrived. The file key is `file_base64` / `file_path`; `xlsx_base64` / `xlsx_path` still mean the same thing, because that is what the shipped Telegram command config and every saved shell payload say. Owns exactly three things `sql_run` does not: quoting an identifier per engine, binding values per driver, and the create-then-load transaction. **Every column is text** (`NVARCHAR(4000)` / `varchar(n)` / `VARCHAR2(n CHAR)` / `TEXT`) — a type guessed from the first twenty rows is wrong on row two thousand in a way nobody notices until a join returns nothing. Two hazards it exists to contain: a **column name comes out of a file somebody was emailed** and cannot be a bind parameter, so quoting with a doubled closing quote is the whole defence; and the **placeholder depends on the process, not the engine** — pg8000 reads `paramstyle` from a module global that `db/backend.py` sets to `qmark`, so PostgreSQL wants `?` in the daemon and `%s` in a bare CLI run (asked of `db_connect.parameter_style`, never assumed). An existing table is **never** overwritten unless `if_exists` says so, and an over-long value is refused naming its row and column rather than clipped. | `create_table_from_xlsx`, `read_source`, `quote_identifier`, `placeholder_style`, `build_placeholders`, `two_placeholders`, `build_create_table`; `TableLoadError`; `BATCH_SIZE`, `IF_EXISTS_CHOICES`, `DEFAULT_TEXT_LENGTH` |
 | `schema_copy.py` | **Single source of truth** for *reproducing one SQL Server schema on another instance*. `table_load.py` covers a file into one table; this covers "make schema `X` on instance B look like schema `X` on instance A". Nine phases in dependency order — partition function/scheme, change tracking on the database, tables, change tracking per table, indexes, checks, data, modules, foreign keys — with **FKs after data**, so load order cannot violate them. Every phase is **idempotent** (`IF OBJECT_ID(...) IS NULL`, `IF NOT EXISTS`, `CREATE OR ALTER`), because a run that dies in phase 4 has to resume by being run again rather than by being repaired. `plan` prints counts and statements and writes nothing; `apply` takes an `sp_getapplock` around the whole operation, because the "already has rows" guard is read-then-write and two appliers really did run against one target. Data moves **through the client** in batched `executemany` with `IDENTITY_INSERT` per table — `INSERT ... SELECT FROM [OtherDb]...` only works when both databases share an instance. **Input is a JSON object**, like `run-sql` and `rotate-password`. See [the section below](#copying-a-schema-between-instances-schema_copy). | `copy_schema`, `build_plan`, `apply_plan`, `plan_steps`, `verify_copy`, `copy_table_data`, `select_tables`, `select_modules`, `assert_destination`, `application_lock`, `format_plan`; `SchemaCopyError`; `SchemaCopyRequest`, `Endpoint`, `Step`; `PHASES`, `DEFAULT_BATCH_SIZE = 2000`, `DEFAULT_TIMEOUT_SECONDS = 900`, `DEFAULT_LOCK_TIMEOUT_SECONDS = 300`, `DEFAULT_MODULE_PASSES = 4` |
 | `schema_catalog.py` | **Single source of truth** for *what SQL Server's catalogue views say a schema contains* — the read half of `schema_copy`, kept apart because reading a catalogue and writing DDL fail differently and are worth testing separately. Also owns the answer to the question the feature request called worth as much as the copying: **`unsupported_features` lists what a copy will silently drop**. Scripting from `sys.tables` alone loses partitioning (a UAT hop shipped 0 of 32 partitioned indexes), change tracking (a `CREATE PROCEDURE` failed with Msg 22105 mid-deploy), filegroups, compression, temporal tables, extended properties and permissions. Reporting them is not the same as carrying them, and saying which is which is the point. | `unsupported_features`, and the per-object readers `schema_copy` plans from |
-| `result_format.py` | **Single source of truth** for *how a result set is rendered*: `json` (default, the only one a program should parse), `txt` (aligned table for a terminal), `csv` (RFC 4180 via the stdlib writer, header row included), `xml` (structure without a JSON parser), `xlsx` (writes a workbook, via `xlsx_export`), `raw` (values only, tab-separated, no header — so `\| cut -f2` works). Chosen inside the JSON request as `"format"`, never a flag, so a config file can carry it. `xlsx` was already here but reachable only from `sql_tasks` config; the rest existed nowhere and were being improvised by piping JSON into whatever the operator remembered. **A SQL NULL stays distinguishable from an empty string in every text format** — rendering both as nothing silently answers a question nobody asked. `csv` does it PostgreSQL's way (`COPY ... WITH CSV`): an empty *unquoted* field is NULL, `""` is the empty string; numbers stay unquoted so a spreadsheet reads them as numbers. Column names become XML *attributes*, not tags: SQL returns columns called `1` or `count(*)` and neither is a legal element name. `write_result` is the single entry point for "put this result set in a file", whatever the format — callers get one call and no branch, which is what `sql_tasks` now uses for all of `xlsx`/`csv`/`txt`/`xml`. | `render_result`, `write_result`, `normalize_format`; `ResultFormatError`; `RESULT_FORMATS`, `NULL_TEXT` |
-| `backup_copy.py` | A restore's **staging copy** between two hosts (0.23.0, from `backup_restore.transfer`): which parts of a backup directory the restore needs (`chain_include` - PostgreSQL by name, Oracle by asking RMAN, everything for SQL Server and for a point in time), the copy as one `tar` stream that skips what is there and removes what the source dropped (`sync_backup_dir`), the same selection read from the source alone (`plan_backup_dir`, 0.34.0), the room the files to copy must find first (`check_room`, the entry's `space_check`), the engine's read access (`open_for_the_engine`), and the staging cleanup past retention (`prune_target_dir`). SSH clients arrive open, from values the caller resolved; the CLI face is `cli_backup_copy` (`backup-chain`, `copy-backup-dir`, `prune-staged-backups`). | `chain_include`, `sync_backup_dir`, `plan_backup_dir`, `check_room`, `open_for_the_engine`, `prune_target_dir`; `TransferResult`, `CopySpaceError` |
-| `file_transfer.py` | **Single source of truth** for *moving one named file* between this host and a remote one, and for *packing a set into one archive* so it can be moved as one. The apps that move files do it inside a larger job — `backup_copy` (`copy-backup-dir`) syncs a whole backup directory between two remote hosts, `backup_restore.copy_backup` pulls a window of backups off an SMB share — and neither answers "put **this** file **there**", so that kept being typed by hand as `ssh`/`scp`/`docker cp`. Every transfer is size-verified and a short copy deletes what it wrote; overwriting must be asked for and lands atomically; a same-size destination is skipped; mtime is preserved (the restore log-chain filter reads it). `pack_files` builds the archive **on the host that already holds the files** and returns its `sha256` — size catches a truncated copy, not a corrupted one. **Not** for staging a backup set: per-file SFTP across two internet hops measured 10 KB/s, which is why `backup_copy` streams a directory as one `tar`. **Input is a JSON object.** | `fetch_file`, `send_file`, `pack_files`; `FileTransferError`; `STATUS_COPIED` / `STATUS_REPLACED` / `STATUS_SKIPPED_EXISTS`, `PARTIAL_SUFFIX` |
+| `backup_copy.py` | A restore's **staging** on its target (0.23.0, from `backup_restore.transfer`), which **moves no byte and deletes nothing** since 0.38.0 (1.329): which parts of a backup directory the restore needs (`chain_include` - PostgreSQL by name, Oracle by asking RMAN, SQL Server by its `FULL|DIFF|LOG` folders and the times in the names), the staging made ready and what still has to travel (`prepare_staging`; `prepare_target` for an `incoming` list), the same selection read from the source alone (`plan_backup_dir`, 0.34.0), the room the files to copy must find first (`check_room`, the entry's `space_check`), and the files' times and the engine's read access afterwards (`finish_staging`, `open_for_the_engine`). The bytes travel by `copy-files`. SSH clients arrive open, from values the caller resolved; the CLI face is `cli_backup_copy` (`prepare-staging`, `finish-staging`; `backup-chain`, `copy-backup-dir` and `prune-staged-backups` are refused). | `prepare_staging`, `prepare_target`, `finish_staging`, `chain_include`, `plan_backup_dir`, `check_room`, `open_for_the_engine`; `TransferResult`, `CopySpaceError`, `StagingDirError` |
+| `file_transfer.py` | **Single source of truth** for *moving one named file* between this host and a remote one, and for *packing a set into one archive* so it can be moved as one. The apps that move files did it inside a larger job — a restore's staging between two remote hosts, `backup_restore.copy_backup` pulling a window of backups off an SMB share — and neither answered "put **this** file **there**", so that kept being typed by hand as `ssh`/`scp`/`docker cp`. Every transfer is size-verified and a short copy deletes what it wrote; overwriting must be asked for and lands atomically; a same-size destination is skipped; mtime is preserved (the restore log-chain filter reads it). `pack_files` builds the archive **on the host that already holds the files** and returns its `sha256` — size catches a truncated copy, not a corrupted one. **Not** for staging a backup set: that is `copy-files`, each file held to its stated bytes and sha256. **Input is a JSON object.** | `fetch_file`, `send_file`, `pack_files`; `FileTransferError`; `STATUS_COPIED` / `STATUS_REPLACED` / `STATUS_SKIPPED_EXISTS`, `PARTIAL_SUFFIX` |
 | `sqlserver_patch.py` | The SQL-Server-specific half of a cumulative update: the "is this instance safe to patch" gate set, the unattended `setup.exe /Action=Patch` contract with its exit-code rules (**3010 = applied, restart required — never re-run**), and the build verification that reads `SERVERPROPERTY` first and registry **`PatchLevel`** (not `Version`) as corroboration. Everything platform-generic underneath is `host_ops`. See [the section below](#patching-a-sql-server-instance-sqlserver_patch). | `precheck`, `apply_cu`, `verify_build` (the JSON entry points); `patch_arguments`, `patch_exit_verdict`, `sqlserver_service_names`, `sqlserver_registry_key`, `setup_log_root`, `version_tuple`; `SqlServerPatchError`; `EXIT_SUCCESS_RESTART_REQUIRED = 3010` |
-| `ops_status.py` | **Is dbabrain itself running** — the one question no other app here asks. Everything in dbabrain watches databases; nothing watched dbabrain, and on 2026-08-12 a NameError in the SQL task scanner made every scheduled scan exit 1 once a minute for a day while the daemon stayed up, the container stayed up and the metric reports kept arriving. Not one scheduled SQL task ran, and a person found it by noticing an absence. Reads `job_runs` and `app_commands.json` and answers two things the estate's own monitoring cannot: **overdue** (an app that stopped being *scheduled* writes no failure row at all, so "no errors" is not health) and **failed since the last alert went out** (the alert's own queue row is the watermark, so an app broken since Tuesday does not message the group every minute for three days — the standing failures ride the periodic summary instead, the same split `sla_policies.json` makes with `reminder_after_seconds`). That question is asked **over an interval, never sampled at an instant**: the first version compared the two newest `job_runs` rows at the moment it happened to run and in seven weeks never sent one alert, because APP-CONTROL runs once a minute while APP-TELEGRAM runs every four seconds — a failure that came and went between two checks was invisible (2026-08-14). Both ends of a **restart** are excused, the daemon's shutdown rows and the stale-`running` rows it closes on startup, or every deploy would raise an incident. The summary's working-hours window is **local** and constrains only the summary; the failure alert ignores the clock, because an app that breaks at 03:00 is news at 03:00. Its state is the queue row it already writes (`source_type=ops_status`), so there is no state table to drift. CLI face: `db.cli ops-status` (the module is `db/ops_status.py` now), scheduled as `APP-CONTROL`. It answers `success: true` when the check **ran**, whatever it found - `false` for a failing app would make *dbabrain found a problem* and *dbabrain could not look* the same answer; what it found is in `data`. `mode: report` sends nothing; there is no `dry_run`, and the default `auto` sends. | `build_ops_status`, `format_summary`, `format_failure_alert`, `summary_is_due`, `last_summary_sent_at`, `last_failure_alert_at`, `load_app_commands`; `FAILED_STATUSES`, `NON_FAULT_MARKERS`, `SOURCE_TYPE`, `SUMMARY_NOTE`, `FAILURE_NOTE` |
 | `oracle_bridge.py` | **Single source of truth** for *reaching a legacy Oracle (8i / 8.1.7)*, which no driver dbabrain can install speaks to — `oracledb` thin needs 12.1+, an 11.2 client refuses 8.1.7. The one combination that works (Oracle Client 10.2 + `cx_Oracle` 5.1.2 + Python 2.7 32-bit) lives apart as a self-contained tool — installed beside the project rather than shipped inside the package — that takes one JSON request on stdin; this module is everything that decides *what the tool is asked to do*. Two transports, per target via `sql_access.method`: **`subprocess`** runs the tool here (nothing to keep running, request never leaves the host — the request goes on **stdin**, never in argv, because an argument is readable in the process table) and **`api`** POSTs to the HTTP bridge that runs it on another host, sending `connect + mode + minute + nonce` as a short-lived (~90s) HMAC-signed token instead of the password. **The connect string is assembled per run** from the target's `users.json` credential + the encrypted store — never stored (`connect_ref` still overrides; the two that existed were deleted for duplicating a password). `schema_prelude` issues `ALTER SESSION SET CURRENT_SCHEMA` so an application's unqualified script runs under a DBA login instead of ORA-00942. | `run_query`, `run_bridge_query`, `normalize_sql_access`, `is_legacy`, `build_connect_string`, `resolve_connect`, `resolve_secret`, `connect_mode`, `schema_prelude`, `prepare_sql`, `subprocess_argv`, `encrypt_token`; `LegacyOracleError`; `SUPPORTED_SQL_ACCESS_METHODS`, `DEFAULT_TTL_SECONDS = 90`, `DEFAULT_TOOL_DIR` |
 
-`event_policy`, the `PolicyEvent` output of `policy_engine`, and the metric-target
-loaders together form the report/alert classification path; see
-[`docs/06_reports_app.md`](./06_reports_app.md) and
-[`docs/04_metrics_engine.md`](./04_metrics_engine.md) for how the apps consume them.
+Modules that sat here once and moved are documented with their package. To `dbabrain/lib/`
+([`14_lib.md`](./14_lib.md)): `shell`, `secret_text`, `data_sources` (a package - the config
+metric-target loaders are its `metric_targets`), `time_window`, `listing`, `policy_engine`,
+`event_policy`, `target_flags`, `json_io`, `telegram_severity`, `backup_policy`,
+`capacity_forecast`, `interval_rates`, `health_model`, `state_transition`, `report_archive`,
+`inventory_render`, `xlsx_import`, `delimited_import`, `result_format`. To `dbabrain/db/`
+([`01_runtime_store.md`](./01_runtime_store.md)): the stores and the row shapes they persist -
+`metric_store`, `sla_store`, `backup_restore_history`, `telegram_queue`, `ops_status`, `job_runs`,
+`metric_results`, `metric_definitions`, `sla_results`. `common` imports no `db` module (R04).
 
 ---
 
@@ -1788,8 +1744,8 @@ Rules worth knowing:
   reverted (SQL Server rolls back DDL too). It does **not** undo non-transactional side
   effects — `xp_cmdshell`, `sp_configure` + `RECONFIGURE`, `BACKUP`/`RESTORE`, linked-server
   writes, `sp_send_dbmail`, `KILL`. The real control is the login you connect with.
-- **Only the first result set is returned**; later sets are drained, and the rowcount of any
-  batch that returned no result set is summed into `affected_rows` (reported, not rejected).
+- **Only the first result set is returned** unless `capture` is `all` (above); later sets are
+  drained, and the rowcount of any batch that returned no result set is summed into `affected_rows` (reported, not rejected).
 - **`GO` splits batches** (`split_sql_batches`), so a script pasted out of SSMS runs as-is.
 - **A PostgreSQL script runs one statement at a time** (0.23.0), split on `;` outside strings,
   quoted names, comments and `$$` bodies by `lib.sql_text.split_postgresql_statements`. pg8000
@@ -1844,15 +1800,16 @@ python -m dbabrain.common.cli run-sql @request.json     # or - to read the objec
 # request.json: {"connection": {...}, "target": "ACME-192-0-2-115", "sql_text": "SELECT 1 AS x"}
 ```
 
-The CLI prints the JSON result and exits 0; a failure prints `{"ok": false, "error": ...}`
-and exits 1, so a shell caller reads both outcomes from the same JSON.
+The CLI prints the response envelope with the result under `data` and exits 0; a failure prints
+the same envelope with `success: false` and `error` and exits 1, so a shell caller reads both
+outcomes from the same JSON.
 
 **Reproducing a metric: pass `"autocommit": true`.** By default the batch runs in a transaction
 and is always rolled back. Metric SQL catches per-database errors inside a cursor, and inside a
 transaction one caught error dooms the whole thing — error 3930, *"the current transaction cannot
-be committed"* — so every later statement fails. `dbabrain.metrics.executor` connects with
-`autocommit=True` for exactly that reason. Without the flag, running a metric's `.sql` here
-reports a failure the collector would never have hit, which sends the reader after the wrong bug.
+be committed"* — so every later statement fails. `dbabrain.common.metric_batch` (the metrics app's
+`metric-batch`) connects with `autocommit=True` for exactly that reason. Without the flag, running
+a metric's `.sql` here reports a failure the collector would never have hit, which sends the reader after the wrong bug.
 Nothing is rolled back in this mode, so use it for read-only SQL:
 
 ```bash
@@ -2111,8 +2068,9 @@ login of that name already there, unless `replace`. A run then names it:
 
 ### Which login a target runs as (credentials)
 
-`data_sources.find_database_credential()` is the **only** answer to "which login does this
-target use", shared by metrics, sql_tasks, the Telegram commands and `sql_run`. Before it, each
+`lib.data_sources.find_database_credential()` is the **only** answer to "which login does this
+target use", shared by metrics, sql_tasks, the Telegram commands and `request_fill` (which finishes
+`run-sql`'s `connection`). Before it, each
 app answered differently, and they disagreed on the case that matters — a target that names no
 credential. Metrics picked whichever entry carried role `DBA`/`SYSDBA`; other paths took the
 first entry in file order. Either way a config omission still connected, as a login decided by
@@ -2125,7 +2083,7 @@ an empty value on either side is not a constraint, because inventories fill thes
 
 Callers keep their own failure shape: metrics leaves `credential=None` so the collector reports
 that one target instead of aborting the run; sql_tasks returns `None` and fails the target; the
-Telegram command and `sql_run` raise.
+Telegram command raises, and `request_fill` raises `RequestFillError` naming the server.
 
 Verify the config satisfies this before a deploy:
 
@@ -2272,8 +2230,9 @@ changes.
 
 It is also distinct from `verify-restore`, which asks the same question *in the context of a
 restore* and reaches Oracle and PostgreSQL over ssh, because a container-to-container drill is
-reachable that way and not through the inventory. `db-status` goes through the inventory and the
-ordinary SQL path, which is what every other caller already uses.
+reachable that way and not through the inventory. `db-status` takes the `connection` an app fills
+from the inventory (`request_fill`) and runs on the ordinary SQL path, which is what every other
+caller already uses.
 
 ---
 
@@ -2339,46 +2298,36 @@ Three things it takes care to get right rather than merely report:
   page still named the retired worker. `self-status` now compares that setting against this node's
   own base and prints a `WARNING` naming both when they disagree.
 
-No third-party dependency does any of this — the package has two, and neither is `psutil`. What the
+No third-party dependency does any of this — the package has four (`cryptography`, `pyrage`,
+`PyYAML`, `tzdata`), and none is `psutil`. What the
 standard library cannot answer on a platform is reported as unavailable rather than guessed.
 
 ## API index — what already exists here
 
 **Read this before writing a helper in an app.** If a function below covers what you need,
 use it; an app-private reimplementation of anything in this table is a defect, not a style
-preference (see *Design rules*). Names are the public API of `dbabrain.common.<module>`.
+preference (see *Design rules*). Names are the public API of `dbabrain.common.<module>`. The
+pure rules an app imports - `time_window`, `notify`, `notify_route`, `data_sources`, `secret_text`,
+`result_format`, `xlsx_export`, `policy_engine`, `listing` and the rest - are `dbabrain.lib`'s, in
+[`14_lib.md`](./14_lib.md).
 
 | Module | Public API |
 | --- | --- |
 | `config_admin` | `add_sql_task()`, `set_metric_toggle()`, `set_metric_severity_map()`, `known_metric_codes()`, `next_sql_id()`, `next_target_no()`, `normalize_time_window()`, `slugify()`; `ConfigAdminError`; `MANUAL_SCHEDULE`. Its CLI face is `common.cli add-sql` / `metric-toggle`, and both answer in the response envelope. `normalize_output()` and `OUTPUT_FORMATS` moved to `lib.task_output`, `resolve_target_from_server_id()` to `data_sources.resolve_sql_target_fields()` — 2026-08-15, so an app needs neither of them from here |
-| `data_sources` | `load_credentials()`, `load_all_credentials()`, `load_remote_credentials()`, `load_db_instances()`, `load_inventory()`, `load_secret_text()`, `group_credentials_by_type()`, `find_database_credential()`, `resolve_sql_target_fields()`; `CredentialNotFound`, `TargetResolveError`; paths `users_path()`, `db_instances_path()`, `secret_text_path()` |
-| `event_policy` | `normalize_error_type()`, `normalize_error_signature()`, `report_event_code()` |
 | `confirm` | `require_confirmation()`, `banner()`, `is_interactive()`, `open_terminal()`, `read_answer()`; `CONFIRM_WORD`, `ANSWER_DEADLINE_SECONDS` |
 | `evidence` | `GateReport` (`add()`, `note()`, `say()`, `blockers()`, `passed()`, `status()`, `counts()`, `to_dict()`, `render()`, `write()`), `Gate`, `new_run_id()`, `symbol()`; `OK`, `WARN`, `FAIL`, `SKIP`, `DEFAULT_EVIDENCE_ROOT` |
-| `host_ops` | `host_facts()`, `service_control()`, `restart_host()`, `resolve_host()`, `open_host_session()`, `read_facts()`, `service_states()`, `wait_for_services()`, `wait_for_port()`, `is_service_up()`, `check_maintenance_window()`, `load_maintenance_policy()`, `parse_json_output()`; `HostTarget`, `HostOpsError`; `DEFAULT_POLICY`. The `cmd_access` readers — `resolve_cmd_access()`, `resolve_cmd_credential()`, `resolve_platform()`, `infer_platform_from_os()`, `SUPPORTED_PLATFORMS`, `SUPPORTED_CMD_ACCESS_METHODS` — are `lib.cmd_access`, re-exported here |
+| `host_ops` | `host_facts()`, `service_control()`, `restart_host()`, `resolve_host()`, `open_host_session()`, `read_facts()`, `service_states()`, `wait_for_services()`, `wait_for_port()`, `is_service_up()`, `check_maintenance_window()`, `maintenance_policy()`, `parse_json_output()`; `HostTarget`, `HostOpsError`; `DEFAULT_POLICY`. The `cmd_access` readers — `resolve_cmd_access()`, `resolve_cmd_credential()`, `resolve_platform()`, `infer_platform_from_os()`, `SUPPORTED_PLATFORMS`, `SUPPORTED_CMD_ACCESS_METHODS` — are `lib.cmd_access`, re-exported here |
 | `sqlserver_patch` | `precheck()`, `apply_cu()`, `verify_build()`, `patch_arguments()`, `patch_exit_verdict()`, `sqlserver_service_names()`, `sqlserver_registry_key()`, `setup_log_root()`, `version_tuple()`; `SqlServerPatchError`; `EXIT_SUCCESS`, `EXIT_SUCCESS_RESTART_REQUIRED` |
-| `result_format` | `render_result()`, `write_result()`, `normalize_format()`; `ResultFormatError`; `RESULT_FORMATS`, `NULL_TEXT` |
 | `file_transfer` | `fetch_file()`, `send_file()`, `pack_files()`; `FileTransferError`; `STATUS_COPIED`, `STATUS_REPLACED`, `STATUS_SKIPPED_EXISTS`, `PARTIAL_SUFFIX` |
-| `metric_targets_config` | `resolve_config_metric_target()`, `load_config_metric_targets()` |
-| `listing` | `active_only()`, `hidden_note()`, `is_active()` |
-| `notify` | `parse_notify_config()`, `parse_notify_rule()`, `notify_rule_dict()`; `NotifyConfig`, `NotifyRule`, `NotifyConfigError`; `NOTIFY_CHAT_LEVELS`, `NOTIFY_RULE_NAMES` |
-| `notify_route` | `notify_chat_id()`, `alert_chat_id()`, `telegram_route()`, `telegram_groups()`, `clear_cache()` |
 | `oracle_bridge` | `run_query()`, `run_bridge_query()`, `normalize_sql_access()`, `is_legacy()`, `build_connect_string()`, `resolve_connect()`, `resolve_secret()`, `connect_mode()`, `schema_prelude()`, `prepare_sql()`, `subprocess_argv()`, `encrypt_token()`; `LegacyOracleError` |
-| `policy_engine` | `apply_report_policy()`, `render_policy_event()`, `normalize_status()`, `row_status()`, `row_context()`, `extract_fields()`; `PolicyEvent`, `PolicyResult` |
 | `remote_exec` | `open_session()`, `run_command()`, `run_script()`, `shell_prelude()`, `resolve_secret_value()`, `build_invoke_command_script()`, `build_invoke_command_argv()`, `encode_powershell_command()`, `quote_powershell()`; `RemoteAccess`, `RemoteResult`, `RemoteSession`/`SshSession`/`WinrmSession`/`LocalSession`; `RemoteExecError` + `RemoteAuthError`/`RemoteConnectError`/`RemoteTimeoutError` |
-| `secret_text` | `encrypt_secret_text()`, `decrypt_secret_text()`, `is_encrypted_blob()`, `resolve_key()`, `resolve_cli_key()`, `decode_key_base64()`, `set_key_env()`, `add_key_argument()`, `load_secret_text()`, `load_secret_text_file()`, `set_secret_text()`, `encrypt_secret_text_file()` |
-| `shell` | `powershell_executable()`, `is_powershell_executable()` |
 | `sql_execution` | `connect_sqlserver()`, `build_sqlserver_conn_str()`, `choose_sqlserver_driver()`, `sqlserver_driver_candidates()`, `register_output_converters()`, `decode_timestampoffset()`, `split_sql_batches()`, `make_json_safe()`, `odbc_value()`, `resolve_password()`, `load_credentials_file()`, `load_remote_credentials_file()`, `load_database_inventory()`, `load_json_file()` |
-| `sql_run` | `run_sql()`, `json_safe_result()`, `resolve_target()` (alias `resolve_sqlserver_target()`), `connect_target()`, `execute_capture_first()`, `query_rows()`, `query_value()`, `split_batches_for()`; `SqlRunRequest`, `SqlRunError` |
+| `sql_run` | `run_sql()`, `json_safe_result()`, `resolve_stated_connection()`, `connect_target()`, `execute_capture_first()`, `query_rows()`, `query_value()`, `split_batches_for()`; `SqlRunRequest`, `SqlRunError` |
 | `db_connect` | `connect_engine()`, `normalize_db_type()`, `default_database()`; `DbConnectError`; `SUPPORTED_DB_TYPES` |
-| `ssh` | `open_ssh_client()`. Re-exported from `data_sources.ssh_auth`: `resolve_ssh_key()`, `resolve_ssh_password()`, `ssh_keys_dir()`; from `lib.ssh_errors`: `SshError` + `SshAuthError`/`SshConnectError`/`SshTimeoutError` |
-| `target_flags` | `is_target_enabled()`, `is_metrics_enabled()`, `is_reports_enabled()`, `is_alerts_enabled()` |
-| `target_resolve` | `parse_target_spec()`, `resolve_target_instance()`, `list_target_instances()`, `format_target_list()`, `normalize_db_type()`; `TargetResolveError` |
-| `time_window` | `parse_time_window_config()`, `is_time_window_open()`, `time_window_closed_reason()`, `repeat_due()`, `job_due()`; `TimeWindow`, `ParsedTimeWindow`; `RUN_ONCE`, `MANUAL_ONLY`, `ERROR_STATUSES` |
-| `xlsx_export` | `write_result_set_xlsx()`; `MAX_CELL_TEXT` |
+| `ssh` | `open_ssh_client()`, `open_key_file()`. Re-exported from `lib.ssh_errors`: `SshError` + `SshAuthError`/`SshConnectError`/`SshTimeoutError`/`SshHostKeyChanged` (the key finders are `lib.data_sources.ssh_auth`'s and are not re-exported since 0.24.0) |
 
-The shared **JSON config objects** these parsers read (`time_window`, `notify`, `cmd_access`,
-`sql_access`) are specified in
+The shared **JSON config objects** (`time_window`, `notify`, `cmd_access`, `sql_access`), with
+the parser of each, are specified in
 [Shared config objects](#shared-config-objects-the-json-contracts) below.
 
 ---
@@ -2392,8 +2341,8 @@ The shared **JSON config objects** these parsers read (`time_window`, `notify`, 
   index first and design against it; when you need something `common` almost has, extend
   the `common` function rather than forking it locally. Concretely, this rule has already
   been applied to: SSH connects (`ssh.open_ssh_client`), remote command execution
-  (`remote_exec`), notify routing (`notify` + `notify_route`), scheduling
-  (`time_window`), data loading (`data_sources`) and crypto (`secret_text`).
+  (`remote_exec`), and - in `lib`, beside it - notify routing (`notify` + `notify_route`),
+  scheduling (`time_window`), data loading (`data_sources`) and crypto (`secret_text`).
 - **No cross-app imports.** Apps depend on `common`, never on each other. New shared
   logic goes here, not into one app that another app then imports.
   - The **add-SQL config-write engine** lives here for exactly this reason:
@@ -2409,11 +2358,11 @@ The shared **JSON config objects** these parsers read (`time_window`, `notify`, 
     had printed a bare dict on success and `ERROR:` on stderr with exit 2 on failure, which a
     caller holding only stdout cannot read.
 - **Config-driven, no hardcoded secrets.** Every credential/secret is loaded through
-  `data_sources` / `secret_text` / `sql_execution.resolve_password` from the data folder
+  `lib.data_sources` / `lib.secret_text` / `sql_execution.resolve_password` from the data folder
   and the encrypted secret file — never inlined. Defaults use the
   `values.get(...) or "<default>"` pattern.
 - **Cross-platform by construction.** Windows-only assumptions (PowerShell path) are
-  resolved at runtime via `shell.py`; the same code runs on the Windows host and in the
+  resolved at runtime via `lib/shell.py`; the same code runs on the Windows host and in the
   Linux container.
 - **A one-off you had to write is a command you were missing.** If answering a question or
   performing an operation needed a script — auditing every secret, rotating a password, probing
@@ -2427,7 +2376,7 @@ The shared **JSON config objects** these parsers read (`time_window`, `notify`, 
 - **A `common` CLI command takes a JSON object.** Not flags, not positional arguments: one object,
   passed inline, as `@path/to/request.json`, or on stdin (`-`). It is the shape config already has,
   so a `data/*.json` block, a Telegram action and a shell caller hand the same payload through
-  untranslated, and adding a field never breaks an existing caller. All 22 commands follow it, and
+  untranslated, and adding a field never breaks an existing caller. Every command follows it, and
   `tests/test_common_cli_json_contract.py` holds them to it — a new command that invents its own
   flag vocabulary fails there rather than shipping. Parsing is shared: `_read_json_request` in
   `dbabrain/common/cli.py` is the only reader, so every command accepts the same three input forms
@@ -2436,8 +2385,8 @@ The shared **JSON config objects** these parsers read (`time_window`, `notify`, 
   `_optional_json_request` tells the two apart. `check-credentials` did too while the root package
   answered it; as a `common.cli` command (0.24.0) its bare folder is refused with the
   `{"data_dir": ...}` it became.
-- **One convention per concern.** `time_window` is the only scheduling authority;
-  `data_sources` is the only data-folder loader; `secret_text` is the only crypto path;
+- **One convention per concern.** `lib.time_window` is the only scheduling authority;
+  `lib.data_sources` is the only data-folder loader; `lib.secret_text` is the only crypto path;
   `remote_exec` (over `ssh`) is the only way to reach another machine; `confirm` is the only
   way to ask a human before something irreversible. Duplicating any of
   these in an app is a defect — a second paramiko `connect()` or a second hand-built
@@ -2447,7 +2396,7 @@ The shared **JSON config objects** these parsers read (`time_window`, `notify`, 
 
 `check-identifiers` answers one question: **which of the identifiers this estate actually uses
 appear in the files that leave this repository.** It is the check behind go-live gate `G-02`, and
-it is the only command in `common` that opens nothing — no host, no database, no secret. It reads
+it opens nothing — no host, no database, no secret. It reads
 configuration to learn what to look for, then reads files. A gate that can *do* something is a gate
 nobody lets run unattended.
 
@@ -2677,7 +2626,7 @@ needed (D3). Bare on a terminal it asks for the key (`getpass`, not echoed); a s
   store does not hold. A settings file that cannot be read is said and nothing is stored; a root with
   no file gets one at the shipped values; the file keeps its indent and every other field.
 - A key that does not begin with `sk-ant-` is stored with a warning. `init`'s next steps and
-  `AGENTS.md` (section 2) give the command first. Held by
+  `AGENTS.md` (section 2) give `key-request` first and this command as the alternative. Held by
   `tests/test_the_ai_key_is_stored_and_the_assistant_switched_on_in_one_command.py`.
 
 ## Storing one secret (`secret-set`, 2026-09-11)
@@ -2729,7 +2678,7 @@ the value must match* (`lib.secret_text.remove_secret_text`).
 - **Refused while a record names the ref** (0.41.0, 1.391): a login, an entry or a setting in `data/`
   that still names it is said (file and path) and nothing is removed - step 3 of retiring a server.
 
-## Sealing an SSH private key (`seal-ssh-key`, 0.42.0)
+## Sealing an SSH private key (`seal-ssh-key`, 1.0.0)
 
 Read on the worker on 2026-11-20: four private keys lay unencrypted in `data/ssh_keys/` at 644/664,
 open to any login on the host and to any copy of the folder (item 1.410, plan
@@ -2945,8 +2894,9 @@ python -m dbabrain.common.cli rotate-password '{"match": "DBA_USER_DBA"}' --key-
 
 ```
 
-After rotating, **deploy with `--no-merge-worker`**: the normal deploy merges the worker's secrets
-by union, which would restore the pre-rotation values.
+After rotating, **deploy without `--merge`** (master -> worker is the default; `--no-merge-worker`
+is a no-op kept for old runbook lines): `--merge` unions the worker's secrets first, and a rotated
+ref then differs on the two sides - the deploy stops at `SecretMergeConflict`.
 
 ---
 
@@ -3247,9 +3197,9 @@ where it is used** (phase 2) - see R50 for each place. `instance-add` and `remot
 write no such active record: they refuse it before anything is written. The rules are
 `dbabrain.lib.stated_facts`.
 
-**What the reference describes: 153 entries in four families.** The CONFIG a node reads (60 - every
+**What the reference describes: 244 entries in four families.** The CONFIG a node reads (68 - every
 `data/` file the catalogue calls `config`, and every block between a file's root and its records),
-the REQUESTS `common.cli` takes (45, kind `input`), the ANSWERS it gives (44, kind `output`, with
+the REQUESTS `common.cli` takes (86, kind `input`), the ANSWERS it gives (86, kind `output`, with
 `cli_response` the envelope) and, from 0.23.0, **the reference itself** (4: `reference_entry`,
 `reference_field`, `reference_site`, `reference_constraint`). An input or output entry names its
 `commands` and the modules that parse or produce it; one entry per SHAPE, not per command, so the
@@ -3289,9 +3239,9 @@ command takes these rather than coining its own:
 | a list of what changed / whether anything did | `changes` / `changed` | one for the other |
 | the command ran / what it found | `success` (envelope) / `ok` (in `data`) | - two questions |
 
-The config part, from before: Six blocks shared inside records
-(`time_window`, `notify`, `notify_rule`, `output`, `cmd_access`, `sql_access`), one shared field
-(`cleanup_retention`), and forty-seven whole records - `app_command`; `backup_entry`, `backup_job`,
+The config part, from before: Seven blocks shared inside records
+(`time_window`, `notify`, `notify_rule`, `output`, `cmd_access`, `sql_access`, `integrity`), one shared field
+(`cleanup_retention`), and sixty whole records - `app_command`; `backup_entry`, `backup_job`,
 `restore_entry`; and, added in 0.22.0, `sql_command`, `sql_target`, `db_instance`,
 `telegram_support_command` with `telegram_cli_execute`, `metric_definition` with `metric_variant`,
 the logins in `users.json` (`database_credential_group`, `database_credential`,
@@ -3384,7 +3334,7 @@ python -m dbabrain.telegram.cli route <level>       # {enabled, alert, chat_id} 
 python -m dbabrain.common.cli run-sql '<json>'        # sql_run: run SQL on one database target
 python -m dbabrain.common.cli run-cmd '<json>'        # host_ops: one shell command on a configured host
 python -m dbabrain.common.cli probe-host '<json>'     # host_probe: what a host listens on, and what that allows
-python -m dbabrain.common.cli check-credentials   # data_sources: every target resolves a login
+python -m dbabrain.common.cli check-credentials   # secret_check: every target resolves a login
 python -m dbabrain.db.cli queue-telegram-message '<json>'  # telegram_queue: queue one outgoing message
 python -m dbabrain.db.cli restore-drill-status '<json>'    # db.restore_drill: was a restore actually proven
 python -m dbabrain.db.cli sql-run-history '<json>'         # db.sql_run_history: what the SQL tasks did
@@ -3427,7 +3377,7 @@ python -m dbabrain.common.cli sqlserver-verify-instance '<json>'  # sqlserver_in
 python -m dbabrain.common.cli backup-database '<json>'    # backup: run ONE backup, script + host + env
 python -m dbabrain.common.cli backup-stop '<json>'        # backup: stop ONE running backup - its tree, then its sessions
 python -m dbabrain.common.cli list-backup-files '<json>'  # backupfiles: an engine's backups as full/diff/log
-python -m dbabrain.common.cli prune-backup-files '<json>' # retention: which are obsolete (default 14 days) - answers, deletes nothing
+python -m dbabrain.common.cli prune-backup-files '<json>' # retention: which are obsolete (default 8 days) - answers, deletes nothing
 python -m dbabrain.common.cli delete-file '<json>'        # deleteverified: FORCED - one stray file, measured, deleted, recorded
 python -m dbabrain.common.cli delete-files '<json>'       # REFUSED since 0.38.0 - one command never deletes two files
 python -m dbabrain.common.cli delete-verified-file '<json>'  # deleteverified: ONE file, its name/path/bytes/sha256 all true
@@ -3510,10 +3460,10 @@ parses it. `python -m dbabrain.db.cli timezone --format txt` says what a node re
 
 ## Shared config objects (the JSON contracts)
 
-Merged in from the former `13_common.md` on 2026-08-15. It was a separate numbered
-doc for something that is not a component: these objects have no app of their own, their parsers
-all live in `dbabrain/common/`, and every one of them is listed in the API index above. A contract
-documented away from the module that enforces it is the drift this file exists to prevent.
+Merged in from the former `15_shared_config_objects.md` on 2026-08-15. It was a separate numbered
+doc for something that is not a component: these objects have no app of their own. Their parsers
+are `lib`'s (`time_window`, `notify`, `cmd_access` - [`14_lib.md`](./14_lib.md), *Config objects
+parsed once*) and, for `sql_access`, `common.oracle_bridge`; each subsection below names its own.
 
 Some JSON objects appear in **several config files, for several apps**, and mean the same thing
 everywhere: `time_window` schedules a unit of work whether it is a SQL task, a backup job or a
@@ -3545,8 +3495,8 @@ function that reads it. If the two ever disagree, the parser is right and this f
 every one of these objects is validated at load time, so a config that contradicts the spec fails
 loudly rather than behaving oddly.
 
-Adding a new shared object: put the shape and its parser in `dbabrain/lib/`, list the parser in the
-API index above, add a subsection here, **and describe its fields in
+Adding a new shared object: put the shape and its parser in `dbabrain/lib/`, list the parser in
+[`14_lib.md`](./14_lib.md), add a subsection here, **and describe its fields in
 `data/shared_config_objects.json`** — the guard test fails until all three agree. An object used by
 exactly one app is not shared and belongs in none of them.
 
@@ -3774,25 +3724,22 @@ way, neither looked here.
 
 ## Consumers
 
+An app reaches each of these through a `common.cli` command, never by import (R03); the
+consumers below are the commands and the apps behind them. The `lib` modules an app imports are
+in [`14_lib.md`](./14_lib.md).
+
 | `common` module | Primary consumers |
 | --- | --- |
-| `shell` | backup_restore, metrics (PowerShell-driven Windows targets) |
 | `remote_exec`, `ssh` | metrics (cmd/docker collectors), sre (lab provisioner), backup_restore (Linux targets, remote share preflight), control (worker host). The `Invoke-Command` builders and PowerShell quoting are `lib.powershell` — building a script is not running one |
-| `secret_text`, `data_sources` | every app + the daemon (key forwarded to children) |
-| `sql_execution` | metrics, sql_tasks, backup_restore, sla |
+| `sql_execution` | `db_connect`, `sql_run`, `metric_batch`, `oracle_bridge`, `schema_copy` - and through them every app that runs SQL |
 | `sql_run` | telegram (`spbot_sql_to_xlsx`), the `run-sql` CLI |
-| `db_connect` | `sql_run` (so telegram + the CLI), metrics (`executor`) |
-| `xlsx_export` | telegram (`spbot_sql_to_xlsx`), sql_tasks (a target with `output.format = "xlsx"`) |
-| `xlsx_import`, `delimited_import`, `table_load` | telegram (`spbot_xlsx_to_table`), the `create-table-from-xlsx` CLI |
+| `db_connect` | `sql_run` (so telegram + the CLI), `metric_batch` (the metrics app's `metric-batch`) |
+| `table_load` (reading through `lib.xlsx_import` / `lib.delimited_import`) | telegram (`spbot_xlsx_to_table`), the `create-table-from-xlsx` CLI |
 | `db_catalog` | the `list-databases` / `list-schemas` CLIs; the prompts behind `spbot_xlsx_to_table`; the listing half `dbstatus` judges |
 | `dbstatus` | the `db-status` CLI - is a server up and usable, at instance / database / schema depth |
-| `time_window` | jobs/daemon, sql_tasks, metrics, reports |
-| `policy_engine`, `event_policy`, `target_flags`, `metric_targets_config` | metrics, reports, sla, telegram |
 | `oracle_bridge` | metrics (SQL-family collection for Oracle 8i targets), sql_run (`run-sql`, `/spbot_sql_to_xlsx` on an 8i target) |
 | `password_rotation` | the `rotate-password` CLI (operator-driven; no app calls it on a schedule) |
 | `secret_check` | the `check-secret` CLI, and any audit of the secret store |
-| `metric_store` | metrics (collector, cli), reports (inventory_health, server_report), jobs (status), sla |
-| `inventory_render` | reports (`inventory-workflow`), the `inventory-summary` CLI, control (`inventory-health`'s merge only) |
 | `confirm` | `host_ops` (restart, service stop/restart), `sqlserver_patch` (apply-cu) — and every dangerous operation added later |
 | `evidence` | `host_ops`, `sqlserver_patch` — and any future operation that changes a production host |
 | `host_ops` | the `host-facts` / `host-service` / `host-restart` CLIs, `sqlserver_patch`. Metrics reads the `cmd_access` resolution from `lib.cmd_access` directly |

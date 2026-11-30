@@ -119,7 +119,8 @@ def _sqlserver(request: dict[str, Any]) -> dict[str, Any]:
                 except Exception as exc:  # noqa: BLE001 - a refusal is the finding.
                     detail = str(exc)[:200]
                 if answered and request.get("consistency"):
-                    answered, detail = _sqlserver_checkdb(cursor, name, detail)
+                    answered, detail = _sqlserver_checkdb(target, name, detail,
+                                                          timeout=_consistency_limits(request)[0])
             else:
                 detail = f"state is {state}"
             row = {"database_name": name, "state": state, "recovery_model": recovery,
@@ -178,15 +179,35 @@ def _sqlserver_restored_to(cursor: Any, name: str) -> dict[str, Any] | None:
             "restored_at": row.get("restored_at") or None}
 
 
-def _sqlserver_checkdb(cursor: Any, name: str, detail: str) -> tuple[bool, str]:
+def _sqlserver_checkdb(target: dict[str, Any], name: str, detail: str, *, timeout: int) -> tuple[bool, str]:
     """``DBCC CHECKDB`` on a restored database (1.251, gap G11): open and answering is not the same as
-    consistent. The share-driven restore has run it since 0.26.0; a container target had nothing."""
+    consistent. The share-driven restore has run it since 0.26.0; a container target had nothing.
+
+    On a connection of its own, bounded by ``timeout`` (the entry's ``checkdb_timeout_seconds``): the
+    check of the whole instance runs with no limit, and until 1.4.0 (1.443) so did CHECKDB - the limit
+    was validated and then read only by the Oracle and PostgreSQL branches. At the limit the driver
+    cancels the statement, SQL Server stops the check, and the database is reported not checked."""
     from dbabrain.common import sql_run
+    from dbabrain.common.db_connect import connect_engine
 
     try:
-        sql_run.query_rows(cursor, f"DBCC CHECKDB([{name.replace(']', ']]')}]) WITH NO_INFOMSGS")
+        connection = connect_engine(
+            db_type="sqlserver", host=str(target["host"]), port=int(target.get("port") or 1433),
+            database="master", username=str(target.get("username") or ""),
+            password=str(target.get("password") or ""), autocommit=True,
+            statement_timeout_seconds=timeout,
+        )
+    except Exception as exc:  # noqa: BLE001 - a check that could not start is the finding.
+        return False, f"{detail}; DBCC CHECKDB could not connect: {str(exc)[:200]}"
+    try:
+        sql_run.query_rows(connection.cursor(), f"DBCC CHECKDB([{name.replace(']', ']]')}]) WITH NO_INFOMSGS")
     except Exception as exc:  # noqa: BLE001 - an error from CHECKDB is the finding.
-        return False, f"{detail}; DBCC CHECKDB failed: {str(exc)[:200]}"
+        text = str(exc)
+        if "timeout" in text.lower() or "HYT00" in text:
+            return False, f"{detail}; DBCC CHECKDB stopped at its limit of {timeout} s (checkdb_timeout_seconds)"
+        return False, f"{detail}; DBCC CHECKDB failed: {text[:200]}"
+    finally:
+        connection.close()
     return True, f"{detail}; DBCC CHECKDB clean"
 
 

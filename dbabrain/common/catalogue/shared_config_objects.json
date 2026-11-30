@@ -1957,7 +1957,7 @@
             "legacy_fields": {
                 "databases": "database_mappings"
             },
-            "field_count": 34,
+            "field_count": 39,
             "required_field_count": 16,
             "fields": [
                 {
@@ -2395,6 +2395,81 @@
                     "rule": "Required on every script-driven entry since 0.39.0 (1.366): a record that leaves it out is refused inside its own run, by name"
                 },
                 {
+                    "field": "db_type",
+                    "type": "string",
+                    "required": false,
+                    "default": "none on a script-driven entry - required there; not read by a share-driven one",
+                    "range_text": "sqlserver | postgresql | oracle | mysql",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": false,
+                        "allow_empty": false
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "The engine of a script-driven entry - which planner restores it.",
+                    "rule": "Required on a script-driven entry (restore_script._script_restore: '{id} requires db_type.'); a share-driven entry is SQL Server by its kind"
+                },
+                {
+                    "field": "script",
+                    "type": "string",
+                    "required": false,
+                    "default": "none on a script-driven entry - required there; not read by a share-driven one",
+                    "range_text": "a path under assets/restore/",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": false,
+                        "allow_empty": false
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "Marks the entry script-driven: present, the entry is restored by restore-by-id (or the scheduler's run of it) through dbabrain's own steps - copy, plan, restore, check - and not by the share-driven SQL Server flow. The file it names is not executed by that path (since 2.69.52 the scheduled restore drives dbabrain.common's primitives); it is kept as the entry's kind and for run_script_restore, a library call nothing schedules.",
+                    "rule": "Required on a script-driven entry ('{id} requires script.'). An entry with a script, or of a db_type other than sqlserver, is script-driven (lib.restore.kind.is_script_restore). 1.4.0, 1.445: said here, it was read nowhere"
+                },
+                {
+                    "field": "backup_dir",
+                    "type": "string",
+                    "required": false,
+                    "default": "none on a script-driven entry - required there; not read by a share-driven one",
+                    "range_text": "an absolute path",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": false,
+                        "allow_empty": false
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "Where the backups are as the source's engine sees them (inside its container when it has one).",
+                    "rule": "Required on a script-driven entry ('{id} requires backup_dir.')"
+                },
+                {
+                    "field": "source_backup_host_dir",
+                    "type": "string",
+                    "required": false,
+                    "default": "none on a script-driven entry restoring onto another machine - required there",
+                    "range_text": "an absolute path",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": false,
+                        "allow_empty": false
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "The same backups as the source machine's filesystem sees them - what a transfer reads.",
+                    "rule": "Required onto another machine: '{id} restores onto {target}, so it requires source_backup_host_dir: backup_dir is a path inside the database container and the transfer reads the source host's filesystem.'"
+                },
+                {
+                    "field": "target_backup_dir",
+                    "type": "string",
+                    "required": false,
+                    "default": "none on a script-driven entry restoring onto another machine - required there",
+                    "range_text": "an absolute path, at least three levels deep",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": false,
+                        "allow_empty": false
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "The staging folder on the target machine the backups are copied (or decrypted) into.",
+                    "rule": "Required onto another machine; never shared with or nested in another entry's on the same machine (restore_script.py: the staging-folder rule)"
+                },
+                {
                     "field": "target_container",
                     "type": "string",
                     "required": false,
@@ -2442,7 +2517,7 @@
                         "case_insensitive": true
                     },
                     "measured_against": "not a time value",
-                    "purpose": "How the backup's files cross to a target on another machine - copy-files' transfer: cat, sftp, or auto (cat).",
+                    "purpose": "How a plain backup file crosses to a target on another machine - copy-files' transfer: cat, sftp, or auto (cat). A repository copy sealed with age does not use it: it is streamed and decrypted on the way, as the backup entry's offload_transfer says (1.4.0, 1.445).",
                     "rule": "A pinned way that cannot be used is an error, never a reason to try the other. Required on a script-driven entry restoring onto another machine since 0.39.0 (1.366); a record that leaves it out is refused inside its own run, by name"
                 },
                 {
@@ -2586,14 +2661,14 @@
                     "type": "boolean",
                     "required": true,
                     "default": "none - required (upgrade-config writes false, what a block without it ran on)",
-                    "range_text": "true | false",
+                    "range_text": "false (true is refused - not built)",
                     "constraint": {
                         "kind": "boolean",
                         "nullable": false
                     },
                     "measured_against": "not a time value",
-                    "rule": "the engine reads the staged copy too - RESTORE VERIFYONLY WITH CHECKSUM, pg_verifybackup, RMAN RESTORE VALIDATE - after every checksum matched and before the restore. Stated on every integrity block since 0.39.0 (1.366, the operator: no fallback anywhere): it decides what a run does, so a record that leaves it out is refused inside its own run, by name",
-                    "purpose": "A second, engine-level proof of the staged files; it costs a full read of each."
+                    "rule": "Stated on every integrity block since 0.39.0 (1.366): a record that leaves it out is refused inside its own run, by name. true is refused when the entry is read (1.4.0, 1.445): it was accepted and read by nothing, so an entry stating it promised a check no run made",
+                    "purpose": "Reserved for an engine-level proof of the staged files (VERIFYONLY, pg_verifybackup, RMAN VALIDATE). Not built: a restore already holds each staged file to the bytes and SHA-256 taken when it was backed up, restores WITH CHECKSUM and runs the consistency check after."
                 },
                 {
                     "field": "algorithm",

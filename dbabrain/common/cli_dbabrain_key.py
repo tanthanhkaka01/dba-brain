@@ -20,7 +20,8 @@ Get this node a dbabrain key from dbabrain.dev (free, an email sign-in): a code 
 printed; open the link, sign in with your email, approve - the key is stored in this node's
 encrypted secret store as DBABRAIN_KEY. A key lasts 14 days; your account's earlier key stops
 working. Without one, dbabrain keeps its metrics, instant alerts, SLA and SQL tasks; reports,
-backup / restore, SRE, the MCP server and the assistant need it.
+backup / restore, SRE and the assistant need it. `dbabrain mcp serve` and `call` start without
+one and answer the tools that only read; a tool marked destructive and `mcp connect` need it.
 
   {}                                     // dbabrain.dev, this machine's name
   {"node": "prod-worker-1",              // how the key names this machine (shown, never trusted)

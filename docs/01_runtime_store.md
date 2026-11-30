@@ -4,7 +4,7 @@
 
 The Runtime Store is the central state layer for `dbabrain`. It stores operational history for app commands, SQL tasks, metrics, reports, Telegram messages, the Telegram send queue, SLA runs and backup restore history.
 
-It runs on **PostgreSQL or SQLite**, chosen by one key in `data/store_config.json`. Nothing else in the codebase decides it: the four store classes go through `dbabrain/db/backend.py`, and no app opens a database connection of its own.
+It runs on **PostgreSQL or SQLite**, chosen by one key in `data/store_config.json`. Nothing else in the codebase decides it: every store class goes through `dbabrain/db/backend.py`, and no app opens a database connection of its own.
 
 > This is the store dbabrain keeps its **own** data in. The databases dbabrain *monitors* are unrelated and live in `data/db_instances.json`.
 
@@ -75,6 +75,7 @@ other column in the store. See `docs/14_lib.md` §Timezone for why that line mus
 | `dbabrain/db/metric_store.py` — `MetricStore` | owns `metric_runs`, `metric_results`, `metric_results_archive`, `target_health` |
 | `dbabrain/db/sla_store.py` — `SlaStore` | owns `sla_runs`, `sla_results` |
 | `dbabrain/db/backup_restore_history.py` — `BackupRestoreHistory` | owns `backup_restore_history` |
+| the other `dbabrain/db/` stores — `ConfigStore`, `WebAuthStore`, `RunRequestStore`, `BackupCatalogStore`, `AiAssistStore`, `CertificateVault`, `RepositoryEncryptionStore`, `LockdownStore` | each owns the tables its section below names |
 | every other module | **must not open a connection.** Call a store method. |
 
 **All four now live below the apps.** They did not always: `MetricStore` moved out of `metrics/`, and `SlaStore` and `BackupRestoreHistory` out of their apps on 2026-08-11. A store class inside an app is shared API in a place nothing else may import from, and the cost was concrete — `db/cli.py` composes the schema from all four, so it had to import *up* into `sla` and `backup_restore`, the one standing exception in `tests/test_import_boundaries.py`. Each old path keeps a re-export shim, and no DDL or schema version changed in the move, so a deployed store needed no migration.
@@ -97,7 +98,7 @@ Which database the store uses is declared in one file:
 data/store_config.json
 ```
 
-`backend` is the switch — `sqlite` or `postgresql` — and the section it names carries the full connection details for that backend. `dbabrain.lib.config.load_config` parses it into `config.store` (a `StoreConfig`), and `python -m dbabrain.jobs.status` reports the resolved backend so a node can be asked what it is actually writing to.
+`backend` is the switch — `sqlite` or `postgresql` — and the section it names carries the full connection details for that backend. `dbabrain.lib.config.load_config` parses it into `config.store` (a `StoreConfig`), and `python -m dbabrain.db.cli node-status` reports the resolved backend so a node can be asked what it is actually writing to.
 
 | Field | Meaning |
 | --- | --- |
@@ -117,7 +118,7 @@ install trips over.
 | | SQLite | PostgreSQL |
 | --- | --- | --- |
 | The container (file / database + schema) | **dbabrain creates it** — the file and its parent folder, on first use | **must already exist** — dbabrain creates neither |
-| The 35 tables, indexes and seed rows | dbabrain creates them on first use | dbabrain creates them on first use |
+| The 37 tables `init` builds, their indexes and seed rows (and the few a feature's own store adds) | dbabrain creates them on first use | dbabrain creates them on first use |
 | A login | none — whoever can read the file | **`username` + `password_ref`, both already in place** |
 
 So on SQLite a path is the whole configuration. On PostgreSQL you point dbabrain at a database and a
@@ -223,7 +224,7 @@ What the adapter does translate:
 `initialize()` is called at the top of ~60 store methods. On SQLite that is a cheap no-op script against a local file; on PostgreSQL it is ~55 DDL statements over the network from **eight concurrent app-command processes**, and concurrent catalog writes fail outright with `tuple concurrently updated`. That put the daemon into a crash loop on the first cutover attempt. Three things now prevent it:
 
 1. **In-process memo** — once per process per store.
-2. **`schema_meta` version check** — the daemon's app commands are new processes every run, so the memo never helps them. One indexed `SELECT` answers "already built?" instead of running the DDL. Each store owns a version constant (`SCHEMA_VERSION`, `METRIC_SCHEMA_VERSION`, `SLA_SCHEMA_VERSION`, `HISTORY_SCHEMA_VERSION`); bump one when its tables or additive migrations change.
+2. **`schema_meta` version check** — the daemon's app commands are new processes every run, so the memo never helps them. One indexed `SELECT` answers "already built?" instead of running the DDL. Each store owns a version constant (`SCHEMA_VERSION`, `METRIC_SCHEMA_VERSION`, `SLA_SCHEMA_VERSION`, `HISTORY_SCHEMA_VERSION`, `CATALOG_SCHEMA_VERSION`, ... - one per store module); bump one when its tables or additive migrations change.
 3. **Session-scoped advisory lock** — serializes the DDL when it does run. It must be *session*-scoped: `pg_advisory_xact_lock` looked right and protected nothing, because `executescript` commits after each script and that commit released the lock mid-initialization.
 
 `python -m dbabrain.db.cli init` passes `force=True`, which skips both guards — an explicit "build the schema" request should do the work, and it is the only way to re-run a repair on a store whose recorded version has not changed.
@@ -234,7 +235,7 @@ Every one of these was found by running the real thing, not by reading code. The
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `function strftime(unknown, unknown, unknown) does not exist` | SQLite's **three-argument** `strftime('%Y-…','now','-N days')` inlined in `archive_old_results`. The translator only rewrites the two-argument UTC-now form. | Compute windows in Python (`metrics.storage.cutoff_text`) and bind them. A guard test now fails if the three-argument form reappears in store SQL. |
+| `function strftime(unknown, unknown, unknown) does not exist` | SQLite's **three-argument** `strftime('%Y-…','now','-N days')` inlined in `archive_old_results`. The translator only rewrites the two-argument UTC-now form. | Compute windows in Python (`db.metric_store.cutoff_text`) and bind them. A guard test now fails if the three-argument form reappears in store SQL. |
 | `relation "sqlite_master" does not exist` | SQLite's catalog probed directly to ask "does `metric_results` exist?". | `backend.table_exists()` — portable, uses `information_schema` on PostgreSQL. |
 | `duplicate key value violates unique constraint "reports_new_pkey"` | The store's own table-rebuild migrations copy rows **with their ids**, which does not advance a `GENERATED BY DEFAULT` identity sequence (SQLite's `AUTOINCREMENT` counter does move). | `backend.resync_identity_sequences()` sweeps the schema at the end of `initialize()`. |
 | `relation "telegram_command_messages_new" already exists` — permanent crash loop | The rebuild migrations do `CREATE <t>_new` → copy → drop → rename in **two transactions**. Die in between and the leftover wedges every later startup. | `DROP TABLE IF EXISTS <t>_new` before creating, making the rebuild resumable. |
@@ -244,7 +245,7 @@ Every one of these was found by running the real thing, not by reading code. The
 
 **Before switching a node's backend, rehearse it.** Run the store classes and the real app commands against a scratch schema (`DBABRAIN_STORE_CONFIG` pointing at a config with a different `schema`), with several processes at once. Every failure above would have surfaced there in minutes instead of on the live worker — that check is what finally made the cutover clean.
 
-Windows are compared against a cutoff computed in Python (`metrics.storage.cutoff_text`) rather than with `strftime('…','now','-N days')`. One of those queries passed the `-N days` modifier as a **bound parameter**, which no textual rewrite could have reached.
+Windows are compared against a cutoff computed in Python (`db.metric_store.cutoff_text`) rather than with `strftime('…','now','-N days')`. One of those queries passed the `-N days` modifier as a **bound parameter**, which no textual rewrite could have reached.
 
 ### Store CLI
 
@@ -253,7 +254,7 @@ Windows are compared against a cutoff computed in Python (`metrics.storage.cutof
 | Command | What it does |
 | --- | --- |
 | `store-info` | Prints the resolved backend, connection string, SQLite path/size, and the PostgreSQL target. Read-only. |
-| `init` | Creates/upgrades the schema on the **active** backend, by running `initialize(force=True)` on all four store classes. `force` bypasses the memo and version guards, so it also re-runs repairs (identity-sequence resync). |
+| `init` | Creates/upgrades the schema on the **active** backend, by running `initialize(force=True)` on all eight store classes `db.cli` composes (`STORE_CLASSES`). `force` bypasses the memo and version guards, so it also re-runs repairs (identity-sequence resync). |
 | `check [--counts]` | Connects to the **active** backend and reports table count, `schema_version`, and optionally rows per table. |
 | `create-store-database` | Creates the PostgreSQL database + schema on the primary. Idempotent. Refuses a standby unless `--allow-standby`. |
 | `create-app-login --role R --schema S --role-password-file F --role-password-ref K` | Gives **another tool** its own login and schema in the store's database. It creates the role (`LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE`) and schema `S`, owned by the role; grants `CONNECT` on the database; and sets the role's `search_path` to `S`. The role gets **nothing** on the store's own schema. Idempotent. The password is read from a JSON file, never from the command line, and is printed as `'***'`. An existing role keeps its password unless `--reset-password` is given. A superuser role, the store's schema, or `public` is refused. `--dry-run` prints the statements without running them. First use: `daily_assists` for `dba-runbooks/tools/daily-assists` (2026-11-04). |
@@ -328,7 +329,7 @@ A migration against the live store is a point-in-time copy — the daemon keeps 
 python -m dbabrain.control.cli deploy --key-base64 "<K>"
 
 # 2. stop the daemon so SQLite stops changing
-ssh <worker> 'cd /opt/db_ops && docker compose stop dbabrain_daemon'
+ssh <worker> 'cd /opt/dbabrain && docker compose stop dbabrain'
 
 # 3. provision + migrate + verify (run on the worker: both databases are local there)
 python -m dbabrain.db.cli create-store-database --key-base64 "<K>"
@@ -352,12 +353,12 @@ python -m dbabrain.db.cli check --counts --key-base64 "<K>"
 
 Both backends are supported, so nothing blocks the flip. Two things to know before doing it:
 
-* `dbabrain.db.cli node-status` (formerly `jobs.status`) and `dbabrain.db.cli check` both report the active backend — use them to confirm what a node is actually writing to, rather than inferring it from a path. (`dbabrain.jobs.cli` is the daemon runner and has no subcommands; the status report is its own module.)
+* `dbabrain.db.cli node-status` (formerly `jobs.status`) and `dbabrain.db.cli check` both report the active backend — use them to confirm what a node is actually writing to, rather than inferring it from a path. (`python -m dbabrain.jobs.status` and `dbabrain.jobs.cli status` still answer with the same report.)
 * The worker's image must contain the store CLI. An image predating it cannot report its own status, and `control worker-status` now says so and exits rather than falling back to a second, divergent SQLite query with a hardcoded path.
 
 ### Path Resolution Priority
 
-1. `sqlite_path` set explicitly in the config being loaded — still supported, still what the standalone-EXE layouts use, and it overrides the store file.
+1. `sqlite_path` set explicitly in the config being loaded — still supported, still what the standalone layouts use, and it overrides the store file.
 2. An inline `store` block in the main config, merged key-by-key over the file.
 3. `data/store_config.json` (or `store_config_file` / `DBABRAIN_STORE_CONFIG` when they point elsewhere).
 4. The tool default, `<tool_root>/runtime/dbabrain.sqlite`.
@@ -368,9 +369,9 @@ Every app keeps reading `config.sqlite_path`; that value is now derived from the
 
 Most tables are initialized by `DbaBrainStore.initialize()` in `dbabrain/db/store.py`, from `SCHEMA_SQL` and the migrations in `dbabrain/db/store_schema.py`. Metrics also initialize `metric_runs`, `metric_results`, `metric_results_archive` and `target_health` from `dbabrain/db/metric_store.py`. Backup restore initializes `backup_restore_history` from `dbabrain/db/backup_restore_history.py`. The SLA/SLO app initializes `sla_runs` and `sla_results` from `dbabrain/db/sla_store.py`.
 
-The config mirror initializes `config_sources`, `config_collections`, `config_items` and `config_item_revisions` from `dbabrain/db/config_store.py`. The web console initializes `web_users`, `web_sessions` and `web_login_attempts` from `dbabrain/db/web_auth_store.py`, and the run queue initializes `app_command_requests` from `dbabrain/db/run_requests.py`.
+The config mirror initializes `config_sources`, `config_collections`, `config_items` and `config_item_revisions` from `dbabrain/db/config_store.py`. The web console initializes `web_users`, `web_sessions` and `web_login_attempts` from `dbabrain/db/web_auth_store.py`, the run queue initializes `app_command_requests` from `dbabrain/db/run_requests.py`, and the backup catalog initializes `backup_runs`, `backup_files`, `backup_file_checks`, `restore_runs`, `restore_run_files`, `copy_attempts` and `restore_chain_files` from `dbabrain/db/backup_catalog.py`.
 
-`python -m dbabrain.db.cli init` runs all seven against the active backend, which is the easiest way to create a store from scratch.
+`python -m dbabrain.db.cli init` runs all eight against the active backend, which is the easiest way to create a store from scratch.
 
 **Before the schema script, `prepare_run_claims` makes an existing store fit to carry the two claim indexes.** `CREATE TABLE IF NOT EXISTS` will not add a column to a table that already exists, and a unique index cannot be built over data that already violates it: every node killed mid-run left a key holding two `running` rows. So the columns are added, the duplicates are **closed rather than deleted** — the newest row of each key keeps running and the older ones become `timeout`, which is what they always were in fact — and the count is returned so the upgrade can say what it did. On a fresh store it finds no tables and does nothing.
 
@@ -415,8 +416,8 @@ The path form is deliberate: ~20 call sites in `dbabrain/` and the whole test su
 | `backup_file_checks` | Backup Restore App | Every later hash or virus scan of a stored file: the scrub, a restore's source check, the vault (0.34.0). |
 | `restore_runs` | Backup Restore App | One row per restore or copy-only run, both `server_id`s, its `copy_max_retry` (0.34.0). |
 | `lockdowns` | Control App, the backup scrub | One row per lockdown (0.35.0, 1.220): `started_at`, `started_by`, `reason`; `ended_at`, `ended_by`, `end_note` once turned off. PK `lockdown_id`; UNIQUE `(started_at, started_by)`; a partial unique index allows one open row. Never deleted. `dbabrain/db/lockdown_store.py` |
-| `backup_certificates` | Backup Restore App (`take-certificate`, a restore) | The certificate vault (0.37.0): one row per (server_id, certificate name, thumbprint) - a SQL Server backup certificate pair (`.cer` + `.pvk`) taken off its server, ENCRYPTED with the secret store's passphrase (PBKDF2-SHA256 + Fernet, a salt per row), with each file's sha256, bytes and source path, the thumbprint, the `.pvk`'s `password_ref`, `verified_at` (read back, decrypted and matched) and `source_deleted_at`. Never deleted, never rewritten - the module has no statement that does either. **Schema 2 (0.42.0, 1.411):** `retired_at`, `replaced_by`, `retired_reason`; a passphrase change copies each active row into a new row sealed with the new passphrase and retires the old one, untouched (`db.envelope_generations`); the UNIQUE holds one ACTIVE row per certificate, and a retired id is followed to the active row. Each verified row is also written as a sealed age file on each node (`store_config.json` `certificate_vault`; `backup_restore certificate-files`), opened by dbabrain's identity or the operator's offline recovery key. The only copy once the server's is deleted: the store's own backups matter. `dbabrain/db/certificate_vault.py` |
-| `repository_keys` | Backup Restore App (offload, `offload_encrypt`) | The repository's age keys (0.37.0): one ring per server_id; each key's public half, its private half ENCRYPTED with the secret store's passphrase, `created_at`, `encrypt_until` (fixed when made - it never encrypts at or after it, and decrypts for ever), the path of its sealed file (for dbabrain and the offline recovery key) and `proven_at`. Append-only. **Schema 2 (0.42.0, 1.411):** `retired_at`, `replaced_by`, `retired_reason`; one ACTIVE row per `recipient` (a partial unique index); a passphrase change re-seals each active key as a new row and retires the old one; a file's `key_id` naming a retired row is followed to the active row of the same recipient (`identity`), and `keys()` lists the active ones unless `include_retired`. `dbabrain/db/repository_encryption_store.py` |
+| `backup_certificates` | Backup Restore App (`take-certificate`, a restore) | The certificate vault (0.38.0): one row per (server_id, certificate name, thumbprint) - a SQL Server backup certificate pair (`.cer` + `.pvk`) taken off its server, ENCRYPTED with the secret store's passphrase (PBKDF2-SHA256 + Fernet, a salt per row), with each file's sha256, bytes and source path, the thumbprint, the `.pvk`'s `password_ref`, `verified_at` (read back, decrypted and matched) and `source_deleted_at`. Never deleted, never rewritten - the module has no statement that does either. **Schema 2 (1.0.0, 1.411):** `retired_at`, `replaced_by`, `retired_reason`; a passphrase change copies each active row into a new row sealed with the new passphrase and retires the old one, untouched (`db.envelope_generations`); the UNIQUE holds one ACTIVE row per certificate, and a retired id is followed to the active row. Each verified row is also written as a sealed age file on each node (`store_config.json` `certificate_vault`; `backup_restore certificate-files`), opened by dbabrain's identity or the operator's offline recovery key. The only copy once the server's is deleted: the store's own backups matter. `dbabrain/db/certificate_vault.py` |
+| `repository_keys` | Backup Restore App (offload, `offload_encrypt`) | The repository's age keys (0.38.0): one ring per server_id; each key's public half, its private half ENCRYPTED with the secret store's passphrase, `created_at`, `encrypt_until` (fixed when made - it never encrypts at or after it, and decrypts for ever), the path of its sealed file (for dbabrain and the offline recovery key) and `proven_at`. Append-only. **Schema 2 (1.0.0, 1.411):** `retired_at`, `replaced_by`, `retired_reason`; one ACTIVE row per `recipient` (a partial unique index); a passphrase change re-seals each active key as a new row and retires the old one; a file's `key_id` naming a retired row is followed to the active row of the same recipient (`identity`), and `keys()` lists the active ones unless `include_retired`. `dbabrain/db/repository_encryption_store.py` |
 | `repository_encrypted_files` | Backup Restore App (offload) | One row per file encrypted on the repository: the catalog row, the plain and the `.age` file's bytes and sha256, the key, the age version, when encrypted, proven (decrypted back to the plain facts) and the plain file deleted. Append-only. |
 | `repository_encrypted_rows` | Backup Restore App (offload) | A catalog row whose every file is encrypted, proven and its plain file gone on the repository. |
 | `restore_run_files` | Backup Restore App | One row per file a run copied: both `server_id`s, file name and type, the checksums before and after the copy, the verdict, the virus scan of the copy (0.34.0). |
@@ -463,8 +464,8 @@ Key columns, read from the live PostgreSQL store's `information_schema.columns`.
 
 | Table | Key columns |
 | --- | --- |
-| `job_runs` | `log_id`, `created_at`, `started_at`, `finished_at`, `job_code`, `level`, `status`, `message`, `duration_ms`, `error_text`, `host_name`, `metadata_json`. |
-| `sql_runs` | `sql_run_id`, `created_at`, `run_key`, `sql_id`, `sql_code`, `target_no`, `server_id`, `db_type`, `service_name`, `instance_name`, `database_name`, `credential_name`, `status`, `level`, `message`, `started_at`, `finished_at`, `duration_ms`, `row_count`, `result_json`, `error_text`, `metadata_json`. |
+| `job_runs` | `log_id`, `created_at`, `started_at`, `finished_at`, `job_code`, `level`, `status`, `message`, `duration_ms`, `error_text`, `host_name`, `claim_key`, `metadata_json`. |
+| `sql_runs` | `sql_run_id`, `created_at`, `run_key`, `sql_id`, `sql_code`, `target_no`, `server_id`, `db_type`, `service_name`, `instance_name`, `database_name`, `credential_name`, `status`, `level`, `message`, `started_at`, `finished_at`, `duration_ms`, `row_count`, `result_json`, `error_text`, `host_name`, `metadata_json`. |
 | `metric_runs` | `run_id`, `started_at`, `finished_at`, `status`, `target_count`, `metric_count`, `result_count`, `error_count`, `warning_count`, `critical_count`, `message`. |
 | `metric_results` | `result_id`, `run_id`, `target_id`, `server_id`, `ip`, `db_type`, `db_name`, `metric_code`, `metric_item`, `metric_value`, `metric_unit`, `status`, `importance`, `message`, `collected_at`, `daily_report_created`; plus the collector-diagnostic columns `raw_stdout`, `raw_stderr`, `exit_code`, `execution_time`, `collector_type`, `category`, `error_type`, `normalized_error_signature`. |
 | `metric_results_archive` | Every `metric_results` column, plus `archived_at`. |
@@ -475,12 +476,12 @@ Key columns, read from the live PostgreSQL store's `information_schema.columns`.
 | `app_command_requests_history` | Every `app_command_requests` column, plus `archived_at`. No foreign key and no constraints: an archive that can refuse a row is one that can block the sweep. |
 | `backup_restore_history` | `restore_id`, `database_name`, `backup_file`, `restore_start`, `restore_end`, `duration_seconds`, `status`, `error_message`, `created_at`. |
 | `sla_runs` | `sla_run_id`, `started_at`, `finished_at`, `status`, `policy_count`, `result_count`, `passed_count`, `at_risk_count`, `failed_count`, `no_data_count`, `window_end`, `message`. |
-| `sla_results` | `sla_result_id`, `sla_run_id`, `policy_id`, `name`, `target_id`, `scope`, `category`, `status`, `objective_percent`, `actual_percent`, `error_budget_percent`, `budget_consumed_percent`, `budget_remaining_percent`, `total_count`, `good_count`, `bad_count`, `no_data`, `window_hours`, `window_start`, `window_end`, `failures_by_status_json`, `collected_at`. |
+| `sla_results` | `sla_result_id`, `sla_run_id`, `policy_id`, `name`, `target_id`, `scope`, `category`, `status`, `objective_percent`, `actual_percent`, `error_budget_percent`, `budget_consumed_percent`, `budget_remaining_percent`, `total_count`, `good_count`, `bad_count`, `no_data`, `window_hours`, `window_start`, `window_end`, `failures_by_status_json`, `details_json`, `collected_at`. |
 | `config_sources` | `config_source_id` (PK), `source_file` (UNIQUE), `app_code`, `display_name`, `description`, `source_ord`, `is_active`, `created_at`, `updated_at`. |
 | `config_collections` | `config_collection_id` (PK), `config_source_id` (FK), `collection`, `key_fields_json`, `label_field`, `collection_ord`, `is_active`; UNIQUE `(config_source_id, collection)`. |
 | `config_items` | `config_item_id` (PK), `config_collection_id` (FK), `item_key`, `item_ord`, `label`, `item_json`, `content_hash`, `metadata_json`, `revision`, `is_active`, `created_at`, `updated_at`, `deactivated_at`, `updated_by`, `note`. |
 | `config_item_revisions` | `config_revision_id` (PK), `config_item_id` (FK), `revision`, `item_json`, `content_hash`, `is_active`, `change_type`, `changed_at`, `changed_by`, `note`; UNIQUE `(config_item_id, revision)`. |
-| `web_users` | `web_user_id` (PK), `username`, `display_name`, `email`, `password_hash`, `password_ref`, `user_level`, `is_active`, `failed_login_count`, `locked_until`, `last_login_at`, `created_at`, `updated_at`, `deactivated_at`, `created_by`, `updated_by`, `note`. |
+| `web_users` | `web_user_id` (PK), `username`, `display_name`, `email`, `password_hash`, `password_ref`, `must_change_password`, `user_level`, `is_active`, `failed_login_count`, `locked_until`, `last_login_at`, `created_at`, `updated_at`, `deactivated_at`, `created_by`, `updated_by`, `note`. |
 | `web_sessions` | `web_session_id` (PK), `web_user_id` (FK), `token_fingerprint` (UNIQUE), `csrf_token`, `issued_at`, `expires_at`, `last_seen_at`, `client_ip`, `user_agent`, `is_active`, `revoked_at`, `revoked_reason`. |
 | `web_login_attempts` | `web_login_attempt_id` (PK), `web_user_id` (FK, nullable), `username_tried`, `succeeded`, `reason`, `client_ip`, `user_agent`, `attempted_at`. |
 | `app_command_requests` | `request_id` (PK), `app_command_id`, `status` (pending/claimed/started/done/cancelled/expired), `requested_by`, `request_source`, `requested_at`, `claimed_at`, `started_at`, `finished_at`, `job_run_id` (FK -> `job_runs.log_id`), `note`. |
@@ -502,7 +503,7 @@ High-use indexes include:
 - `uq_web_sessions_token`, `ix_web_sessions_user`, `ix_web_sessions_expires`, `ix_web_login_attempts_user`, `ix_web_login_attempts_username`
 - `ux_app_command_requests_pending` — **partial**, over `app_command_id WHERE status = 'pending'`. One queued run per app: an impatient double-click is told it is already queued instead of running the app twice.
 - `ux_sql_runs_claim` — **partial and unique**, over `(run_key, COALESCE(host_name, '')) WHERE lower(status) = 'running'`. **A running row is a claim, not a note.** A scheduler takes its turn by inserting it: whoever the index accepts owns the run, whoever it refuses is told the task is already running and moves on. Before this, "is it already running?" was a SELECT followed by an INSERT, which is safe only while exactly one scan process can exist — and the moment two overlap, both read *not running* and both start.
-- `ux_job_runs_claim` — **partial and unique**, over `(claim_key, COALESCE(host_name, '')) WHERE claim_key IS NOT NULL AND lower(status) = 'running'`. The same claim for backup jobs, restores and `sync` app commands. `claim_key` is what a row holds exclusively, or `NULL` for a row that holds nothing: an `async` app command leaves it unset on purpose, because being called again while one is running is what that mode is for, and what must not double is the work inside it. The predicate is `lower(status)` because this store holds both spellings — the daemon writes `running`, backup_restore writes `RUNNING`. A claim is one host's by default; a row with `JobRun.claim_global` (an offload, 0.40.0, 1.383) writes `host_name` as `''` so the index reads it alike on every node, and keeps the host that runs it in the claim's metadata, where `run_claim.claim_owner` reads first.
+- `ux_job_runs_claim` — **partial and unique**, over `(claim_key, COALESCE(host_name, '')) WHERE claim_key IS NOT NULL AND lower(status) = 'running'`. The same claim for backup jobs, restores and `sync` app commands. `claim_key` is what a row holds exclusively, or `NULL` for a row that holds nothing: an `async` app command leaves it unset on purpose, because being called again while one is running is what that mode is for, and what must not double is the work inside it. The predicate is `lower(status)` because this store holds both spellings — the daemon writes `running`, backup_restore writes `RUNNING`. A claim is one host's by default; a row with `JobRun.claim_global` (an offload, 0.41.0, 1.383) writes `host_name` as `''` so the index reads it alike on every node, and keeps the host that runs it in the claim's metadata, where `run_claim.claim_owner` reads first.
 
 ## Config Mirror (`config_*` tables)
 
@@ -813,7 +814,7 @@ The Reports App reads latest `metric_results`, writes `reports`, updates `report
 
 The Telegram App reads pending queue rows where `telegram_send_messages.send_status = 0`, writes send outcomes with `send_status`, `send_date`, and `message_id`, saves updates into `telegram_messages`, and copies command messages into `telegram_command_messages`.
 
-One outcome is neither sent nor failed: a row refused for Telegram's **own rate limit** goes back to `send_status = 0` through `reset_telegram_send_message_pending`, because a 429 is a pause rather than a refusal. That method **merges** its `last_fail_text` into `metadata_json` rather than replacing the object — it had no caller until 2026-09-16, and as written a re-queued document row would have lost `document_path` and gone out next cycle as a plain message. (`mark_telegram_send_message_failed` still replaces the object; a `-1` row is terminal and nothing re-sends it.)
+Two outcomes are neither sent nor failed: a row refused for Telegram's **own rate limit** (a 429 is a pause rather than a refusal) and, since 1.2.0, a row that never reached Telegram (a 5xx, a timeout, a reset, a TLS failure) go back to `send_status = 0` through `reset_telegram_send_message_pending`, and the next pass sends them. That method **merges** its `last_fail_text` into `metadata_json` rather than replacing the object — it had no caller until 2026-09-16, and as written a re-queued document row would have lost `document_path` and gone out next cycle as a plain message. (`mark_telegram_send_message_failed` still replaces the object; a `-1` row is terminal and nothing re-sends it.)
 
 `/spbot_list_my_commands` reads one person's own history back out of these two tables at once (`fetch_recent_telegram_command_messages`): `telegram_command_messages` for the commands, left-joined to the **last** `telegram_conversation_states` row carrying the same `source_telegram_command_message_id`, because a command answered one prompt at a time keeps its arguments there and not in the message. Ordered by `telegram_command_message_id`, not by `message_date`: the date is nullable and the two engines disagree about where NULLs sort in a DESC order.
 
@@ -980,7 +981,7 @@ python -m dbabrain.db.cli --config config.json export-sqlite-schema
 `runtime/dbabrain.sqlite` file, not the store the apps are writing to, and `runtime/dbabrain_sqlite_structure.json`
 is a snapshot of exactly that. It stays useful for the migration path (the SQLite schema is what
 `migrate-sqlite-to-postgres` introspects) and as a schema reference, since both backends are built
-from the same four `initialize()` methods.
+from the same `initialize()` methods.
 
 To describe the **live** store instead, ask the active backend:
 

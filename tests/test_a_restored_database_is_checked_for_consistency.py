@@ -119,6 +119,38 @@ def test_sql_server_runs_checkdb_on_each_database(monkeypatch):
     assert "DBCC CHECKDB([SALESDB]) WITH NO_INFOMSGS" in asked
 
 
+def test_sql_server_checkdb_runs_within_the_entrys_limit_and_a_stopped_one_is_not_checked(monkeypatch):
+    """1.4.0 (1.443): ``checkdb_timeout_seconds`` reached Oracle and PostgreSQL only; SQL Server's CHECKDB ran
+    on the instance check's connection, which has no limit - a 199 GB database's check took 22 minutes with
+    nothing to stop it. Each CHECKDB now has a connection of its own, bounded by the stated limit."""
+    from dbabrain.common import db_catalog, sql_run
+
+    connections: list[dict] = []
+
+    def connect_engine(**kwargs):
+        connections.append(kwargs)
+        return SimpleNamespace(cursor=lambda: None, close=lambda: None)
+
+    def query_rows(cursor, sql):
+        if sql.startswith("DBCC CHECKDB([SLOW])"):
+            raise RuntimeError("('HYT00', '[HYT00] [Microsoft][ODBC Driver 18 for SQL Server]Query timeout expired (0)')")
+        return [{"n": 4}]
+
+    monkeypatch.setattr("dbabrain.common.db_connect.connect_engine", connect_engine)
+    monkeypatch.setattr(db_catalog, "databases", lambda cursor, engine: [
+        {"name": "SALESDB", "state": "ONLINE"}, {"name": "SLOW", "state": "ONLINE"}])
+    monkeypatch.setattr(sql_run, "query_rows", query_rows)
+
+    answer = verifyrestore.verify({"db_type": "sqlserver", "target": {"host": "192.0.2.40"}, "consistency": True,
+                                   "consistency_timeout_seconds": 14400})
+    rows = {r["database_name"]: r for r in answer["databases"]}
+    assert connections[0]["statement_timeout_seconds"] == 0, "the instance check itself keeps no limit"
+    assert [c["statement_timeout_seconds"] for c in connections[1:]] == [14400, 14400], "one bounded connection per CHECKDB"
+    assert rows["SALESDB"]["ok"]
+    assert not rows["SLOW"]["ok"]
+    assert "stopped at its limit of 14400 s (checkdb_timeout_seconds)" in rows["SLOW"]["detail"]
+
+
 def test_restore_by_id_asks_for_it_from_the_entry(monkeypatch):
     from dbabrain.backup_restore import restore_by_id
 

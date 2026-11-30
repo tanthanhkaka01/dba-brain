@@ -169,7 +169,7 @@ def ssh_connect(host: str, user: str, password: str, port: int = 22) -> RemoteHo
     """The worker host, reached through ``common.cli``. Nothing is opened here: each command and
     each transfer is its own session, so a login that fails says so on the first call.
 
-    A worker node in ``config.json`` with a ``key_file`` is logged into with that key (0.42.0, 1.413:
+    A worker node in ``config.json`` with a ``key_file`` is logged into with that key (1.0.0, 1.413:
     the worker's sshd takes no passwords); the password still rides along for ``sudo -S``.
     """
     from dbabrain.transport import common_cli

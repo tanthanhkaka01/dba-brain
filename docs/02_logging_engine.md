@@ -37,7 +37,7 @@ logs/metrics.log
 logs/metrics_runtime.log
 ```
 
-The scopes currently configured in `data/app_commands.json` are `sql_tasks`, `metrics`, `reports_create`, `reports_inventory_workflow`, `sla_validate`, `backup`, `telegram` and `webhost`. The daemon coordinator writes `jobs.log` and `jobs_runtime.log`.
+The scopes in the shipped catalogue (`dbabrain/jobs/catalogue/app_commands.json`, which `init` writes as `data/app_commands.json`) are `sql_tasks`, `metrics`, `reports_create`, `sla_validate`, `telegram` (the bot and its assistant share it), `webhost`, `backup` and `control`. The daemon coordinator writes `jobs.log` and `jobs_runtime.log`.
 
 ## Data Flow
 
@@ -51,16 +51,10 @@ DATE|LOGTYPE|APP|HOST|FUNCTION|TEXT
 
 ## How to Run
 
-Write a test log and insert a `job_runs` row:
+There is no logging smoke-test command: the root `dbabrain --message` / `--recent` test was removed in 0.24.0 (the root command only dispatches). Show this node's app commands and their last `job_runs` rows:
 
 ```powershell
-python -m dbabrain.cli --config config.json --level warning --message "manual logging test" --job-code MANUAL-LOG-TEST --status warning
-```
-
-Show recent `job_runs` rows:
-
-```powershell
-python -m dbabrain.cli --config config.json --recent 20
+python -m dbabrain.db.cli --config config.json node-status
 ```
 
 Run the daemon once to exercise per-command log scopes:

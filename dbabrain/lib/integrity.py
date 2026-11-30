@@ -257,6 +257,15 @@ def parse_restore_integrity(entry: dict[str, Any] | None, *, label: str = "resto
     if uncatalogued not in UNCATALOGUED_CHOICES:
         raise IntegrityConfigError(f"{label}: integrity.uncatalogued must be one of "
                                    f"{', '.join(UNCATALOGUED_CHOICES)}, got {raw.get('uncatalogued')!r}.")
+    engine_verify = _bool(raw, "engine_verify_before_restore", False, label)
+    if engine_verify:
+        # 1.4.0, 1.445: accepted until now and read by nothing - an entry stating true promised a check no run
+        # made. Refused until it is built; what a restore proves already is said with the refusal.
+        raise IntegrityConfigError(
+            f"{label}: integrity.engine_verify_before_restore true is not built - no restore runs an engine-level "
+            "check of the staged files (VERIFYONLY, pg_verifybackup, RMAN VALIDATE). A restore already holds each "
+            "staged file to the bytes and SHA-256 taken when it was backed up, restores WITH CHECKSUM and runs the "
+            "consistency check after. State false.")
     return RestoreIntegrity(
         algorithm=algorithm,
         copy_max_retry=_int(raw, "copy_max_retry", DEFAULT_COPY_MAX_RETRY, label, low=0, high=MAX_COPY_MAX_RETRY),
@@ -264,7 +273,7 @@ def parse_restore_integrity(entry: dict[str, Any] | None, *, label: str = "resto
                                          DEFAULT_COPY_RETRY_INTERVAL_SECONDS, label, low=0, high=3600),
         verify_source_before_copy=_bool(raw, "verify_source_before_copy", True, label),
         uncatalogued=uncatalogued,
-        engine_verify_before_restore=_bool(raw, "engine_verify_before_restore", False, label),
+        engine_verify_before_restore=engine_verify,
     )
 
 

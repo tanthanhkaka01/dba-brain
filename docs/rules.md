@@ -258,8 +258,8 @@ The four row shapes in `db` (`job_runs`, `metric_results`, `metric_definitions`,
 
 **Mark:** absolute since 0.24.0.
 
-- **By command.** The guard runs the real CLI against an empty root and a poisoned one (every configuration file present and unreadable). Every command is in one of the two kinds - `CONFIGURATION_IS_ITS_JOB` names the first (31), and every other command is held to its request (55). None looks a fact up (`STILL_LOOKS_UP` is empty; 22 did when 0.24.0 opened, plus four lookup doors - `run-sql`, `run-cmd`, `probe-host` and the file transfers resolved a bare `server_id` until they took `connection` / `access` / `host`).
-- **By module.** 9 of `common`'s 90 modules read configuration (`READS_LOCAL_CONFIG`), each named with its reason, and every one is the first kind: `cli.py`, which routes those commands, 5 registrars, and the audits of the store and of the estate's names (`password_rotation`, `secret_check`, `identifier_scan`). The list may only shrink. The scan follows an import into `lib`, so a read moved one import away still counts: that is how `remote_exec` read the store through `lib.secret_value` until 0.24.0.
+- **By command.** The guard runs the real CLI against an empty root and a poisoned one (every configuration file present and unreadable). Every command is in one of the two kinds - `CONFIGURATION_IS_ITS_JOB` names the first (41), and every other command is held to its request (74). None looks a fact up (`STILL_LOOKS_UP` is empty; 23 did when 0.24.0 opened (`STILL_LOOKS_UP_AT_0_24_0`), plus four lookup doors - `run-sql`, `run-cmd`, `probe-host` and the file transfers resolved a bare `server_id` until they took `connection` / `access` / `host`).
+- **By module.** 9 of the 108 files the scan reads under `common/` read configuration (`READS_LOCAL_CONFIG`), each named with its reason, and every one is the first kind: `cli.py`, which routes those commands, 5 registrars, and the audits of the store and of the estate's names (`password_rotation`, `secret_check`, `identifier_scan`). The list may only shrink. The scan follows an import into `lib`, so a read moved one import away still counts: that is how `remote_exec` read the store through `lib.secret_value` until 0.24.0.
 - **The transports read nothing** since 0.24.0: `sql_run`, `remote_exec` and `ssh` found a key name under `data/ssh_keys/`, a `password_ref` in the store or a `server_id` in the inventory when the caller passed nothing. A caller states the login; the store-backed lookup is `lib.data_sources`' (`resolve_secret_value`, `ssh_login`, `request_fill`), for the apps.
 - **Added 2026-10-19:** `instance-active` writes one instance's `active` flag and `metric-env` its `metrics.collector_env` into `db_instances.json` - the first kind, as `metric-toggle` is.
 - **Reviewed against the restated rule (2026-09-26):** `metric-severity` writes a remap into `db_instances.json` and `lift-example` writes a `data/*.example.json` - the first kind, as they were classed; `self-status` and `timezone` report this node, its configuration included - moved to the first kind. `rotate-password` and `check-secret` find a ref's server in the inventory because the store is their job - they fill that target the way the apps do.
@@ -337,7 +337,7 @@ Inside `transport`, one function starts a process: `transport/process.py::execut
 
 ### R41
 
-**The root package holds nothing of its own.** `dbabrain/cli.py` - the `dbabrain` command - only dispatches: `dbabrain <component> ...` to that component's CLI, and the words in its `ALIASES` table (`init`, `guide`, `encrypt-secret`, `export-data`, `import-data`) to the `common.cli` command of the same name. A command it answers itself belongs to `common` (an operation) or `lib` (a rule).
+**The root package holds nothing of its own.** `dbabrain/cli.py` - the `dbabrain` command - only dispatches: `dbabrain <component> ...` to that component's CLI, and the words in its `ALIASES` table (`init`, `guide`, `encrypt-secret`, `ai-key`, `export-data`, `import-data`, `check-credentials`, `key-request`, `key-renew`, `key-status`) to the `common.cli` command of the same name. A command it answers itself belongs to `common` (an operation) or `lib` (a rule).
 
 **Guard:**
 
@@ -363,7 +363,7 @@ Inside `transport`, one function starts a process: `transport/process.py::execut
 
 ### R43
 
-**No two commands, in any CLI, do the same job** (the operator, 2026-09-26). One job is one command; an app that needs the job calls that command. R11 holds the *code* to one place and cannot see two commands reaching the same code from different doors - `control.cli inventory-summary` and `common.cli inventory-summary` both render with `lib.inventory_render`, so R11 holds while a person has two commands to learn and keep in step.
+**No two commands, in any CLI, do the same job** (the operator, 2026-09-26). One job is one command; an app that needs the job calls that command. R11 holds the *code* to one place and cannot see two commands reaching the same code from different doors - `control.cli inventory-summary` and `common.cli inventory-summary` both rendered with `lib.inventory_render` until 0.24.0, so R11 held while a person had two commands to learn and keep in step.
 
 **Guard:**
 
@@ -462,7 +462,7 @@ Every `common` and `db` command answers in one envelope - `success`, `operation`
 **Mark:** absolute since 0.25.0 - the guard's `ANSWER_NOT_YET_SEEN` is empty (60 when 0.24.0 shipped).
 
 - **Requests.** Every key a parser reads is a described field, and every described field is a key its module names.
-- **Answers: all 84 commands.** Every key a real successful answer carries must be a described field. Only a real answer shows such a key, so the check runs on real answers: the R09 guard's - with nothing configured, on a root `init` wrote (each on a copy of its own, after the steps that give it something to edit), or run here and as a dry run - and, for a command that needs a server, `tests/test_an_answer_that_needs_a_server_is_checked_against_a_fake_one.py`'s: in-process, every line of the command's own code, with only the driver's connection and the host session's transport faked (0.25.0). Every command answers through one or the other, so a new command comes with its run; the guard's `ANSWER_NOT_YET_SEEN` is empty and held equal to what the runs show, so a run that stops succeeding fails it.
+- **Answers: every command.** Every key a real successful answer carries must be a described field. Only a real answer shows such a key, so the check runs on real answers: the R09 guard's - with nothing configured, on a root `init` wrote (each on a copy of its own, after the steps that give it something to edit), or run here and as a dry run - and, for a command that needs a server, `tests/test_an_answer_that_needs_a_server_is_checked_against_a_fake_one.py`'s: in-process, every line of the command's own code, with only the driver's connection and the host session's transport faked (0.25.0). Every command answers through one or the other, so a new command comes with its run; the guard's `ANSWER_NOT_YET_SEEN` is empty and held equal to what the runs show, so a run that stops succeeding fails it.
 - A command whose job is the store (R09's first kind) is answered from a store of the test's own: `rotate-password` reads an inventory, `users.json` and an encrypted store written on the test's root, never the checkout's `data/`. A share (`smb-*`) is reached by this node's own `smbclient` / `cmdkey`, faked where `common.smb` starts them.
 - Found by the answer check in 0.24.0, and described: `check-references` answering `data_dir`, `list-backup-files` answering `unreadable`, `timezone` answering `config_error`.
 - Found by it in 0.25.0: 16 answer keys the reference did not describe (the ten of `backup-database`'s plan, three of `check-secret-literals`, `inventory-summary`'s `file`, `move-db-docker`'s `ok` and `copy-schema`'s `mode`), and three bugs a successful answer had never been run far enough to show.
@@ -659,8 +659,6 @@ A scheduled `async` run never repeats a job another run has started or finished;
 
 **Mark:** absolute.
 
-## 5. Code, tests and documentation
-
 ### R47
 
 A restore names its target - `target_server_id`, and for an in-place restore `target_container`, `target_visible_dir` and, on SQL Server, `env.MSSQL_PORT`. Nothing about the target is derived from the source, and a target that is the source instance is refused before any step.
@@ -712,6 +710,8 @@ completes from its own store is not such a secret. Going out, every answer is re
 - `tests/test_claude_reaches_dbabrain_through_mcp.py::test_no_secret_value_and_never_the_filled_request_reaches_the_model`
 
 **Mark:** absolute since 0.39.0.
+
+## 5. Code, tests and documentation
 
 ### R31
 

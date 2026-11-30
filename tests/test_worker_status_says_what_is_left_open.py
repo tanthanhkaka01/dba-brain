@@ -1,4 +1,4 @@
-"""`worker-status` ends with the worker's secret hygiene (0.42.0, 1.413 - plan S6).
+"""`worker-status` ends with the worker's secret hygiene (1.0.0, 1.413 - plan S6).
 
 The plan of 2026-11-20 closes what a login on the worker host could read: the passphrase in the
 container's configuration, private keys open to any login or with no passphrase, copies of `data/`

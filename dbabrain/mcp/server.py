@@ -405,7 +405,30 @@ def build_server(node: Node) -> Any:
             server._tool_manager.get_tool(name).parameters = {
                 "type": "object", "properties": {"request": request},
                 **({"required": ["request"]} if request.get("required") else {})}
+    _answer_names_not_registered(server, node)
     return server
+
+
+def _answer_names_not_registered(server: Any, node: Node) -> None:
+    """A call by a name the server does not offer is answered by ``call_tool``, not the SDK's bare ``Unknown tool``.
+
+    1.3.0 renamed and grouped tools and promised that a call by an old name answers which tool to call; ``call_tool``
+    says it, but the SDK refused every name it had not registered before ``call_tool`` was reached - so over MCP the
+    promise held nowhere (1.4.0, 1.447: a client opened before a node's upgrade still lists the old names, and got
+    ``Unknown tool: store_query``). Only names with no registered tool come here; ``call_tool`` refuses each of them
+    with why - a former name, a covered or terminal command, a tool switched off, or no such command - and runs
+    nothing. A registered tool goes the SDK's own way, its arguments checked against its schema."""
+    from mcp.types import CallToolResult, TextContent
+
+    registered = server.call_tool
+
+    async def call(name: str, arguments: dict[str, Any], context: Any = None) -> Any:
+        if server._tool_manager.get_tool(name) is not None:
+            return await registered(name, arguments, context)
+        text = call_tool(node, name, arguments)
+        return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True)
+
+    server.call_tool = call
 
 
 # --------------------------------------------------------------------------- #

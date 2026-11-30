@@ -130,7 +130,7 @@ def test_a_written_out_connection_string_matches_what_the_fields_derive():
 # ---------------------------------------------------------------------------
 
 def test_explicit_sqlite_path_overrides_the_store_file(tmp_path):
-    """Still a documented override (the standalone-EXE layouts point it at a local path),
+    """Still a documented override (the standalone layouts point it at a local path),
     so a config that names one must not be silently redirected to the store file."""
     root = _tree(
         tmp_path,

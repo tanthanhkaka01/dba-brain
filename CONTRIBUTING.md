@@ -36,7 +36,7 @@ because of things that broke, not because of taste.
 ## Development setup
 
 ```bash
-git clone https://github.com/dba_userkaka01/dba-brain.git
+git clone https://github.com/tanthanhkaka01/dba-brain.git
 cd dba-brain
 python -m venv .venv
 .venv/bin/pip install -e '.[dev]'        # Windows: .venv\Scripts\pip
@@ -67,11 +67,11 @@ the person it affects.
 
 ### Components stay independent
 
-The tree is a fixed set of components, each with one directory and its own CLI, sitting on two
-shared layers:
+The tree is a fixed set of components - eleven apps, each with one directory and its own CLI,
+sitting on five shared layers. Two of those layers are the ones a contributor meets first:
 
-- **Apps never import each other.** If an app needs another app's knowledge, it asks that app's
-  CLI.
+- **Apps never import each other, nor run each other's CLI.** What two apps share is a rule in
+  `lib` or an operation in `common`.
 - **The `common` layer is never imported by an app** — it is invoked as a CLI. It performs
   *operations*: reaching a host, running SQL, handling secrets.
 - **The `lib` layer is only ever imported, never run as a CLI.** It holds *values and rules* —
@@ -144,7 +144,7 @@ do about it; the reasons, the history and the evidence go in the release notes. 
 version is written in this short form (held by `tests/test_the_changelog_records_every_released_version.py`):
 
 - **`### Upgrading` comes first**, and only when there is something to do: each step a bullet naming
-  the command to run or the field to set, e.g. *Run `dbabrain upgrade-config`: it writes
+  the command to run or the field to set, e.g. *Run `dbabrain common upgrade-config`: it writes
   `overwrite_existing: false` into every restore entry that states none.* Nothing to do - no section.
 - Then the sections that have entries, in this order: `Added` (a capability a user can invoke),
   `Changed` (behaviour that differs from the previous release), `Deprecated` (still works; say in
@@ -159,6 +159,10 @@ At release, `[Unreleased]` is renamed `[X.Y.Z] - YYYY-MM-DD` (the day of the tag
 `[Unreleased]` goes above it, and the links at the end of the file gain `[X.Y.Z]` (a comparison from
 the previous tag) with `[Unreleased]` moved to start from the new tag. The version there, in
 `pyproject.toml` and in the git tag must agree - the release workflow fails if they do not.
+
+`CHANGELOG.md` keeps the last four released versions. The cut that adds a fifth also moves the
+oldest one, unchanged and with its link, to the top of `docs/releases/CHANGELOG_ARCHIVE.md`, which
+holds every older version back to 0.1.0.
 
 ## Committing and releasing
 

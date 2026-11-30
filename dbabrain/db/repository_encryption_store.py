@@ -8,7 +8,7 @@ Two append-only tables - nothing here deletes a row or rewrites a key:
   :mod:`dbabrain.lib.repository_keys`). An expired key stays for ever - every file encrypted with it
   needs it. The private half is also sealed as a file for dbabrain and the offline recovery key
   (:mod:`dbabrain.backup_restore.repository_encryption`), so a lost passphrase is not a lost key.
-  When the passphrase changes (0.42.0, 1.411) a key's row is never rewritten: it is copied into a new
+  When the passphrase changes (1.0.0, 1.411) a key's row is never rewritten: it is copied into a new
   row sealed with the new passphrase and the old one is retired (``retired_at``, ``replaced_by``) -
   :mod:`dbabrain.db.envelope_generations`. One ACTIVE row per recipient; a file's ``key_id`` that names
   a retired row is followed to the active row of the same recipient.
@@ -34,7 +34,7 @@ from dbabrain.lib import errors
 from dbabrain.lib import repository_keys as K
 from dbabrain.lib import secret_text
 
-#: 2 (0.42.0, 1.411): the retire columns; UNIQUE (recipient) over the active rows only.
+#: 2 (1.0.0, 1.411): the retire columns; UNIQUE (recipient) over the active rows only.
 REPOSITORY_ENCRYPTION_SCHEMA_VERSION = 2
 
 SCHEMA_SQL = """

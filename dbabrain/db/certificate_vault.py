@@ -41,7 +41,7 @@ from dbabrain.lib.integrity import SHA1_HEX as _SHA1
 from dbabrain.lib.integrity import SHA256_HEX as _SHA256
 
 #: Bumped when this table changes.
-#: 2 (0.42.0, 1.411): the retire columns; UNIQUE (server, name, thumbprint) over the active rows only -
+#: 2 (1.0.0, 1.411): the retire columns; UNIQUE (server, name, thumbprint) over the active rows only -
 #: a passphrase change seals each pair into a new row and retires the old one, never rewriting it.
 CERTIFICATE_VAULT_SCHEMA_VERSION = 2
 

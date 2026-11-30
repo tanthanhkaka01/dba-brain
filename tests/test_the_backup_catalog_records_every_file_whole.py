@@ -419,3 +419,16 @@ def test_the_size_a_copy_read_at_its_source_is_never_rewritten(catalog):
         catalog.set_run_file(run_file, size_source_bytes=1)
     with _raw(catalog) as conn, pytest.raises(sqlite3.DatabaseError, match="nor a first size"):
         conn.execute("UPDATE restore_run_files SET size_source_bytes = 1")
+
+
+def test_an_engine_check_of_the_staged_files_is_refused_while_nothing_runs_it():
+    """1.4.0 (1.445): ``engine_verify_before_restore: true`` was accepted and read by nothing, so an entry stating it
+    promised a check no run made. Refused by name, with what a restore proves already; false stays the stated value."""
+    block = {**I.new_restore_integrity(), "engine_verify_before_restore": True}
+    with pytest.raises(I.IntegrityConfigError) as refused:
+        I.parse_restore_integrity({"integrity": block}, label="LAB_DRILL")
+    assert "engine_verify_before_restore true is not built" in str(refused.value)
+    assert "SHA-256" in str(refused.value) and "State false" in str(refused.value)
+
+    kept = I.parse_restore_integrity({"integrity": I.new_restore_integrity()}, label="LAB_DRILL")
+    assert kept.engine_verify_before_restore is False

@@ -383,7 +383,7 @@ SECRET_SET_USAGE = (
 SEAL_SSH_KEY_USAGE = (
     "usage: python -m dbabrain.common.cli seal-ssh-key '<json-request>' | @file.json | -\n"
     "\n"
-    "Seals ONE SSH private key (0.42.0, 1.410): the file is rewritten encrypted in OpenSSH's own\n"
+    "Seals ONE SSH private key (1.0.0, 1.410): the file is rewritten encrypted in OpenSSH's own\n"
     "format (bcrypt KDF), with a random passphrase of its own stored under passphrase_ref in this\n"
     "node's encrypted store - so the key file alone opens nothing. passphrases.json beside the key\n"
     "names the ref (names only); every login that uses the key resolves it from there.\n"

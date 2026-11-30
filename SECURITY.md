@@ -37,11 +37,12 @@ intend to publish. If a fix is taking too long, say so; a deadline is fair.
 
 | Version | Supported |
 | --- | --- |
-| Latest `0.x` minor | ✅ Fixes land here |
-| Older `0.x` minors | ❌ Upgrade to the latest minor |
+| Latest `1.x` minor | ✅ Fixes land here |
+| Older `1.x` minors | ❌ Upgrade to the latest minor |
+| `0.x` | ❌ Upgrade to the latest `1.x` - the changelog's *Upgrading* steps say what to run |
 
-While the project is in `0.x`, only the most recent minor receives security fixes. This changes at
-`1.0.0`, and this table changes with it.
+Only the most recent minor receives security fixes: a fix ships as the next patch or minor release,
+not as a backport.
 
 ## Scope
 
@@ -65,25 +66,38 @@ While the project is in `0.x`, only the most recent minor receives security fixe
 
 ## Security model — what you should know before running it
 
-- **DBA Brain sends nothing anywhere by itself.** No telemetry, no analytics, no usage reporting,
-  no phone-home. It talks only to the databases, hosts, and delivery channels you configure. If a
-  future version were ever to change this, it would be opt-in, announced in the changelog, and
-  documented here.
-- **Secrets are encrypted at rest** and are decrypted with a passphrase supplied at runtime by
-  environment variable or CLI flag. The passphrase itself is never written to a config file, a
-  log, or the store.
+- **DBA Brain sends nothing you did not switch on.** No telemetry, no analytics, no usage
+  reporting, no update check. It talks to the databases, hosts and delivery channels you configure;
+  with a dbabrain key (1.0.0), once a day to `mcp.dbabrain.dev` to check that key - the key alone,
+  nothing about the estate - and when the key is asked for or renewed; and, only if the assistant is
+  used, to the AI through dbabrain.dev (or a model's API on your own key). Details:
+  [`docs/security.md`](./docs/security.md).
+- **dbabrain.dev collects none of your data.** It keeps what a key and the AI relay need - the
+  email, the key's SHA-256, its term and state, and per AI turn the model, tokens and cost.
+- **Secrets are encrypted at rest** and are decrypted with a passphrase supplied at run time - by
+  environment variable or CLI flag, or, on a container worker, handed to the running daemon by
+  `control unlock-worker` so that no Docker setting carries it. The passphrase itself is never
+  written to a config file, a log, or the store.
 - **Credentials are named, not embedded.** Configuration refers to a credential by name; the value
   is resolved from the environment or the encrypted store at use time.
-- **The tool needs only the permissions you grant it.** Metric collection is read-only; anything
-  that writes is a separate, explicitly configured capability. Grant least privilege on the
-  monitored instances and the tool loses nothing it needs.
-- **It is designed to run without outbound internet access.** Nothing in the core requires a
-  connection beyond the systems you point it at.
+- **The tool acts with the rights of the logins you give it.** Metric collection only reads.
+  Backups, restores, scheduled SQL, the emergency operations and the MCP tools `run-sql` /
+  `run-sql-write` run with the rights of the login stored for that server - DML and DDL included
+  where the login has them. An approval, a typed `yes` or `commit` stands before what writes, not a
+  narrower login.
+- **Over MCP, "read only" is a hint to the client, not a security boundary.** Connect only clients
+  and accounts you trust, keep the approval prompts on, and switch off the tools you do not need
+  (`disabled_tools`).
+- **Most of it runs without internet access.** Metrics, scheduled SQL, the SLA checks and the
+  console need no network beyond the systems you point them at. Reports, backup / restore, the SRE
+  commands, the assistant, the MCP tools that change something and `mcp connect` need a dbabrain
+  key (the MCP tools that only read answer without one), which is requested and renewed
+  (every 14 days) through dbabrain.dev and then checked on the node offline.
 
 ## Hardening checklist for operators
 
-- Give the tool its own least-privilege login on every monitored instance. Do not reuse a DBA
-  account.
+- Give the tool its own login on every monitored instance, with the rights the features you use
+  need - a monitoring-only node needs no more than reading. Do not reuse a person's account.
 - Keep the passphrase out of shell history and out of any file in version control. Supply it
   through the environment or a secret manager.
 - Restrict who can read the configuration directory: it names your hosts, your accounts, and your
@@ -91,5 +105,6 @@ While the project is in `0.x`, only the most recent minor receives security fixe
 - Pin the image by version, not `latest`, and pin by digest where it matters.
 - Run the container as the non-root user it ships with, and mount the configuration read-only
   where your workflow allows it.
-- Turn on the audit trail and keep it: it is what answers "what did this tool do to my database,
-  and when".
+- Keep the store's run history (`job_runs`, `job_runs_history`, the backup and restore runs): it is
+  what answers "what did this tool do to my database, and when" - [`docs/security.md`](./docs/security.md)
+  §4, *The audit trail*.

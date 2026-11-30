@@ -4,7 +4,7 @@ The daemon (``jobs.daemon``) schedules by these rules, and a node's status repor
 (``db.node_status``, which the master's ``control worker-status`` runs in the worker's container)
 reads by them. They lived in the daemon until 1.0.0, so the report was the jobs app's CLI, and the
 control app started it - one app driving another's CLI (rules R42), hidden while the call was a
-shell string; 0.42.0's 1.409 made it an argv list and the guard saw it. A rule shared by two
+shell string; 1.0.0's 1.409 made it an argv list and the guard saw it. A rule shared by two
 components belongs here (the operator, 2026-11-21: *move the report into db.cli*).
 
 Pure: the parsing of one record, and the three questions - does it run on this node, is its window

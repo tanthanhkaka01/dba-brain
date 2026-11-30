@@ -1,4 +1,4 @@
-"""A daemon whose passphrase is handed over in a file, read once and removed (0.42.0, item 1.409).
+"""A daemon whose passphrase is handed over in a file, read once and removed (1.0.0, item 1.409).
 
 The worker's daemon used to receive the passphrase as ``DBABRAIN_SECRET_KEY`` in its container's
 environment, and Docker keeps a container's environment in its configuration: ``docker inspect``

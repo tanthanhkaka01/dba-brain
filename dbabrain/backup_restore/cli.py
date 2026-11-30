@@ -857,6 +857,16 @@ def main(argv: list[str]) -> int:
 
             _rbid_job = next((j for j in _load_scripts(resolved_config_path) if j.restore_id == _rbid_id), None)
             _rbid_say = None
+            # The run claim first (1.4.0, 1.444): an entry already running refuses before anything is said or
+            # touched; a dry run claims nothing, it only reads.
+            _rbid_store, _rbid_log_id = None, None
+            if _rbid_job is not None and not _rbid_dry:
+                try:
+                    _rbid_store, _rbid_log_id = _claim_restore_by_id(_rbid_app_config, _rbid_job)
+                except AlreadyRunning as exc:
+                    refused = _response.fail("restore-by-id", str(exc))
+                    sys.stdout.write(_json.dumps(refused, ensure_ascii=False, default=str) + chr(10))
+                    return _response.exit_code(refused)
             if _rbid_job is not None and not _rbid_dry:
                 _rbid_payload = _json.loads(args.request) or {}
                 _rbid_say = _RestoreSay(app_config=_rbid_app_config, logger=None, notify=_rbid_notify,
@@ -880,7 +890,10 @@ def main(argv: list[str]) -> int:
                 # reads there.
                 data = run_restore_by_id(payload, key=getattr(args, "key", None),
                                          key_base64=getattr(args, "key_base64", None), say=_rbid_say,
-                                         catalog=_open_catalog(_rbid_app_config, None))
+                                         catalog=_open_catalog(_rbid_app_config, None),
+                                         **({"job_run_id": _rbid_log_id} if _rbid_log_id is not None else {}))
+                _close_restore_by_id(_rbid_store, _rbid_log_id, restore_id=_rbid_id, started=_rbid_clock,
+                                     status="done")
                 result = _response.ok("restore-by-id",
                                       message=(f"{data['restore_id']} dry run: the plan was read, nothing restored "
                                                f"({data['db_type']})." if _rbid_dry
@@ -901,6 +914,8 @@ def main(argv: list[str]) -> int:
                                 level="warning" if _rbid_warnings else "logging")
             except Exception as exc:  # noqa: BLE001 - reported as JSON, like the common commands.
                 result = _response.fail("restore-by-id", str(exc))
+                _close_restore_by_id(_rbid_store, _rbid_log_id, restore_id=_rbid_id, started=_rbid_clock,
+                                     status="error", error=str(exc))
                 if _rbid_say is not None:
                     _rbid_say.finished(status="error", error=str(exc)[-2000:],
                                        seconds=int(time.monotonic() - _rbid_clock))
@@ -1635,6 +1650,58 @@ def _claim_hand_started(app_config: object, restore_configs: list[BackupRestoreC
                 f"({type(exc).__name__}: {exc}); the restore goes on unclaimed"))
         return store, claims
     return store, claims
+
+
+def _claim_restore_by_id(app_config: object, job: object) -> tuple[object, int | None]:
+    """The RUNNING row of a script-driven entry, taken before ``restore-by-id`` touches anything (1.4.0, 1.444).
+    ``(store, job run id)``; ``(None, None)`` when the store cannot be used.
+
+    ``restore-by-id`` claimed none: a restore of an entry started by hand could run beside the scheduled one or the
+    bot's ``/spbot_restore`` of the same entry (two restores into one database, the failure of 2026-09-14), and its
+    ``time_window.timeout`` meant nothing - the reaper closes only a claimed row past it. ``active`` still does not
+    stop a hand run: running an inactive entry on demand is what such an entry is for. A store that cannot be
+    reached is not a refusal, as for every restore by hand (``_claim_hand_started``)."""
+    from dbabrain.backup_restore import schedule
+    from dbabrain.db.store import DbaBrainStore, RunAlreadyClaimed
+
+    restore_id = str(getattr(job, "restore_id", ""))
+    job_code = schedule.restore_job_code(restore_id)
+    try:
+        store = DbaBrainStore.from_config(app_config)
+        if schedule.is_running(job_code, store.fetch_latest_job_runs_by_job_code()):
+            raise AlreadyRunning(
+                f"restore_id={restore_id} is already running - two restores into one database is what the run "
+                "claim stops. Nothing was started. Wait for it; a run abandoned at RUNNING is closed by itself once "
+                "it is past its time_window.timeout.")
+        try:
+            log_id, _started = schedule.start_run(
+                store=store, job_code=job_code, message=f"Restore {restore_id} started by hand.",
+                metadata={"restore_id": restore_id, "source_id": str(getattr(job, "server_id", "")),
+                          "target_id": str(getattr(job, "target_server_id", "")), "started_by": "restore-by-id"})
+        except RunAlreadyClaimed as exc:
+            raise AlreadyRunning(f"restore_id={restore_id} is already running ({exc}). Nothing was started.") from exc
+    except AlreadyRunning:
+        raise
+    except Exception:  # noqa: BLE001 - the claim is a guard, not a condition of a restore by hand
+        return None, None
+    return store, log_id
+
+
+def _close_restore_by_id(store: object, log_id: int | None, *, restore_id: str, started: float, status: str,
+                         error: str = "") -> None:
+    """Close ``restore-by-id``'s claimed row with what the restore came to. Never raises: the record is not the
+    restore."""
+    if store is None or log_id is None:
+        return
+    from dbabrain.backup_restore import schedule
+
+    try:
+        schedule.finish_run(
+            store=store, log_id=log_id, status=status, message=f"Restore {restore_id} finished: {status}.",
+            duration_ms=int((time.monotonic() - started) * 1000), error_text=error[-2000:] or None,
+            metadata={"restore_id": restore_id, "status": status, "started_by": "restore-by-id"})
+    except Exception:  # noqa: BLE001
+        return
 
 
 def _hand_run_outcome(output: dict[str, object], restore_id: str) -> tuple[str, str | None]:

@@ -101,7 +101,7 @@ The coverage half is now its own metric:
 | `QUERY_STORE_COVERAGE` | `sqlserver/070_...coverage.sql` | `repeat_interval` 72000, `from_hour` 8 → `to_hour` 10 | **every** database's Query Store state and settings — one row each, OK ones included |
 
 A metric's `from_hour`/`to_hour` are hours in the **configured timezone** (`config.json` →
-`timezone`), not on the host clock. That matters most for the 22 metrics declared `from_hour: 1,
+`timezone`), not on the host clock. That matters most for the 20 metrics declared `from_hour: 1,
 to_hour: 6` — the heavy overnight scans — which ran during the working day on any node whose OS
 clock was not the operator's. `collected_at` is stored in UTC and is unaffected. See "Timezone
 convention" in [`docs/13_common.md`](./13_common.md).
@@ -224,8 +224,9 @@ on that target, concatenating the rows.
 
 **It is opt-in per variant, not per engine.** Most PostgreSQL metrics are cluster-wide —
 `pg_database`, `pg_stat_replication`, `pg_settings` are the same from any connection — and
-iterating those would store identical rows once per database. The five that read a per-database
-catalog carry the flag; the rest deliberately do not.
+iterating those would store identical rows once per database. The six that read a per-database
+catalog carry the flag (the four above, `MAINTENANCE_INDEX_USAGE` and `SECURITY_DATA_ENCRYPTION`);
+the rest deliberately do not.
 
 **PostgreSQL only, enforced at load.** `definitions.py` rejects the flag on any other engine:
 SQL Server already iterates databases inside the SQL with a cursor and `USE`, so looping the
@@ -596,11 +597,11 @@ would change every metric at once.
 
 ## Severity Policy
 
-| Situation | Status | Report section |
+| Situation | Status | Report |
 | --- | --- | --- |
-| Metric value breaches critical threshold | `CRITICAL` | `[BACKUP CRITICAL]`, `[DISK CRITICAL]`, `[OTHER CRITICAL]` |
-| SQL Agent job execution completed with Failed outcome | `CRITICAL` | `[JOB FAILED]` |
-| Metric value breaches warning threshold | `WARNING` | `[host / metric_name]` group |
+| Metric value breaches critical threshold | `CRITICAL` | critical report, `[CRITICAL EVENTS]` |
+| Failed Agent / scheduler jobs (`JOB_FAILED`) | by the 24-hour fail rate: >= 70 % `CRITICAL`, >= 50 % `WARNING`, any failure `LOGGING` | by resulting status |
+| Metric value breaches warning threshold | `WARNING` | warning report, `[WARNING EVENTS]` |
 | Target unreachable / no connection / auth rejected | the metric's `connection_error_severity` (default `WARNING`) | by resulting status |
 | Collection failure after connecting (query error, subprocess error, parse error, missing tool) | the metric's `execution_error_severity` (default `WARNING`) | by resulting status |
 | No data collected within window | `NO_DATA` | warning report |
@@ -609,37 +610,32 @@ would change every metric at once.
 **Key rules:**
 
 - Beyond a threshold breach, `CRITICAL` is also what a metric may declare for its *own* failure —
-  see **Failure severity** below — and SQL Agent jobs whose execution completed with a `Failed`
-  outcome.
-- The `ERROR` status in stored results means a collection failure. For routing purposes it is treated identically to `WARNING`.
-- `[JOB FAILED]` in the critical report is triggered only by metrics whose `metric_code` contains `JOB`. Authentication or connection failures never appear in `[JOB FAILED]`.
+  see **Failure severity** below.
+- The `ERROR` status in stored results means a collection failure. For routing purposes it is treated identically to `WARNING`: the warning report takes `WARNING`, `NO_DATA` and `ERROR` rows (`reports/metrics_reports.py::_rows_for_level`).
+- The level reports do not group by kind of finding: each row is one line, `host / METRIC_CODE / item: value; message`.
 
-**Report format:**
+**Report format** (`reports/metrics_reports.py::_format_metric_event_report`):
 
 ```
 [WARNING REPORT TITLE]
 Run: ...
 Duration: ...
-Warning: N
+Raw Warning Rows: N
+Warning Events: N
 
-[host / metric_name]
-- item: detail
-
-[OTHER WARNING]
-- host / METRIC_CODE: collection failed: <full error message>
+[WARNING EVENTS]
+- host / METRIC_CODE / item: value; message
 ```
 
 ```
 [CRITICAL REPORT TITLE]
 Run: ...
 Duration: ...
-Critical: N
+Raw Critical Rows: N
+Critical Events: N
 
-[CONNECTION ERROR]
-[BACKUP CRITICAL]
-[DISK CRITICAL]
-[JOB FAILED]
-[OTHER CRITICAL]
+[CRITICAL EVENTS]
+- host / METRIC_CODE / item: value; message
 ```
 
 ## Failure severity — `connection_error_severity` / `execution_error_severity`
@@ -715,7 +711,7 @@ bound well past what its items may take, where in-process it held that server's 
 of the pass.
 
 `tests/test_metric_outcomes_survive_the_batch.py` was written against the in-process code before
-the move and holds 23 scenarios to the rows that code stored. The request, the answer and the item
+the move, its 23 scenarios held to the rows that code stored; it holds 24 now. The request, the answer and the item
 kinds: [`13_common.md`](./13_common.md) → `metric-batch`.
 
 ## Package / Files
@@ -748,7 +744,7 @@ Four collector transports are defined (a metric declares exactly one via `collec
 | --- | --- | --- | --- |
 | `sql` | Database-engine metrics (SQL Server, Oracle, MySQL, PostgreSQL, …) | Connects to the DB and runs the per-engine `.sql` variant (direct, or the legacy Oracle tool for `sql_access.method="api"`/`"subprocess"`) | per-engine `.sql` under `dbabrain/metrics/collectors/<engine>/` |
 | `cmd` | OS metrics, **Windows and Linux** | Runs the per-platform script (`.ps1`/`.sh`) `local`, `ssh`, or `winrm` per `cmd_access.method` | per-platform script under `dbabrain/metrics/collectors/os/{windows,linux}/` |
-| `docker` | Per-**container** stats (CPU/memory/net/block IO, status, restarts) for a DB-in-Docker target | Runs the metric's script with the target's `container_name` in `$DOCKER_CONTAINER`; transport mirrors `cmd` — local against the worker's mounted `/var/run/docker.sock` by default, or shipped over **SSH** when the target declares an `ssh` `cmd_access` (a remote docker host, e.g. a cloud VM). `collector_type` stays `docker` (not `cmd`) so it is enable/disabled independently of OS metrics | script under `dbabrain/metrics/collectors/docker/*.sh` (same JSON contract as `cmd`) |
+| `docker` | Per-**container** stats (CPU/memory/net/block IO, status, restarts) for a DB-in-Docker target | Runs the metric's script with the target's `container_name` in `$DOCKER_CONTAINER`; transport mirrors `cmd` — local against the worker's mounted `/var/run/docker.sock` by default, or shipped over **SSH** when the target declares an `ssh` `cmd_access` (a remote docker host, e.g. a cloud VM). `collector_type` stays `docker` (not `cmd`) so it is enable/disabled independently of OS metrics | a `.sh` script named by the metric's `file` - `docker/009_docker_container_stats.sh`, and the engines' own under `oracle/` and `postgresql/` (`ORACLE_BACKUP_HEALTH`, `ORACLE_RESTORE_VALIDATION`, `POSTGRES_BACKUP_LAST_RESULT`, `POSTGRES_SERVER_LOG`) - same JSON contract as `cmd` |
 | `k8s` | *(reserved)* Kubernetes pod/workload metrics | *not implemented yet* — the type is recognized and any `k8s` metric is skipped cleanly | a script directory alongside the others, not created yet |
 
 Remote execution mechanisms such as SSH and WinRM are target **execution methods** (`cmd_access.method`), not collector types.
@@ -1187,7 +1183,7 @@ and told the operator nothing:
 Before adding a threshold to a legacy variant, run it with `--force` against the instance and read
 the row it produces. Both of these passed review and failed on first contact with real data.
 
-PostgreSQL support (added for the SRE lab DBs) currently collects a core set: `INSTANCE_STATUS`, `DATABASE_STATUS`, `INSTANCE_CONNECTIONS`, `QUERY_LONG_RUNNING`, `LOCK_BLOCKING_SESSIONS`, `STORAGE_DATA_FILE_SPACE`, plus a dedicated `POSTGRES_REPLICATION` metric (primary: streaming replicas + byte lag; standby: replay lag). OS (`cmd`) metrics do not apply to containerized lab DBs — turn the whole class off per target with `metrics.disabled_collector_types` (see below). An HA cluster's nodes share one IP but are separate targets: give each a distinct `instance_name` (→ distinct `target_id`) **and its own `server_id`** (suffix it with the port), so their metrics do not collide under one key, and its own `port`, so the collector connects to and stores each node independently.
+PostgreSQL support (added for the SRE lab DBs) began with a core set: `INSTANCE_STATUS`, `DATABASE_STATUS`, `INSTANCE_CONNECTIONS`, `QUERY_LONG_RUNNING`, `LOCK_BLOCKING_SESSIONS`, `STORAGE_DATA_FILE_SPACE`, plus a dedicated `POSTGRES_REPLICATION` metric (primary: streaming replicas + byte lag; standby: replay lag). The catalogue now gives 29 active metrics a PostgreSQL SQL variant - the `POSTGRES_*` catalog below, and the shared codes ported to it above - plus the two docker collectors `POSTGRES_BACKUP_LAST_RESULT` and `POSTGRES_SERVER_LOG`. OS (`cmd`) metrics do not apply to containerized lab DBs — turn the whole class off per target with `metrics.disabled_collector_types` (see below). An HA cluster's nodes share one IP but are separate targets: give each a distinct `instance_name` (→ distinct `target_id`) **and its own `server_id`** (suffix it with the port), so their metrics do not collide under one key, and its own `port`, so the collector connects to and stores each node independently.
 
 **Switching metrics off for one target**, in order of bluntness:
 
@@ -1319,7 +1315,7 @@ walk every database on the instance.
 | `INVALID_OBJECTS` | oracle (all releases) | Stored code that will not compile, grouped by owner and object type. `collect_only`: the first real run found 76 already-invalid objects in one schema, and a standing backlog that alerts every cycle is the pattern `collect_only` exists to stop. Turn `collect_only` off once a schema is clean and a newly invalidated object becomes a real alert | hourly |
 | `TOP_SEGMENT_SIZE` | oracle (all releases) | The largest tables and indexes by allocated size. `TABLESPACE_FREE_SPACE` answers "is there room left"; this answers "what used the room", which had no metric on any Oracle release. Status always OK — the value is the trend across runs | 6-hourly |
 | `SEGMENT_EXTENT_LIMIT` | oracle 8i only | Dictionary-managed segments approaching `MAX_EXTENTS` | 6-hourly |
-| `MAINTENANCE_INDEX_USAGE` | sqlserver | Indexes with writes and no reads, plus the optimizer's missing-index suggestions | nightly |
+| `MAINTENANCE_INDEX_USAGE` | sqlserver, postgresql | Indexes with writes and no reads, plus (SQL Server) the optimizer's missing-index suggestions | nightly |
 | `DATABASE_VLF_COUNT` | sqlserver 2016+ | Virtual log files per transaction log — the real "database-level fragmentation" on SQL Server | daily |
 | `DATABASE_DATA_SIZE` | sqlserver, postgresql, mysql | Allocated size of each database, in GB | daily |
 | `DATABASE_LOG_SIZE` | sqlserver | Allocated size of each transaction log, in GB | daily |
@@ -1585,11 +1581,11 @@ needs the store key (`--key-base64`, or `DBABRAIN_SECRET_KEY`, which the daemon 
 | --- | --- | --- |
 | `local` | windows | `powershell.exe -File <script>.ps1` on the collector machine |
 | `local` | linux | `bash <script>.sh` on the collector machine |
-| `ssh` | windows | SSH to target (OpenSSH Server), script sent inline as `powershell -EncodedCommand <base64>` |
-| `ssh` | linux | SSH to target, script piped via `bash -s` stdin |
+| `ssh` | windows | SSH to target (OpenSSH Server); the script is written over SFTP to a private file in the login's home and run with `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File`, then removed |
+| `ssh` | linux | SSH to target; the script is written over SFTP to a private file in the login's home and run as `bash <file> < /dev/null`, then removed |
 | `winrm` | windows | **Legacy.** `pypsrp` if installed; otherwise `Invoke-Command` via local `powershell.exe`. Prefer `ssh`. |
 
-**SSH transport (primary for Windows and Linux remote targets):** Uses `paramiko` (listed in `requirements.txt`). Supports `auth_type: password` or `auth_type: key` (default). For Windows targets, the script is base64-encoded and sent as a single inline `-EncodedCommand` argument — the script file never needs to exist on the remote host. For Linux targets, the script is piped to `bash -s` stdin. SSH requires OpenSSH Server on Windows targets; see the setup subsections below.
+**SSH transport (primary for Windows and Linux remote targets):** Uses `paramiko` (listed in `requirements.txt`). Supports `auth_type: password` or `auth_type: key`, and the target must state which: an SSH `cmd_access` with no `auth_type` fails its host metrics, naming the field (rules R50, `lib/stated_facts.py`). Since 0.25.0 the script travels as a file, never inline: it is written to `.dbabrain_script_<uuid>.ps1` / `.sh` in the login's home, run with stdin closed, and removed (`common/remote_exec.py`) - a bash script on stdin was read by any command in it that reads stdin, and `-EncodedCommand` ran out of command line past ~8 KB. SSH requires OpenSSH Server on Windows targets; see the setup subsections below.
 
 **WinRM dependency (legacy):** `pypsrp` is retained in `requirements.txt` for existing WinRM targets. If it is not installed, `execute_winrm` falls back to a native `powershell.exe -EncodedCommand` wrapper that calls `Invoke-Command`. This fallback is Windows-only. Migrate Windows targets to `method: ssh` where possible.
 
@@ -1646,7 +1642,7 @@ Key-based auth: `ssh-keygen -t ed25519 && ssh-copy-id user@target-host`
 | `host` | no | target `ip` | Hostname or IP for SSH. |
 | `port` | no | `22` (ssh), `5985` (winrm) | Port number. |
 | `shell` | no | inferred from `platform` | `powershell` or `bash`. |
-| `auth_type` | no | `key` | `password` or `key`. SSH only. |
+| `auth_type` | yes (ssh) | — | `password` or `key`. Stated, never defaulted (rules R50): an SSH target without it fails its host metrics. |
 | `key_file` | no | — | Private key path (key auth). Omit to use SSH agent / default key. |
 | `credential_name` | cond. | — | Entry in `users.json` (`remote_credentials`). Required for `auth_type=password` and WinRM. |
 
@@ -1959,7 +1955,7 @@ App-specific config file: `config.metrics.json`
 
 **Full-suite mode** (default): the app reads `config.json` and `data/db_instances.json` alongside all other apps. `metric_results` are read by the reports and SLA apps from the shared runtime store.
 
-**Standalone mode**: copy `config.metrics.json`, `data/db_instances.json`, `data/metric_definitions.json`, and relevant `dbabrain/metrics/collectors/` files next to the EXE. Point the store at a local path - a standalone EXE is the one layout where `sqlite_path` is still the natural setting, because it has no shared server. The reports and SLA apps will not have access to metric data unless they read the same store.
+**Standalone mode**: copy `config.metrics.json`, `data/db_instances.json`, `data/metric_definitions.json`, and relevant `dbabrain/metrics/collectors/` files into the folder the app is started from. Point the store at a local path - a standalone layout is the one where `sqlite_path` is still the natural setting, because it has no shared server. The reports and SLA apps will not have access to metric data unless they read the same store.
 
 Required config keys: `log_dir`, plus a resolvable runtime store (`store_config_file`, an inline `store` block, or `sqlite_path`).
 
@@ -2005,7 +2001,7 @@ collected.
 | `POSTGRES_VACUUM_HEALTH` | Dead tuples and vacuum freshness | count | `pg_stat_user_tables` | both | 10 | CONNECT | NORMAL | enabled/30m | operational health |
 | `POSTGRES_XID_WRAPAROUND` | Frozen-XID age against freeze limit | transactions | `pg_database` | both | 10 | CONNECT | LIGHT | enabled | integrity |
 | `POSTGRES_DATABASE_HEALTH` | Size and database counters | bytes | `pg_stat_database` | both | 10 | CONNECT | LIGHT | enabled/15m | capacity |
-| `POSTGRES_INVALID_INDEXES` | Invalid/not-ready indexes, limited to 50 | boolean | `pg_index` | both | 10 | CONNECT | HEAVY | enabled/hourly | integrity |
+| `POSTGRES_INVALID_INDEXES` | Invalid/not-ready indexes, limited to 50 | boolean | `pg_index` | both | 10 | CONNECT | HEAVY | enabled/nightly | integrity |
 
 High-cardinality queries are bounded and normal collection does not expose query text. Disable any
 metric per target with `metrics.metric_overrides.<CODE>.enabled=false`;
@@ -2042,14 +2038,14 @@ alone does not prove recoverability.
 
 ### Not collected yet
 
-Logical replication, `pg_stat_statements`, `pg_stat_io`, restore-test ingestion, capacity
-forecasting, and exact bloat analysis.
+Logical replication, `pg_stat_io`, restore-test ingestion, capacity forecasting, and exact bloat
+analysis. (`pg_stat_statements` is read since 0.30.0, by `POSTGRES_STATEMENT_TOTALS` - above.)
 
 ## Optional Integrations
 
 The metrics app has no optional integrations. It writes to the runtime store and exits. Other apps (reports, SLA) consume its output independently.
 
-## EXE Packaging Notes
+## Running Outside the Repository
 
-- `DEFAULT_DATA_DIR` and `DEFAULT_DEFINITIONS_PATH` are resolved relative to the Python package location. Pass `--data-dir` explicitly when running outside the repo.
+- `DEFAULT_DATA_DIR` and `DEFAULT_DEFINITIONS_PATH` come from the tool root in `dbabrain/lib/paths.py`: `DBABRAIN_HOME` when set, else a working directory holding `data/` or `config.json`, else the package's own location (`DBABRAIN_DATA_DIR` moves the data folder alone; the definitions path stays `<tool root>/data/metric_definitions.json`). The metrics CLI has no data-directory flag; set one of those variables when running outside the repo.
 - Secrets (`data/encrypted_secret_text.json`, decrypted at runtime with the `--key_base64`/`--key` passphrase or `DBABRAIN_SECRET_KEY`) and inventory (`data/db_instances.json`) are resolved from the `data/` directory via `dbabrain/lib/data_sources/`. Both degrade gracefully to empty if absent — targets relying on them will fail to connect.

@@ -14,6 +14,7 @@ The Telegram App sends pending queue rows through the Telegram Bot API, saves up
 - `data/telegram_support_commands.md`
 - `assets/sql_telegram_commands/`
 - `data/telegram_config.json` (Telegram settings; `config.json` points to it via `telegram_config_file`)
+- `data/ai_assist.json` (the AI assistant - [below](#the-ai-assistant-0340))
 
 ## Runtime Tables
 
@@ -24,7 +25,8 @@ The Telegram App sends pending queue rows through the Telegram Bot API, saves up
 - Writes `telegram_workflow_steps` — one row per **asked** step: the prompt, the options offered,
   the answer, and which step of a run is live. See [Back, Skip and Cancel](#back-skip-and-cancel-2026-09-09).
 - Reads/writes `telegram_background_tasks` (in-flight background `cli_execute` process tracking).
-- Reads `reports` indirectly through compatibility report queue commands.
+- Reads/writes the AI assistant's five tables - `ai_conversations`, `ai_requests`, `ai_messages`,
+  `ai_api_calls`, `ai_tool_runs` (`dbabrain/db/ai_assist_store.py`).
 
 ## Config Files
 
@@ -344,11 +346,11 @@ LIMIT 20;
 
 Add or change commands in this order:
 
-1. Update `data/telegram_support_commands.md` with BotFather-compatible entries such as `spbot_status - Get bot status`.
-2. Paste that list into BotFather `/setcommands` for the bot.
-3. Add or update runtime command metadata in `data/telegram_support_commands.json`.
-4. If `action_type = "sql_execute"`, place the SQL file under `assets/sql_telegram_commands/` and use `?` placeholders. Do not use `GO` in these SQL files.
-5. Validate JSON and run the command tests.
+1. Add or update runtime command metadata in `data/telegram_support_commands.json`, with its `menu_description` - the line the bot's "/" menu shows.
+2. Update `data/telegram_support_commands.md`: its first block (`spbot_status - Get bot status` lines) describes the commands and is held to the json by a test.
+3. If `action_type = "sql_execute"`, place the SQL file under `assets/sql_telegram_commands/` and use `?` placeholders. Do not use `GO` in these SQL files.
+4. Validate JSON and run the command tests.
+5. Run `telegram set-menu` ([below](#the-bots-menu-telegram-set-menu-0390)) - the menu is set from the json; nothing is pasted into BotFather.
 
 A chat in `telegram_groups.json` and a person in `telegram_users.json` are switched on by `active` (the string `status: "active"` until 0.22.0, still read; absent means on). Important command fields include `command_id`, `sort_order`, `command_text`, `command_type`, `is_group`, `is_private`, `reply_default`, `reply_text`, `action_type`, `action_config`, and `node_role`.
 
@@ -413,14 +415,14 @@ Runs a configured CLI command from `command_template` or `command_argv`. Values 
 
 This is how the Telegram app runs **other apps without coupling to them**: it spawns the target app's CLI as a subprocess and **never imports it or reads its config**. (Since 2026-08-15 that includes `common` itself: `spbot_add_sql`, `spbot_metric_toggle`, `spbot_xlsx_to_table` and `spbot_sql_to_xlsx` used to import their engine and call it in-process, and now run `python -m dbabrain.common.cli add-sql` / `metric-toggle` / `create-table-from-xlsx` / `run-sql` with one JSON object — the same command an operator types. What the bot still does in-process is *read* `db_instances.json` through `data_sources`, the one reader of the data folder, because the operator is never asked for the db_type, instance or credential the request needs. See `docs/05_sql_task_runner.md` and `docs/13_common.md`.) `success_text` may include `{stdout}` to return the command's output verbatim. Example — `spbot_list_restore_id` (no parameters) runs `dbabrain.backup_restore.cli list-restores` and replies with `{stdout}` (the restore IDs plus source/target IPs); the backup restore app owns and reads `restore_config.json`, the Telegram app does not. To expose another app's data through the bot, add a CLI subcommand to that app and call it here — do not import the app or read its config files.
 
-`spbot_restore` uses `cli_execute`, following the same generic CLI command pattern as command ID 4. Its required parameters are collected through the conversational flow:
+`spbot_restore` uses `cli_execute`, following the same generic CLI command pattern as `spbot_report_metric_history`. Its required parameters are collected through the conversational flow:
 
 | position | name | notes |
 |---|---|---|
 | 1 | `restore_id` | Key in `data/restore_config.json` — e.g. `ACME_TO_SQLSERVER_192_168_18_31` |
 | 2 | `point_in_time` | Send `LATEST` for the newest backup, or `YYYY-MM-DD HH:MM:SS +HH:MM` for PITR |
 
-`reply_default` is `0`; the generic CLI action queues the configured messages. `spbot_restore` enables background execution. Its conditional arguments omit `--point-in-time` for `LATEST` and append it for a timestamp. Command ID 4 remains synchronous because it does not enable background execution.
+`reply_default` is `0`; the generic CLI action queues the configured messages. `spbot_restore` enables background execution. Its conditional arguments omit `--point-in-time` for `LATEST` and append it for a timestamp. `spbot_report_metric_history` remains synchronous because it does not enable background execution.
 
 **Completion detection (`completion_probe`).** A restore into a container can finish server-side while the dispatched workflow process still lingers, so relying on "process alive + stdout marker + hard `timeout_seconds`" wrongly reported a **timeout** for restores that actually succeeded. `spbot_restore` therefore configures a `completion_probe`: on each poll cycle, `check_cli_background_tasks` looks up `job_runs` for a terminal record whose `job_code` matches the probe (`backup_restore.restore-workflow.end` = success, `.error` = failure) and whose `metadata_json` matches `match_metadata` (`restore_id`), created at/after the task start. The store is authoritative — the newest matching record wins, and if found the poller stops any lingering process and reports the real success/failure immediately, never waiting out the timeout. The timeout still applies only when no terminal record exists yet.
 
@@ -433,10 +435,10 @@ Example JSON entry:
 
 ```json
 {
-  "command_id": 5,
+  "command_id": 14,
   "command_text": "spbot_restore",
   "reply_default": 0,
-  "command_type": 2,
+  "command_type": 10,
   "is_group": 1,
   "is_private": 1,
   "action_type": "cli_execute",
@@ -459,7 +461,7 @@ Example JSON entry:
       "failure_job_code": "backup_restore.restore-workflow.error",
       "match_metadata": {"restore_id": "{restore_id}"}
     },
-    "timeout_seconds": 7200,
+    "timeout_seconds": 86400,
     "parameters": [
       {"name": "restore_id", "source": "arg", "position": 1, "required": true, "prompt_text": "Please input restore_id"},
       {"name": "point_in_time", "source": "arg", "position": 2, "required": true, "consume_rest": true, "validator": "regex", "pattern": "^(LATEST|\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} [+-]\\d{2}:\\d{2})$", "prompt_text": "Please input point_in_time: LATEST or YYYY-MM-DD HH:MM:SS +HH:MM"}
@@ -844,7 +846,8 @@ Permission rules:
 ## Commands that are confirmed (clearance 50 and 100)
 
 Five of these exist so an incident can be handled from a phone rather than from a workstation;
-the sixth is not an incident command and is confirmed for its own reason, below:
+`/spbot_run_sql_task` is not an incident command and is confirmed for its own reason, below; and
+`/spbot_lockdown` asks its `yes` only to turn the lockdown on or off (`status` asks nothing):
 
 | Command | Operation | Clearance | Confirmation |
 | --- | --- | --- | --- |
@@ -853,6 +856,7 @@ the sixth is not an incident command and is confirmed for its own reason, below:
 | `/spbot_start_job` | `start-job` | 50 | one `yes` |
 | `/spbot_disable_job` | `disable-job` | 50 | one `yes` |
 | `/spbot_run_sql_task` | `run-sql-task` | 50 | one `yes` |
+| `/spbot_lockdown` | `control.cli lockdown on` / `off` | 50 | why, then one `yes` |
 | `/spbot_restart_server` | `host-restart` | 100 | `yes`, then the **server id typed out** |
 
 `/spbot_run_sql_task` is not an incident command, and it is on this list anyway: a forced run
@@ -881,8 +885,9 @@ removed; the note on `sql_id` 24 in `sql_commands.json` records it.
 They are ordinary `cli_execute` commands: the parameter chaining above collects the arguments *and*
 the confirmation answers, one prompt at a time, then passes them to the CLI that performs the
 operation — as a JSON object for the five `common` commands, as `--confirm yes` for the SQL task
-runner. Nothing about the safety model is specific to Telegram: every one of them reads its answer
-through `dbabrain.common.confirm`, so a shell caller pays exactly the same price.
+runner and the lockdown. Nothing about the safety model is specific to Telegram: every one of them
+but the lockdown reads its answer through `dbabrain.common.confirm` (the lockdown's `--confirm yes`
+is checked by `control.cli lockdown` itself), so a shell caller pays exactly the same price.
 
 **The confirmation is enforced in the CLI, not here.** `data/telegram_support_commands.json`
 decides who may ask (`command_type`) and what the prompts say;
@@ -894,8 +899,8 @@ treatment, not the weakest — a command added to the CLI and forgotten in the c
 to run, never easier.
 
 **The bot finishes the request before it runs it (0.24.0).** `common.cli` reads no configuration
-(rules R09), so an action whose argv names `dbabrain.common.cli` with an inline request - the six
-above among them - is recognised (`dbabrain.lib.common_cli.common_invocation`) and completed from this
+(rules R09), so an action whose argv names `dbabrain.common.cli` with an inline request - the five
+`common` commands above among them - is recognised (`dbabrain.lib.common_cli.common_invocation`) and completed from this
 node's `data/` by `dbabrain.lib.data_sources.request_fill`: the SQL login as `connection`, the host
 login as `access`, the address `probe-host` knocks on, an 8i bridge's `secrets`, the maintenance
 `policy`, and the operation's `rules` - this node's
@@ -1096,7 +1101,7 @@ tools used and the user's month so far. `ack_message` queues *Working on it* fir
 **Every field of `ai_assist.json` is mandatory** (R50): the reference objects `ai_assist_settings`,
 `ai_assist_price` and `ai_assist_user` in `shared_config_objects.json`; `upgrade-config`'s
 `stated-ai-assist` step writes the shipped values (a user row's missing `active` is `false`).
-Shipped: the name `Phanes`, `claude-sonnet-5-5`, effort `medium`, $10 a month for the system, $5 for
+Shipped: the name `Phanes`, `provider: dbabrain`, `claude-haiku-5-5`, effort `medium`, $10 a month for the system, $5 for
 a user, $0.50 a question, every tool's switch on. 0.38.0 added `assistant_name` and
 `backup_runbook_enabled`: a file from before it is refused by the name of the missing field until
 `upgrade-config` has run. The SDK is the `anthropic` package (`requirements.txt`, extra `ai`); a node without it
@@ -1162,8 +1167,9 @@ tokens and cost lands in `runtime/live_ai/<stamp>.md` for a person to read.
 **Asked at the command line: `dbabrain telegram ai-ask "<question>"`** (0.36.0, 1.267). On a new
 install the assistant could be reached only through Telegram, which is step 6 of the setup it
 guides. The operator's test on 2026-11-06 was: a clean install, the AI key added, then ask the CLI
-what to set up next. `ai_assist.ask_from_cli` needs only `ai_assist.json`'s `enabled` and
-`api_key_ref`, the key in the store and the `ai` extra. It needs no chat level and no `users[]` row:
+what to set up next. `ai_assist.ask_from_cli` needs only `ai_assist.json`'s `enabled`, the key in
+the store - the node's `DBABRAIN_KEY` with `provider: dbabrain`, the `api_key_ref` it names with
+`provider: anthropic`, and a dbabrain key that allows it either way - and the `ai` extra. It needs no chat level and no `users[]` row:
 whoever runs the node's CLI already holds its passphrase. The system's and the question's limits
 still hold. The question is kept under chat `cli` with its calls and tool runs, exactly as a chat
 question is, and is printed with its `ai_request_id`. The next question continues the same
@@ -1336,7 +1342,7 @@ lost its alerts the same way.
 
 - Pending queue is not sending: check `telegram.enabled`, bot token resolution, `tlgchat_id`, and `send_status`.
 - Commands are saved but not processed: inspect `command_status` and `process_note`.
-- Command not found: keep `/spbot...` text, BotFather menu, and `telegram_support_commands.json` aligned.
+- Command not found: keep the `/spbot...` text and `telegram_support_commands.json` aligned, and run `telegram set-menu` so the bot's menu offers what the node runs.
 - SQL command fails: confirm SQL file path, target credentials, placeholder count, and no `GO` batch separators.
 
 ## Config Priority
@@ -1356,20 +1362,18 @@ App-specific config file: `config.telegram.json`
 
 **Full-suite mode** (default): the bot reads `config.json`, shares the runtime store with all other apps, and picks up `telegram_send_messages` rows written by any of them.
 
-**Standalone mode**: copy `config.telegram.json` and `data/telegram_config.json`, `data/bot_telegram.json`, `data/telegram_groups.json`, `data/telegram_users.json`, `data/telegram_support_commands.json` next to the EXE. Point the store at the shared database. The `send-queue` command only delivers rows from apps that write to that same store.
+**Standalone mode**: copy `config.telegram.json` and `data/telegram_config.json`, `data/bot_telegram.json`, `data/telegram_groups.json`, `data/telegram_users.json`, `data/telegram_support_commands.json` into the folder the bot is started from. Point the store at the shared database. The `send-queue` command only delivers rows from apps that write to that same store.
 
 Required keys: in `data/telegram_config.json` — `enabled` and the bot token (via `bot_token`, env var `TELEGRAM_BOT_TOKEN`, or the encrypted secret file); in the config — `log_dir`, a resolvable runtime store, and `telegram_config_file` pointing at the Telegram settings.
 
 ## Optional Integrations
 
-**`queue-metrics-reports` command**: calls `dbabrain.reports.cli queue-metrics-reports` as a subprocess, passing `--config <resolved_config_path>` so the reports app resolves its own config from the correct location. If the reports app is absent or returns a non-zero exit code, this command raises `RuntimeError`. The send queue (`send-queue`) and all other commands are unaffected.
-
 **`telegram_send_messages` rows from other apps**: `send-queue` delivers any row in the table regardless of which app wrote it. If no other apps are running, the queue is simply empty and `send-queue` exits cleanly.
 
 **Bot command SQL execution**: `process-commands` for `action_type = "sql_execute"` requires database credentials accessible from `data/telegram_support_commands.json`. If credentials or SQL files are missing, the individual command fails with an error reply; the bot continues processing other commands.
 
-## EXE Packaging Notes
+## Running Outside the Repository
 
 - The `update_offset` is written back to the Telegram settings file by each `save-updates` or `run-workflow` run - by `run-workflow` as soon as the updates are stored. The file must be writable.
-- SQL telegram command files must be co-located or reachable; paths in `telegram_support_commands.json` are relative to the data directory.
+- SQL telegram command files must be co-located or reachable; a relative `sql_file` in `telegram_support_commands.json` is looked up under the tool root, then among the `sql_telegram_commands` assets (`sql_commands.resolve_telegram_sql_file`).
 

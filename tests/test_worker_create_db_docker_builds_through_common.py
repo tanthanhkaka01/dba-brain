@@ -64,7 +64,7 @@ def test_the_build_is_common_s_on_the_worker_s_host_with_the_login_in_the_reques
 
 def test_a_worker_node_with_a_key_is_logged_into_with_it_and_its_password_kept_for_sudo(tmp_path, built,
                                                                                          monkeypatch):
-    """0.42.0, 1.413: the worker's sshd takes no password from the master - the node's sealed key."""
+    """1.0.0, 1.413: the worker's sshd takes no password from the master - the node's sealed key."""
     from dbabrain.control import _support
 
     monkeypatch.setattr(_support, "worker_key_login",

@@ -474,7 +474,7 @@ Oracle ASM requires multi-writer shared VMDKs that must be attached while VMs ar
 
 ```powershell
 python -m dbabrain.sre.cli run-powershell stop-vms -- -Group oracle_rac
-python -m dbabrain.sre.cli run-powershell add-oracle-shared-disks
+python -m dbabrain.sre.cli run-powershell 08-add-oracle-shared-disks
 ```
 
 Creates and attaches 5 shared VMDKs in `C:\VMs\oracle_rac_shared\`:
@@ -485,7 +485,7 @@ Creates and attaches 5 shared VMDKs in `C:\VMs\oracle_rac_shared\`:
 | data01 | 50 GB | DATA diskgroup |
 | fra01 | 30 GB | FRA diskgroup |
 
-The disks are attached to SCSI controller 1 as `independent-persistent` (not snapshotted). Default sizes can be overridden: `add-oracle-shared-disks -- -OcrDiskGb 15 -DataDiskGb 80`. Use `-Force` to recreate existing disks.
+The disks are attached to SCSI controller 1 as `independent-persistent` (not snapshotted). Default sizes can be overridden: `08-add-oracle-shared-disks -- -OcrDiskGb 15 -DataDiskGb 80`. Use `-Force` to recreate existing disks.
 
 ### Step 6 — Start VMs
 
@@ -537,7 +537,7 @@ Before running this step, set the installer paths in `sre_config.json`:
 Then run:
 
 ```powershell
-python -m dbabrain.sre.cli run-powershell stage-oracle-installer
+python -m dbabrain.sre.cli run-powershell 09-stage-oracle-installer
 ```
 
 Transfer path: **Windows host → bastion-01 → rac01, rac02**
@@ -659,7 +659,7 @@ Set the DB installer path in `sre_config.json` if not done already:
 Then run:
 
 ```powershell
-python -m dbabrain.sre.cli run-powershell stage-oracle-installer -- -Group oracle_dg
+python -m dbabrain.sre.cli run-powershell 09-stage-oracle-installer -- -Group oracle_dg
 ```
 
 Transfer path: **Windows host → bastion-01 → orapri, orastb**
@@ -729,8 +729,8 @@ python -m dbabrain.sre.cli --config data/sre_config.json setup-sequence <db_type
 | `mysql` | 14 | MySQL + bastion-01: Complete Setup Sequence |
 | `postgresql` | 14 | PostgreSQL HA: Complete Setup Sequence |
 | `mssql` | 14 | SQL Server 2025 AG: Complete Setup Sequence |
-| `oracle-rac` | 18 | Oracle RAC 26ai: Complete Setup Sequence |
-| `oracle-dg` | 17 | Oracle DataGuard 26ai: Complete Setup Sequence |
+| `oracle-rac` | 20 | Oracle RAC 26ai: Complete Setup Sequence |
+| `oracle-dg` | 19 | Oracle DataGuard 26ai: Complete Setup Sequence |
 
 ### Options
 
@@ -797,7 +797,7 @@ Actual total time: **mysql/postgresql ~25–30m** · **mssql ~15–20m** from sc
 
 **Note on `01-clone-vms`:** Skips if the VM directory already exists (no overwrite). To re-clone from scratch: delete the VM directory first, or run with `-Force`. If the VM is deleted in VMware but the directory remains → clone is skipped but `02-set-vm-resources` will fail (VM still running).
 
-**oracle-rac** — 18 steps:
+**oracle-rac** — 20 steps:
 
 | Step | Sub-command | Args | ~Time |
 |---|---|---|---|
@@ -807,22 +807,24 @@ Actual total time: **mysql/postgresql ~25–30m** · **mssql ~15–20m** from sc
 | 4 | `run-powershell 04-fix-guest-identity` | `-Group shared` | 3m |
 | 5 | `run-powershell stop-vms` | `-VmName mon-01` | 7s |
 | 6 | `run-powershell stop-vms` | `-VmName log-01` | 7s |
-| 7 | `run-powershell 01-clone-vms` | `-Group oracle_rac` | 20s |
-| 8 | `run-powershell 02-set-vm-resources` | `-Group oracle_rac -CpuCount 4 -MemoryGB 12` | 1s |
-| 9 | `run-powershell 08-add-oracle-shared-disks` | *(shared disks must be attached before power on)* | 1m |
-| 10 | `run-powershell 03-start-vms` | `-Group oracle_rac` | 1m |
-| 11 | `run-powershell 04-fix-guest-identity` | `-Group oracle_rac` | 3m |
-| 12 | `run-powershell 07-bootstrap-bastion-ansible` | `-TargetGroup oracle_rac` | 10s |
-| 13 | `run-powershell 08-deploy-host-ssh-key` | `-VmName bastion-01` | 5s |
-| 14 | `run-bastion-script bootstrap-bastion-ansible` | `oracle_rac` | 3m |
-| 15 | `run-bastion-playbook oracle-rac-os-prep.yml` | `-i inventory/oracle/rac/hosts.yml` | 20m |
-| 16 | `run-powershell 09-stage-oracle-installer` | `-Group oracle_rac` | 10–20m |
-| 17 | `run-bastion-playbook oracle-rac-grid.yml` | `-i inventory/oracle/rac/hosts.yml` | 40m |
-| 18 | `run-bastion-playbook oracle-rac-db.yml` | `-i inventory/oracle/rac/hosts.yml` | 30m |
+| 7 | `run-powershell 00-bootstrap-template-remote-access` | `-Template oraclelinux` | - |
+| 8 | `run-powershell stop-vms` | `-Group oracle_rac` | - |
+| 9 | `run-powershell 01-clone-vms` | `-Group oracle_rac -Force` | 20s |
+| 10 | `run-powershell 02-set-vm-resources` | `-Group oracle_rac -CpuCount 4 -MemoryGB 12` | 1s |
+| 11 | `run-powershell 08-add-oracle-shared-disks` | *(shared disks must be attached before power on)* | 1m |
+| 12 | `run-powershell 03-start-vms` | `-Group oracle_rac` | 1m |
+| 13 | `run-powershell 04-fix-guest-identity` | `-Group oracle_rac` | 3m |
+| 14 | `run-powershell 07-bootstrap-bastion-ansible` | `-TargetGroup oracle_rac` | 10s |
+| 15 | `run-powershell 08-deploy-host-ssh-key` | `-VmName bastion-01` | 5s |
+| 16 | `run-bastion-script bootstrap-bastion-ansible` | `oracle_rac` | 3m |
+| 17 | `run-bastion-playbook oracle-rac-os-prep.yml` | `-i inventory/oracle/rac/hosts.yml` | 20m |
+| 18 | `run-powershell 09-stage-oracle-installer` | `-Group oracle_rac` | 10–20m |
+| 19 | `run-bastion-playbook oracle-rac-grid.yml` | `-i inventory/oracle/rac/hosts.yml` | 40m |
+| 20 | `run-bastion-playbook oracle-rac-db.yml` | `-i inventory/oracle/rac/hosts.yml` | 30m |
 
 Actual total time: **oracle-rac ~90–120m** from scratch (mostly grid + db install).
 
-**oracle-dg** — 17 steps:
+**oracle-dg** — 19 steps:
 
 | Step | Sub-command | Args | ~Time |
 |---|---|---|---|
@@ -832,21 +834,23 @@ Actual total time: **oracle-rac ~90–120m** from scratch (mostly grid + db inst
 | 4 | `run-powershell 04-fix-guest-identity` | `-Group shared` | 3m |
 | 5 | `run-powershell stop-vms` | `-VmName mon-01` | 7s |
 | 6 | `run-powershell stop-vms` | `-VmName log-01` | 7s |
-| 7 | `run-powershell 01-clone-vms` | `-Group oracle_dg` | 20s |
-| 8 | `run-powershell 02-set-vm-resources` | `-Group oracle_dg -CpuCount 2 -MemoryGB 8` | 1s |
-| 9 | `run-powershell 03-start-vms` | `-Group oracle_dg` | 50s |
-| 10 | `run-powershell 04-fix-guest-identity` | `-Group oracle_dg` | 2–3m |
-| 11 | `run-powershell 07-bootstrap-bastion-ansible` | `-TargetGroup oracle_dg` | 10s |
-| 12 | `run-powershell 08-deploy-host-ssh-key` | `-VmName bastion-01` | 5s |
-| 13 | `run-bastion-script bootstrap-bastion-ansible` | `oracle_dg` | 3m |
-| 14 | `run-bastion-playbook oracle-dg-os-prep.yml` | `-i inventory/oracle/dataguard/hosts.yml` | 20m |
-| 15 | `run-powershell 09-stage-oracle-installer` | `-Group oracle_dg` | 10–20m |
-| 16 | `run-bastion-playbook oracle-dg-primary.yml` | `-i inventory/oracle/dataguard/hosts.yml` | 30m |
-| 17 | `run-bastion-playbook oracle-dg-standby.yml` | `-i inventory/oracle/dataguard/hosts.yml` | 20m |
+| 7 | `run-powershell 00-bootstrap-template-remote-access` | `-Template oraclelinux` | - |
+| 8 | `run-powershell stop-vms` | `-Group oracle_dg` | - |
+| 9 | `run-powershell 01-clone-vms` | `-Group oracle_dg -Force` | 20s |
+| 10 | `run-powershell 02-set-vm-resources` | `-Group oracle_dg -CpuCount 2 -MemoryGB 8` | 1s |
+| 11 | `run-powershell 03-start-vms` | `-Group oracle_dg` | 50s |
+| 12 | `run-powershell 04-fix-guest-identity` | `-Group oracle_dg` | 2–3m |
+| 13 | `run-powershell 07-bootstrap-bastion-ansible` | `-TargetGroup oracle_dg` | 10s |
+| 14 | `run-powershell 08-deploy-host-ssh-key` | `-VmName bastion-01` | 5s |
+| 15 | `run-bastion-script bootstrap-bastion-ansible` | `oracle_dg` | 3m |
+| 16 | `run-bastion-playbook oracle-dg-os-prep.yml` | `-i inventory/oracle/dataguard/hosts.yml` | 20m |
+| 17 | `run-powershell 09-stage-oracle-installer` | `-Group oracle_dg` | 10–20m |
+| 18 | `run-bastion-playbook oracle-dg-primary.yml` | `-i inventory/oracle/dataguard/hosts.yml` | 30m |
+| 19 | `run-bastion-playbook oracle-dg-standby.yml` | `-i inventory/oracle/dataguard/hosts.yml` | 20m |
 
 Actual total time: **oracle-dg ~75–100m** from scratch.
 
-> **Note:** `setup-sequence` provisions from scratch: shared VMs first (steps 1–4), stops mon-01/log-01 (steps 5–6), then DB VMs (steps 7+). If VMs already exist, use manual commands in "Deploy to Pre-Existing VMs" or `--from-step N` to skip completed steps.
+> **Note:** `setup-sequence` provisions from scratch: shared VMs first (steps 1–4), stops mon-01/log-01 (steps 5–6), then DB VMs (steps 7+) - for the Oracle sequences, steps 7–9 bootstrap the Oracle Linux template, stop the group's VMs and re-clone them with `-Force` (`dbabrain/sre/cli.py` `_SEQUENCE_STEPS`). If VMs already exist, use manual commands in "Deploy to Pre-Existing VMs" or `--from-step N` to skip completed steps.
 
 ---
 
@@ -1013,7 +1017,7 @@ python -m dbabrain.sre.cli run-bastion-playbook automation/ansible/playbooks/ora
     -i inventory/oracle/rac/hosts.yml
 
 # 6. Stage Oracle installers: Windows → bastion SCP → RAC nodes SCP (no vmrun)
-python -m dbabrain.sre.cli run-powershell stage-oracle-installer -- -Group oracle_rac
+python -m dbabrain.sre.cli run-powershell 09-stage-oracle-installer -- -Group oracle_rac
 
 # 7. Install Grid Infrastructure (SSH only, 20–40 min)
 python -m dbabrain.sre.cli run-bastion-playbook automation/ansible/playbooks/oracle-rac-grid.yml `
@@ -1055,7 +1059,7 @@ python -m dbabrain.sre.cli run-bastion-playbook automation/ansible/playbooks/ora
     -i inventory/oracle/dataguard/hosts.yml
 
 # 6. Stage DB installer: Windows → bastion SCP → DG nodes SCP (no vmrun)
-python -m dbabrain.sre.cli run-powershell stage-oracle-installer -- -Group oracle_dg
+python -m dbabrain.sre.cli run-powershell 09-stage-oracle-installer -- -Group oracle_dg
 
 # 7. Install Oracle DB + create primary database (SSH only, 20–40 min)
 python -m dbabrain.sre.cli run-bastion-playbook automation/ansible/playbooks/oracle-dg-primary.yml `
@@ -1339,15 +1343,15 @@ python -m dbabrain.sre.cli run-powershell 08-deploy-host-ssh-key -- -Group share
 python -m dbabrain.sre.cli run-powershell 08-deploy-host-ssh-key -- -VmName bastion-01
 
 # Oracle RAC shared ASM disks (VMs must be stopped)
-python -m dbabrain.sre.cli run-powershell add-oracle-shared-disks
-python -m dbabrain.sre.cli run-powershell add-oracle-shared-disks -- -OcrDiskGb 15 -DataDiskGb 80 -FraDiskGb 50
-python -m dbabrain.sre.cli run-powershell add-oracle-shared-disks -- -Force
+python -m dbabrain.sre.cli run-powershell 08-add-oracle-shared-disks
+python -m dbabrain.sre.cli run-powershell 08-add-oracle-shared-disks -- -OcrDiskGb 15 -DataDiskGb 80 -FraDiskGb 50
+python -m dbabrain.sre.cli run-powershell 08-add-oracle-shared-disks -- -Force
 
 # Oracle installer staging (Windows → bastion → nodes via SCP)
 # RAC: requires oracle.grid_installer_path + oracle.db_installer_path
 # DG:  requires oracle.db_installer_path only
-python -m dbabrain.sre.cli run-powershell stage-oracle-installer -- -Group oracle_rac
-python -m dbabrain.sre.cli run-powershell stage-oracle-installer -- -Group oracle_dg
+python -m dbabrain.sre.cli run-powershell 09-stage-oracle-installer -- -Group oracle_rac
+python -m dbabrain.sre.cli run-powershell 09-stage-oracle-installer -- -Group oracle_dg
 
 # Stop VMs by group (soft → hard)
 python -m dbabrain.sre.cli run-powershell stop-vms -- -Group mysql
@@ -1710,7 +1714,7 @@ Options for `create-db-docker`:
 | Flag | Description |
 |---|---|
 | `--name` | Instance name — letters, numbers, `_`, `-` only. |
-| `--engine` | `postgres` \| `mysql` \| `mssql` \| `oracle`. |
+| `--engine` | `postgres` \| `mysql` \| `mssql` \| `oracle` \| `oracle-xe`. |
 | `--version` | Image tag, checked against the registry **before** anything is created. postgres: `18`/`17`/`16`. mysql: `8.4`/`8.0`. mssql: `2022-latest`, `2025-latest`, or a full tag such as `2025-CU6-ubuntu-24.04` — **there is no bare-year tag: `2025` does not exist** ([tag list](https://mcr.microsoft.com/v2/mssql/server/tags/list)). oracle: `23.26.3` (the newest 26ai, 2026-09) or `latest` - **Oracle AI Database 26ai kept the 23.26.x version numbers: there is no `26` / `26-slim` tag** (Docker Hub answers 404) - or `23`/`23-slim` (23ai); gvenzl/oracle-free tags, **no `ai` suffix**. The check says *Image not found* only when the registry says the tag is not there; a registry that does not answer (rate limit, timeout, DNS) is reported as that, with docker's own message - not as a wrong `--version`. The check covers **every image the compose file pulls**, not only the engine's own. It used to ask only about the single-mode image, so a MySQL ha-lab passed the check and then failed on a `bitnami/mysql` that no longer exists. An image of the template's own that is gone is named as such. |
 | `--mode` | `single` \| `ha-lab`. **`ha-lab` is each engine's own replication, not one product** — see below. `oracle` ha-lab is Data Guard, fixed at 1 primary + 1 standby. |
 | `--replicas` | Standby count for `ha-lab` (default 2); rejected with `--mode single`. |
@@ -1726,6 +1730,16 @@ Options for `create-db-docker`:
 | `--key` / `--key-base64` | Passphrase to resolve the password from the secret store when the env var is unset. |
 | `--remote-host` / `--remote-user` / `--remote-port` | Provision on that Ubuntu host over SSH instead of locally (CLI on the master, docker on the remote machine). |
 | `--remote-password-ref` / `--remote-password` | SSH password: a secret-store ref decrypted with `--key`/`--key-base64` (preferred), or the literal value. |
+| `--remote-password-env` | Name of an env var holding the SSH password - how the Telegram command passes it. |
+| `--remote-key` | SSH private key for a key-auth host, instead of a password; a bare file name is looked up in `data/ssh_keys/`. |
+| `--install-docker` | With `--remote-host`: install docker + compose over SSH if missing and prepare the two folders (above). |
+| `--overwrite-secret` | Allow `--password-text-env` to replace an existing value for that ref. |
+| `--backup-mount` | Host folder bind-mounted at the same path (above); empty or `-` creates none. |
+| `--network-subnet` | CIDR for the instance's compose network; default a `/24` derived from `--name` (above). |
+| `--timezone` | Single instance: the container's `TZ` (above). |
+| `--data-host-dir` / `--run-as` | (0.37.0) Keep the data in a host folder instead of a named volume (PostgreSQL single only), and the `uid:gid` the container runs as, for a folder only one uid can own. |
+| `--health-timeout` | Seconds to wait for every node to become healthy; default the engine's own ceiling (above). |
+| `--data-dir` / `--registry` | Override the data dir / the connection registry file. |
 
 The password is resolved from an environment variable named like the `--password-ref` first, then the encrypted secret store (ref == the env-var name) if a key is available. `--password-text` / `--password-text-env` write it into that store first, so the ref exists on the next run too. Validation rules: safe `--name`; `--engine`/`--mode` whitelists; `--replicas` only with `ha-lab`; host port(s) must be free; the instance folder must not exist unless `--force`.
 
@@ -1740,7 +1754,7 @@ The password is resolved from an environment variable named like the `--password
 
 SQL Server needs ~2 GB of RAM per node: a 3-node AG wants ~6 GB free on the worker before it will start.
 
-**Data storage.** Each instance's data lives in Docker **named volumes** (`<name>[-<node>]_data`), not host bind mounts — a bind mount inherits the host uid and breaks the DB image's own user. The compose file + `.env` live on the worker under `/opt/db_ops/containers/<name>/`. To run **two separate clusters**, give each a distinct `--name` and non-overlapping ports; reusing a name with `--force` **overwrites** (and wipes) the existing instance rather than creating a second one.
+**Data storage.** Each instance's data lives in Docker **named volumes** (`<name>[-<node>]_data`), not host bind mounts, unless a PostgreSQL single instance is given `--data-host-dir` — a bind mount inherits the host uid and breaks the DB image's own user. The compose file + `.env` live on the worker under `/opt/db_ops/containers/<name>/`. To run **two separate clusters**, give each a distinct `--name` and non-overlapping ports; reusing a name with `--force` **overwrites** (and wipes) the existing instance rather than creating a second one.
 
 > HA-lab mode is only an HA *simulation* — all containers run on one worker, so a worker failure stops the whole cluster. The generated compose and the command summary both print this warning.
 

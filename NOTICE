@@ -37,6 +37,11 @@ Permissively licensed (Apache-2.0, BSD, MIT or equivalent):
     bcrypt                  Apache-2.0
     PyNaCl                  Apache-2.0
     requests                Apache-2.0
+    pyrage                  MIT
+    tzdata                  Apache-2.0
+    anthropic               Apache-2.0
+    mcp                     MIT
+    websockets              BSD-3-Clause
 
 Weak copyleft — used as unmodified libraries, never linked statically and never
 modified. Their own license terms continue to apply to them:

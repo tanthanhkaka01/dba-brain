@@ -69,7 +69,7 @@ __all__ = [
 ]
 
 
-#: Beside the SSH keys: which secret ref opens each sealed key (0.42.0, 1.410) - ``{"<key file name>":
+#: Beside the SSH keys: which secret ref opens each sealed key (1.0.0, 1.410) - ``{"<key file name>":
 #: {"passphrase_ref": "<ref>"}}``. Names only; the passphrases are in the encrypted secret store.
 PASSPHRASES_FILENAME = "passphrases.json"
 

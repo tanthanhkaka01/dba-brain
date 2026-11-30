@@ -1,4 +1,4 @@
-"""`control rotate-passphrase` moves every store the passphrase opens, in order, or stops (0.42.0, 1.411).
+"""`control rotate-passphrase` moves every store the passphrase opens, in order, or stops (1.0.0, 1.411).
 
 Without `--apply` it only reads: both secret stores and every active envelope must open with the old
 passphrase, or nothing happens. With it: the worker's container stops first (no job runs on a store that

@@ -1,4 +1,4 @@
-"""The worker's daemon is handed its passphrase in a file it reads once and removes (0.42.0, 1.409).
+"""The worker's daemon is handed its passphrase in a file it reads once and removes (1.0.0, 1.409).
 
 The worker's container used to carry `DBABRAIN_SECRET_KEY` in its environment, and Docker keeps a
 container's environment in its configuration: `docker inspect` printed it to the `docker` group and

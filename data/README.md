@@ -189,7 +189,7 @@ Rules:
 - No password here. `password_ref` names a key in `data/encrypted_secret_text.json`, decrypted at
   runtime with `DBABRAIN_SECRET_KEY` and substituted into the `{password}` placeholder.
 - An explicit `sqlite_path` in the config being loaded still overrides this file (the
-  standalone-EXE layouts rely on it); an inline `store` block overrides it too.
+  standalone layouts rely on it); an inline `store` block overrides it too.
 - **Start on `sqlite`, move to `postgresql` when the store matters** — more than one node writing
   to it, or history you want to outlive the machine. Both engines are fully live: `DbaBrainStore` and
   the metrics/SLA/backup-restore stores all go through `dbabrain.db.backend`, so `backend` is the

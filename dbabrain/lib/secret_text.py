@@ -40,7 +40,7 @@ from dbabrain.lib.file_lock import FileLock
 
 SECRET_KEY_ENV_VAR = "DBABRAIN_SECRET_KEY"
 #: A path, never a value: where a daemon started without the passphrase waits for it to be handed
-#: over in a file it reads once and removes (``dbabrain.jobs.unlock``, 0.42.0 item 1.409).
+#: over in a file it reads once and removes (``dbabrain.jobs.unlock``, 1.0.0 item 1.409).
 UNLOCK_FILE_ENV_VAR = "DBABRAIN_UNLOCK_FILE"
 ENCRYPTED_SECRET_TEXT_FILENAME = "encrypted_secret_text.json"
 SECRET_TEXT_FILENAME = "secret_text.json"
@@ -373,7 +373,7 @@ def rekey_secret_text(text: str, *, old_key: str, new_key: str) -> tuple[str, in
 
     Opened with *old_key* (a wrong one raises and nothing is made), sealed with a fresh salt, and the
     result opened again with *new_key* and compared secret by secret before it is answered - the
-    caller writes only what is already proven (0.42.0, 1.411). No old copy is kept: the operator,
+    caller writes only what is already proven (1.0.0, 1.411). No old copy is kept: the operator,
     2026-11-21, chose that for the secret store.
     """
     if not old_key or not new_key or old_key == new_key:

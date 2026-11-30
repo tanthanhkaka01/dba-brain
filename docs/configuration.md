@@ -198,27 +198,28 @@ is a property of a machine, not its identity.
 | `store_config.json` | **Where the toolkit keeps its own data.** SQLite or PostgreSQL, and the connection for it. |
 | `encrypted_secret_text.json` | The encrypted secret store. Generated, never hand-edited — see [`docs/security.md`](./security.md). |
 | `config_catalog.json` | Which of the files above are mirrored into the store for the web console to read and edit, and how a record inside each is identified. A file missing from here is invisible to the console. |
-| `ai_assist.json` | The AI assistant in Telegram (0.34.0): on or off, its name (`assistant_name`, 0.38.0 - what it calls itself in its replies, what the console titles its page, and the word a message may address it by), the API key's secret ref, `telegram_chat` (the notify level of its chat - shipped `ai_assist`, a group's `notify_level` as for every app), the model and effort, every limit (system and per user, in USD and tokens, per day, month and question; cooldown, rate window, duplicates), the tools and their switches, the prices per model, and `users[]` - nobody is switched on unless listed with `"active": true`. Every field mandatory; `upgrade-config` (`stated-ai-assist`) writes the shipped values. See [`07_telegram_app.md`](./07_telegram_app.md#the-ai-assistant-0340). |
+| `ai_assist.json` | The AI assistant in Telegram (0.34.0): on or off (shipped on since 1.0.0 - it answers nothing until the node has a dbabrain key), `provider` (`dbabrain`, the relay through dbabrain.dev, shipped since 1.0.0; `anthropic` for your own key, which `ai-key` sets), its name (`assistant_name`, 0.38.0 - what it calls itself in its replies, what the console titles its page, and the word a message may address it by), the API key's secret ref, `telegram_chat` (the notify level of its chat - shipped `ai_assist`, a group's `notify_level` as for every app), the model and effort, every limit (system and per user, in USD and tokens, per day, month and question; cooldown, rate window, duplicates), the tools and their switches, the prices per model, and `users[]` - nobody is switched on unless listed with `"active": true`. Every field mandatory; `upgrade-config` (`stated-ai-assist`) writes the shipped values. See [`07_telegram_app.md`](./07_telegram_app.md#the-ai-assistant-0340). |
 | `sre_config.json` | How lab environments are built: hypervisor, templates, network, and per-engine install defaults. |
-| `shared_config_objects.json` | **Reference, not configuration.** Every field of the shared objects in §5 and of the records an operator edits (`sql_command`, `sql_target`, `db_instance`, `telegram_support_command`, `metric_definition` and the rest - from 0.22.0 every config file in `data/`, plus every request and answer of `common.cli`, and from 0.23.0 the reference's own shape: 153 entries) — required or not, range, default, and what its number is measured against. Identical on every node; read by `common.cli describe-object` and held to the estate by `check-objects`; editing it changes nothing an app does. |
+| `shared_config_objects.json` | **Reference, not configuration.** Every field of the shared objects in §5 and of the records an operator edits (`sql_command`, `sql_target`, `db_instance`, `telegram_support_command`, `metric_definition` and the rest - from 0.22.0 every config file in `data/`, plus every request and answer of `common.cli`, and from 0.23.0 the reference's own shape: 244 entries in 1.3.0) — required or not, range, default, and what its number is measured against. Identical on every node; read by `common.cli describe-object` and held to the estate by `check-objects`; editing it changes nothing an app does. |
 
 ---
 
 ## 5. The shared config objects
 
-**Seven of them**, and they are the blocks that appear inside *many* `data/*.json` records rather
+**Eight of them**, and they are the blocks that appear inside *many* `data/*.json` records rather
 than belonging to one file. They are parsed once, in `dbabrain/lib`, and passed around as values; a
 per-app copy of any of them is a bug.
 
 | # | Object | Kind | Fields | Required | Parsed in | Appears in |
 | :-: | --- | --- | :-: | :-: | --- | --- |
-| 1 | `time_window` | object | 13 | 0 | `lib/time_window.py` | `app_commands`, `sql_targets`, `metric_definitions`, `reports_config`, `restore_config` (backups + restores) |
+| 1 | `time_window` | object | 14 | 0 | `lib/time_window.py` | `app_commands`, `sql_targets`, `metric_definitions`, `reports_config`, `restore_config` (backups + restores) |
 | 2 | `notify` | object | 2 | 0 | `lib/notify.py` | `sql_targets`, `restore_config` |
 | 3 | `notify_rule` | object | 3 | 0 | `lib/notify.py` | inside `notify`, twice |
 | 4 | `output` | object | 4 | 0 | `lib/task_output.py` | `sql_targets` |
 | 5 | `cmd_access` | object | 13 | 1 (`method`) | `lib/cmd_access.py` | `db_instances` |
-| 6 | `sql_access` | object | 4 | 0 | `lib/sql_access.py` | `db_instances` |
+| 6 | `sql_access` | object | 6 | 0 | `lib/sql_access.py` | `db_instances` |
 | 7 | `cleanup_retention` | **field** | 1 (+2 legacy spellings) | 1 | `lib/cleanup_retention.py` | `restore_config` (backups + restores) |
+| 8 | `integrity` | object | 6 | 6 | `lib/integrity.py` | `restore_config` (restores) |
 
 **The field-by-field reference is a file, not this page**:
 [`data/shared_config_objects.json`](../data/shared_config_objects.json) — for every field, what it
@@ -348,8 +349,8 @@ shape: both files are valid, the config loads, the schedule runs, and the run di
 needs the thing that is not there. Observed that morning on the container worker:
 
 ```
-backup_restore.backup ERROR: backup_id=A1A_DBOPS_STORE_PG_115
-A1A_DBOPS_STORE_PG_115/wal: server_id not found in db_instances.json: A1A-…-PG-5433
+backup_restore.backup ERROR: backup_id=ACME_STORE_PG
+ACME_STORE_PG/wal: server_id not found in db_instances.json: ACME-…-PG-5433
 ```
 
 The rules are data — [`data/config_references.json`](../data/config_references.json) — and the check
@@ -360,7 +361,7 @@ python -m dbabrain.common.cli check-references '{}'                    # this no
 python -m dbabrain.common.cli check-references '{"data_dir": "…"}'     # a bundle, or a worker's copy
 ```
 
-Seven pointers are declared today, 207 of them present in this estate. Three things shape how it
+Eleven pointers are declared today, 363 of them present in the estate this page was measured on. Three things shape how it
 reports:
 
 - **Only `active` records fail.** Retiring a target by turning it off is normal; failing on it would
@@ -412,7 +413,7 @@ does. `max_rows` (1–5000) caps what `plain` fetches; out of range is refused, 
 ### 5.3 `cmd_access` and `sql_access` — how a host and a database are reached
 
 `cmd_access` is the OS half (13 fields, `method` required: `local` | `ssh` | `winrm`) and
-`sql_access` the database half (4 fields, all optional, absent means `direct`). Two rules in them
+`sql_access` the database half (6 fields, all optional, absent means `direct`). Two rules in them
 cost real time when they are missed:
 
 - **`method: "local"` means *inside the dbabrain container*.** With a remote `host` it does not fail —
@@ -442,9 +443,11 @@ else is JSON. Start from [`.env.example`](../.env.example).
 | Variable | For |
 | --- | --- |
 | `DBABRAIN_SECRET_KEY` | The passphrase for the encrypted secret store. Every command that connects anywhere needs it. |
+| `DBABRAIN_UNLOCK_FILE` | Instead of the passphrase, a path (in a `tmpfs`) the daemon reads it from (1.0.0): the daemon starts locked, waits for the file, removes it once read, and keeps the passphrase in memory only. `control unlock-worker` writes it; see [`docs/03_app_command_daemon.md`](./03_app_command_daemon.md). |
 | `DBABRAIN_HOME` | The tool root, when the tool is installed and the configuration is elsewhere. |
 | `DBABRAIN_DATA_DIR` | The data folder alone. |
 | `DBABRAIN_NODE_ROLE` | `master` or `worker`. Declared per node so a configuration file copied between machines can never mislabel one. Unset means `master`. |
+| `DBABRAIN_TIMEZONE` | Overrides `config.json`'s `timezone` on this node — see §3.1. |
 | `DBABRAIN_STORE_CONFIG` | Overrides the store declaration path, for a side-install or a test. |
 | `DBABRAIN_<APP>_CONFIG` | Per-app configuration path — see §2. |
 | `TELEGRAM_BOT_TOKEN` | The bot token, if you supply it by environment instead of the secret store. The variable *name* comes from `bot_token_env`. |
@@ -509,7 +512,7 @@ export DBABRAIN_SECRET_KEY='<the source machine's passphrase>'
 dbabrain check-credentials                              # proves the store decrypts here
 ```
 
-**Say `--root` on a first import, or run `dbabrain init` first.** A new empty directory carries
+**Say `"root"` on a first import, or run `dbabrain init` first.** A new empty directory carries
 nothing the tool recognises as configuration, so the tool root falls back to the last entry in the
 order — the package's own location, which for a pip install is `site-packages`. An import that
 lands there is now refused by name. It used to succeed: it wrote the estate into `site-packages`
@@ -542,8 +545,8 @@ has no `docker_db_connections.json`, and that is not an error.
 
 The secret store crosses as ciphertext, so the new machine inherits the estate's credentials. The
 passphrase is **not in the bundle and there is no field for it to be in**: set `DBABRAIN_SECRET_KEY`
-on the new machine (§6) and prove it with `dbabrain check-credentials`. Use `--no-secrets` on either
-side if the new machine should keep its own.
+on the new machine (§6) and prove it with `dbabrain check-credentials`. Say
+`"include_secrets": false` on either side if the new machine should keep its own.
 
 ### The bundle is a credential
 
@@ -569,16 +572,16 @@ log line on a machine whose logs nobody is watching yet.
 
 ### What import refuses to do
 
-- **Write the estate into `site-packages`.** Only when the root was not stated: `--root` is taken as
+- **Write the estate into `site-packages`.** Only when the root was not stated: `"root"` is taken as
   said, on purpose. See the note above.
 - **Write anything at all if any checksum fails.** Every entry carries a sha256 of the bytes it
   becomes, and all of them are verified first. A truncated transfer leaves the target untouched
   rather than half-applied.
-- **Replace a file that already exists here with different content**, unless `--force`. The machine
+- **Replace a file that already exists here with different content**, unless `"force": true`. The machine
   you are importing into may already be someone's working install. A file that already *matches* is
   not a conflict, so re-running an interrupted import finishes it.
 - **Write outside the tool root.** A path inside a bundle is data, not an instruction: `..`,
   absolute paths and drive letters are refused.
 
-Use `--plan` to see every action before any of them happen. It is the same habit as `--dry-run`
+Use `"plan_only": true` to see every action before any of them happen. It is the same habit as `--dry-run`
 in §8, for the same reason.

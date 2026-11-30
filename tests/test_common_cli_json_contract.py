@@ -101,7 +101,7 @@ ALL_COMMANDS = [
     "standardize-field-names", "upgrade-config",
     # 0.24.0: back from the root package (rules R41) - its two resolvers are lib's now.
     "check-credentials",
-    # 0.42.0 (1.410): one SSH private key encrypted, its passphrase into the store - no secret in the request.
+    # 1.0.0 (1.410): one SSH private key encrypted, its passphrase into the store - no secret in the request.
     "seal-ssh-key",
     # 1.0.0: this node's dbabrain key - the key arrives from dbabrain.dev, never in the request.
     "key-request", "key-renew", "key-status",

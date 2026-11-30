@@ -13,7 +13,7 @@ What it changes on the worker, and nothing else:
 - the image: built here from this tree, sent as a tar, loaded, its id compared with the one built;
 - the compose file: the tool's ``image:`` line, and - through ``lib.package_rename``, the rules
   ``upgrade-config`` applies to ``data/`` - the environment-variable names and the container paths
-  that name the code (0.29.0 renamed both). And the passphrase's line (0.42.0, item 1.409): the
+  that name the code (0.29.0 renamed both). And the passphrase's line (1.0.0, item 1.409): the
   ``DBABRAIN_SECRET_KEY`` environment entry becomes ``DBABRAIN_UNLOCK_FILE`` and the host's
   ``/run/dbabrain`` (a ``tmpfs``) is mounted, so the daemon starts locked and is handed the
   passphrase after the start (``control.worker_unlock``) - never again in Docker's configuration,
@@ -132,7 +132,7 @@ def _changed_lines(old_lines: list[str], new_lines: list[str]) -> list[tuple[str
 _KEY_ENTRY = re.compile(r"^(?P<lead>\s*)(?:(?P<dash>-\s*)DBABRAIN_SECRET_KEY(?:=.*)?|DBABRAIN_SECRET_KEY:.*)\s*$")
 _UNLOCK_ENTRY = re.compile(r"^\s*(?:-\s*)?DBABRAIN_UNLOCK_FILE[:=]")
 _UNLOCK_COMMENT = ("# The passphrase is NOT here: the daemon starts locked and the master hands it over",
-                   "# into this file (tmpfs), read once and removed - `control unlock-worker` (0.42.0, 1.409).")
+                   "# into this file (tmpfs), read once and removed - `control unlock-worker` (1.0.0, 1.409).")
 
 
 def unlock_through_a_file(lines: list[str], *, service_index: int) -> list[str]:

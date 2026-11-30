@@ -32,8 +32,9 @@ daily work on databases and servers - it reads what is happening (alerts, backup
 read-only query on the server), explains it, and says the exact command for the next step, in
 Telegram or in a terminal; it also guides a new install. It only reads, through the same commands a
 person runs. An AI client can also drive it directly over MCP
-(`dbabrain mcp serve`). Leave the AI off, which is the default, and every collection, backup, report
-and alert runs exactly the same.
+(`dbabrain mcp serve`). Switch the assistant off (`"enabled": false` in `data/ai_assist.json` - it
+ships on, and answers nothing until the node has a key) and every collection, backup, report and
+alert runs exactly the same.
 
 **How a model reaches your estate - no public IP, no inbound port, no server of yours on the
 internet.** In every way below the connection is opened FROM your machine, outward; nothing on the
@@ -52,7 +53,7 @@ is behind a bearer token. What leaves in each case, and what is redacted first:
 
 | What it does | |
 | --- | --- |
-| **Health metrics** | Around ninety metrics across four engines: availability, capacity, performance, recoverability, security, maintenance. Collected and normalised into one shape. |
+| **Health metrics** | Over a hundred metrics across four engines: availability, capacity, performance, recoverability, security, maintenance. Collected and normalised into one shape. |
 | **Graded, not dumped** | Every measurement is graded against a policy you wrote. You read a verdict (OK, WARNING, CRITICAL) and pull the evidence only for what came back bad. |
 | **Backups proven by restore** | Runs backups, restores them onto a disposable target, verifies the result and records what was proven and when. The restore is the proof. |
 | **Scheduled SQL** | Your own SQL, on a schedule or on request, against approved targets, delivered as text or a spreadsheet. The SQL is a reviewable file, never a string in configuration. |
@@ -204,7 +205,7 @@ Every command answers in the same envelope, whether the work succeeded or not:
 
 | 1. Collect | 2. Normalise | 3. Grade | 4. Store | 5. Report / alert / SLA |
 | --- | --- | --- | --- | --- |
-| around ninety metrics, four engines | one shape for every engine | against your policy in `data/*.json` | the runtime store | by severity and error budget |
+| over a hundred metrics, four engines | one shape for every engine | against your policy in `data/*.json` | the runtime store | by severity and error budget |
 
 ### A backup is proven by restoring it
 
@@ -230,7 +231,7 @@ Ordered to match the reference docs; the **ORD** number links to each one.
 | [01](./docs/01_runtime_store.md) | Runtime store | shared layer | `dbabrain/db`, `data/store_config.json` | The database the toolkit keeps its **own** data in — job runs, measurements, report state, the delivery queue, restore history. SQLite to start, PostgreSQL when you outgrow it; the backend is one word in one file. |
 | [02](./docs/02_logging_engine.md) | Logging engine | shared layer | `dbabrain/logging_ops`, `logs/` | Scoped application logs, runtime logs, shared errors, and daily archives. |
 | [03](./docs/03_app_command_daemon.md) | App command daemon | app | `dbabrain/jobs` (run as `dbabrain daemon`), `data/app_commands.json` | The scheduler: runs each app on its own interval inside its allowed hours, skips one that is still running, and forwards the secret passphrase to every child process. |
-| [04](./docs/04_metrics_engine.md) | Metrics engine | app | `dbabrain/metrics`, `data/db_instances.json`, `data/metric_definitions.json` | Around ninety metrics across four engines — availability, capacity, performance, recoverability, security, maintenance — collected and normalised into one shape. |
+| [04](./docs/04_metrics_engine.md) | Metrics engine | app | `dbabrain/metrics`, `data/db_instances.json`, `data/metric_definitions.json` | Over a hundred metrics across four engines — availability, capacity, performance, recoverability, security, maintenance — collected and normalised into one shape. |
 | [05](./docs/05_sql_task_runner.md) | SQL task runner | app | `dbabrain/sql_tasks`, `data/sql_commands.json`, `data/sql_targets.json` | Your own SQL, on a schedule or on request, against approved targets, delivered as text or a spreadsheet. The SQL is a reviewable file, never a string in configuration. |
 | [06](./docs/06_reports_app.md) | Reports | app | `dbabrain/reports`, `data/reports_config.json` | Turns measurements into scheduled reports and inventory pages, with a freshness gate so a stale number is never reported as a current one. |
 | [07](./docs/07_telegram_app.md) | Chat delivery and commands | app | `dbabrain/telegram`, the Telegram data files | Delivers the outgoing queue one message at a time, and executes the commands people send back — gated by the person's clearance *and* the chat's. |
@@ -241,7 +242,7 @@ Ordered to match the reference docs; the **ORD** number links to each one.
 | [12](./docs/12_webhost_app.md) | Web host | app | `dbabrain/webhost`, `data/webhost_config.json` | Serves the rendered reports over HTTP and hosts the console. Publishes files; never generates them. |
 | [13](./docs/13_common.md) | **Common** — shared operations | shared layer | `dbabrain/common` | Reaching a host, running SQL, moving a file, rotating a password, confirming something dangerous. Every command takes one JSON object. **Invoked as a CLI, never imported.** |
 | [14](./docs/14_lib.md) | **Lib** — shared rules | shared layer | `dbabrain/lib` | Values and rules that are pure functions of their arguments: time windows, notify routing, severity, formatting. Imports nothing from the rest of the project. **Only ever imported, never run as a CLI.** |
-| [16](./docs/16_mcp_app.md) | MCP server | app | `dbabrain/mcp`, `data/mcp_tools.json` | dbabrain for Claude Desktop and Claude Code on your own machine: every `common.cli` command and the runtime store as MCP tools, each command's own gate kept, every answer redacted and capped. |
+| [16](./docs/16_mcp_app.md) | MCP server | app | `dbabrain/mcp`, `data/mcp_tools.json` | dbabrain for Claude Desktop and Claude Code on your own machine: the `common.cli` commands (grouped where one request serves several - 94 tools in 1.3.0) and the runtime store as MCP tools, each command's own gate kept, every answer redacted and capped. |
 | [15](./docs/15_transport.md) | **Transport** — the one client | shared layer | `dbabrain/transport` | Starts `common.cli` and `db.cli` for every component: `lib` builds the command and reads the answer, this runs the process between them. Imports only `lib`. |
 
 **Sixteen components, and the list is closed.** Eleven apps and five shared layers, as the Kind column
@@ -274,6 +275,8 @@ python -m venv .venv
 | `[oracle]` | Oracle — no client library needed for 12.1 and newer |
 | `[mssql]` | SQL Server — **also needs Microsoft's system ODBC driver** |
 | `[ssh]`, `[winrm]` | OS-level metrics and maintenance on Linux / Windows targets |
+| `[ai]` | the AI assistant |
+| `[mcp]` | `dbabrain mcp serve` and `dbabrain mcp connect` |
 | `[all]` | everything |
 
 Full instructions, including the two prerequisites that are not pip-installable and the container
@@ -399,6 +402,11 @@ dbabrain init           # config.json, data/*.json, secrets/secret_text.json
 collectors fall back to a local shell that cannot authenticate, and the run looks fine while proving
 nothing.
 
+`init` then says the first step: **a dbabrain key** for this node (`dbabrain key-request`, free, an
+email sign-in on dbabrain.dev). Reports, backup / restore, the SRE commands, `dbabrain mcp connect`
+and the assistant need one; metrics, alerts, SLA and SQL tasks run without it. The backup, restore
+and report commands in steps 7 to 9 stop at the door, saying so, until it is there.
+
 ### 2. The store
 
 ```bash
@@ -407,7 +415,7 @@ python -m dbabrain.db.cli --config config.json check      # tables, schema_versi
 ```
 
 SQLite under `runtime/` by default — nothing else to install. `data/store_config.json` is where you
-move to PostgreSQL later; `db use-store sqlite|postgres` switches it.
+move to PostgreSQL later; `db use-store sqlite|postgresql` switches it.
 
 ### 3. Prove the schedule runs before configuring anything
 
@@ -417,7 +425,8 @@ python -m dbabrain.jobs.cli --config config.json --once
 
 **Every shipped command must reach `status=done` on a root where nothing is configured**, reporting
 what is missing rather than failing. The web host is skipped by `--once` on purpose — it is a
-long-running service. If something errors here, stop: it will not get better once there is data.
+long-running service — and on a node with no dbabrain key yet the reports and backup / restore
+commands are skipped too, said once. If something errors here, stop: it will not get better once there is data.
 
 ### 4. Add a database — one command, not four hand-edits
 
@@ -440,8 +449,8 @@ Three fields fail in ways that do not name themselves:
 - **`major_version` picks the query variant.** Wrong version, wrong SQL, confusing errors.
 - **`default_credential_name` is a reference**, not a password.
 
-Adding it is all there is: `enabled` defaults on and the flags cascade
-`enabled → metrics → reports → alerts`, so the instance is collected **and** appears on the fleet
+Adding it is all there is: `active` (the older spelling `enabled` is still read) defaults on and
+the flags cascade `active → metrics → reports → alerts`, so the instance is collected **and** appears on the fleet
 inventory, its own metrics page, the index report and SLA with no second switch. To keep one
 registered but off the reports, say `"reports": {"enabled": false}` — that keeps it collected.
 
@@ -485,8 +494,8 @@ python -m dbabrain.telegram.cli --config config.json bot-info
 # 3. add the bot to your groups as an ADMIN, post one message in each, then discover them
 python -m dbabrain.telegram.cli --config config.json save-updates
 
-# 4. give each discovered group a level, and yourself the level that may run commands
-python -m dbabrain.telegram.cli --config config.json group-level --group -1001234567890 --level 40
+# 4. give each discovered group its notify level, and yourself the level that may run commands
+python -m dbabrain.telegram.cli --config config.json group-level --group -1001234567890 --level warning
 python -m dbabrain.telegram.cli --config config.json user-level  --user @you --level 100
 
 # 5. prove the routing before trusting it - `route` takes the level as a positional argument
@@ -643,7 +652,7 @@ See **[`docs/architecture.md`](./docs/architecture.md)**.
 | --- | --- |
 | [`CONTRIBUTING.md`](./CONTRIBUTING.md) | How to contribute, and the rules that exist because something broke |
 | [`SECURITY.md`](./SECURITY.md) | Reporting a vulnerability |
-| [`CHANGELOG.md`](./CHANGELOG.md) | What changed, written for someone deciding whether to upgrade |
+| [`CHANGELOG.md`](./CHANGELOG.md) | What changed, written for someone deciding whether to upgrade - the last four versions; older ones in [`docs/releases/CHANGELOG_ARCHIVE.md`](./docs/releases/CHANGELOG_ARCHIVE.md) |
 | [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md) | |
 
 ---

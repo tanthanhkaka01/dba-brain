@@ -5,7 +5,7 @@ on one listener:
 
 1. **publishes the generated reports** over HTTP so they can be opened instead of copied off the
    worker (`/report_dba/...`), and
-2. **serves the web console** — login, sessions, a dashboard of all fourteen dbabrain apps, config
+2. **serves the web console** — login, sessions, a dashboard of every installed dbabrain app, config
    editing, and a "Run now" button (`/dbabrain/...`).
 
 It is small and self-contained, built on the Python standard-library `http.server` — no external
@@ -161,11 +161,12 @@ typo from a disabled account; the page does not, because a login form that disti
 a way to enumerate who works here. A lockout is the single exception — it has to be
 distinguishable or people retry forever against a door that will not open for fifteen minutes.
 
-### Sessions last three months
+### Sessions outlive the browser
 
 Signing in issues a random token, sets it as a cookie, and writes a `web_sessions` row.
 
-- **The cookie carries `Max-Age`** (7 776 000 seconds = 90 days), not a session lifetime. That one
+- **The cookie carries `Max-Age`** (`session_days` in days: 90, 7 776 000 seconds, when the field is
+  unset; the shipped sample states 30), not a session lifetime. That one
   attribute is the whole reason **closing Chrome or Firefox does not log anyone out**: a cookie
   with no `Max-Age` is a *session cookie* the browser discards on exit, by design.
 - **The store never holds the token**, only its SHA-256 fingerprint. Reading `web_sessions` from a
@@ -186,9 +187,9 @@ Signing in issues a random token, sets it as a cookie, and writes a `web_session
 
 ### Layout: the app list, then one app
 
-Every signed-in page is the same two columns. On the left, a fixed list of **all fourteen apps in
-the docs' order** (01 Runtime Store … 14 Shared Rules), each with a dot for how it is doing; on the
-right, whatever you clicked.
+Every signed-in page is the same two columns. On the left, a fixed list of **all sixteen apps in
+the docs' order** (01 Runtime Store … 16 MCP Server; a block whose package is not installed is left
+out, `_app_is_installed`), each with a dot for how it is doing; on the right, whatever you clicked.
 
 It was a grid of fourteen cards, and fourteen cards is a wall: everything competing for attention,
 nothing readable, and the app you wanted somewhere in the middle. A fixed list puts the same names
@@ -197,8 +198,9 @@ App" is and stops reading. The sidebar dot is what the grid was actually good at
 **worst** state among an app's commands, never an average, because a sidebar that averaged its
 apps would hide the broken one.
 
-Under the apps sits a **Reports** group — the fleet inventory, server metrics and the SLA page
-(added 2026-09-10). The console and the published reports had always been two mounts on one
+Under the apps sits a **Reports** group — the fleet inventory, server metrics, the SLA page and
+the backup & restore page (`pages.REPORT_PAGES`), each listed only once its file exists (added
+2026-09-10). The console and the published reports had always been two mounts on one
 listener with nothing joining them: a signed-in user could not reach any of those pages without
 being told the URL by somebody who already knew it. Two properties make these links different from
 the ones `report_base_url` builds:
@@ -258,8 +260,8 @@ line first, a hundred lines at a time, with older lines arriving as you scroll. 
 which log; it opens on whichever moved last, because that is the one being written now.
 
 It is on that page and no other. Every app writes a log, but the logging engine is the component
-an operator opens *to read them* — putting the same panel on all fourteen pages would repeat it
-fourteen times and still leave nothing where people look.
+an operator opens *to read them* — putting the same panel on all sixteen pages would repeat it
+sixteen times and still leave nothing where people look.
 
 Some decisions worth knowing:
 
@@ -427,17 +429,19 @@ page then says only *AI assistant*. No name is written in the console's code.
 | --- | --- | --- | --- |
 | `/dbabrain/login` | GET, POST | no | The form; authenticates and sets the cookie. |
 | `/dbabrain/logout` | POST | no | Revokes the session and clears the cookie. |
+| `/dbabrain/password` | GET, POST | yes | Change one's own password - the only page open while a change is forced. |
 | `/dbabrain/` | GET | yes | The overview: estate counts, and what needs attention. |
 | `/dbabrain/app/<app_code>` | GET | yes | One app: its commands, its status, its config. |
 | `/dbabrain/api/session` | GET | yes | Who is signed in, and until when. |
 | `/dbabrain/api/apps` | GET | yes | The app blocks as JSON. |
 | `/dbabrain/api/config` | GET | yes | Mirrored config records, filterable. |
-| `/dbabrain/api/logs` | GET | yes | One page of a log file, newest first. |
+| `/dbabrain/api/logs` | GET | yes, admin | One page of a log file, newest first. |
 | `/dbabrain/config/<file>` | GET | yes | One config file's records, by collection. |
 | `/dbabrain/config/<file>/<collection>/<key>` | GET | yes | One record, as editable JSON, with its history. |
 | `/dbabrain/config/<file>/<collection>[/<key>]` | POST | yes, level 50 | Create or update a record. |
 | `/dbabrain/config/<file>/<collection>/<key>/delete` | POST | yes, level 50 | Retire a record. |
 | `/dbabrain/apps/<app_command_id>/run` | POST | yes, level 50 | Queue a run. |
+| `/dbabrain/apps/<app_command_id>/cancel` | POST | yes, level 50 | Cancel a queued run (`request_id`). |
 | `/dbabrain/users` | GET | yes, admin | Accounts: role, state, last sign-in, failed sign-ins, sessions; recent sign-in attempts. |
 | `/dbabrain/users` | POST | yes, admin + password | Create an account (role or exact level, initial password, *must change* by default). |
 | `/dbabrain/users/<name>/level` | POST | yes, admin + password | Change its role or level. |

@@ -43,7 +43,7 @@ LEFTOVERS = ("runtime/pre_deploy_*", "runtime/pre_soak_*", "runtime/config_upgra
 NOT_RUNNING = 3
 
 
-#: Folders no other login on the host needs to enter (0.42.0 item 1.408). The container runs as
+#: Folders no other login on the host needs to enter (1.0.0 item 1.408). The container runs as
 #: root and the master reads over SFTP as the owner, so neither loses anything. Directories, not
 #: their trees: a folder another login cannot enter closes every file under it, and ``logs/`` is
 #: tens of GB that a recursive chmod would walk for nothing.

@@ -1,7 +1,7 @@
 # 14. Lib (pure helpers)
 
-`dbabrain/lib/` is the only layer every other component may import **in-process**. 50 modules,
-~8,000 lines. It holds values, vocabularies and rules about values — never operations.
+`dbabrain/lib/` is the only layer every other component may import **in-process**. 144 modules,
+~36,000 lines. It holds values, vocabularies and rules about values — never operations.
 
 It is the counterpart to [`13_common.md`](./13_common.md). The two split the shared surface between
 them on one question, and the question is not "who calls it":
@@ -150,7 +150,7 @@ differently in two places.
 | `rows.py` | `row_value` / `row_text` — one column out of a store row that may not have it |
 | `json_io.py` | reading a `data/*.json` the one way the whole tool reads them |
 | `text_format.py` | one-line text helpers more than one component must agree on — the stored timestamp (`format_utc`) and the `\|`-safe log value. `format_message_time` still lives here as the name producers import, but it is now one call into `timezone.py` rather than a second implementation |
-| `timezone.py` | **the one clock dbabrain shows.** Parses `config.json`'s `timezone` (an IANA name or a fixed offset), resolves it, and renders every operator-facing time as `2026-09-07 07:32:56 +07`. Also `display_now()` — what a `time_window`'s `from_hour`/`to_hour` are compared against — `display_today()`, `file_stamp()`, `label_from_file_stamp()` and `format_display_text()` - plus the two inverses a file that leaves the estate needs: `parse_display()` reads a rendered stamp back into the moment it names (refusing one with no offset rather than guessing a zone) and `utc_file_stamp()` writes `20260912T0130Z`, which says which clock it is on. Bound once by `dbabrain.config.parse_config`; see §Timezone below |
+| `timezone.py` | **the one clock dbabrain shows.** Parses `config.json`'s `timezone` (an IANA name or a fixed offset), resolves it, and renders every operator-facing time as `2026-09-07 07:32:56 +07`. Also `display_now()` — what a `time_window`'s `from_hour`/`to_hour` are compared against — `display_today()`, `file_stamp()`, `label_from_file_stamp()` and `format_display_text()` - plus the two inverses a file that leaves the estate needs: `parse_display()` reads a rendered stamp back into the moment it names (refusing one with no offset rather than guessing a zone) and `utc_file_stamp()` writes `20260912T0130Z`, which says which clock it is on. Bound once by `dbabrain.lib.config.parse_config`; see §Timezone below |
 | `secret_value.py` | a secret named in a JSON object, resolved: an explicit value, an environment variable, or a ref it was handed (`resolve_secret_value`). `common.remote_exec`'s until 0.24.0 - an app needs the same resolution and may not import `common` (R03) |
 | `credential_files.py` | `users.json`'s database and remote credential groups, read (`load_credentials_file`, `load_remote_credentials_file`) - moved out of `common` in 0.24.0 with the data-folder reader, which needs them |
 | `sql_task_catalog.py` | the SQL task configuration, read - `sql_commands.json` and `sql_targets.json` into `SqlCommand` / `SqlTarget`, decided once for the runner and the bot (0.24.0; the runner's until then) |
@@ -269,7 +269,7 @@ A `used_in` path says where records live: `a.b[]` is each item of a list, `a{}` 
 
 `config_references.py` is the second half of that idea and a different guarantee: not *is
 this field valid* but *does this field's pointer land anywhere*.
-`data/config_references.json` declares ten pointers between config files — a backup job's
+`data/config_references.json` declares eleven pointers between config files — a backup job's
 `server_id` into `db_instances.json`, a SQL target's `credential_name` into `users.json` —
 and `check` follows them, failing only on **active** records. It was written the morning an
 active backup failed every cycle with `server_id not found in db_instances.json`: both files
@@ -366,7 +366,7 @@ continuation by the `[part i/n]` marker that the splitter writes.
 | --- | --- |
 | `response.py` | the one response shape every `common` CLI command returns - since 0.26.0 with `error_kind` (`null` on success; `fail(..., kind=)`, default `failed`, an unlisted kind recorded as `internal`) |
 | `request_types.py` | renders the reference's `input_*` / `output_*` entries as static types (`render`) and the typed overloads of `transport.common_cli.run` / `run_allowing_failure` (`render_transport_stub`) - one description of a request, the reference, and the types derived from it rather than written beside it (2026-10-02). Pure: text in, text out; `control.cli request-types --write` writes the two files |
-| `cli_types.py` | **generated** by `request_types.render` - a `TypedDict` per request (`<Command>Request`) and per answer (`<Command>Answer`), 118 of them; held to the reference by `tests/test_cli_types_match_the_reference.py` |
+| `cli_types.py` | **generated** by `request_types.render` - a `TypedDict` per request (`<Command>Request`) and per answer (`<Command>Answer`), 171 of them; held to the reference by `tests/test_cli_types_match_the_reference.py` |
 | `errors.py` | the kinds of error, named - `request`, `not_configured`, `refused`, `unreachable`, `failed`, `config`, `internal` (`KIND_*`, `KINDS`) - and a base per kind (`RequestError` and `ConfigError` are also `ValueError`; `NotConfigured`, `Refused`, `Unreachable`, `OperationFailed` also `RuntimeError`; `InvalidConfig` and `InvalidRequest` are the `config` / `request` kinds for a site that raised a bare `RuntimeError`), so a module's own error class gains a kind without any `except` changing - every class in the tree has one, and no bare `RuntimeError` is raised (rules R48). `kind_of(exc)` - its own kind, `unreachable` for the built-in connection and timeout errors a driver raises, else `internal` (never a guess). The kind is what an answer carries as `error_kind` and `lib.common_cli.CommonCliError.kind` reads back (2026-10-02, `audits/20261002_audit_typed_requests_and_errors.md`) |
 | `request_check.py` | a `common.cli` request held to its command's `input_` entry before the command reads it (rules R49): `check(command, request)` runs `shared_objects.check_record` against the **packaged** reference (never a node's `data/` - R09), with a blank optional string read as "not given"; `refusal(findings)` is the sentence for the `value` and `missing` findings that refuse (`REFUSING`, on since 0.27.0 after a node's 24 hours of real requests measured clean - the first node it ran on, in 0.26.0, refused every SQL task over a wrong reference entry), `measured(findings)` the unknown keys and deprecated spellings that do not. `common/cli_request.py` calls it, and appends the measured ones to `DBABRAIN_REQUEST_CHECK_LOG` when that is set (2026-10-03) |
 | `paths.py` | where the tool is on disk, and — separately — where its configuration is. See below |
@@ -385,6 +385,15 @@ continuation by the `[part i/n]` marker that the splitter writes.
 | `workflow_steps.py` | one step of a Telegram conversation: what may be answered, what may be skipped, where Back goes, and the keyboard the operator sees. See below |
 | `distribution.py` | what the public distribution contains and what stays behind (`is_public`, `public_package_globs`); `PUBLIC_BINARIES`, the pictures that ship although the export's text rule cannot read them, each named with where it came from; `PUBLIC_VERSION`, the released number, edited by hand |
 | `packaging.py` | what to tell a reader to `pip install` when an optional driver is missing (`install_hint`) - built from the installed distribution, never spelled out; the repository and the public package were named apart until 0.29.0 |
+| `version.py` | (0.24.0) `__version__`, the internal version's one source - `dbabrain/__init__.py` re-exports it; the released number is `distribution.PUBLIC_VERSION` |
+| `mcp_tools.py` | (0.38.0) what the MCP server offers, and on what terms: `data/mcp_tools.json` (`parse_mcp_tools`, `state_mcp_tools`), one tool per `common.cli` command (`command_entries`), its hint and key (`is_read_only`, `needs_key`), its input schema (`request_schema`), what is not offered (`COVERED_TOOLS`, `TERMINAL_TOOLS`, `takes_a_secret_only`), the tools that group commands and the names they had (`GROUPED_TOOLS`, `RENAMED_TOOLS`, `FORMER_NAMES`), and what a request may not state (`SECRET_KEYS`, `routes_stated`). [`16_mcp_app.md`](./16_mcp_app.md) |
+| `mcp_tool_text.py` | (1.3.0) `TOOL_TEXT` - each MCP tool's own description: what it does, a verb first, and which sibling to take instead |
+| `backup_scope.py` | (0.34.0) which databases a backup job takes, stated on every job: `databases` (a list) or `all_databases` - `parse_backup_databases`, `require_backup_databases`, `script_env` (the script's `MSSQL_DATABASES`), `state_backup_databases` |
+| `offload.py` | (0.34.0) where a backup goes after it is written - the repository - and where a restore reads it from (`RESTORE_FROM`: `server`, `repository`): `parse_backup_offload`, `OFFLOAD_FIELDS`, `SCANNERS` |
+| `repository_keys.py` | (0.37.0) the repository's age keys, one ring per `server_id`: a key encrypts only before its `encrypt_until` (`DEFAULT_KEY_DAYS` 90, `may_encrypt`, `key_for_encryption`) and decrypts after it |
+| `vault_file.py` | (0.37.0) a certificate vault row as one `.vault.age` file, sealed for dbabrain and an offline recovery key - the `certificate_vault` block (`parse_settings`) |
+| `html_json.py` | `json_for_html` - JSON safe inside an HTML `<script>` block, because a collected name holding `</script>` ended the block (review 0.25.0, B7.1) |
+| `config_exec_fields.py` | which console-editable fields decide what runs, or who may run it (`EXEC_FIELDS`, `PRIVILEGE_FILES`, `sensitive_changes`) - review 0.25.0, F9.1 |
 
 #### `data_files.py` — the list every transfer reads first
 
@@ -532,8 +541,8 @@ to notice.
 Hiding a machine is a statement about *an* estate, which makes it configuration. The library's
 default is now to hide nothing, the list arrives as an argument (`exclude_ip_prefixes`), and the
 apps read it from `reports_config.json` through
-`dbabrain.lib.data_sources.inventory_exclude_ip_prefixes()`. The reader lives in `common` rather
-than here for the usual reason: reading the data folder is an operation, and `lib` is only ever a
+`dbabrain.lib.data_sources.inventory_exclude_ip_prefixes()`. The reader lives in `data_sources`,
+the one reader of `data/`, rather than here for the usual reason: `inventory_render` is only ever a
 function of its arguments.
 
 `tests/test_inventory_exclude_ip_prefixes.py` pins both halves — the library shows everything
@@ -655,7 +664,7 @@ arithmetic.
 
 ### `lib/restore/`
 
-The one subpackage: `moment.py` - a point in time read into the server's clock, for the restore
+One of the two subpackages (the other is `data_sources/`, the data-folder reader): `moment.py` - a point in time read into the server's clock, for the restore
 steps, the backup listings and the workflow alike - and `copy_mode.py` (0.26.0), the three words
 for how a backup's files cross between two hosts (`auto`, `cat`, `sftp` - `copy-files`' transfer
 since 0.38.0; `tar` is refused by name, its stream is gone), read by the restore entry;
@@ -670,7 +679,9 @@ that refuses. `windows.py` (0.39.0) is a restore onto SQL Server running nativel
 Windows: a staging drive path in its three forms (stated with forward slashes, as SFTP names it -
 `/C:/...` - and as SQL Server does, with backslashes), and what such a target refuses by name -
 another engine, a container, a WinRM-only host, a staging that is not a drive path - read by the
-app before anything is copied and by `common` before a host is reached. `spec.py`, `plan.py` and `pitr.py` described the
+app before anything is copied and by `common` before a host is reached. `oracle_chain.py` (0.40.0) is which
+RMAN pieces an Oracle restore from the repository copies, chosen from the chains recorded at backup time
+(`runs_from_rows`, `choose`; `ChainNotRecorded` when none is - never the whole folder). `spec.py`, `plan.py` and `pitr.py` described the
 work of `common.cli restore-database` and went with it in 0.24.0 (rules R43: a third route for a SQL
 Server restore that nothing called). Held to the same purity rule as the flat modules.
 
@@ -692,7 +703,7 @@ Every command in the `common` and `db` CLIs returns the same envelope, built her
 ```
 
 `ok()` and `fail()` build it; `emit()` prints it and returns the exit code, which is a **summary of
-the response**, not a second channel. All 46 commands answer this way.
+the response**, not a second channel. Every command answers this way.
 
 Two details that look like bugs and are not:
 
@@ -703,6 +714,9 @@ Two details that look like bugs and are not:
   exception to it.
 
 ## `common_cli.py` — two readers, and only two
+
+The readers are `dbabrain.transport.common_cli`'s ([`15_transport.md`](./15_transport.md)), built on this
+module's `build_command` and `read_answer`:
 
 ```python
 common_cli.run(command, request, *, timeout_seconds=None, stream_stderr=False)                 # raises on failure
@@ -784,12 +798,13 @@ what it refuses is what is *known* to be impossible:
 The SQL counterpart of `common/backup/spec.py` (*"everything a backup run needs, stated in the
 request rather than looked up"*), added 2026-08-19 alongside `target_profile.py`.
 
-`run-sql` had one door: name a `target`, and the resolver reads `db_instances.json` for the host
-and `users.json` for the login. That is the right default and stays the default. It made two things
-impossible — reaching a machine that is in no inventory, and running without inheriting two file
-reads the caller may not want.
+`run-sql` had one door until 0.24.0: name a `target`, and the resolver read `db_instances.json` for
+the host and `users.json` for the login. It made two things impossible — reaching a machine that is
+in no inventory, and running without inheriting two file reads the caller may not want.
 
-A request may now carry a `connection` block instead, and then **nothing is read**:
+A request carries a `connection` block, and **nothing is read**. Since 0.24.0 it is the only door
+(rules R09): a request naming only a `server_id` is refused (`sql_run.NO_CONNECTION`), and the app
+that holds the `server_id` states the login from its own `data/` (`data_sources.request_fill`):
 
 ```json
 {"connection": {"db_type": "sqlserver", "host": "192.0.2.5", "port": 1433,
@@ -802,13 +817,14 @@ Three fields are required because no default can invent them — **which engine,
 which login**. The version rides in the same block, so a request that is self-contained about the
 connection is self-contained about the *tool* as well.
 
-The one thing that can still touch a file is the password, and only by request: `password` is
-literal and reads nothing, `password_ref` is resolved from the environment first and the encrypted
-store second. That is material rather than config, and it is opt-in.
+The block takes a `password` or a `password_ref`. `common` resolves no ref - it reads no secret store
+and no environment (R09, G3.5: a ref read from the environment sent the node's passphrase, as a
+login password, to the host a request named) - so the app that calls resolves the ref from its own
+store and sends `password`.
 
-`to_resolved()` returns the *same* dict `sql_run.resolve_sqlserver_target` returns, so
-`connect_target`, the legacy-bridge branch and the answer builder cannot tell which door the
-request came in through — otherwise each of them would grow two code paths.
+`to_resolved()` returns the resolved dict `connect_target`, the legacy-bridge branch and the answer
+builder read - the same shape the inventory lookup returned before it went, so none of them grew a
+second code path.
 
 ---
 
@@ -817,9 +833,9 @@ request came in through — otherwise each of them would grow two code paths.
 Recorded here rather than left to be rediscovered. Neither is a rule violation — the guard passes —
 but both are gaps against the house style.
 
-* **Four modules have no module docstring:** `event_policy.py`, `policy_engine.py`,
-  `target_flags.py`, `time_window.py`. Two of them (`policy_engine` at 376 lines, `time_window` at
-  303) are among the largest and most load-bearing in the package. The convention is that a module
+* **Five modules have no module docstring:** `config.py`, `data_sources/metric_targets.py`,
+  `event_policy.py`, `policy_engine.py`, `target_flags.py`. `policy_engine` (365 lines) is among the
+  most load-bearing in the package. The convention is that a module
   docstring says *why the behaviour matters*.
 * **`secret_text.py` sits alongside the value modules** and is the only one whose subject is
   material rather than a rule. It is pure by the guard's definition, but a reader scanning the
@@ -830,4 +846,4 @@ but both are gaps against the house style.
 ## See also
 
 * [`13_common.md`](./13_common.md) — the operations layer and its CLI contract.
-* [`architecture.md`](./architecture.md) — the thirteen ordinals and how a request crosses them.
+* [`architecture.md`](./architecture.md) — the fifteen ordinals and how a request crosses them.

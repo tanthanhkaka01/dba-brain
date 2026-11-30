@@ -403,14 +403,14 @@ Required options are `--server-id`, `--metric-code`, and `--hours`. `--summary-l
 
 These build the architecture inventory health/report **locally on the worker** from the
 metrics already in the runtime store — no SSH, no re-collection. This is the supported home for inventory
-reporting (the control app's `inventory-*` commands are legacy — see
+reporting (the control app's remaining `inventory-health` is legacy — see
 [11_control_app.md](11_control_app.md)).
 
 ```powershell
 # Build only the dated health overlay from collected metrics:
 python -m dbabrain.reports.cli build-inventory-health --days 7
 
-# Full workflow: build overlay -> merge into architecture/database-inventory.json -> render summary:
+# Full workflow: build overlay -> merge into the canonical database-inventory.json -> render summary:
 python -m dbabrain.reports.cli inventory-workflow --days 7
 
 # ...same, plus the styled HTML + Markdown report (TEMPLATE.html / TEMPLATE.md layout):
@@ -487,8 +487,8 @@ last 24 hours, and 20 is exactly what its fleet page and its SLA page could ever
 The seed keeps identity fields only (`SEED_DATABASE_FIELDS`: engine, service, instance, port,
 version, platform, database names) and **no credential reference**, because `<runtime>/reports` is
 the webhost root and a file there is a URL. Every health block arrives from the overlay on the same
-run. An instance registered *after* the seed is not added — the merge reports its id as unknown to
-the canonical inventory; add it to the file.
+run. An instance registered *after* the seed is adopted by the next run (above), with the same
+identity fields.
 
 The styled report's HTML shell is shipped as package data at
 `dbabrain/reports/templates/inventory_report.html`; the renderer (`dbabrain/reports/inventory_report.py`)
@@ -1352,8 +1352,9 @@ Read on the real store, one server per engine: an Oracle 8i server's 13 tiles, 8
 a reading, became 18 with 6; a PostgreSQL server's 13 with 6 became 17 with 4; a SQL Server's 13
 stayed 13, with the same values (Backup, which is decided by policy, is left out of the count).
 
-**Not done:** an Oracle from 10g on has no `PROCESS_LIMIT` / `TABLESPACE_FREE_SPACE` collector at
-all (those are 8i files), so its page gains what it collects and no more; MySQL is untouched; the
+**Not done:** an Oracle from 9i on has no `TABLESPACE_FREE_SPACE` collector at all (an 8i file;
+`PROCESS_LIMIT` has a 9i-and-later variant since 0.30.0), so its page gains what it collects and
+no more; MySQL is untouched; the
 index and SLA pages are as they were.
 
 ## Which rows a level report is allowed to mark as reported
@@ -1647,7 +1648,7 @@ answer: `192.0.2.115`'s `L:` fell 618 GB → 163 GB in three days while `SALESDB
 21 → 428 GB.
 
 The analysis is [`dbabrain/lib/capacity_forecast.py`](../dbabrain/lib/capacity_forecast.py) — in
-`common`, because the fleet page and the server page must not disagree about which volume is about
+`lib`, because the fleet page and the server page must not disagree about which volume is about
 to fill. `server_report.build_capacity()` reads the **raw store rows** (like `backup` and
 `linkedServers`): the chart pipeline drops and caps series for display, and a slope wants every
 sample it can get.
@@ -1813,8 +1814,9 @@ login, so no `OS_*` collector runs for it, and its CPU and Memory tiles read *no
 and memory every five minutes under the same target. That collector names items after the
 container (`db_ops_store:cpu`), so a selector can match by `item_suffix` (`:cpu`, `:memory`), and
 both areas end with it: a target with OS or SQL Server readings shows those, a container target
-shows its container's. The container's CPU is percent of one core (200% is two cores busy) and
-nothing judges it; its memory is percent of the container's limit, WARNING at 90%. A container
+shows its container's. The container's CPU is its share of the CPUs it may use (`:cpu_share`,
+WARNING at 80 %, CRITICAL at 90 % - above), with the older percent-of-one-core `:cpu` row as the
+fallback; its memory is percent of the container's limit, WARNING at 90%. A container
 problem carries its own action - the docker host, `docker ps -a`, `docker logs` - not the CPU note.
 
 **Backup is judged per database against a policy**, never from the newest backup evidence on the
@@ -1885,7 +1887,7 @@ App-specific config file: `config.reports.json`
 
 **Full-suite mode** (default): the reports app reads `config.json` and reads `metric_results` from the shared runtime store written by the metrics app.
 
-**Standalone mode**: copy `config.reports.json` and `data/reports_config.json` next to the EXE. The store must resolve to the same database the metrics app writes, or reports will generate empty summaries. Push commands write to `telegram_send_messages` in that same store; the Telegram app must read it to deliver messages.
+**Standalone mode**: copy `config.reports.json` and `data/reports_config.json` into the folder the app is started from. The store must resolve to the same database the metrics app writes, or reports will generate empty summaries. Push commands write to `telegram_send_messages` in that same store; the Telegram app must read it to deliver messages.
 
 Required config keys: `log_dir`, plus a resolvable runtime store (`store_config_file`, an inline `store` block, or `sqlite_path`).
 
@@ -1897,6 +1899,6 @@ Required config keys: `log_dir`, plus a resolvable runtime store (`store_config_
 
 **`force-hourly-report`**: reads the stored `metric_results`; it starts no process and needs no metrics app beside it.
 
-## EXE Packaging Notes
+## Running Outside the Repository
 
-- `data/db_instances.json` is used for target resolution in `force-hourly-report`. Place it next to the EXE or pass the data path explicitly.
+- `data/db_instances.json` is used for target resolution in `force-hourly-report`. It is read from the tool root's `data/` (`dbabrain/lib/paths.py`); the reports CLI has no data-directory flag, so place it there or point `DBABRAIN_HOME` / `DBABRAIN_DATA_DIR` at it.

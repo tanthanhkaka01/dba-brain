@@ -66,6 +66,7 @@ The shipped commands and their `run_mode`:
 - `APP-REPORTS-CREATE` (`run_mode: "sync"`, `max_parallel: 1`);
 - `APP-SLA-VALIDATE` (`run_mode: "sync"`, `max_parallel: 1`);
 - `APP-TELEGRAM` (`run_mode: "sync"`, `max_parallel: 1`);
+- `APP-TELEGRAM-AI` (`run_mode: "sync"`, `max_parallel: 1`): the assistant's answers;
 - `APP-WEBHOST` (`run_mode: "sync"`, `max_parallel: 1`).
 
 The inventory was an app command of its own (`APP-REPORTS-INVENTORY-WORKFLOW`) until 0.22.0; it is a report now - `rp_inventory_health` in `reports_config.json`, built by `APP-REPORTS-CREATE`'s pass - and `upgrade-config` moves an older node's app command there, keeping its schedule.
@@ -95,7 +96,7 @@ scan reads one JSON file and compares timestamps, and an app with nothing due ex
 the cost of asking is far below the cost of an interval nobody can see in the config they are
 reading.
 
-## Started locked: the passphrase in a file (0.42.0)
+## Started locked: the passphrase in a file (1.0.0)
 
 A node that sets `DBABRAIN_UNLOCK_FILE` (a path on a tmpfs - the worker's compose file names
 `/run/dbabrain/unlock`) is given its passphrase **after** it starts, never in its environment or on
@@ -319,7 +320,7 @@ process started by hand has no identity, and its rows and reaps are judged exact
 **And the other direction — a run that is genuinely still going blocks the next one, across a
 restart.** The `running` row is tested *before* the repeat interval, which matters because almost
 every command repeats far more often than its worst case takes: `APP-BACKUP-RESTORE` repeats every
-30s with a 7200s timeout, since most cycles find nothing to do. Testing the interval first made
+second with an 18000s timeout, since most cycles find nothing to do. Testing the interval first made
 the `running` branch unreachable for exactly the commands that need it, and within a single daemon
 the in-memory duplicate check hid that. Across a restart nothing hid it: on 2026-09-14 a daemon
 started 47 minutes into a restore began a second restore of the same database onto the same
@@ -355,7 +356,7 @@ App-specific config file: `config.jobs.json`
 
 **Full-suite mode** (default): the daemon reads `config.json` and `data/app_commands.json` alongside all other apps. Subprocesses inherit the same working directory and resolve their own configs independently.
 
-**Standalone mode**: copy `config.jobs.json` and `data/app_commands.json` next to the daemon EXE. Set `log_dir` and `runtime_dir` to local absolute paths and point the store at a local file (`sqlite_path` is still the natural setting for a standalone EXE, which has no shared server). The daemon spawns child processes by `command_text`; each child must also be able to resolve its own config independently.
+**Standalone mode**: copy `config.jobs.json` and `data/app_commands.json` into the folder the daemon is started from (`config.jobs.json` is looked up next to `config.json`, then in the working directory - `dbabrain/lib/config.py`). Set `log_dir` and `runtime_dir` to local absolute paths and point the store at a local file (`sqlite_path` is still the natural setting for a standalone layout, which has no shared server). The daemon spawns child processes by `command_text`; each child must also be able to resolve its own config independently.
 
 Required config keys: `log_dir`, `runtime_dir`, plus a resolvable runtime store (`store_config_file`, an inline `store` block, or `sqlite_path`).
 
@@ -380,10 +381,10 @@ exist; absolute paths are used as-is.
 
 The daemon spawns all other apps as subprocesses. If a child app binary or config is missing, the scheduled command records an `error` in `job_runs` and the daemon continues running. No other sub-app crashes as a result.
 
-## EXE Packaging Notes
+## Running Outside the Repository
 
 - `--data-dir` controls where `app_commands.json` is loaded from. Pass it explicitly when running outside the repo.
-- `working_dir` entries in `app_commands.json` are resolved relative to `REPO_ROOT`, `TOOL_ROOT`, or `data_dir`. Use absolute paths in `working_dir` when packaging as EXE.
+- `working_dir` entries in `app_commands.json` are resolved relative to `REPO_ROOT`, `TOOL_ROOT`, or `data_dir`. Use absolute paths in `working_dir` when the tool root is not where the commands' files are.
 
 
 ## Stale run recovery, and what is worth waking someone for

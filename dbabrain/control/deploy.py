@@ -356,7 +356,7 @@ def daemon_start_script(*, remote_dir: str, node_role: str, container: str) -> s
     command for its whole life - `docker inspect`, `ps` on the host - and the daemon then copied it
     onto every child's command line (review 0.25.0, F6.1 / B2.4). Then `-e DBABRAIN_SECRET_KEY`: off
     the argv, but Docker keeps a container's environment in its configuration, so the value was
-    still in `docker inspect` and in clear in `config.v2.json` on the host's disk (0.42.0, 1.409).
+    still in `docker inspect` and in clear in `config.v2.json` on the host's disk (1.0.0, 1.409).
     Now the compose file names an unlock file, the daemon starts locked, and `start_daemon` hands
     the passphrase over afterwards (`control.worker_unlock`).
     """

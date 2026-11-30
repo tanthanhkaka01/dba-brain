@@ -180,3 +180,15 @@ def test_the_usage_text_lists_apps_and_shared_layers_as_the_rules_do() -> None:
     assert "  common " in shared_part and "  db " in shared_part
     assert "  common " not in apps_part and "  db " not in apps_part.split("apps:", 1)[1]
     assert "daemon" in apps_part and "(the jobs app)" in apps_part
+
+
+def test_the_usage_text_lists_every_word_it_dispatches() -> None:
+    """`key-request`, `key-renew` and `key-status` ran from 1.0.0 and `--help` never named them, so
+    the first thing a node without a key needs was a word only the docs knew. Every alias is listed,
+    held here against the table that dispatches, so the next one added cannot be missed the same way."""
+    usage = cli._usage()
+
+    for word in cli.ALIASES:
+        assert f"\n  {word} " in usage, f"{word} is dispatched but not listed by --help"
+    for word in ("key-request", "key-renew", "key-status"):
+        assert f"\n  {word} " in usage

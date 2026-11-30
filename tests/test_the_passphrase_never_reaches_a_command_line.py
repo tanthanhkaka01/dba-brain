@@ -22,7 +22,7 @@ SECRET = "pass phrase with 'quotes' and $dollars"
 
 
 def test_the_deploy_script_starts_the_daemon_with_no_passphrase_at_all():
-    """0.42.0, 1.409: `-e DBABRAIN_SECRET_KEY` kept it off the argv but put it in the container's
+    """1.0.0, 1.409: `-e DBABRAIN_SECRET_KEY` kept it off the argv but put it in the container's
     configuration - `docker inspect`, and `config.v2.json` in clear on the host's disk. The daemon
     now starts locked and is handed the passphrase afterwards (test_a_locked_daemon_*)."""
     script = daemon_start_script(remote_dir="/opt/dbabrain", node_role="worker", container="dbabrain_daemon")

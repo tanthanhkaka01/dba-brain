@@ -84,7 +84,7 @@ def test_deploy_no_longer_keeps_a_rollback_window_of_images():
 
 
 # --------------------------------------------------------------------------- #
-# ...and holds it closed (0.42.0 item 1.408): read 2026-11-20, the unencrypted SSH private keys
+# ...and holds it closed (1.0.0 item 1.408): read 2026-11-20, the unencrypted SSH private keys
 # were 644/664 in a 755 folder - readable by any login on the host, docker group or not.
 # --------------------------------------------------------------------------- #
 def test_the_secrets_are_closed_to_everyone_but_their_owner():

@@ -14,10 +14,8 @@ oracledb>=3.1.0
 # self-contained; used by dbabrain.metrics for db_type=postgresql targets.
 pg8000>=1.31.0
 
-# MySQL/MariaDB driver. dbabrain.common.db_connect has imported it since the metrics app was
-# written, but it was never declared here — a db_type=mysql target would have failed at connect
-# with "pymysql is required". Nobody hit it because the inventory has no MySQL targets yet;
-# declaring it means the first one added just works. Pure-Python, like pg8000.
+# MySQL/MariaDB driver for db_type=mysql targets (dbabrain.common.db_connect). Pure-Python, like
+# pg8000.
 PyMySQL>=1.1.0
 
 # Legacy YAML parser for non-architecture inventory files passed explicitly.
@@ -51,8 +49,9 @@ tzdata>=2024.1
 
 # The AI assistant in Telegram (0.34.0, data/ai_assist.json): the official Claude SDK. Only the
 # assistant imports it, inside its own modules, so a node without it runs everything else and the
-# assistant's job says it is not installed. The worker reaches api.anthropic.com outward; nothing
-# reaches the worker.
+# assistant's job says it is not installed. Since 1.0.0 the same client talks to dbabrain.dev's
+# relay (`provider: dbabrain`, on a dbabrain key) or, on the operator's own key, to
+# api.anthropic.com - outward either way; nothing reaches the node.
 anthropic>=2.3.0
 
 # The MCP server (0.38.0; the image since 0.40.0): `dbabrain mcp serve` / `connect` - the official MCP

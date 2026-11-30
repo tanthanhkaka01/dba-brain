@@ -10,7 +10,7 @@ describes what someone intended, a guard test describes what is true this mornin
 
 ## 1. The components
 
-Ten apps (ORD 03-12) and five shared layers (`db` 01, `logging_ops` 02, `common` 13, `lib` 14,
+Eleven apps (ORD 03-12 and 16) and five shared layers (`db` 01, `logging_ops` 02, `common` 13, `lib` 14,
 `transport` 15) - the kinds are listed in [`rules.md`](./rules.md#the-components). Each app is one
 directory under `dbabrain/` with its own `cli.py`; every component has exactly one reference page under `docs/`.
 
@@ -31,17 +31,18 @@ directory under `dbabrain/` with its own `cli.py`; every component has exactly o
 | [13](./13_common.md) | **Common** — shared operations | `dbabrain/common` | Reaching a host, running SQL, moving a file, handling a secret. Invoked as a CLI, never imported. |
 | [14](./14_lib.md) | **Lib** — shared rules | `dbabrain/lib` | Values and rules that are pure functions of their arguments. Imported everywhere, runs nothing. |
 | [15](./15_transport.md) | **Transport** — the one client | `dbabrain/transport` | Starts `common.cli` and `db.cli` for every component: `lib` builds the command and reads the answer, this runs the process between them. Imports only `lib`. |
+| [16](./16_mcp_app.md) | MCP server | `dbabrain/mcp` | dbabrain as an MCP server: the `common.cli` commands and the runtime store as tools, over stdio for a local client or linked to the dbabrain.dev connector (`dbabrain mcp connect`). |
 
 The root package `dbabrain` is **not** a component and holds nothing of its own (R41): `dbabrain/cli.py`
 is the `dbabrain` entry point and only dispatches - `dbabrain <component> ...` to that
-component's CLI, and `init`, `guide`, `encrypt-secret`, `export-data`, `import-data` to the
-`common.cli` commands of those names (its `dbabrain.config` alias of `dbabrain.lib.config` was deleted in 0.25.0);
+component's CLI, and `init`, `guide`, `encrypt-secret`, `ai-key`, `export-data`, `import-data`,
+`key-request`, `key-renew`, `key-status` to the `common.cli` commands of those names (its `dbabrain.config` alias of `dbabrain.lib.config` was deleted in 0.25.0);
 `dbabrain/__init__.py` re-exports the version from `lib/version.py`. The last command the root
 answered itself, `check-credentials`, is a `common.cli` command since 0.24.0 - the target loader and
 the Telegram resolver it asks moved to `lib.data_sources` - and `dbabrain check-credentials` is an
 alias of it.
 
-**The list is closed.** Anything new is one of the fifteen or it is a sixteenth ORD with its own
+**The list is closed.** Anything new is one of the sixteen or it is a seventeenth ORD with its own
 directory, its own CLI and its own doc. There is no component that quietly is neither.
 
 > **Every component has a doc, and every doc has a component** — both directions, enforced by
@@ -106,13 +107,14 @@ function that owns their shape.
 
 `tests/test_import_boundaries.py::test_a_shared_layer_never_imports_an_app`
 
-`common`, `db`, `logging_ops` and `lib` sit *below* every app, so an import pointing back up
+`common`, `db`, `logging_ops`, `lib` and `transport` sit *below* every app, so an import pointing back up
 inverts the layering. This one is checked because it is invisible at run time: Python resolves the
 cycle happily, the tests pass, and the layering is gone. One audit found seven such edges, each
 added by someone who needed a single function and reached for the nearest copy.
 
 `ALLOWED_UPWARD_IMPORTS` is the escape hatch, and it is deliberately awkward to extend: adding an
 entry means writing down why an app-independent operation could not be expressed without an app.
+It has been empty since 2026-08-15 - both entries it held were closed by moving code down.
 The default answer is to move the shared thing **down**. Two more tests keep the list honest —
 one deletes an allowance whose module is gone, one deletes an allowance nobody uses any more.
 
@@ -120,18 +122,19 @@ one deletes an allowance whose module is gone, one deletes an allowance nobody u
 
 `tests/test_app_common_imports.py::test_an_app_imports_no_common_module_outside_the_baseline`
 
-It runs `python -m dbabrain.common.cli <command> '<json>'` instead. The baseline is a shrinking
-allow-list with a per-entry reason, and a second test fails when an entry stops being used, so the
-list can only get smaller.
+It runs `python -m dbabrain.common.cli <command> '<json>'` instead, through `transport`. The
+baseline was a shrinking allow-list with a per-entry reason, and a second test fails when an entry
+stops being used, so the list could only get smaller - and it is empty now.
 
-Three exceptions are named at the guard rather than left to be discovered:
+**No app is exempt any more.** Three were, each named at the guard, and each has gone:
 
-- **`lib.data_sources`** — the single reader of the `data/` folder. Routing a configuration read
-  through a subprocess would buy nothing and cost every caller a process; one reader of the data
-  folder is worth more than one fewer exception.
-- **`control`** — the deploy tool. It builds the image and the bundle, so it necessarily knows the
-  layout of everything it ships.
-- **`metrics`, for the four modules it executes through.**
+- **`lib.data_sources`** — the single reader of the `data/` folder. It was `common`'s; since 0.24.0
+  it is `lib`'s, which an app imports freely.
+- **`control`** — the deploy tool, left out because it builds the image and the bundle. Since
+  2026-09-26 it runs `common.cli` like every other app.
+- **`metrics`, for the four modules it executed through** — gone since 0.24.0, when execution moved
+  to `common.cli metric-batch`: one process for a batch of a target's due metrics, not one per
+  measurement.
 
 ### `common` starts no processes
 
@@ -139,9 +142,10 @@ Three exceptions are named at the guard rather than left to be discovered:
 
 A shared library that shells out to a CLI has taken a dependency on everything that CLI imports —
 invisible to an import checker and just as binding. Notification routing is the worked example: the
-shared layer used to run the Telegram app's CLI to read its settings. Now each app carries the
-small client that makes that call, and what stayed shared is the **pure rule** for combining the
-answer with an entry's `notify` block. The transport is duplicated per app; the rules are not.
+shared layer used to run the Telegram app's CLI to read its settings. Since 0.24.0 nothing is
+started at all: the configuration parser is `lib`'s (`lib/config.py`), so `lib.telegram_route`
+answers the route in-process, and the **pure rule** for combining it with an entry's `notify` block
+is `lib`'s too. Where a process is needed, `transport` is the one place that starts it.
 
 ### `common` looks nothing up
 
@@ -158,11 +162,10 @@ The failure mode is undramatic: someone needs one helper, adds one import, and t
 component imports in-process quietly starts pulling configuration, a store connection, or an app
 behind it. Then "apps do not import `common`" has been routed around rather than kept.
 
-One exception, named at the guard: `notify` reads the notify-level vocabulary from
-`dbabrain.lib.config`, lazily and failing open, because that vocabulary is data an operator adds by
-registering a chat. The parser is `lib`'s own, so this does not point the layer at anything above
-it. Any *second*
-exception should be argued as hard as this one was.
+There is no exception since 0.24.0. `notify` and `telegram_route` were the two, each reading the
+notify-level vocabulary from `dbabrain.config`; the configuration parser moved into `lib`
+(`lib/config.py`), so they read a sibling and the allowance list at the guard is empty. Any new
+exception should be argued as hard as those two were.
 
 ---
 
@@ -230,7 +233,7 @@ every time — not in a judgement a model re-derives from raw rows on every pass
 that were fine. What the agent's context is then spent on is the part that is genuinely hard: what
 to do about the check that failed.
 
-That is also why the envelope carries `status` and `message` beside `data`. A caller that only
+That is also why the envelope carries `success` and `message` beside `data`. A caller that only
 needs to know whether to care never reads `data` at all.
 
 **One code path, not two.** There is no agent-facing API beside the human-facing one, and that is
@@ -254,7 +257,7 @@ value is that the operation underneath is typed, logged and identical no matter 
 
 Every `common` command takes **one JSON object** — inline, from a file, or on stdin — with the same
 shape as the configuration files, and answers with a response envelope
-(`success` / `operation` / `message` / `error` / `data` / `metrics`).
+(`success` / `operation` / `message` / `error` / `error_kind` / `data` / `metrics`).
 
 Never ad-hoc flags for the payload. That is what lets a configuration file, a chat command and a
 shell caller pass the same request through untranslated, and it is what makes a failing scheduled
@@ -282,8 +285,8 @@ the port, the protocol or the parameter binding wrong.
 scheduler (dbabrain/jobs) — reads data/app_commands.json
   ├─ metrics.cli collect
   │     resolves targets from data/db_instances.json + users.json
-  │     runs common.cli for each measurement           → writes metric_results
-  ├─ sql_tasks.runner                                  → writes sql_task_runs, queues output
+  │     runs common.cli metric-batch per batch of a target's due metrics → writes metric_results
+  ├─ sql_tasks.runner                                  → writes sql_runs, queues output
   ├─ reports.cli run-scheduled
   │     reads metric_results, applies reports_config   → writes runtime/reports, queues findings
   ├─ sla.cli validate

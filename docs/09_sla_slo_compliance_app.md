@@ -6,8 +6,8 @@ The SLA/SLO Compliance App turns the metric history already collected by the Met
 
 ## Package / Files
 
-- `dbabrain/sla/` — `models.py`, `policies.py`, `compliance.py` (SLI/SLO compute), `storage.py` (`SlaStore`), `publish.py` (Telegram + web), `cli.py`.
-- `data/sla_policies.json` — policy definitions.
+- `dbabrain/sla/` — `models.py`, `policies.py`, `compliance.py` (SLI/SLO compute), `months.py` (availability by calendar month), `publish.py` (Telegram + web), `cli.py`; `storage.py` only re-exports `SlaStore`, which lives in `dbabrain/db/sla_store.py`.
+- `data/sla_policies.json` — policy definitions (`init` seeds it from `dbabrain/sla/catalogue/sla_policies.json`).
 - the runtime store declared in `data/store_config.json` — reads `metric_results`; writes `sla_runs` / `sla_results`.
 - `runtime/reports/sla.html`, `runtime/reports/index.html` — published web pages (with `--publish-web`).
 
@@ -23,7 +23,7 @@ The SLA/SLO Compliance App turns the metric history already collected by the Met
 ## Runtime Tables
 
 - Reads `metric_results` (written by the Metrics Engine). Intentional data dependency, not a code import — the SLA app imports no domain logic from metrics/reports/telegram.
-- Writes `sla_runs` (one header row per validation) and `sla_results` (one row per policy **per instance**). Lazy column migration adds `sla_runs.result_count` and `sla_results.target_id` to stores created by earlier versions.
+- Writes `sla_runs` (one header row per validation) and `sla_results` (one row per policy **per instance**). Lazy column migration adds `sla_runs.result_count`, `sla_results.target_id` and `sla_results.details_json` to stores created by earlier versions.
 - With `--notify`, queues a row in `telegram_send_messages` (the Telegram app's send queue).
 - When launched by the App Command Daemon, daemon-level execution is tracked in `job_runs`.
 
@@ -74,9 +74,9 @@ python -m dbabrain.sla.cli --config config.json history --limit 10
 python -m dbabrain.sla.cli --config config.json history --run-id 2
 ```
 
-`validate` flags: `--policies <path>`, `--window-end <iso>`, `--format json|text`, `--no-store`, `--notify`, `--notify-always`, `--publish-web`, `--web-dir <dir>`, `--allow-fail`.
+`validate` flags: `--policies <path>`, `--window-end <iso>`, `--format json|text|markdown`, `--no-store`, `--notify`, `--notify-always`, `--publish-web`, `--web-dir <dir>`, `--allow-fail`. `validate-config` checks the policy file without evaluating data; `list-definitions` lists the active SLI/SLO definitions.
 
-`data/app_commands.json` runs `APP-SLA-VALIDATE` on the **worker**, every 5 minutes (`repeat_interval: 300`):
+The shipped schedule runs `APP-SLA-VALIDATE` every 5 minutes (`repeat_interval: 300`) on any node (`node_role: "all"`; a two-node estate pins it to the worker):
 
 ```text
 python -m dbabrain.sla.cli --config config.json validate --format text --notify --publish-web --allow-fail
@@ -186,9 +186,9 @@ The body carries the headline movement, the `new failed / recovered / unchanged`
 
 A key that was failing and is simply **absent** from this run is reported as "no longer evaluated", never as recovered — a retired policy must not announce a fix that never happened.
 
-Routed by severity to `config.telegram.groups`: any `FAILED` -> `critical`/`error` group, any `AT_RISK`/`NO_DATA` -> `warning` group, else `logging` group. The message's own emoji reflects the **change** (new failure -> critical, recovery-only -> success), applied centrally by `dbabrain/telegram/severity.py`; the producer does not tag. `--notify-always` bypasses all suppression. Requires `config.telegram.enabled = true` and a group for the routed level; otherwise it logs a skip (never errors).
+A group configured for the `sla` level receives every SLA run, pass or fail. Without one it is routed by severity to `config.telegram.groups`: any `FAILED` or `BURNING` -> `critical` group, any `AT_RISK`/`NO_DATA` -> `warning` group, else `logging` group. The message's own emoji reflects the **change** (new failure -> critical, recovery-only -> success), applied centrally by `dbabrain/telegram/severity.py`; the producer does not tag. `--notify-always` bypasses all suppression. Requires `config.telegram.enabled = true` and a group for the routed level; otherwise it logs a skip (never errors).
 
-**Web (`--publish-web`)** — renders a self-contained themed page to `<runtime>/reports/sla.html` (plus a dated `*_sla-report.html` archive) and refreshes `<runtime>/reports/index.html`, a landing hub linking to the SLA page and the inventory report. Served by the Web host app at `http://<worker>:8080/report_dba/sla.html` and `/report_dba/`. The page is only rewritten when `validate --publish-web` runs (hourly by default), so a browser hard-refresh may be needed to see a new run.
+**Web (`--publish-web`)** — renders a self-contained themed page to `<runtime>/reports/sla.html` (plus the day's `YYYYMMDD_sla.html` archive) and refreshes `<runtime>/reports/index.html`, a landing hub linking to the SLA page and the inventory report. Served by the Web host app at `http://<worker>:8080/report_dba/sla.html` and `/report_dba/`. The page is only rewritten when `validate --publish-web` runs (every 5 minutes in the shipped schedule), so a browser hard-refresh may be needed to see a new run.
 
 ## Useful Manual Queries
 
@@ -213,7 +213,7 @@ FROM sla_runs ORDER BY sla_run_id DESC LIMIT 10;
 - Permission errors behind `NO_DATA` on PostgreSQL: grant only `pg_monitor` before considering broader access (see [`04_metrics_engine.md`](./04_metrics_engine.md)).
 - A failing instance is hidden: it is not — each instance is a separate `sla_results` row. Use per-instance output/queries; only `aggregate: true` collapses to one number.
 - No Telegram message: this is usually correct — nothing changed since the last run and the daily reminder is not due. `logs/` records the reason (`sla.notify suppressed: ...`). Otherwise verify `config.telegram.enabled` and a group for the routed level; `--notify-always` forces a send.
-- Web page shows an old run: it only regenerates on the hourly `--publish-web` run; hard-refresh the browser.
+- Web page shows an old run: it only regenerates on the scheduled `--publish-web` run (every 5 minutes as shipped); hard-refresh the browser.
 - Daemon should not stop on failed compliance: use `--allow-fail`.
 
 ## Config Priority
@@ -284,11 +284,11 @@ count that is not met is critical.
 
 **Full-suite mode** (default): reads `config.json` and the shared runtime store written by the metrics app.
 
-**Standalone mode**: copy `config.sla.json` and `data/sla_policies.json` next to the EXE. The store must resolve to the same database the metrics app writes. If the metrics app has never run, all policies return `NO_DATA`. Telegram/web delivery additionally need the relevant `config.json` sections (`telegram`, `runtime_dir`).
+**Standalone mode**: copy `config.sla.json` and `data/sla_policies.json` into the folder the app is started from. The store must resolve to the same database the metrics app writes. If the metrics app has never run, all policies return `NO_DATA`. Telegram/web delivery additionally need the relevant `config.json` sections (`telegram`, `runtime_dir`).
 
 Required config keys: `log_dir`, a resolvable runtime store (plus `runtime_dir` for `--publish-web`, `telegram` for `--notify`).
 
-## EXE Packaging Notes
+## Running Outside the Repository
 
-- The `--policies` path defaults to `data/sla_policies.json` relative to the package. Pass it explicitly when running as EXE.
+- The `--policies` path defaults to `sla_policies.json` in the resolved data folder (`DBABRAIN_DATA_DIR`, else the tool root's `data/`). Pass it explicitly when running outside the repo.
 - The app reads `metric_results` and writes only its own `sla_runs` / `sla_results` (and, on request, `telegram_send_messages` and HTML files). It writes no metric data.

@@ -5,7 +5,7 @@ way 1 of [`audits/20261110_plan_mcp_connector.md`](../audits/20261110_plan_mcp_c
 starts `dbabrain mcp serve`, and every `common.cli` command - and dbabrain's own runtime store - is a
 tool it can call, against the user's own inventory, logins and databases.
 
-> **A dbabrain key for what changes something (1.1.0; in 1.0.0 the whole server needed one).** `dbabrain mcp serve` and `call` start with no key: a tool that only reads (`readOnlyHint` - the `list-*` and `check-*` tools, `db-status`, `describe-object`, `table-info`, `db-activity`, `query-plan`, `store_query`, ...) answers, and a tool marked destructive (`run-sql` and `run-sql-write` among them) answers that it needs a key and how to get one - `dbabrain key-request`, free, an email sign-in ([13](./13_common.md#a-dbabrain-key-key-request-key-renew-key-status-100)) - and none of it runs. `serve` says so once on stderr. The line is the tool's hint (`lib.mcp_tools.needs_key`); each call asks the same door as every gated command (`lib.dbabrain_key.gate_here`, kept a minute), so a key set while the server runs counts within a minute, and after a key's end and its 3 days of grace the destructive tools stop again while the readers go on. **`connect`** - linking the node to dbabrain.dev's connector - needs the key up front: without one a run by hand says how to get one and exits 0, after the grace it refuses with exit 3, and the scheduler does not start it. `dbabrain mcp tools` lists every tool with no key, marked `needs key` / `no key`. [03](./03_app_command_daemon.md#the-dbabrain-key-what-starts-without-one-and-the-warnings-100) has the gate.
+> **A dbabrain key for what changes something (1.1.0; in 1.0.0 the whole server needed one).** `dbabrain mcp serve` and `call` start with no key: a tool that only reads (`readOnlyHint` - the `list-*` and `check-*` tools, `db-status`, `describe-object`, `table-info`, `db-activity`, `query-plan`, `store-query`, ...) answers, and a tool marked destructive (`run-sql` and `run-sql-write` among them) answers that it needs a key and how to get one - `dbabrain key-request`, free, an email sign-in ([13](./13_common.md#a-dbabrain-key-key-request-key-renew-key-status-100)) - and none of it runs. `serve` says so once on stderr. The line is the tool's hint (`lib.mcp_tools.needs_key`); each call asks the same door as every gated command (`lib.dbabrain_key.gate_here`, kept a minute), so a key set while the server runs counts within a minute, and after a key's end and its 3 days of grace the destructive tools stop again while the readers go on. **`connect`** - linking the node to dbabrain.dev's connector - needs the key up front: without one a run by hand says how to get one and exits 0, after the grace it refuses with exit 3, and the scheduler does not start it. `dbabrain mcp tools` lists every tool with no key, marked `needs key` / `no key`. [03](./03_app_command_daemon.md#the-dbabrain-key-what-starts-without-one-and-the-warnings-100) has the gate.
 
 ```
 user's machine:  Claude Desktop / Claude Code
@@ -15,7 +15,7 @@ user's machine:  Claude Desktop / Claude Code
                  the user's databases and hosts            + the runtime store (read-only SELECT)
 ```
 
-Package `dbabrain/mcp/` (`cli.py`, `server.py`, `catalogue/mcp_tools.json`); rules in
+Package `dbabrain/mcp/` (`cli.py`, `server.py`, `relay.py` - way 2's `connect` -, `catalogue/mcp_tools.json`); rules in
 `dbabrain/lib/mcp_tools.py`; settings in `data/mcp_tools.json`.
 
 ## What it offers
@@ -44,7 +44,8 @@ Package `dbabrain/mcp/` (`cli.py`, `server.py`, `catalogue/mcp_tools.json`); rul
   to one answers which tool does it; the commands stay in common.cli. A plural is no wider than its singular: each
   item states its own path (absolute, no wildcard) and `must_be_under`, a verified file also its name, bytes and
   sha256, and one bad or repeated item refuses the whole list before the host is reached.
-  `prune-backup-files` is marked read-only: it answers a retention rule's plan and refuses `delete` (0.38.0).
+  `list-backup-files` with `action` `prune-plan` (`prune-backup-files`) is marked read-only: it answers a retention
+  rule's plan and refuses `delete` (0.38.0).
   `add-sql` is not a tool either (1.439): it is the older one-call form of `sql-command-add` + `sql-target-add`. **`ask` and
   `authorize` are not tools**: they ask a person at the node's terminal, which an MCP call does not have - the
   client's own approval prompt is that person (`TERMINAL_TOOLS`).
@@ -62,7 +63,10 @@ Package `dbabrain/mcp/` (`cli.py`, `server.py`, `catalogue/mcp_tools.json`); rul
 
   The field leads the tool's input schema and is required; the call runs the command it names, without the
   field. The commands stay as they are in common.cli; over MCP a call by a command's own name answers the tool
-  and the value. **A tool switched off under any name it had stays off** (`FORMER_NAMES`): `disabled_tools`
+  and the value - over the protocol too (1.4.0): a name the SDK's server has not registered (a former name, a
+  grouped or covered command, a tool switched off, an unknown name) is answered by `call_tool` with why, and
+  nothing runs - before, the SDK answered `Unknown tool` first, to every client opened before a node's upgrade.
+  **A tool switched off under any name it had stays off** (`FORMER_NAMES`): `disabled_tools`
   naming `restore-log` keeps `restore` off, and `prune-backup-files` keeps `list-backup-files` off.
 - **`store-schema` / `store-query`** are the store tools' names since 1.3.0 (`store_schema` / `store_query`
   before - the only snake_case names); a call by the old name answers the new one, and an old name in
@@ -99,8 +103,9 @@ An app (R03): it never imports `common` - each command runs as `python -m dbabra
    `reason` its rules ask for - exactly as from a terminal with no TTY.
 2. **The client asks the person.** Every tool carries a `title` and exactly one of MCP's hints - the
    directory's rule: `read_only_hint` for one that only reads (`list-*`, `check-*`, `db-status`,
-   `run-sql`, ... - `lib.mcp_tools.READ_ONLY_PREFIXES` / `READ_ONLY_COMMANDS`), `destructive_hint` for
-   every other (the emergency operations, deletes, registrars, copies, restores, `run-sql-write`). Claude
+   `table-info`, ... - `lib.mcp_tools.READ_ONLY_PREFIXES` / `READ_ONLY_COMMANDS`; 28 of the 94 in 1.3.0),
+   `destructive_hint` for every other (the emergency operations, deletes, registrars, copies, restores,
+   `run-sql` and `run-sql-write`). Claude
    asks before a destructive one; descriptions state what a tool does, never how Claude should behave.
 3. **No secret crosses.** Every answer passes `lib.redaction` - each value of the encrypted secret
    store, as itself and as spelt inside JSON, and the shapes a secret is printed in - before Claude
@@ -155,7 +160,7 @@ writes any field a node lacks.
 | `log_calls` | a `job_runs` row per call |
 | `max_chars` | an answer's length; more is cut, and said (1000 and up) |
 | `timeout_seconds` | one command's run (10 and up) |
-| `store_query_max_rows` / `store_query_timeout_seconds` | `store_query`'s cap and statement timeout |
+| `store_query_max_rows` / `store_query_timeout_seconds` | `store-query`'s cap and statement timeout |
 | `store_blocked_tables` | store tables neither listed nor readable |
 | `disabled_tools` | tool names not offered, e.g. `["run-cmd", "rotate-password"]` |
 
@@ -225,6 +230,12 @@ claude.ai (account X) --OAuth + MCP--> Worker mcp.dbabrain.dev     sign-in: Clou
   (`DBABRAIN_MCP_NODE_TOKEN`); the Worker keeps only its SHA-256, and a new link revokes the old one.
 - **One account reaches only its own node:** the Worker routes by the signed-in email to that email's
   relay object; a node token resolves to its own account only.
+- **A node that cannot be reached is an answer, not a 502** (1.4.0): the relay sends to the node's newest
+  OPEN socket (a socket the node just closed while it connects again is listed for a while and is passed
+  over); with none, or no answer in 120 s, the Worker answers the request itself - a tool call as a tool
+  result with `isError` saying the node's connection closed (nothing ran) or the node did not answer in time
+  (`connector/worker/src/node-answer.ts`). An exception in `/mcp` is caught, answered and audited (route
+  `error`) - claude.ai's proxy otherwise shows a bare `502 Bad Gateway`.
 - **No node yet:** the account reaches the **public demo** - two lab databases with a made-up shop,
   only the read-only tools (computed from the hints, `connector/demo/seed.py`), 60 s per command, a 30 s
   statement cap, CPU caps on its containers, and at most 20 calls a minute per account. It is what the
@@ -311,7 +322,7 @@ submission): submitted by the operator at claude.ai/directory/manage -> Submit n
 | Command | What |
 | --- | --- |
 | `dbabrain mcp serve [--home DIR]` | the MCP server on stdio |
-| `dbabrain mcp tools [--home DIR] [--json]` | the tools this node offers, each read-only / changes / DESTRUCTIVE |
+| `dbabrain mcp tools [--home DIR] [--json]` | the tools this node offers, each read-only or DESTRUCTIVE and `needs key` / `no key` |
 | `dbabrain mcp serve --http [--bind ADDR] [--port N] [--allowed-host HOST]` | way 2's origin: Streamable HTTP on `/mcp`, stateless, JSON answers; every request needs `Authorization: Bearer <DBABRAIN_MCP_HTTP_TOKEN>` (32 characters or more, from the environment only - the Worker on dbabrain.dev holds it); `/healthz` answers `ok` without it; `--allowed-host` is the Host the tunnel delivers (DNS-rebinding protection) |
 | `dbabrain mcp connect [--home DIR] [--relink]` | this machine as YOUR node of dbabrain.dev: links it once (a code to approve after signing in), then keeps one outbound WebSocket; every request is answered by the SDK's own server in this process and logged with `asked_by`. A link not approved, or a token refused, ends in one sentence (exit 1) |
 | `dbabrain mcp connect --wait-for-link` | the same, **as a service** (0.40.0): never starts a link - with no token it says once that the node is not linked and reads the secret store again every minute; a refused token is set aside until a new one is stored. The token comes from a `connect` run once by hand. The estate runs it on the worker as `APP-MCP-CONNECT` (repeat 0, timeout 0, retry 60); it is not in the shipped schedule, which holds only what runs on an empty install. Held by `tests/test_a_node_service_waits_for_its_link.py` |

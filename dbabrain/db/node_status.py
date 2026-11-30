@@ -9,7 +9,7 @@ master's ``control worker-status`` runs it over SSH:
     python -m dbabrain.db.cli [--config config.json] node-status [--json] [--no-metrics]
 
 It was ``jobs.status`` until 1.0.0. The control app starting it was one app driving another's CLI
-(rules R42), unseen while the call was a shell string; 0.42.0's 1.409 made it an argv list, the
+(rules R42), unseen while the call was a shell string; 1.0.0's 1.409 made it an argv list, the
 full suite of 2026-11-21 caught it, and the operator chose to move the report into the shared
 ``db`` layer. The scheduling rules it reads by moved to ``lib.app_schedule`` with it; ``jobs.status``
 still answers, as this module.

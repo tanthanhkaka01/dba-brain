@@ -10,7 +10,7 @@ The SQL Task Runner runs scheduled SQL task workflows against configured targets
 - `data/sql_commands.json`
 - `data/sql_targets.json`
 - `assets/tasks/` — the SQL, and `assets/tasks/python/` for a task fed by a program
-- the runtime store declared in `data/store_config.json` (PostgreSQL in this tree; `runtime/dbabrain.sqlite` when the backend is `sqlite`)
+- the runtime store declared in `data/store_config.json` (`runtime/dbabrain.sqlite` when the backend is `sqlite`, which is where a fresh `init` starts; PostgreSQL when the file says so)
 
 ## Runtime Tables
 
@@ -218,13 +218,7 @@ ip, port and login for every one.
 
 ## JSON Export Outputs
 
-SQL task `14` (`SQLSERVER-014-EXPORT-TICKET-DETAIL-JSON`) is used by Telegram command `/spbot_json_exp_ticket_detail`. The SQL runner stores the task result in `sql_runs.result_json`; the Telegram command then writes the `ResultJson` column to a JSON file under:
-
-```text
-runtime/output/telegram/json_exports/json_exp_ticket_detail_YYYYMMDD_HHMMSS/
-```
-
-The timestamped folder name is deterministic and safe for Docker/Linux paths. The folder is created before writing the file; if it cannot be created, the Telegram command reports a clear folder-creation error.
+A task that should deliver its rows as JSON says so on its target: `"output": {"format": "json", ...}`. The run writes the result sets through the same renderer as every other file format (`{"columns": [...], "rows": [[...]]}`, see *Result delivery: the `output` block* below) and queues the file as a Telegram document; `/spbot_run_sql_task <sql_id>` runs it on demand. There is no per-task export command: the bespoke `/spbot_json_exp_ticket_detail`, which pinned one estate's `sql_id` in its argv, was removed when `json` became an output format.
 
 Normal SQL task runtime output is written to `logs/sql_tasks_runtime.log`. Telegram failure replies should not dump normal `LOGGING` lines from that file/stdout; they should show stderr or the meaningful final error line.
 
@@ -365,7 +359,7 @@ python -m dbabrain.sql_tasks.runner --config config.json run-sql-id --sql-id 12 
 flag naturally while a Telegram command renders one template per argv entry and has a single slot
 to fill; `--params` is split with shell quoting rules, so `"note=needs a look"` survives.
 
-**The value is bound, never interpolated.** `common.sql_execution.build_parameter_prelude` emits
+**The value is bound, never interpolated.** `lib.sql_text.build_parameter_prelude` emits
 `DECLARE @spid int = ?;` and hands the value to the driver — the caller is a chat message, and
 pasting it into the script is how that becomes arbitrary SQL. Only the **name** and the **type**
 reach the SQL text, because neither can be bound, so both are validated first: the name against an
@@ -571,7 +565,7 @@ Two things this **cannot** do, and both have bitten:
   session is killed by hand.
 - **It cannot see how long a task really takes.** Set the target's `timeout` above the longest real
   cycle, and keep it below the `timeout` on the `APP-SQL_TASKS` entry in `data/app_commands.json`
-  (1800 s) — above that the daemon kills the scan first and the reaper only records the aftermath.
+  (18000 s as shipped) — above that the daemon kills the scan first and the reaper only records the aftermath.
 
 It reports what it closes: a target with `alert_on_error.enabled` gets a Telegram message naming the
 run and warning that the SQL may still be executing. Before 2026-09-03 it did not, and sql_id 28 sat
@@ -602,7 +596,7 @@ App-specific config file: `config.sql_tasks.json`
 
 **Full-suite mode** (default): the runner reads `config.json`, resolves `REPO_ROOT` paths for secrets and inventory, and queues Telegram alerts into the shared runtime store.
 
-**Standalone mode**: copy `config.sql_tasks.json`, `data/sql_commands.json`, `data/sql_targets.json`, and relevant `assets/tasks/` files next to the EXE. Point the store at a local path - a standalone EXE is the one layout where `sqlite_path` is still the natural setting, because it has no shared server. Credential and inventory files must also be co-located or the runner will attempt connections without them (gracefully returning empty results).
+**Standalone mode**: copy `config.sql_tasks.json`, `data/sql_commands.json`, `data/sql_targets.json`, and relevant `assets/tasks/` files into the folder the runner is started from. Point the store at a local path - a standalone layout is the one where `sqlite_path` is still the natural setting, because it has no shared server. Credential and inventory files must also be co-located or the runner will attempt connections without them (gracefully returning empty results).
 
 Required config keys: `log_dir`, plus a resolvable runtime store (`store_config_file`, an inline `store` block, or `sqlite_path`).
 
@@ -619,7 +613,7 @@ Required config keys: `log_dir`, plus a resolvable runtime store (`store_config_
 - `telegram_chat` — the notify level whose group receives the message (`logging`/`warning`/`critical`/`error`/`test`/`private`); resolved against the level map in `data/telegram_groups.json` (`level_chat_map`).
 - `chat_id` — an explicit chat_id override; when non-empty it wins over `telegram_chat`, routing that target to a specific chat.
 
-`alert_on_error` fires on **both** ways a run can fail: the exception path inside `run_sql_target`,
+`alert_on_error` fires on **both** ways a run can fail: the exception path inside `run_one_sql_task`,
 and `mark_stale_running_sql_runs`, which closes out a run whose process died before it could report
 anything (see *Stale running rows* below). The second one used to write the error row and log it and
 nothing else, so a killed run was silent in Telegram no matter what the target asked for.
@@ -628,10 +622,10 @@ The legacy boolean form (`logging_on_run: true`) is still accepted and behaves a
 
 Use `python -m dbabrain.telegram.cli groups` to print the whole level -> chat_id map, or `python -m dbabrain.telegram.cli route <level>` for one level's `{enabled, alert, chat_id}`. Routing is the Telegram app's, so it answers; `common` reads no Telegram settings.
 
-## EXE Packaging Notes
+## Running Outside the Repository
 
 - Credentials come from `data/encrypted_secret_text.json` (decrypted with the `--key_base64`/`--key` passphrase or `DBABRAIN_SECRET_KEY`) and targets from `data/db_instances.json`, both resolved through `dbabrain/lib/data_sources/`. Provide the `data/` directory and supply the key, or tasks will run without credentials.
-- SQL file paths in `sql_commands.json` are resolved relative to `TOOL_ROOT` and `REPO_ROOT`. Use absolute paths when packaging as EXE.
+- SQL file paths in `sql_commands.json` are resolved relative to `TOOL_ROOT` and `REPO_ROOT`. Use absolute paths when the SQL files live elsewhere.
 
 ## Adding a SQL task at runtime (add-sql admin)
 
@@ -668,7 +662,7 @@ keep working; every flag is the same key without the dashes - each of its spelli
 dest was a key, and `display_name` (dest `sql_name`) was refused: this example, and every
 registration from the Telegram bot, failed (1.66). `"inactive": true` registers without
 enabling, `"manual_only": true` is a shortcut for `"repeat_interval": -1`, and
-`"output": "none|plain|xlsx|csv|txt|xml"` sets the delivery format.
+`"output": "none|plain|xlsx|csv|txt|xml|json"` sets the delivery format.
 
 A task reports its runs and its failures at the `sql` level where a Telegram group defines one,
 else at `logging` / `error`, which every install has; `logging_chat` / `error_chat` name another.
@@ -874,6 +868,7 @@ What a finished run does with its rows is a property of the **target**:
 | `format` | What the run delivers |
 | --- | --- |
 | `xlsx` `csv` `txt` `xml` `json` | The result sets are written to `runtime/output/sql_tasks/sql_<NNN>_<task>_<stamp>.<format>` and queued as **one Telegram document** message. The inline table is suppressed — it would only repeat the attachment. `txt`, `csv` and `json` hold every shape the script returned; `xlsx` and `xml` hold one table, and the run notes any set left out. |
+| `none` | The task runs and reports success/failure only. What a maintenance `UPDATE` wants. |
 | `plain` | The rows are rendered as a markdown table inside the run message. **Every fetched row is shown** — a body past Telegram's 4096-char limit is split across messages by `dbabrain.lib.telegram_text.split_telegram_message` rather than clipped, because the rows that used to fall off the end were the ones somebody ran the task to see. Still clipped to 8 columns × 24 characters per cell, so a row stays on one phone-width line. How many rows are fetched is `output.max_rows` — see below. |
 
 **Result sets with the same columns are one table.** A task that runs its SQL once per batch
@@ -919,7 +914,6 @@ hundred rows, `output.format: "xlsx"` is the right answer, not a bigger `max_row
 `sql_runs.result_json`. It used to be defined as `= MAX_RESULT_ROWS`, so raising what an operator
 sees in chat would have multiplied the size of every stored run row as a side effect. The store's
 budget and the reader's are different questions and now have different numbers.
-| `none` | The task runs and reports success/failure only. What a maintenance `UPDATE` wants. |
 
 **`output` and `notify` are required on every target, and a missing one is refused by name.**
 
@@ -958,11 +952,11 @@ The document is queued as **its own message**, not attached to the run log: the 
 line that belongs in the notify chat, the file is a deliverable that belongs where it was asked
 for — and a target with `logging_on_run` disabled must still receive the export it configured.
 
-**Row cap.** A task normally captures at most `MAX_RESULT_ROWS` (100) rows per result set: that is
-the preview stored in `sql_runs.result_json` and pasted into the message. A target that exports a
-**file** (any of `xlsx` / `csv` / `txt` / `xml`) raises it to `XLSX_MAX_ROWS` (50 000, the same ceiling `/spbot_sql_to_xlsx` uses) — otherwise the
-workbook holds the first 100 rows of a 5 000-row answer and nothing says so, because the file
-looks complete. What lands in the store is trimmed back to 100 rows plus a `rows_omitted` count,
+**Row cap.** A task normally fetches `output.max_rows` rows per result set (`DEFAULT_INLINE_MAX_ROWS`,
+1000, when unset) - what is pasted into the message. A target that exports a
+**file** (any of `xlsx` / `csv` / `txt` / `xml` / `json`) raises it to `XLSX_MAX_ROWS` (50 000, the same ceiling `/spbot_sql_to_xlsx` uses) — otherwise the
+workbook holds the first rows of a larger answer and nothing says so, because the file
+looks complete. What lands in the store is trimmed back to `STORED_RESULT_MAX_ROWS` (100) rows plus a `rows_omitted` count,
 so one export does not become a multi-megabyte row in Postgres; `row_count` stays the real total.
 
 A script that returns no result set produces no workbook (a one-empty-sheet file tells the
@@ -976,17 +970,17 @@ task-produced file and an ad-hoc one are the same artifact. The other file forma
 export and an ad-hoc one cannot drift into two different-looking files. In `csv` a SQL NULL is an
 empty **unquoted** field and `""` is the empty string (PostgreSQL's `COPY ... WITH CSV`
 convention); in `txt` and `xml` it is spelled out. Which set of formats writes a file is
-`config_admin.FILE_OUTPUT_FORMATS` — three separate decisions read it (row cap, write the
+`lib.task_output.FILE_OUTPUT_FORMATS` — three separate decisions read it (row cap, write the
 document, suppress the inline table) and each was spelled `== "xlsx"` before the others existed.
 
 ### Telegram: `/spbot_add_sql` (admin, multi-step)
 
-The same engine is exposed as the Telegram command `spbot_add_sql` (`command_type=10`, private
+The same engine is exposed as the Telegram command `spbot_add_sql` (`command_type=100`, private
 chat only). The bot walks the operator through five prompts — **server_id → display_name → schedule
 → output → SQL body** — via the standard conversation-state machinery.
 
 **`db_type`, instance and target database are not asked for.** `db_instances.json` already
-records all three against the server, so `resolve_target_from_server_id` fills in `db_type`,
+records all three against the server, so `lib.data_sources.resolve_sql_target_fields` fills in `db_type`,
 `service_name`, `instance_name` and `credential_name` from the `server_id` alone. Asking made the
 conversation four messages longer *and* gave the operator three more chances to enter something
 that does not resolve — which is exactly how `SQLSERVER-017` was created with a null instance and
@@ -995,7 +989,7 @@ server running two instances; that is rejected with a message naming them, rathe
 because picking one would run the SQL against a database nobody named.
 
 The **schedule** step accepts `manual` (written as `repeat_interval: -1`), `default`, or
-`from_hour to_hour repeat_interval timeout`. The **output** step accepts `xlsx` / `csv` / `txt` / `xml` / `plain` / `none`.
+`from_hour to_hour repeat_interval timeout`. The **output** step accepts `xlsx` / `csv` / `txt` / `xml` / `json` / `plain` / `none`.
 
 The final SQL-body step accepts the SQL **inline** (paste as one message) **or as a
 `.sql` file attachment** (the `sql_text` parameter is flagged `accept_file`; the worker downloads

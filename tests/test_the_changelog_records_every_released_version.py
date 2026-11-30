@@ -18,6 +18,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CHANGELOG = ROOT / "CHANGELOG.md"
 RELEASES = ROOT / "docs" / "releases"
+#: Where a version goes when `CHANGELOG.md` has carried it past `KEPT_IN_CHANGELOG` releases.
+ARCHIVE = RELEASES / "CHANGELOG_ARCHIVE.md"
+#: The operator, 2026-11-28: the changelog had grown to 4,441 lines over 50 versions - keep three or
+#: four, move the older ones to another file. Four, so a reader one major version behind still finds
+#: every step since 1.0.0 on the page they open.
+KEPT_IN_CHANGELOG = 4
+#: Both files, newest first: `CHANGELOG.md` then the archive, one sequence split in two.
+CHANGELOG_FILES = (CHANGELOG, ARCHIVE)
 
 #: `## [0.14.0] - 2026-09-09`
 _SECTION_RE = re.compile(r"^## \[(\d+\.\d+\.\d+)\] - (\d{4}-\d{2}-\d{2})\s*$", re.M)
@@ -34,8 +42,13 @@ def _public_version() -> str:
     return PUBLIC_VERSION
 
 
+def _sections(path: Path) -> list[tuple[str, str]]:
+    """``(version, date)`` of each released section in one file, in file order."""
+    return _SECTION_RE.findall(path.read_text(encoding="utf-8"))
+
+
 def _changelog_versions() -> set[str]:
-    return {match.group(1) for match in _SECTION_RE.finditer(CHANGELOG.read_text(encoding="utf-8"))}
+    return {version for path in CHANGELOG_FILES for version, _ in _sections(path)}
 
 
 def _released_notes() -> list[str]:
@@ -58,7 +71,7 @@ def _released_notes() -> list[str]:
 def test_every_released_version_has_a_changelog_section() -> None:
     missing = [version for version in _released_notes() if version not in _changelog_versions()]
     assert not missing, (
-        f"released with notes but no CHANGELOG.md section: {missing}. Cut one from [Unreleased] — "
+        f"released with notes but no section in CHANGELOG.md or its archive: {missing}. Cut one from [Unreleased] — "
         "only what changed since the previous released version. See release_process.md §3.4a."
     )
 
@@ -80,13 +93,34 @@ def test_the_changelog_keeps_an_unreleased_heading() -> None:
 
 
 def test_changelog_sections_are_newest_first_and_each_dated() -> None:
-    """Out of order, a reader comparing two versions reads the wrong direction."""
-    matches = _SECTION_RE.findall(CHANGELOG.read_text(encoding="utf-8"))
+    """Out of order, a reader comparing two versions reads the wrong direction. The archive goes on
+    where `CHANGELOG.md` stops, so the two read as one sequence."""
+    matches = [match for path in CHANGELOG_FILES for match in _sections(path)]
     versions = [_version(version) for version, _ in matches]
 
     assert versions == sorted(versions, reverse=True), (
-        f"CHANGELOG.md sections are not newest first: {[v for v, _ in matches]}")
+        f"CHANGELOG.md then its archive are not newest first: {[v for v, _ in matches]}")
     assert len(set(versions)) == len(versions), "a version has two sections"
+
+
+# --------------------------------------------------------------------------- #
+# The changelog keeps the last few versions; older ones are archived
+# --------------------------------------------------------------------------- #
+def test_the_changelog_keeps_only_the_last_released_versions() -> None:
+    """A reader deciding whether to upgrade wants the last few versions, not 50 of them. The cut of a
+    new version makes one too many here, and this fails until the oldest is moved to the archive -
+    the move is part of the cut, so it cannot be forgotten."""
+    kept = [version for version, _ in _sections(CHANGELOG)]
+    assert len(kept) <= KEPT_IN_CHANGELOG, (
+        f"CHANGELOG.md carries {len(kept)} released versions {kept}; keep the last {KEPT_IN_CHANGELOG} "
+        f"and move the oldest, with its link, to the top of {ARCHIVE.relative_to(ROOT).as_posix()}.")
+
+
+def test_the_changelog_points_at_its_archive_and_the_archive_has_no_unreleased() -> None:
+    text = CHANGELOG.read_text(encoding="utf-8")
+    assert "(./docs/releases/CHANGELOG_ARCHIVE.md)" in text, "CHANGELOG.md must link to the older versions"
+    assert not re.search(r"^## \[Unreleased\]", ARCHIVE.read_text(encoding="utf-8"), re.M), (
+        "the archive holds released versions only; entries land in CHANGELOG.md")
 
 
 def test_an_abandoned_number_has_no_section() -> None:
@@ -119,12 +153,16 @@ def test_every_version_links_to_what_changed_since_the_one_before() -> None:
     """Keep a Changelog ends with a link per heading: without it `## [0.39.0]` renders as bare
     brackets, and the one thing a heading can point a reader at - the diff - is not there. A link
     added by hand at release time is the step that gets forgotten, so its absence fails here."""
+    for path in CHANGELOG_FILES:
+        text = path.read_text(encoding="utf-8")
+        links = dict(_LINK_RE.findall(text))
+        versions = [version for version, _ in _SECTION_RE.findall(text)]
+        missing = [v for v in versions if v not in links and v not in NEVER_TAGGED]
+        assert not missing, f"{path.name} sections with no link at the end of the file: {missing}"
+
     text = CHANGELOG.read_text(encoding="utf-8")
     links = dict(_LINK_RE.findall(text))
     versions = [version for version, _ in _SECTION_RE.findall(text)]
-
-    missing = [v for v in versions if v not in links and v not in NEVER_TAGGED]
-    assert not missing, f"CHANGELOG.md sections with no link at the end of the file: {missing}"
     assert links.get("Unreleased", "").endswith(f"/compare/v{versions[0]}...HEAD"), (
         f"[Unreleased] must compare the newest released version, v{versions[0]}, with HEAD")
 
@@ -172,8 +210,8 @@ def short_form_problems(body: str) -> list[str]:
     return problems
 
 
-def _sections_held_to_the_short_form() -> dict[str, str]:
-    text = CHANGELOG.read_text(encoding="utf-8")
+def _sections_held_to_the_short_form(path: Path = CHANGELOG) -> dict[str, str]:
+    text = path.read_text(encoding="utf-8")
     text = text[:_LINK_RE.search(text).start()] if _LINK_RE.search(text) else text
     heads = list(_HEADING_RE.finditer(text))
     held = {}
@@ -189,6 +227,8 @@ def _sections_held_to_the_short_form() -> dict[str, str]:
 def test_unreleased_and_every_version_from_0_40_0_are_written_short() -> None:
     held = _sections_held_to_the_short_form()
     assert "Unreleased" in held, "entries land under [Unreleased]: it is held to the form as they land"
+    # A version keeps its short form when it moves to the archive.
+    held.update(_sections_held_to_the_short_form(ARCHIVE))
 
     found = {name: problems for name, body in held.items() if (problems := short_form_problems(body))}
     assert not found, (
