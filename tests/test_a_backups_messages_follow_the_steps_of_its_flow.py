@@ -403,6 +403,66 @@ def test_a_bundle_that_could_not_be_carried_is_said_and_the_backup_stands(world,
     assert w.titles[-1] == "10. Backup process done"
 
 
+# --------------------------------------------------------------------------- #
+# Step 3 always says the instance's metadata (1.5.0, 1.451)
+# --------------------------------------------------------------------------- #
+# The operator, 2026-11-15: metadata steps are always said. On 2026-11-30 the chat of a FULL that had
+# exported its bundle read exactly like an entry with it off - nothing - and the bundle that never left
+# the node (no repository_path) was nowhere in it either.
+def _metadata_said(w):
+    return [line for line in w.lines_of("3") if "instance metadata" in line]
+
+
+def test_an_entry_with_metadata_off_says_it_exports_none(world):
+    w = world(offload=_offload())
+    w.backup()
+    assert _metadata_said(w) == ["- instance metadata: not exported by this entry (server_metadata off)"]
+
+
+def test_a_bundle_kept_on_the_node_is_said_at_step_3_and_its_missing_carry_at_step_5(world, monkeypatch):
+    w = world(offload=_offload())
+    w.job = dataclasses.replace(w.job, server_metadata=ServerMetadataPlan(enabled=True, repository_path=""))
+    monkeypatch.setattr(B, "export_for_backup", lambda *a, **k: {
+        "ok": True, "status": "WARN",
+        "warnings": ["export.encryption: 4 prerequisite(s)", "export.secrets: 13 placeholder(s)"]})
+    monkeypatch.setattr(B, "summarize_server_metadata", lambda result: dict(result))
+    w.backup()
+    assert _metadata_said(w) == ["✅ instance metadata exported · kept on this node · WARN: encryption, secrets"]
+    assert (f"⚠ instance metadata bundle not carried to {REPO} - it is kept on this node only "
+            "(state server_metadata.repository_path to carry it)") in w.lines_of("5")
+    assert w.titles[-1] == "10. Backup process done"
+
+
+def test_a_bundle_with_a_repository_path_says_where_step_5_carries_it(world, monkeypatch):
+    w = world(offload=_offload())
+    _exporting(w, monkeypatch, carried=True)
+    w.backup()
+    assert _metadata_said(w) == ["✅ instance metadata exported · carried to /r/SRV/_i at step 5"]
+    assert not any("kept on this node only" in line for line in w.lines_of("5"))
+
+
+def test_an_export_that_failed_is_a_warning_and_the_backup_stands(world, monkeypatch):
+    w = world(offload=_offload())
+    w.job = dataclasses.replace(w.job, server_metadata=ServerMetadataPlan(enabled=True, repository_path=""))
+    monkeypatch.setattr(B, "export_for_backup", lambda *a, **k: {"ok": False, "error": "VIEW SERVER STATE denied"})
+    monkeypatch.setattr(B, "summarize_server_metadata", lambda result: dict(result))
+    w.backup()
+    assert _metadata_said(w) == ["⚠ instance metadata export failed: VIEW SERVER STATE denied"]
+    assert not any("kept on this node only" in line for line in w.lines_of("5"))
+    assert w.titles[-1] == "10. Backup process done"
+
+
+@pytest.mark.parametrize("db_type, why", [
+    ("postgresql", "pg_basebackup copies the whole cluster, its roles included"),
+    ("oracle", "RMAN takes the controlfile and the spfile with it"),
+])
+def test_a_physical_backup_says_its_metadata_is_inside_it(world, db_type, why):
+    w = world()
+    w.job = dataclasses.replace(w.job, db_type=db_type)
+    w.backup()
+    assert _metadata_said(w) == [f"- instance metadata: inside the backup - {why}"]
+
+
 @pytest.mark.parametrize("chain, line, level", [
     ({"pieces": 3}, "✅ RMAN chain recorded: 3 piece(s)", "logging"),
     ({"error": "RuntimeError: ssh timed out"}, "⚠ RMAN chain not recorded - RuntimeError: ssh timed out", "warning"),

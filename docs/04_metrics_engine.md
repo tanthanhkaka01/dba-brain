@@ -714,6 +714,31 @@ of the pass.
 the move, its 23 scenarios held to the rows that code stored; it holds 24 now. The request, the answer and the item
 kinds: [`13_common.md`](./13_common.md) → `metric-batch`.
 
+### A server that does not connect is one row, not one per metric (1.5.0, 1.457)
+
+A SQL Server at an address that answered nothing gave `INSTANCE_STATUS` CRITICAL and a WARNING
+`CONNECT_FAILED` row for every other SQL metric due - ~36 on a new install - each after its own
+connect attempt (ODBC, then pymssql, each to its timeout): over a minute a pass, and an alert per row,
+for one fact. Three things now hold it to one row, and cost a server that answers nothing:
+
+- **A batch asks a refused target once.** Inside `metric-batch`, a connect that failed is remembered
+  for the rest of that batch, by database: the later items answer the same failure - same message,
+  `connect` phase - without asking again. The next batch asks afresh. A PostgreSQL database that refused
+  stands for itself only (`tests/test_a_target_that_does_not_connect_is_asked_once_per_batch.py`).
+- **The availability batch goes first.** A server's batch of category `availability` (where
+  `INSTANCE_STATUS` is) runs before its other batches; those wait for that one batch only - never for
+  another server, never for a slow category - and if it met a refused connect (`Connection failed:`,
+  `Credential not found`, `Credential could not be resolved` on a whole read, never a statement that
+  failed after connecting or one database of a walk), the server's other **SQL** metrics are not run
+  this pass: no row, so they stay due and the next pass asks again, and the coverage shows them not
+  collected. The OS metrics go onto the host another way and still run.
+- **One batch's refusals are one row.** The SQL metrics of one batch that all met the same refusal
+  keep one row - the CRITICAL one, `INSTANCE_STATUS`'s - and the rest are left due.
+
+The run's message says it first: `SKIP unreachable server=<id> sql_metrics=<n>: <the failure>`. Measured
+on a new install against an address that answers nothing: 36 rows and over 60 s before, 1 row and
+1-2 s after (`tests/test_metric_collection_parallelism.py`, the gate tests).
+
 ## Package / Files
 
 - `dbabrain/metrics/` - `batch.py` sends a target's prepared items; `executor.py` prepares a SQL

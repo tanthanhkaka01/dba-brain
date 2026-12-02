@@ -244,6 +244,7 @@ def build_ops_status(
     watermark_text = watermark.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     commands = [item for item in load_app_commands(data_dir) if bool(item.get("active", True))]
+    standing = _key_standing(data_dir, now)
     apps: list[dict[str, Any]] = []
     with store.connect() as conn:
         totals = _summarize_runs(conn, since)
@@ -263,6 +264,15 @@ def build_ops_status(
             if interval > 0:
                 grace = max(interval * DEFAULT_OVERDUE_FACTOR, MIN_OVERDUE_GRACE_SECONDS)
                 overdue = age_seconds is None or age_seconds > grace
+            # 1.5.0 (1.467): an app the dbabrain key holds back - reports, backup / restore on a node with no key
+            # - is waiting for it, not overdue. A new install's walk got "2 overdue" from ops-status for the
+            # two apps the scheduler skips, said once, until a key comes.
+            waiting = _waiting_for_key(standing, command)
+            if waiting:
+                overdue = False
+            # 1.478: the reports command still runs its metric alerts with no key - said beside its name.
+            from dbabrain.lib.dbabrain_key import carries_the_alerts
+            alerts_run = bool(waiting) and carries_the_alerts(str(command.get("command_text") or command.get("command") or ""))
             from_hour, to_hour = _window_hours(command)
             failing = run_failed(last)
             # New failures are the ones this app has not reported yet. A standing failure is
@@ -283,6 +293,8 @@ def build_ops_status(
                 "last_status": str(last.get("status") or "").lower() or "never run",
                 "age_seconds": age_seconds,
                 "overdue": overdue,
+                "waiting_for_key": waiting,
+                "alerts_run": alerts_run,
                 "failing": failing,
                 "just_failed": bool(just_failed),
                 "last_failure": last_failure,
@@ -305,8 +317,35 @@ def build_ops_status(
         "apps": apps,
         "failing": [item for item in apps if item["failing"]],
         "overdue": [item for item in apps if item["overdue"] and not item["failing"]],
+        "waiting_for_key": [item for item in apps if item["waiting_for_key"]],
         "just_failed": [item for item in apps if item["just_failed"]],
     }
+
+
+def _key_standing(data_dir: Path, now: datetime) -> Any:
+    """This node's dbabrain key, as the scheduler reads it - or None when it cannot be read here."""
+    import os
+
+    from dbabrain.lib import dbabrain_key
+    from dbabrain.lib.secret_text import SECRET_KEY_ENV_VAR
+
+    try:
+        return dbabrain_key.node_standing(data_dir, key=os.environ.get(SECRET_KEY_ENV_VAR) or None, now=now)
+    except Exception:  # noqa: BLE001 - no reading of the key is no claim about it; the app is judged by its runs.
+        return None
+
+
+def _waiting_for_key(standing: Any, command: dict[str, Any]) -> str:
+    """The key's sentence when the scheduler holds this command back for it (new work), else ''."""
+    if standing is None:
+        return ""
+    from dbabrain.lib import dbabrain_key
+
+    feature = dbabrain_key.feature_of_command(str(command.get("command_text") or command.get("command") or ""))
+    if feature is None:
+        return ""
+    decision = dbabrain_key.may_run(standing, feature, new_work=True)
+    return "" if decision.allowed else (decision.sentence or "needs a dbabrain key")
 
 
 def _age_text(seconds: int | None) -> str:

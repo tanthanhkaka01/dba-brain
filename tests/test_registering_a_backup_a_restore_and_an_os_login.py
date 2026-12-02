@@ -401,6 +401,72 @@ def test_a_restore_entry_is_registered_and_loads_back(tmp_path):
     assert outcome["database_mappings"] == 1
 
 
+# 1.480: a new install's walk restored a PostgreSQL backup onto a second VM from the help alone. It
+# was refused "needs a source object" until db_type was retyped; registered, the restore ran on the
+# target HOST (permission denied), as target_container was left empty while the record names it.
+
+def _pg_pair(tmp_path):
+    for server_id, ip, container in (("PG-SOURCE", "192.0.2.21", "pg_source"), ("PG-TARGET", "192.0.2.22", "pg_target")):
+        instance_admin.add_instance({"server_id": server_id, "ip": ip, "site": "ACME", "environment": "lab",
+                                     "db_type": "postgresql", "database_name": "postgres",
+                                     "container_name": container}, data_dir=tmp_path)
+
+
+def _pg_restore():
+    return {"restore_id": "PG_DRILL", "server_id": "PG-SOURCE", "target_server_id": "PG-TARGET",
+            "backup_dir": "/opt/backup/pg", "source_backup_host_dir": "/opt/backup/pg",
+            "target_backup_dir": "/opt/backup/restore_pg", "cleanup_retention": 86400,
+            "time_window": {"from_hour": 2, "to_hour": 5, "repeat_interval": 72000, "retry_interval": 600,
+                            "timeout": 7200},
+            "notify": {"logging_on_run": {"enabled": True, "telegram_chat": "logging"},
+                       "alert_on_error": {"enabled": True, "telegram_chat": "error"}}}
+
+
+def test_a_postgresql_restore_takes_its_engine_script_and_target_container_from_the_inventory(tmp_path):
+    _pg_pair(tmp_path)
+
+    outcome = registration.add_restore(_pg_restore(), data_dir=tmp_path, key=KEY)
+
+    assert outcome["loaded"] is True
+    assert outcome["taken_from_inventory"] == {
+        "db_type": "postgresql", "script": "assets/restore/postgresql/pg_restore_basebackup.sh",
+        "target_container": "pg_target"}
+    entry = json.loads((tmp_path / "restore_config.json").read_text(encoding="utf-8"))["backup_restore"]["restores"][0]
+    assert entry["target_container"] == "pg_target" and entry["db_type"] == "postgresql"
+    assert "restore-workflow --restore-id PG_DRILL --dry-run" in outcome["next"][1]
+
+
+def test_what_the_request_states_is_never_replaced_by_the_inventory(tmp_path):
+    _pg_pair(tmp_path)
+
+    outcome = registration.add_restore({**_pg_restore(), "target_container": "another_one"}, data_dir=tmp_path,
+                                       key=KEY)
+
+    assert "target_container" not in outcome["taken_from_inventory"]
+
+
+def test_the_restore_add_help_shows_the_script_driven_shape():
+    usage = registration.RESTORE_ADD_USAGE
+
+    assert "SCRIPT-DRIVEN" in usage and "source_backup_host_dir" in usage and "target_container" in usage
+    assert "restore_config.example.json" not in usage
+
+
+def test_a_job_with_no_databases_is_told_the_two_fields_not_sent_to_upgrade_config(tmp_path):
+    """1.483: the assistant's backup.json left them out; the refusal led with "Run upgrade-config"."""
+    request = _backup()
+    request["jobs"] = [{k: v for k, v in job.items() if k not in ("databases", "all_databases")}
+                       for job in request["jobs"]]
+
+    with pytest.raises(registration.RegistrationError) as refused:
+        registration.add_backup(request, data_dir=tmp_path, key=KEY)
+
+    said = str(refused.value)
+    assert '"all_databases": true' in said and '"databases": [' in said
+    assert not said.split(" - ")[1].startswith("Run upgrade-config")
+    assert "all_databases" in registration.BACKUP_ADD_USAGE
+
+
 def test_a_restore_without_cleanup_retention_is_refused(tmp_path):
     request = _restore()
     del request["cleanup_retention"]

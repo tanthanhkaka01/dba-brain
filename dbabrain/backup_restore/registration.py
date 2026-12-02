@@ -81,6 +81,11 @@ scripts read as an environment variable. The secret never reaches the disk in th
                                        chat_id}. Absent it still notifies, but to the
                                        NEUTRAL 'logging'/'error' levels and not this
                                        entry's own chat
+                   databases, all_databases
+                                       REQUIRED: which databases - ["HR", "SALESDB"] with
+                                       all_databases false, or [] with all_databases true
+                                       for every user database. A PostgreSQL base backup
+                                       takes the cluster: written all_databases true
                    env                 optional {NAME: value} - plain environment for the
                                        script, e.g. {"BACKUP_LEVEL": "full"}. Secrets go in
                                        env_secrets / env_secret_values, never here
@@ -102,6 +107,12 @@ the field the scheduled app would have failed on. Verify with:
   python -m dbabrain.backup_restore.cli backup --dry-run
 """
 
+
+#: The restore script each script-driven engine ships, used when an entry names none (1.480).
+ENGINE_RESTORE_SCRIPTS = {
+    "postgresql": "assets/restore/postgresql/pg_restore_basebackup.sh",
+    "oracle": "assets/restore/oracle/oracle_rman_restore.sh",
+}
 
 RESTORE_ADD_USAGE = r"""usage: python -m dbabrain.backup_restore.cli restore-add <json>|@<file>|- [--key-base64 ...]
 
@@ -145,6 +156,29 @@ instance they are restored onto, and which databases to carry across.
 
 password / sql_password inside source and target are encrypted into the store and replaced by
 the matching *_env ref. Give the value or the ref, never both.
+
+A PostgreSQL, Oracle or MySQL entry is SCRIPT-DRIVEN: no source / target object, no database_mappings.
+
+  db_type        taken from server_id's record when absent
+  backup_dir     required. Where the backups are, as the source's database sees it
+                 (inside its container when it runs in one)
+  script         the engine's own when absent: assets/restore/postgresql/pg_restore_basebackup.sh,
+                 assets/restore/oracle/oracle_rman_restore.sh
+  target_backup_dir      required when the target is another machine: where the files are staged there
+  source_backup_host_dir required when the target is another machine: backup_dir as the source HOST
+                 sees it (the transfer reads the host's filesystem, not the container's)
+  target_container  the container the restore goes INTO - taken from target_server_id's
+                 container_name when absent; without one the restore runs on the host itself
+  overwrite_existing  false (default) refuses a target instance that holds user data
+
+  {"restore_id": "PG_DRILL", "server_id": "PG-SOURCE", "target_server_id": "PG-DRILL-TARGET",
+   "backup_dir": "/opt/backup/pg", "source_backup_host_dir": "/opt/backup/pg",
+   "target_backup_dir": "/opt/backup/restore_pg", "cleanup_retention": 86400,
+   "time_window": {"from_hour": 2, "to_hour": 5, "repeat_interval": 72000, "retry_interval": 600, "timeout": 7200},
+   "notify": {"logging_on_run": {"enabled": true, "telegram_chat": "logging", "chat_id": ""},
+              "alert_on_error": {"enabled": true, "telegram_chat": "error", "chat_id": ""}}}
+
+  then: restore-workflow --restore-id PG_DRILL --dry-run
 
 The document is loaded back through load_restore_configs before it is committed. Verify with:
 
@@ -481,6 +515,30 @@ def add_restore(request: dict[str, Any] | None = None, *,
     root = Path(data_dir) if data_dir else data_sources.DEFAULT_DATA_DIR
     path = _config_path(data_dir)
     replace = bool(payload.get("replace"))
+    # 1.5.0 (1.480, a new install's walk, restoring a PostgreSQL backup onto a second VM): the entry
+    # was refused "needs a source object" until db_type was repeated by hand - backup-add takes it
+    # from the record, this did not; registered, it then ran its restore on the target HOST
+    # (`mkdir /var/lib/postgresql: Permission denied`), because target_container was left empty
+    # while the target's record names its container. Both come from the inventory now, and so does
+    # the engine's own script.
+    filled: dict[str, str] = {}
+    source_id = str(payload.get("server_id") or "").strip()
+    if not str(payload.get("db_type") or "").strip() and source_id:
+        found = str(_instance_field(root, source_id, "db_type") or "").strip().lower()
+        if found:
+            payload["db_type"] = found
+            filled["db_type"] = found
+    if is_script_restore(payload) and not str(payload.get("script") or "").strip():
+        engine = str(payload.get("db_type") or "").strip().lower()
+        if engine in ENGINE_RESTORE_SCRIPTS:
+            payload["script"] = ENGINE_RESTORE_SCRIPTS[engine]
+            filled["script"] = payload["script"]
+    target_id = str(payload.get("target_server_id") or "").strip()
+    if is_script_restore(payload) and not str(payload.get("target_container") or "").strip() and target_id:
+        container = str(_instance_field(root, target_id, "container_name") or "").strip()
+        if container:
+            payload["target_container"] = container
+            filled["target_container"] = container
 
     restore_id = str(payload.get("restore_id") or "").strip()
     if not restore_id:
@@ -512,10 +570,10 @@ def add_restore(request: dict[str, Any] | None = None, *,
             block = payload.get(name)
             if not isinstance(block, dict) or not block:
                 raise RegistrationError(
-                    f"{restore_id} needs a {name} object - see restore-add --help and "
-                    "data/restore_config.example.json for the fields it takes. (An entry that "
-                    "declares a script, or an oracle/postgresql/mysql db_type, is script-driven "
-                    "and needs backup_dir instead.)")
+                    f"{restore_id} needs a {name} object - `dbabrain backup-restore restore-add` "
+                    "prints the fields it takes. (An entry that declares a script, or an "
+                    "oracle/postgresql/mysql db_type - taken from server_id's record when absent - "
+                    "is script-driven and needs backup_dir instead.)")
     # Checked here rather than left to the loader, because the loader accepts the two legacy
     # spellings and this command must not let a new entry be written in them.
     if "cleanup_retention" not in payload:
@@ -673,6 +731,8 @@ def add_restore(request: dict[str, Any] | None = None, *,
     return {
         "restore_id": restore_id,
         "database_mappings": len(payload.get("database_mappings") or []),
+        # What came from the inventory rather than the request (1.480), so the reader sees it was set.
+        "taken_from_inventory": filled,
         "secrets_stored": [ref for ref, _value in stored],
         "loaded": bool(loaded),
         "replaced": bool(existing),

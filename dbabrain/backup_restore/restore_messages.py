@@ -131,16 +131,23 @@ def metadata_step(restore_id: str, *, number: int, report: dict[str, Any]) -> di
     status = str(report.get("status") or "")
     if status == "OFF":
         return flow(restore_id, f"{number}. {title}: not restored", [f"- {report.get('reason')}"])
+    warnings = [str(w) for w in report.get("warnings") or []]
+    # What was replayed, artifact by artifact, and where the whole report is (1.5.0, 1.488).
+    replayed = [f"- {item}" for item in report.get("replayed") or []]
+    evidence = [f"- evidence: {report['evidence_file']}"] if report.get("evidence_file") else []
     if report.get("ok", True) and status != "SKIPPED":
-        warnings = [str(w) for w in report.get("warnings") or []]
         return flow(restore_id, f"{number}. {title} done",
                     [f"✅ replayed onto {report.get('target') or 'the target'}"
                      + (f" · {report['status']}" if report.get("status") else "")]
+                    + replayed
                     # Each WARN said, not only its word: what was skipped and why.
-                    + [f"⚠ {warning}" for warning in warnings])
+                    + [f"⚠ {warning}" for warning in warnings] + evidence)
+    # A failure says what failed and why (the drill of 2026-12-01 said only "blocked by replay.logins").
+    failures = [f"❌ {' '.join(str(item).split())[:500]}" for item in report.get("failures") or []]
     return flow(restore_id, f"{number}. {title} FAILED",
-                [f"❌ {' '.join(str(report.get('error') or status or 'not replayed').split())[:300]}",
-                 "- the restore itself is unaffected"])
+                [f"❌ {' '.join(str(report.get('error') or status or 'not replayed').split())[:300]}"]
+                + failures + replayed + [f"⚠ {warning}" for warning in warnings] + evidence
+                + ["- the restore itself is unaffected"])
 
 
 def certificate_step(restore_id: str, *, result: dict[str, Any]) -> dict[str, Any]:

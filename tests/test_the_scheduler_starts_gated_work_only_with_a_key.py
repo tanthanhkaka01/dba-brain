@@ -141,8 +141,9 @@ def test_the_daemon_skips_a_gated_command_and_closes_a_request_for_it(node, monk
     monkeypatch.setattr(daemon, "log_app_event", lambda _logger, name, **fields: events.append((name, fields)))
     monkeypatch.setattr(daemon, "app_command_metadata", lambda _command, **extra: dict(extra))
     command = daemon.AppCommand(
-        app_command_id="APP-REPORTS-CREATE", app_code="APP-REPORTS-CREATE", app_name="reports",
-        display_name="Reports", log_scope="reports", working_dir="tools/dbabrain", command_text=REPORTS,
+        app_command_id="APP-SRE", app_code="APP-SRE", app_name="sre",
+        display_name="SRE checks", log_scope="sre", working_dir="tools/dbabrain",
+        command_text="python -m dbabrain.sre.cli --config config.json run-due",
         time_window=None, active=True)
     gate = key_gate.KeyGate.for_scan(node, now=NOW)
 
@@ -151,7 +152,7 @@ def test_the_daemon_skips_a_gated_command_and_closes_a_request_for_it(node, monk
     assert started is False
     assert closed and closed[0][0] == 7 and "dbabrain key" in closed[0][1]
     assert [name for name, _ in events] == ["app.daemon.command.skip_key"]
-    assert len(pushed) == 1 and pushed[0].startswith("Reports: ")
+    assert len(pushed) == 1 and pushed[0].startswith("SRE checks: ")
 
 
 def test_the_reports_door_on_a_node_with_no_key_says_how_and_exits_0(node, monkeypatch, capsys):
@@ -160,7 +161,7 @@ def test_the_reports_door_on_a_node_with_no_key_says_how_and_exits_0(node, monke
 
     monkeypatch.setenv("DBABRAIN_DATA_DIR", str(node))
 
-    code = reports_cli.main(["--config", "config.json", "run-scheduled"])
+    code = reports_cli.main(["--config", "config.json", "inventory-workflow"])
 
     assert code == 0
     assert "dbabrain key-request" in capsys.readouterr().err
@@ -172,10 +173,90 @@ def test_the_reports_door_after_a_key_ended_exits_3(node, monkeypatch, capsys):
     _with_key(node, monkeypatch, issued=NOW - timedelta(days=30))
     monkeypatch.setenv("DBABRAIN_DATA_DIR", str(node))
 
-    code = reports_cli.main(["--config", "config.json", "run-scheduled"])
+    code = reports_cli.main(["--config", "config.json", "inventory-workflow"])
 
     assert code == dk.EXIT_NEEDS_KEY
     assert "dbabrain key-renew" in capsys.readouterr().err
+
+
+# 1.478 (the operator, 2026-11-30): a new install with no key collected CRITICAL metrics and sent
+# nothing - the metric alerts are scheduled reports, and `reports run-scheduled` was held back whole.
+
+def test_the_command_that_carries_the_alerts_is_known_by_its_verb():
+    assert dk.carries_the_alerts(REPORTS)
+    assert not dk.carries_the_alerts("python -m dbabrain.reports.cli --config config.json inventory-workflow")
+    assert not dk.carries_the_alerts(BACKUPS)
+    assert dk.ALERT_REPORTS == {"rp_metric_hourly_warning", "rp_metric_hourly_critical"}
+
+
+def test_with_no_key_the_daemon_starts_the_reports_command_for_its_alerts_and_says_so_once(node, monkeypatch):
+    from dbabrain.jobs import daemon
+
+    pushed: list[str] = []
+    events: list[str] = []
+    monkeypatch.setattr(daemon, "_push_daemon_telegram", lambda **kwargs: pushed.append(kwargs["message"]))
+    monkeypatch.setattr(daemon, "log_app_event", lambda _logger, name, **fields: events.append(name))
+    monkeypatch.setattr(daemon, "app_command_metadata", lambda _command, **extra: dict(extra))
+    command = daemon.AppCommand(
+        app_command_id="APP-REPORTS-CREATE", app_code="APP-REPORTS-CREATE", app_name="reports",
+        display_name="Reports", log_scope="reports", working_dir="tools/dbabrain", command_text=REPORTS,
+        time_window=None, active=True)
+    gate = key_gate.KeyGate.for_scan(node, now=NOW)
+
+    started = [daemon._key_allows(gate, command, store=object(), logger=None, requested=None) for _ in range(3)]
+
+    assert started == [True, True, True]
+    assert events == ["app.daemon.command.alerts_only"] * 3
+    assert len(pushed) == 1 and "dbabrain key-request" in pushed[0] and "metric alerts still run" in pushed[0]
+
+
+def test_with_no_key_run_scheduled_runs_the_alert_reports_alone(node, monkeypatch, capsys):
+    from dbabrain.reports import cli as reports_cli
+
+    monkeypatch.setenv("DBABRAIN_DATA_DIR", str(node))
+    seen: dict = {}
+
+    def run(*, sqlite_path=None, telegram_groups=None, only_report_codes=None):
+        seen["only_report_codes"] = only_report_codes
+        return {"evaluated": 0}
+
+    monkeypatch.setattr(reports_cli, "load_config", lambda _path: type("C", (), {
+        "log_dir": node, "store": str(node / "s.sqlite")})())
+    monkeypatch.setattr(reports_cli, "patch_stdout", lambda *a, **k: None)
+    monkeypatch.setattr(reports_cli, "setup_app_logger", lambda *a, **k: None)
+    monkeypatch.setattr(reports_cli, "log_function_call", lambda *a, **k: None)
+    monkeypatch.setattr(reports_cli, "telegram_groups", lambda: {})
+    monkeypatch.setattr(reports_cli, "resolve_config_path", lambda *_a: node / "config.json")
+    args = reports_cli.parse_args(["--config", "config.json", "run-scheduled"])
+    monkeypatch.setattr(reports_cli, "parse_args", lambda _argv: args)
+    args.report_function = run
+
+    code = reports_cli.main(["--config", "config.json", "run-scheduled"])
+
+    assert code == 0
+    assert seen["only_report_codes"] == dk.ALERT_REPORTS
+    assert "only the metric alerts run" in capsys.readouterr().err
+
+
+def test_the_alert_reports_run_and_the_others_wait_for_a_key(tmp_path, monkeypatch):
+    from dbabrain.reports import metrics_reports
+
+    ran: list[str] = []
+    monkeypatch.setattr(metrics_reports, "DbaBrainStore", lambda _path: object())
+    monkeypatch.setattr(metrics_reports, "load_report_configs", lambda *_a, **_k: [
+        {"report_code": code} for code in ("rp_metric_daily_logging", "rp_metric_hourly_warning",
+                                           "rp_metric_hourly_critical", "rp_backup_health_daily",
+                                           "rp_inventory_health")])
+    monkeypatch.setattr(metrics_reports, "_run_one_scheduled_report",
+                        lambda **kwargs: ran.append(kwargs["report_config"]["report_code"]) or
+                        {"report_code": kwargs["report_config"]["report_code"], "created": 1, "queued": 1})
+
+    result = metrics_reports.run_scheduled_reports(sqlite_path=tmp_path / "s.sqlite", telegram_groups={},
+                                                   only_report_codes=dk.ALERT_REPORTS)
+
+    assert ran == ["rp_metric_hourly_warning", "rp_metric_hourly_critical"]
+    waiting = [item["report_code"] for item in result["reports"] if item.get("skipped_reason")]
+    assert waiting == ["rp_metric_daily_logging", "rp_backup_health_daily", "rp_inventory_health"]
 
 
 def test_a_restore_by_hand_passes_the_door_without_a_key_said_critical(node, monkeypatch, capsys):

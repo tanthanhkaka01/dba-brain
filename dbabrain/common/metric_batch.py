@@ -26,6 +26,7 @@ from dbabrain.lib import errors
 import os
 import subprocess
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,12 @@ DEFAULT_CONNECT_TIMEOUT_SECONDS = 5
 SKIP_DATABASES = frozenset({"template0", "template1"})
 
 KINDS = ("sql", "script", "local")
+
+#: The connect failures of this batch, by database (1.5.0, 1.457): a target that did not answer the
+#: first metric is not asked again by every later one. One unreachable SQL Server cost ~36 connect
+#: attempts a pass - ODBC, then pymssql, each to its timeout - over a minute for the same answer.
+#: The failure is said again for each item, with the same message, so each row is graded as before.
+_CONNECT_FAILED: ContextVar[dict[str, "ItemFailure"] | None] = ContextVar("metric_batch_connect_failed", default=None)
 
 
 class ItemFailure(errors.OperationFailed):
@@ -71,8 +78,12 @@ def run(request: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         raise ValueError('metric-batch needs "items": a list of objects, one per metric to run.')
     secrets = {str(key): str(value) for key, value in (request.get("secrets") or {}).items()}
-    return {"target_id": str(target.get("target_id") or ""),
-            "items": [_run_item(item, target, secrets) for item in items]}
+    token = _CONNECT_FAILED.set({})
+    try:
+        return {"target_id": str(target.get("target_id") or ""),
+                "items": [_run_item(item, target, secrets) for item in items]}
+    finally:
+        _CONNECT_FAILED.reset(token)
 
 
 def _run_item(item: dict[str, Any], target: dict[str, Any], secrets: dict[str, str]) -> dict[str, Any]:
@@ -136,6 +147,10 @@ def _sql(item: dict[str, Any], target: dict[str, Any], secrets: dict[str, str]) 
 
 def _connect(target: dict[str, Any], database: str, *, timeout: int) -> Any:
     """Open the metric connection; any failure here means the target never answered."""
+    failed = _CONNECT_FAILED.get()
+    if failed is not None and database in failed:
+        earlier = failed[database]
+        raise ItemFailure(str(earlier), phase=PHASE_CONNECT, kind="connect")
     try:
         return db_connect.connect_engine(
             db_type=str(target.get("db_type") or ""),
@@ -155,7 +170,10 @@ def _connect(target: dict[str, Any], database: str, *, timeout: int) -> Any:
             autocommit=True,
         )
     except Exception as exc:  # noqa: BLE001 - every connect failure is graded as one.
-        raise ItemFailure(f"Connection failed: {exc}", phase=PHASE_CONNECT, kind="connect") from exc
+        failure = ItemFailure(f"Connection failed: {exc}", phase=PHASE_CONNECT, kind="connect")
+        if failed is not None:
+            failed[database] = failure
+        raise failure from exc
 
 
 def _execute(target: dict[str, Any], database: str, sql_text: str, *, timeout: int,

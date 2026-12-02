@@ -410,11 +410,12 @@ and report commands in steps 7 to 9 stop at the door, saying so, until it is the
 ### 2. The store
 
 ```bash
-python -m dbabrain.db.cli --config config.json init
+python -m dbabrain.db.cli --config config.json init       # optional: the first command that writes makes it
 python -m dbabrain.db.cli --config config.json check      # tables, schema_version
 ```
 
-SQLite under `runtime/` by default — nothing else to install. `data/store_config.json` is where you
+SQLite under `runtime/` by default — nothing else to install, and the first command that writes creates it;
+`init` makes it up front, and is what to run after an upgrade or on PostgreSQL. `data/store_config.json` is where you
 move to PostgreSQL later; `db use-store sqlite|postgresql` switches it.
 
 ### 3. Prove the schedule runs before configuring anything
@@ -487,6 +488,10 @@ The reports and the console come up on `http://<host>:8080/report_dba/` and `/db
 python -m dbabrain.common.cli secret-set - <<'JSON'
 {"ref": "TELEGRAM_BOT_TOKEN", "value": "<token from BotFather>"}
 JSON
+
+# 1b. point this node at that token - it reads the bot's id and name back from Telegram
+#     (init leaves the ref empty: without this step the token is stored and never used)
+python -m dbabrain.telegram.cli --config config.json use-bot --ref TELEGRAM_BOT_TOKEN
 
 # 2. who the token belongs to
 python -m dbabrain.telegram.cli --config config.json bot-info
@@ -672,7 +677,7 @@ that are sentences.
 
 ## Contact: investors, sponsors and developers welcome
 
-DBA Brain is free, open source, and maintained by one person - and open to people who want to build
+DBA Brain is free and open source, developed and maintained by DBA Brain Studio - and open to people who want to build
 it further together. **Investors and sponsors**: talk about investment, partnership or sponsorship.
 **Developers**: engines, metrics, reports, fixes - read [`CONTRIBUTING.md`](./CONTRIBUTING.md) and open
 an issue or a pull request, or write first. Get in touch directly:
@@ -689,4 +694,8 @@ For bugs and feature requests, please use GitHub issues. For a security problem,
 
 ## License
 
-[Apache License 2.0](./LICENSE). See [`NOTICE`](./NOTICE).
+[Apache License 2.0](https://github.com/tanthanhkaka01/dba-brain/blob/main/LICENSE). See
+[`NOTICE`](https://github.com/tanthanhkaka01/dba-brain/blob/main/NOTICE), and
+[`THIRD_PARTY_NOTICES.md`](https://github.com/tanthanhkaka01/dba-brain/blob/main/THIRD_PARTY_NOTICES.md) for the
+libraries it uses and the software in the container image - which includes Microsoft ODBC Driver 17 and 18 for SQL
+Server under Microsoft's license terms (using the image means accepting them) and Microsoft's MIT-licensed go-sqlcmd.

@@ -48,6 +48,12 @@ RELAY_BASE_URL = "https://mcp.dbabrain.dev/ai"
 RELAY_MODEL = "claude-haiku-5-5"
 RELAY_EFFORT = "medium"
 RELAY_MAX_OUTPUT_TOKENS = 8000
+#: The relay answers this many model calls per account in any RELAY_WINDOW_SECONDS (connector/worker
+#: ai-rules.ts FREE_PLAN.rate_turns). One question is held to it (1.5.0): max_turns_question shipped 25, so
+#: a long question met the relay's 429 at its 21st call - the SDK's two retries wait a minute each, the
+#: window is ten - and stopped with an error instead of its answer.
+RELAY_TURNS_PER_WINDOW = 20
+RELAY_WINDOW_SECONDS = 600
 #: What the assistant may do with dbabrain's tools. ``read_only`` is all 0.34.0 builds: the
 #: operator, 2026-10-31 - *can be switched; read only for now; the AI proposes a Telegram command and
 #: the user runs it (later: the user confirms and it runs)*. A mode that runs a command after a
@@ -137,7 +143,8 @@ SETTINGS_FIELDS: tuple[FieldSpec, ...] = (
     _f("max_cost_usd_question", "number", 0.5, "One question's money, at most; 0 runs nothing.", minimum=0),
     _f("max_tool_calls_question", "int", 20, "Tool calls of one question; then the model answers with what it has.",
        minimum=0),
-    _f("max_turns_question", "int", 25, "Calls to the model for one question.", minimum=1),
+    _f("max_turns_question", "int", 25, "Calls to the model for one question (through dbabrain.dev at most its 20 per 10 minutes).",
+       minimum=1),
     _f("max_output_tokens_turn", "int", 8000, "max_tokens of each call.", minimum=1024, maximum=128000),
     _f("min_tokens_turn", "int", 1500, "A turn with fewer tokens left than this is not started.", minimum=256),
     _f("conversation_idle_seconds", "int", 3600, "A message after this long starts a new conversation.", minimum=60),
@@ -354,6 +361,15 @@ class AiAssistSettings:
         if name in values:
             return values[name]
         raise AttributeError(name)
+
+    @property
+    def turns_for_a_question(self) -> int:
+        """``max_turns_question``, and through dbabrain.dev no more than the relay answers in one window
+        (RELAY_TURNS_PER_WINDOW, 1.5.0) - held here, not refused in the file: 25 is what shipped."""
+        turns = int(self.values["max_turns_question"])
+        if self.values.get("provider") == "dbabrain":
+            return min(turns, RELAY_TURNS_PER_WINDOW)
+        return turns
 
     def user(self, telegram_user_id: str) -> AiUser | None:
         for user in self.users:

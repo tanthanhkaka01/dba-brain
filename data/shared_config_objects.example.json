@@ -22838,7 +22838,7 @@
                         "nullable": true
                     },
                     "measured_against": "not a time value",
-                    "purpose": "Which artifacts."
+                    "purpose": "export: which artifacts it writes; replay: which of the bundle's it applies, the rest left out and said (1.5.0) - omitted, every one."
                 },
                 {
                     "field": "phase",
@@ -34858,7 +34858,7 @@
                         "min": 1
                     },
                     "measured_against": "not a time value",
-                    "purpose": "Calls to the model for one question."
+                    "purpose": "Calls to the model for one question (through dbabrain.dev at most its 20 per 10 minutes)."
                 },
                 {
                     "field": "max_output_tokens_turn",
@@ -36127,7 +36127,7 @@
             "kind_note": "kind 'input': the JSON object a common.cli command takes (inline, @file or -). The suite holds every key its parsers read to these fields, and every command to exactly one input entry.",
             "used_in": [],
             "legacy_fields": {},
-            "field_count": 3,
+            "field_count": 4,
             "required_field_count": 0,
             "fields": [
                 {
@@ -36157,6 +36157,20 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "The encrypted store; default data/encrypted_secret_text.json."
+                },
+                {
+                    "field": "force",
+                    "required": false,
+                    "type": "boolean",
+                    "default": "false",
+                    "range_text": "true | false",
+                    "constraint": {
+                        "kind": "boolean",
+                        "nullable": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "true replaces the store even when it holds secrets the plaintext file does not, or does not open with this passphrase.",
+                    "rule": "encrypt-secret replaces the whole store. Without force it refuses a store holding a secret the file does not (one put in by instance-add, secret-set or key-request), naming them, and a store this passphrase does not open (1.5.0)."
                 },
                 {
                     "field": "format",

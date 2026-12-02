@@ -108,8 +108,9 @@ def test_two_metrics_of_one_server_and_one_category_are_never_in_flight_at_the_s
 def test_two_categories_of_one_server_do_run_at_the_same_time(tmp_path, monkeypatch):
     """The reason for category batching: a slow category must not hold another category of the same server.
 
-    A slow maintenance query on server-a must not prevent server-a's quick availability check from
-    running concurrently.
+    A slow maintenance query on server-a must not prevent server-a's quick performance read from
+    running concurrently. (Until 1.5.0 the quick one was INSTANCE_STATUS; since 1.457 the availability
+    batch runs before the server's others - the gate test below - and the rest still run at once.)
     """
     slow_started = threading.Event()
     slow_finished = threading.Event()
@@ -142,9 +143,9 @@ def test_two_categories_of_one_server_do_run_at_the_same_time(tmp_path, monkeypa
                 default_timeout=5,
             ),
             MetricDefinition(
-                metric_code="INSTANCE_STATUS",
+                metric_code="PERFORMANCE_WAIT_STATS",
                 db_type="sqlserver",
-                category="availability",
+                category="performance",
                 default_importance=5,
                 active=True,
                 collector_type="sql",
@@ -308,3 +309,150 @@ def test_one_targets_config_error_does_not_end_the_pass(tmp_path, monkeypatch, m
     assert summary.error_count >= 1
     assert "server-bad: not collected - ValueError" in summary.message
     assert rebuilt, "the estate-wide health rebuild still runs"
+
+
+# --------------------------------------------------------------------------- the availability gate (1.5.0, 1.457)
+def _gate_definitions():
+    return [
+        MetricDefinition(metric_code="INSTANCE_STATUS", db_type="sqlserver", category="availability",
+                         default_importance=5, active=True, collector_type="sql", default_timeout=5),
+        MetricDefinition(metric_code="PERFORMANCE_WAIT_STATS", db_type="sqlserver", category="performance",
+                         default_importance=4, active=True, collector_type="sql", default_timeout=5),
+        MetricDefinition(metric_code="BACKUP_AGE", db_type="sqlserver", category="backup",
+                         default_importance=5, active=True, collector_type="sql", default_timeout=5),
+        MetricDefinition(metric_code="OS_INFO", db_type="sqlserver", category="os",
+                         default_importance=3, active=True, collector_type="cmd", default_timeout=5),
+    ]
+
+
+def _gated_pass(tmp_path, monkeypatch, *, connects, max_parallel):
+    from dbabrain.metrics import collector
+
+    asked = []
+    lock = threading.Lock()
+
+    def collect_one(*, target, metric):
+        with lock:
+            asked.append(metric.metric_code)
+        if metric.metric_code == "INSTANCE_STATUS" and not connects:
+            return [collector._metric_result(
+                metric, target, 5, "2026-11-30T07:35:51Z", status="CRITICAL",
+                message="Connection failed: sqlserver connect to 192.0.2.9:1433 failed: Unable to connect")]
+        return []
+
+    import dataclasses
+
+    # An OS metric is planned only for a target with a way onto its host.
+    target = dataclasses.replace(_target("server-a"), cmd_access={
+        "enabled": True, "method": "ssh", "host": "127.0.0.1", "credential_name": "os", "auth_type": "password"})
+    _wire(monkeypatch, targets=[target], definitions=_gate_definitions(), collect_one=collect_one,
+          max_parallel=max_parallel)
+    summary = collect_metrics(config=_config(tmp_path), dry_run=False, force=True)
+    return asked, summary
+
+
+@pytest.mark.parametrize("max_parallel", [1, 16])
+def test_a_server_that_does_not_connect_is_asked_once_and_its_os_metrics_still_run(tmp_path, monkeypatch, max_parallel):
+    """A SQL Server that answered nothing gave INSTANCE_STATUS CRITICAL and a WARNING row per other metric,
+    each after its own connect attempt (~36 rows, over a minute - the operator's walk of a new install,
+    2026-11-30). Now its availability batch is asked first, the rest of its SQL metrics wait for it and are
+    not asked; the OS metric goes onto the host another way and runs."""
+    asked, summary = _gated_pass(tmp_path, monkeypatch, connects=False, max_parallel=max_parallel)
+
+    assert sorted(asked) == ["INSTANCE_STATUS", "OS_INFO"]
+    assert asked[0] == "INSTANCE_STATUS"
+    assert summary.critical_count == 1 and summary.warning_count == 0
+    # one line for the server, the count of every batch left out summed, naming the connect failure
+    assert summary.message.count("SKIP unreachable server=server-a") == 1
+    assert "SKIP unreachable server=server-a sql_metrics=2: Connection failed" in summary.message
+
+
+@pytest.mark.parametrize("max_parallel", [1, 16])
+def test_a_server_that_connects_runs_every_metric(tmp_path, monkeypatch, max_parallel):
+    asked, summary = _gated_pass(tmp_path, monkeypatch, connects=True, max_parallel=max_parallel)
+
+    assert sorted(asked) == ["BACKUP_AGE", "INSTANCE_STATUS", "OS_INFO", "PERFORMANCE_WAIT_STATS"]
+    assert asked[0] == "INSTANCE_STATUS"
+    assert "unreachable" not in summary.message
+
+
+def test_a_statement_that_fails_after_connecting_closes_nothing():
+    """Only the connect gates: a query that failed or timed out on a server that answered says nothing
+    about the server's other metrics, and a per-database row is one database."""
+    from dbabrain.metrics import collector
+
+    metric = _gate_definitions()[0]
+    target = _target("server-a")
+
+    def row(**kw):
+        return collector._metric_result(metric, target, 5, "2026-11-30T07:35:51Z", **kw)
+
+    assert collector._connect_refused(metric, [row(status="CRITICAL", message="Connection failed: refused")])
+    assert not collector._connect_refused(metric, [row(status="WARNING", message="SQL execution failed: timeout")])
+    assert not collector._connect_refused(metric, [row(status="WARNING", metric_item="db1",
+                                                       message="Connection failed: refused")])
+    assert not collector._connect_refused(_gate_definitions()[3], [row(status="CRITICAL", message="Connection failed: x")])
+
+
+def test_the_metrics_of_one_batch_that_met_the_same_refusal_are_one_row(tmp_path, monkeypatch):
+    """Inside the availability batch the other SQL metrics met the same refused connect at once (the
+    batch asks the target once): they are one fact, kept as INSTANCE_STATUS's CRITICAL row - not four
+    WARNING rows more, as a walk of a new install found."""
+    from dbabrain.metrics import collector
+
+    definitions = [
+        MetricDefinition(metric_code="DATABASE_STATUS", db_type="sqlserver", category="availability",
+                         default_importance=5, active=True, collector_type="sql", default_timeout=5),
+        MetricDefinition(metric_code="INSTANCE_STATUS", db_type="sqlserver", category="availability",
+                         default_importance=5, active=True, collector_type="sql", default_timeout=5),
+        MetricDefinition(metric_code="LINKED_SERVER_STATUS", db_type="sqlserver", category="availability",
+                         default_importance=3, active=True, collector_type="sql", default_timeout=5),
+    ]
+
+    def collect_one(*, target, metric):
+        status = "CRITICAL" if metric.metric_code == "INSTANCE_STATUS" else "WARNING"
+        return [collector._metric_result(metric, target, 5, "2026-11-30T07:35:51Z", status=status,
+                                         message="Connection failed: Unable to connect")]
+
+    _wire(monkeypatch, targets=[_target("server-a")], definitions=definitions, collect_one=collect_one, max_parallel=1)
+    summary = collect_metrics(config=_config(tmp_path), dry_run=False, force=True)
+
+    assert (summary.critical_count, summary.warning_count, summary.result_count) == (1, 0, 1)
+    assert summary.message.startswith("SKIP unreachable server=server-a sql_metrics=2")
+
+
+@pytest.mark.parametrize("max_parallel", [1, 16])
+def test_windowed_availability_metrics_of_a_server_that_refused_are_not_asked(tmp_path, monkeypatch, max_parallel):
+    """A windowed metric runs in a batch of its own, so the merge of one batch's refusals never saw it: a server
+    that answered nothing still gave INSTANCE_STATUS CRITICAL and four WARNING rows on its first pass (found
+    writing a guide from a real run, 2026-11-30). INSTANCE_STATUS goes first; once it refused, the target's
+    later SQL metrics are not asked, windowed or not."""
+    from dbabrain.lib.time_window import TimeWindow
+    from dbabrain.metrics import collector
+
+    always = TimeWindow(from_hour=0)
+    definitions = [
+        MetricDefinition(metric_code="DATABASE_STATUS", db_type="sqlserver", category="availability",
+                         default_importance=5, active=True, collector_type="sql", default_timeout=5,
+                         schedule_window=always),
+        MetricDefinition(metric_code="LINKED_SERVER_STATUS", db_type="sqlserver", category="availability",
+                         default_importance=3, active=True, collector_type="sql", default_timeout=5,
+                         schedule_window=always),
+        MetricDefinition(metric_code="INSTANCE_STATUS", db_type="sqlserver", category="availability",
+                         default_importance=5, active=True, collector_type="sql", default_timeout=5),
+    ]
+    asked = []
+
+    def collect_one(*, target, metric):
+        asked.append(metric.metric_code)
+        status = "CRITICAL" if metric.metric_code == "INSTANCE_STATUS" else "WARNING"
+        return [collector._metric_result(metric, target, 5, "2026-11-30T07:35:51Z", status=status,
+                                         message="Connection failed: Unable to connect")]
+
+    _wire(monkeypatch, targets=[_target("server-a")], definitions=definitions, collect_one=collect_one,
+          max_parallel=max_parallel)
+    summary = collect_metrics(config=_config(tmp_path), dry_run=False, force=True, include_windowed=True)
+
+    assert asked == ["INSTANCE_STATUS"]
+    assert (summary.critical_count, summary.warning_count, summary.result_count) == (1, 0, 1)
+    assert "SKIP unreachable server=server-a sql_metrics=2" in summary.message

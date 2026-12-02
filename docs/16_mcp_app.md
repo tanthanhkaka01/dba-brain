@@ -293,7 +293,15 @@ others, streaming, server tools, `speed`, betas or more than 8,000 `max_tokens` 
 allowed - then reserves the turn in the account's `AiLedger` Durable Object (the month's **$1.00**, UTC;
 20 turns per 10 minutes) and sends it with the operator's `ANTHROPIC_API_KEY`. The answer's `usage` is
 priced by the Worker's table and charged; a turn already running finishes, so the overshoot is one turn.
-A spent month is 403 ("resets on the 1st"), the rate 429, the operator's key or credit failing 503
+Turns sent at the same time are decided one at a time by the account's ledger (`admit` in `ai-rules.ts`), and
+since 1.5.0 each counts what it may cost while it is in flight (`estimateCost`: the body's bytes at three a
+token and every output token asked for) - before, only settled turns counted, so N turns sent together each
+found the dollar unspent. A spent month is 403 ("resets on the 1st"; it names what turns still running may
+cost), the rate 429 with `retry-after` and the minutes until the next turn is allowed (1.5.0; it said "try
+again shortly" and `retry-after: 60` while the window is ten minutes). Every model call of the assistant's
+question is one turn: through the relay a question holds to the 20 (`lib/ai_assist.py`
+`RELAY_TURNS_PER_WINDOW`; `max_turns_question` shipped 25, and the 21st call ended a long question in an
+error), and its answer ends with the relay's own sentence. The operator's key or credit failing is 503
 ("unavailable - your own Anthropic key still works"). There is no global cap (D8): the credit is
 prepaid with auto-reload off. `GET /ai/v1/usage` answers the account's month; **`GET /admin/ai/usage?month=YYYY-MM`**
 (`AUDIT_TOKEN`) answers every account's - turns answered and refused, tokens, cost - summed after each turn in an

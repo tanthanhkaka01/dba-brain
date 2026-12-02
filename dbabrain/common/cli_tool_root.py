@@ -62,7 +62,12 @@ Encrypt secrets/secret_text.json into data/encrypted_secret_text.json, the file 
 Run it again after every edit to the plaintext file - a secret does nothing until it is encrypted.
 
   {"source": "secrets/secret_text.json",          // default, under the tool root
-   "dest": "data/encrypted_secret_text.json"}     // default, under the tool root
+   "dest": "data/encrypted_secret_text.json",     // default, under the tool root
+   "force": false}                                // replace a store that holds secrets the file does not
+
+It REPLACES the store. A store holding a secret the file does not - put in by instance-add, secret-set
+or key-request - is refused, naming them; so is a store this passphrase does not open. To add or change
+one secret, use `dbabrain common secret-set -` instead.
 
 The passphrase is DBABRAIN_SECRET_KEY, or --key / --key-base64 after the JSON - never a request field.
 Keep it: nothing else decrypts the store, and there is no recovery.
@@ -240,6 +245,42 @@ def _guide(request: dict[str, Any], _key: str) -> tuple[str, dict[str, Any], lis
     return message, {"outcome": outcome, "path": str(target), "saved_copy": str(saved or "")}, [message]
 
 
+def _refuse_to_lose_secrets(source: Path, dest: Path, key: str) -> None:
+    """``encrypt-secret`` replaces the whole store with the plaintext file: refused when that loses a secret.
+
+    1.5.0 (1.462; the operator's walk of a new install, 2026-11-30): ``instance-add``, ``secret-set`` and
+    ``key-request`` write the encrypted store - ``instance-add`` never the plaintext file - while init's
+    notes and Telegram's "no bot token" answer said to edit ``secrets/secret_text.json`` and run this. Done
+    as told, every server's password went, and the node's dbabrain key with them. A store this passphrase
+    cannot open is refused too: encrypting over it with another key loses all of it.
+    """
+    import json as _json
+
+    from dbabrain.lib.secret_text import load_secret_text_file
+
+    if not dest.exists():
+        return
+    try:
+        held = load_secret_text_file(dest, key=key)
+    except Exception as exc:  # noqa: BLE001 - any store that does not open here is the reason to stop.
+        raise ToolRootError(f"{dest} does not open with this passphrase ({exc}); encrypting over it would replace "
+                            "every secret in it. Use the passphrase it was made with, or \"force\": true to replace "
+                            "it anyway.") from exc
+    try:
+        plain = _json.loads(source.read_text(encoding="utf-8-sig"))
+    except ValueError:
+        return  # encrypt_secret_text_file says what is wrong with the file
+    kept = {str(name) for name in (plain if isinstance(plain, dict) else {}) if not str(name).startswith("_")}
+    lost = sorted(set(held) - kept)
+    if lost:
+        shown = ", ".join(lost[:10]) + (f" and {len(lost) - 10} more" if len(lost) > 10 else "")
+        raise ToolRootError(
+            f"encrypt-secret replaces the whole store with {source.name}, which does not hold {len(lost)} secret(s) "
+            f"the store has: {shown}. They were put in by instance-add, secret-set or key-request. To add or "
+            "change one secret, use `dbabrain common secret-set -` (the request on stdin); to replace the store "
+            "with this file anyway, \"force\": true.")
+
+
 def _encrypt_secret(request: dict[str, Any], key: str) -> tuple[str, dict[str, Any], list[str]]:
     """``encrypt-secret`` - turn the plaintext secret source into the store the toolkit reads."""
     from dbabrain.lib.paths import TOOL_ROOT
@@ -258,6 +299,8 @@ def _encrypt_secret(request: dict[str, Any], key: str) -> tuple[str, dict[str, A
         raise ToolRootError("no passphrase. Set DBABRAIN_SECRET_KEY, or pass --key-base64 / --key.")
     if not source.exists():
         raise ToolRootError(f"{source} not found. `dbabrain init` creates it.")
+    if not _flag(request, "force", False):
+        _refuse_to_lose_secrets(source, dest, resolved)
     count = encrypt_secret_text_file(source, dest, resolved)
     message = f"Encrypted {count} secret(s) -> {dest}"
     return message, {"count": count, "source": str(source), "dest": str(dest)}, [message]

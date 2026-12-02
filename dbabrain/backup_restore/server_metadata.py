@@ -49,6 +49,7 @@ choice (restore the logins now, the jobs later); listing neither means both.
 from __future__ import annotations
 
 from dbabrain.lib import errors
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -368,12 +369,76 @@ def summarize(result: dict[str, Any] | None) -> dict[str, Any]:
     # WARN" while a linked server had been skipped for a missing secret and two Windows logins did not
     # exist on the target - the reader could not tell without the evidence file).
     gates = result.get("gates") or []
-    warned = [f"{gate.get('name')}: {' '.join(str(gate.get('detail') or '').split())[:200]}"
+    # 400: a warning names the logins it is about and what to run - cut at 200 the 2026-12-01 drill's
+    # step 3 ended "ALTER LOGIN ." (1.5.0, 1.493).
+    warned = [f"{gate.get('name')}: {' '.join(str(gate.get('detail') or '').split())[:400]}"
               for gate in (gates if isinstance(gates, list) else [])
               if isinstance(gate, dict) and str(gate.get("status") or "").upper() == "WARN"]
     if warned:
         summary["warnings"] = warned[:5]
+    # What FAILED, gate by gate, with why (1.5.0, 1.488): the drill of 2026-12-01 said only "blocked by
+    # replay.logins", and the 9 logins and their 15010 were in an evidence file on the worker.
+    failed = [_failure_said(gate) for gate in (gates if isinstance(gates, list) else [])
+              if isinstance(gate, dict) and str(gate.get("status") or "").upper() == "FAIL"]
+    if failed:
+        summary["failures"] = failed[:5]
+    replayed = [f"{str(gate.get('name'))[len('replay.'):]}: {' '.join(str(gate.get('detail') or '').split())[:120]}"
+                for gate in (gates if isinstance(gates, list) else [])
+                if isinstance(gate, dict) and str(gate.get("name") or "").startswith("replay.")
+                and str(gate.get("name")).count(".") == 1 and str(gate.get("status") or "").upper() == "OK"
+                and str(gate.get("name")) != "replay.include"]
+    if replayed:
+        summary["replayed"] = replayed[:10]
     return summary
+
+
+#: SQL Server's own sentence in a driver's error text: "[SQL Server]<message> (<number>)".
+_SERVER_SAID = re.compile(r"\[SQL Server\](.+?)\s*\((\d+)\)")
+_LOGIN_NAMED = re.compile(r"WHERE name = N?'((?:[^']|'')*)'")
+
+
+def _failure_said(gate: dict[str, Any]) -> str:
+    """One FAIL gate as a reader can act on it: its detail, then each distinct error once, with the
+    objects it hit - not 9 copies of the same 15010."""
+    detail = " ".join(str(gate.get("detail") or "").split())[:160]
+    said = f"{gate.get('name')}: {detail}"
+    data = gate.get("data")
+    if not isinstance(data, list):
+        return said
+    grouped: dict[str, list[str]] = {}
+    for item in data:
+        text = str(item)
+        error_part, _, statement = text.partition(" | ")
+        found = _SERVER_SAID.search(error_part)
+        why = f"{found.group(1).strip()} ({found.group(2)})" if found else " ".join(error_part.split())[:160]
+        named = _LOGIN_NAMED.search(statement)
+        grouped.setdefault(why, []).append(named.group(1).replace("''", "'") if named else "")
+    parts = []
+    for why, objects in grouped.items():
+        names = [name for name in objects if name]
+        parts.append(f"{len(objects)} x {why}" + (f" - {', '.join(names[:6])}" + (" ..." if len(names) > 6 else "")
+                                                  if names else ""))
+    return (said + " - " + "; ".join(parts))[:600]
+
+
+def dry_run_steps(plan: Any) -> tuple[list[str], list[str]]:
+    """What a restore's metadata phases would do, for its dry run (1.5.0, 1.489): (before, after).
+
+    The drill of 2026-12-01 was run for its metadata, and its dry run listed copy, full, log, check and
+    delete - not a word of the logins it was there to replay."""
+    if plan is None or not getattr(plan, "enabled", False):
+        return [], []
+    what = ", ".join(getattr(plan, "artifacts", ()) or ()) or "every artifact of the bundle"
+    source = str(getattr(plan, "source", "node") or "node")
+    where = {"repository": f"the repository's sealed bundle {plan.path} (decrypted on this node)",
+             "server": f"{plan.server_id}:{plan.path}"}.get(source, "this node's bundle")
+    phases = tuple(getattr(plan, "phases", ()) or ())
+    before = ([f"metadata-pre-database - {what} replayed from {where}, before the databases "
+               "(logins with their SIDs, so the restored users are not orphaned)"]
+              if instance_bundle.PRE_DATABASE in phases else [])
+    after = ([f"metadata-post-database - {what} replayed from {where}, after the databases"]
+             if instance_bundle.POST_DATABASE in phases else [])
+    return before, after
 
 
 # `_announce` is `dbabrain.backup_restore.events.announce` since 2026-08-16 — it was four
@@ -504,7 +569,7 @@ def _replay_from(plan: ServerMetadataPlan, *, phase: str, label: str, bundle_dir
     result = replay_for_restore(
         plan, phase=phase, bundle_dir=bundle_dir, target=target, data_dir=data_dir,
     )
-    report = summarize(result)
+    report = {"target": target, **summarize(result)}
     ok = bool((result or {}).get("ok", False))
     line = (f"PHASE=metadata-{phase} {'ok' if ok else 'FAILED'} target={target} "
             f"status={report.get('status', '')}\n")
@@ -570,9 +635,10 @@ def replay_for_restore(
         assume_yes=True,
         reason=f"restore workflow: {phase} instance metadata from {bundle_dir}",
     )
-    # `artifacts` selects what the EXPORT writes; replay applies whatever the bundle contains,
-    # so passing the list again here would be a second place for the same decision to live.
-    request.pop("include", None)
+    # `artifacts` is THIS entry's choice of what comes back (1.5.0, 1.486), carried as `include`.
+    # It was popped here while a restore replayed a bundle it had exported itself; since 1.452 the
+    # bundle is the source FULL's - every artifact - and the drill of 2026-12-01 replayed sp_configure,
+    # credentials and endpoints onto a lab that asked for logins, server roles and permissions.
     from dbabrain.backup_restore.instance_metadata import replay_instance
 
     return replay_instance(request)

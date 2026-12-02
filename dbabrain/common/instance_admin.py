@@ -321,7 +321,12 @@ def add_instance(request: dict[str, Any] | None = None, *,
         "files_written": written,
         "next": [
             "dbabrain check-credentials",
-            f"dbabrain common.cli run-sql '{{\"target\":\"{server_id}\",\"sql\":\"SELECT 1\"}}'",
+            # 1.5.0 (1.454): this said `dbabrain common.cli run-sql '{"target": ...}'` - no such command,
+            # and run-sql takes a connection, never a server_id (R09): the first step a new install was
+            # told to take after adding a server failed twice. check-secret signs in with the login just
+            # stored, by its ref, on the host the inventory names.
+            (f"dbabrain common check-secret '{{\"refs\": [\"{password_ref or credential_name}\"]}}'"
+             if username else "dbabrain common check-secret '{}'"),
             "dbabrain metrics collect --dry-run",
         ],
     }
@@ -444,8 +449,7 @@ def _add_beside_default(payload: dict[str, Any], root: Path, *, server_id: str, 
         "files_written": written,
         "next": [
             "dbabrain check-credentials",
-            f"dbabrain common.cli run-sql '{{\"target\":\"{server_id}\",\"credential_name\":"
-            f"\"{credential_name}\",\"sql\":\"SELECT 1\"}}'",
+            f"dbabrain common check-secret '{{\"refs\": [\"{password_ref or credential_name}\"]}}'",
         ],
     }
 

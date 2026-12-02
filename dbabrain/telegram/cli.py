@@ -465,9 +465,10 @@ def main(argv: list[str]) -> int:
             skipped = {
                 "skipped": True,
                 "reason": missing,
-                "fix": ("create a bot with @BotFather, put the token in secrets/secret_text.json "
-                        "under the ref named by telegram_bot_token_ref, then run "
-                        "dbabrain encrypt-secret"),
+                # 1.5.0 (1.462): this said to put the token in secrets/secret_text.json and run
+                # `encrypt-secret`, which replaces the whole store - every password instance-add had put
+                # there went with it. One secret goes in by secret-set, on stdin.
+                "fix": _no_token_fix(config),
             }
             print(json.dumps(skipped, ensure_ascii=False, indent=2))
             return 0
@@ -516,6 +517,23 @@ def _telegram_settings_raw(config_path: Any) -> dict:
         return raw.get("telegram") if isinstance(raw.get("telegram"), dict) else {}
     except Exception:  # noqa: BLE001 - a settings file we cannot read pins nothing
         return {}
+
+
+def _no_token_fix(config: Any) -> str:
+    """What to do when there is no bot token - the two steps a new node needs, or one when the ref is set.
+
+    1.5.0 (1.462, 1.469): this said to put the token in secrets/secret_text.json and run `encrypt-secret`, which
+    replaces the whole store; then `secret-set` alone - but `init` leaves `telegram_bot_token_ref` empty, and
+    a token stored under a name nothing points at is never read (a new install's walk, 2026-11-30).
+    `use-bot` points the node at it, reading the bot's id and name back from Telegram.
+    """
+    ref = str(getattr(config, "telegram_bot_token_ref", "") or "").strip()
+    store = ("put its token into the store: `dbabrain common secret-set -` with "
+             f"{{\"ref\": \"{ref or 'TELEGRAM_BOT_TOKEN'}\", \"value\": \"<the token>\"}} on stdin")
+    if ref:
+        return f"create a bot with @BotFather, then {store} (the ref this node already names)"
+    return (f"create a bot with @BotFather, then {store}, then point this node at it: "
+            "`dbabrain telegram --config config.json use-bot --ref TELEGRAM_BOT_TOKEN`")
 
 
 def _missing_bot_token(config: Any) -> str:

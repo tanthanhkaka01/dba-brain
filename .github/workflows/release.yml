@@ -117,6 +117,10 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable=${{ github.event.release.prerelease == false }}
+          # 1.5.0 (1.461): stated in ASCII - read from the repository's description, the em dash in it came out
+          # of the label as "DBA Brain â€”".
+          labels: |
+            org.opencontainers.image.description=DBA Brain - open-source DBA toolkit for SQL Server, Oracle, PostgreSQL and MySQL
 
       - uses: docker/build-push-action@v6
         with:

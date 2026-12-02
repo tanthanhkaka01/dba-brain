@@ -145,6 +145,12 @@ The shipped image is Ubuntu with everything the awkward targets need already in 
 drivers, PowerShell for Windows targets, `openssh-client`, `rsync` and `smbclient` for copying
 backups, and the Docker client for provisioning lab databases.
 
+Microsoft's ODBC Driver 17 and 18 are in it under **Microsoft's license terms** - using the image
+means accepting them; their text is in `/usr/share/doc/msodbcsql*/LICENSE.txt` inside the image.
+`sqlcmd` is Microsoft's MIT-licensed [go-sqlcmd](https://github.com/microsoft/go-sqlcmd) since 1.5.0,
+not `mssql-tools18`, whose license allows it to be distributed for Windows only. Every other
+component and its license: [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
+
 **Every release publishes it** as `ghcr.io/tanthanhkaka01/dbabrain:<version>`, and as `latest`.
 Installing it, running it under `docker compose` and upgrading it to the next release is
 [`examples/docker-node/`](../examples/docker-node) — a walkthrough rehearsed on a lab host, and the

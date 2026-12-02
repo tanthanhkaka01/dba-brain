@@ -19,8 +19,8 @@ services:
     environment:
       - DBABRAIN_CONFIG=config.json
       - DBABRAIN_DAEMON_DELAY=2
-      # A daemon not told its role is "master", which schedules nothing and looks like a healthy,
-      # idle process. Every shipped app command runs on a worker.
+      # The node's role: init writes every app command as node_role "all", which any role runs; a command
+      # split off to the worker ("worker") runs only where this says worker.
       - DBABRAIN_NODE_ROLE=worker
       # The passphrase of the secret store, taken from the shell that runs `docker compose up`.
       # Never give it a value here or in .env: this file is not a secret, and the passphrase is.

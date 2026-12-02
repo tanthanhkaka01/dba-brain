@@ -163,6 +163,26 @@ def test_no_key_is_a_state_with_how_to_get_one_and_nothing_is_asked(node):
     assert fake.asked == []
 
 
+def test_key_status_with_no_key_says_what_still_runs(tmp_path, monkeypatch, capsys):
+    # 1.5.0 (1.456): every feature false read as "nothing works yet" on a new install; the monitoring
+    # runs without a key, and a reader who skips it is told so in the same line.
+    import json as _json
+
+    from dbabrain.common import cli_dbabrain_key
+    from dbabrain.common.cli_request import _read_json_request
+
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "data").mkdir()
+    monkeypatch.setenv("DBABRAIN_HOME", str(tmp_path))
+    monkeypatch.setenv("DBABRAIN_SECRET_KEY", "test-passphrase")
+
+    cli_dbabrain_key.run("key-status", ['{"online": false}'], read_request=_read_json_request)
+
+    message = _json.loads(capsys.readouterr().out)["message"]
+    assert message.startswith("dbabrain key: none")
+    assert "metrics, alerts, SLA checks, SQL tasks" in message
+
+
 def test_a_held_key_is_checked_online_and_the_answer_kept(node):
     fake = FakeDev(Signer())
     _request(node, fake)

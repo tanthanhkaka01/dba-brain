@@ -2,7 +2,7 @@
 
 ## Purpose
 
-> **Needs a dbabrain key (1.0.0).** Backups, offloads, prunes and scheduled restores start only on a node holding a valid key from dbabrain.dev (`dbabrain key-request`, free, an email sign-in - [13](./13_common.md#a-dbabrain-key-key-request-key-renew-key-status-100)). Without one the scheduler does not start them and a run by hand says how to get one and exits 0; after a key's end and its 3 days of grace, new work stops - a restore a person asks for still runs (said CRITICAL), and nothing already backed up becomes unreadable (`backup_restore.cli` `NEW_WORK_COMMANDS`). [03](./03_app_command_daemon.md#the-dbabrain-key-what-starts-without-one-and-the-warnings-100) has the gate.
+> **Needs a dbabrain key (1.0.0).** Backups, offloads, prunes and scheduled restores start only on a node holding a valid key from dbabrain.dev (`dbabrain key-request`, free, an email sign-in - [13](./13_common.md#a-dbabrain-key-key-request-key-renew-key-status-100)). Without one the scheduler does not start them and a run by hand says how to get one and exits 0; after a key's end and its 3 days of grace, new work stops - a restore a person asks for still runs (said CRITICAL), and nothing already backed up becomes unreadable (`backup_restore.cli` `NEW_WORK_COMMANDS`). A command that only reads - `list-backups`, `list-restores`, `certificates`, `restore-candidates`, `catalog-verify-chain` - is not held at the key's door at all (1.5.0, `READ_ONLY_COMMANDS`: `list-backups` printed "CRITICAL: no valid dbabrain key ... this asked-for run goes on" before a list). [03](./03_app_command_daemon.md#the-dbabrain-key-what-starts-without-one-and-the-warnings-100) has the gate.
 
 The Backup Restore App copies backup files, restores SQL Server FULL (and optionally DIFF + LOG) backups into a DR database, verifies restore health, and records restore history. Point-in-time restore (PITR) is supported wherever the logs cover the moment: SQL Server transaction log backups, PostgreSQL WAL and Oracle archived logs. See *Point in time, drilled on every engine*.
 
@@ -231,6 +231,14 @@ python -m dbabrain.backup_restore.cli restore-add @data/new_restore.json --key-b
 
 One JSON object in — inline, `@file` or `-` — the same contract `instance-add` takes. On Windows,
 prefer `@file`: a single-quoted JSON argument does not survive the shell.
+
+* **What the inventory says is not asked again** (1.5.0, 1.480). A restore entry's `db_type` comes from
+  its `server_id`'s record, a PostgreSQL / Oracle entry's `script` is the engine's shipped one, and
+  `target_container` is the target record's `container_name` - each only when the request leaves it out,
+  and each named in the answer's `taken_from_inventory`. A new install's walk registered a PostgreSQL
+  drill from the help and the refusals, and the restore then ran on the target *host* (permission denied):
+  the container the record named had not reached the entry. `restore-add` with no request prints the
+  script-driven shape and a worked PostgreSQL entry.
 
 * **The secret never reaches the disk in the clear.** `env_secret_values: {ENV_NAME: value}` on a
   backup, and `password` / `sql_password` inside a restore's `source` and `target`, are encrypted
@@ -2616,7 +2624,17 @@ holding the backup files*. Decided 2026-11-16, the existing `server_metadata` bl
   key on the node** (the repository never holds it in the clear - it holds login password hashes and
   credentials), pushed with a manifest (`instance_bundle.tar.age`, `instance_bundle.json`: sizes,
   sha256, the key) - each push proven on arrival. Step 5 of the backup says it; a bundle that could not
-  be carried is a `❌` line there and the backup stands.
+  be carried is a `❌` line there and the backup stands. A bundle exported with no `repository_path`
+  is a `⚠` line at step 5 (`kept on this node only`, 1.5.0, 1.451): it is lost with the node, and a
+  restore elsewhere reading `source: "repository"` finds nothing.
+- **Step 3 always says the instance's metadata** (1.5.0, 1.451; the operator, 2026-11-15: metadata
+  steps are always said) - one line, whatever the entry: `✅ instance metadata exported · kept on this
+  node` or `· carried to <path> at step 5`, with `· WARN: <gates>` when the export warned (the gate
+  names to read in its evidence file); `⚠ instance metadata export failed: ...`; `- not exported by this
+  entry (server_metadata off)`; `- not exported - the backup did not finish`; and for PostgreSQL and
+  Oracle `- inside the backup` (`pg_basebackup` copies the cluster's roles, RMAN the controlfile and
+  spfile). Until 1.5.0 it named only a failed export, so an exported bundle, an entry with it off and a
+  backup that needs none read the same.
 - A restore that fetched a bundle replays from a folder of its own and removes it when the phase is
   done; a bundle that cannot be had skips the phase with why (step 3 / 9 FAILED, a warning) and never
   loses a restore.
@@ -3367,7 +3385,32 @@ node restoring a source whose backup another node runs (a soak node beside the w
 and the skip says so - it used to ask for `server_metadata.enabled`, which was already on.
 `python -m dbabrain.backup_restore.cli export-instance-bundle --backup-id <id>` exports it on this
 node, for any backup entry, active here or not (read-only on the source; refused as
-`not_configured` for an entry with `server_metadata` off).
+`not_configured` for an entry with `server_metadata` off). **Since 1.5.0 it also carries the bundle,
+sealed for the server's repository key, to the entry's `server_metadata.repository_path`** - the
+call step 5 of a FULL makes - so a restore from the repository need not wait for the server's next
+FULL; the answer names where it went (`--no-carry` keeps it on the node).
+
+**What a replay applies, and what it says (1.5.0, 1.486-1.489)** - from a lab drill of 2026-12-01
+that restored one database of a SQL Server 2008 R2 instance onto SQL Server 2025 with its logins:
+
+- The restore entry's `server_metadata.artifacts` is what comes back. It travels to
+  `sqlserver-replay-instance` as `include`; the artifacts of the bundle left out are named
+  (`replay.include`). Until 1.5.0 the replay ran everything in the bundle - and since 1.452 that
+  bundle is the source FULL's, every artifact - so a lab that asked for logins, server roles and
+  permissions got `sp_configure`, credentials and endpoints too.
+- A login whose default database the target does not hold is created with `master`, and the
+  gate `replay.logins.default_database` names it and its database. The pre-database phase runs
+  before any database is restored, so until 1.5.0 such a login failed with 15010 and its users
+  stayed orphaned (9 of 37 in the drill). A login already on the target with another SID is left
+  alone and named (`replay.logins.sid`) - its users stay orphaned; `ALTER USER ... WITH LOGIN` maps
+  them.
+- Step 3 (and 9) says each artifact replayed with its counts, each failure once per distinct error
+  with the logins it hit, each warning (up to 400 characters, so the names and the fix are not cut),
+  and the evidence file - not only *blocked by replay.logins*. A Windows login local to the source
+  machine (15401 on the target) is skipped and said as that, by name - it was counted as
+  *unsupported on this edition*.
+- A dry run lists `metadata-pre-database` / `metadata-post-database` with the artifacts and the
+  bundle it would read, where they run.
 
 Every one of these messages carries `restore_mode`: `LATEST`, or `POINT_IN_TIME` with
 `point_in_time=` (as typed) and `point_in_time_utc=`. Until the .251 drill (2026-09-25) a

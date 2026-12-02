@@ -803,7 +803,7 @@ def run_backup(
             summary.setdefault("offload", []).append(_offload(
                 entry, ctx=ctx, run=run, rows=O.run_rows(entry, catalog=plan.catalog, backup_run_id=int(run_id)),
                 releasable=[], expirable=O._expirable(entry, plan.catalog), last=True, claimed=claimed,
-                bundle_of=_bundle_to_carry(item, outcome),
+                bundle_of=_bundle_to_carry(item, outcome), bundle_left_on_node=_bundle_left_on_node(item, outcome),
                 refresh_release=O.release_refresher(entry, catalog=plan.catalog, locked=ctx.locked,
                                                     per_pass=per_pass),
                 summary={"ran": 0, "succeeded": 0, "failed": 0}))
@@ -882,10 +882,18 @@ def _bundle_to_carry(item: Any, outcome: Any) -> Any:
     return item if exported.get("ok") else None
 
 
+def _bundle_left_on_node(item: Any, outcome: Any) -> bool:
+    """This run exported a bundle that no ``repository_path`` carries (1.5.0, 1.451) - step 5 says so."""
+    plan = getattr(item, "server_metadata", None)
+    exported = (outcome.metadata.get("server_metadata") or {}) if outcome is not None else {}
+    return bool(plan is not None and getattr(plan, "enabled", False) and not getattr(plan, "repository_path", "")
+                and exported.get("ok"))
+
+
 def _offload(entry: Any, *, ctx: _Pass, run: dict[str, Any] | None, rows: list[dict[str, Any]],
              releasable: list[dict[str, Any]], expirable: list[dict[str, Any]], last: bool, summary: dict[str, Any],
              refresh_release: Any = None, claimed: tuple[int, str] | None = None,
-             bundle_of: Any = None) -> dict[str, Any]:
+             bundle_of: Any = None, bundle_left_on_node: bool = False) -> dict[str, Any]:
     """One offload run - one backup's files, or the entry's upkeep - with its steps 4-10 said in order.
 
     Steps 8-10 wait for the backup's last file: a backup cut by ``offload_files_per_pass`` says its copy
@@ -945,7 +953,7 @@ def _offload(entry: Any, *, ctx: _Pass, run: dict[str, Any] | None, rows: list[d
             if run_id is not None:
                 left = O.files_left(entry, catalog=ctx.catalog, backup_run_id=run_id)
                 tell("COPY_DONE", BM.copy_done(entry.backup_id, result["copy"], repository=repository_id, left=left,
-                                               bundle=result.get("bundle")))
+                                               bundle=result.get("bundle"), bundle_left_on_node=bundle_left_on_node))
         step = "6"
         if entry.offload.encrypt:
             after = O.encrypt_copies(entry, app_config=ctx.app_config, catalog=ctx.catalog, hosts=hosts,

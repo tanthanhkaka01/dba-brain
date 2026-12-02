@@ -123,7 +123,7 @@ The ones that cost something when they were missing:
 | `image: ...:${DBABRAIN_TAG:-latest}` | The version lives in `.env`. Upgrading and rolling back never edit the compose file |
 | `hostname: dbabrain` | The store knows the node, and every run it has open, by its host name. Left to Docker, the name is the container id, and it changes on every recreate. The next container then finds its predecessor's open runs belonging to *another host* and waits out their timeouts. Measured in the rehearsal: the two containers started before this line each added a row to the node list; the pinned one kept a single row through three recreates |
 | `init: true` | Something that reaps as PID 1. Without it, the commands the bot starts in the background become zombies, and the bot reports a finished command as still running |
-| `DBABRAIN_NODE_ROLE=worker` | A daemon not told its role is `master`, which schedules nothing and looks healthy and idle |
+| `DBABRAIN_NODE_ROLE=worker` | The node's role. `init` writes every app command `node_role: all`, which any role runs; a command split off to `worker` runs only where this says worker |
 | `- DBABRAIN_SECRET_KEY` | The passphrase is passed through from the shell that runs `docker compose up`. It is never a value in this file or in `.env` |
 | `config.json:ro` | The configuration is yours and read-only to the service. `data/` is where it writes |
 | `networks: ... subnet` | A network on a /24 you chose. Docker's default pool once handed a stack a /16 holding a real database server, which the host then could not reach (*No route to host*). Pick a /24 none of your monitored machines is in |

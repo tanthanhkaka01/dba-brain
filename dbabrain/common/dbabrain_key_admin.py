@@ -41,6 +41,9 @@ from dbabrain.lib import secret_text as _secret_text
 DEFAULT_SERVER = dk.DEFAULT_SERVER
 #: How long the person has to approve - dbabrain.dev's own expiry of a pending sign-in.
 LINK_SECONDS = 600
+#: What a node does with no dbabrain key (the daemon skips the rest, said once): key-status says it
+#: beside "none", so a reader who skips the key knows the monitoring still runs (1.5.0, 1.456).
+RUNS_WITHOUT_A_KEY = "metrics, alerts, SLA checks, SQL tasks and the MCP tools that only read"
 
 
 def _http(method: str, url: str, *, body: dict[str, Any] | None = None,

@@ -100,6 +100,22 @@ class FromDbabrainDev(errors.Refused):
     """dbabrain.dev's relay refused a turn - its sentence, as the asker reads it (provider dbabrain)."""
 
 
+class OwnKeyRefused(errors.Refused):
+    """Anthropic refused the node's own API key (provider anthropic, 401 / 403) - said with the ref and the fix.
+
+    1.5.0 (1.472): a walk with a wrong key answered "<name> failed: AuthenticationError: Error code: 401 - {...}",
+    the SDK's repr - nothing about which key, or what to do.
+    """
+
+
+class NeedsAKey(errors.Refused):
+    """This node refused the question itself: its dbabrain key does not allow the assistant (1.5.0, 1.471).
+
+    Not ``FromDbabrainDev``: with no key nothing is sent to dbabrain.dev, and a walk of a new install read
+    "dbabrain.dev says: ... need a dbabrain key" for a refusal made on the node.
+    """
+
+
 def sdk_call(settings: A.AiAssistSettings, api_key: str) -> ai_agent.ModelCall:
     """One call through the ``anthropic`` SDK, its answer as a plain dict for the loop and the store.
 
@@ -125,6 +141,10 @@ def sdk_call(settings: A.AiAssistSettings, api_key: str) -> ai_agent.ModelCall:
             said = ((exc.body or {}).get("error") or {}).get("message") if isinstance(exc.body, dict) else None
             if relay and said:
                 raise FromDbabrainDev(str(said)) from exc
+            if not relay and getattr(exc, "status_code", None) in (401, 403):
+                raise OwnKeyRefused(
+                    f"Anthropic refused the API key stored as {settings.api_key_ref} "
+                    f"({exc.status_code}: {said or 'not accepted'}) - store the right one with `dbabrain ai-key`") from exc
             raise
         answer = message.to_dict()
         answer["request_id"] = str(getattr(message, "_request_id", "") or "")
@@ -137,7 +157,7 @@ def refusing_call(sentence: str) -> ai_agent.ModelCall:
     """A call that says why the assistant cannot answer here - each question is answered with it,
     one at a time, instead of the queue being left unread (1.0.0: no valid dbabrain key)."""
     def call(_params: dict[str, Any]) -> dict[str, Any]:
-        raise FromDbabrainDev(sentence)
+        raise NeedsAKey(sentence)
 
     return call
 
@@ -727,12 +747,18 @@ class Runner:
         tools = ai_tools.tool_definitions(s)
         limits = ai_agent.Limits(
             max_tokens=decision.tokens, max_cost=decision.cost_cap, max_tool_calls=int(s.max_tool_calls_question),
-            max_turns=int(s.max_turns_question), max_output_tokens_turn=int(s.max_output_tokens_turn),
+            max_turns=s.turns_for_a_question, max_output_tokens_turn=int(s.max_output_tokens_turn),
             min_tokens_turn=int(s.min_tokens_turn), deadline=self.deadline)
         result = ai_agent.run_agent(call=self.call, model=s.model, effort=s.effort, system=system, tools=tools,
                                     history=history, question=question, limits=limits, prices=s.prices,
                                     run_tool=run_tool, record_call=record_call, clock=self.clock)
-        self.store.add_messages(ai_conversation_id=conversation_id, ai_request_id=request_id, messages=result.added)
+        # 1.5.0 (1.473): a question its first call failed on (a wrong own key, the relay down) reached no
+        # model, and kept in the conversation it rode along with the next question: the walk of 1.5.0 asked
+        # "which timezone?" under a wrong key, then "how many targets?" under the right one, and got both
+        # answered. Its row in ai_requests keeps it; the conversation keeps only what a model saw.
+        if not (result.stopped == "error" and len(result.added) == 1):
+            self.store.add_messages(ai_conversation_id=conversation_id, ai_request_id=request_id,
+                                    messages=result.added)
         self.store.touch_conversation(conversation_id)
 
         answer = self.redact(self._answer_text(result))
@@ -816,6 +842,17 @@ class Runner:
             "max_tokens": "Stopped: the answer reached its length limit.",
             "error": f"{self.name} failed: {result.error}",
         }
+        relay_said = f"{FromDbabrainDev.__name__}: "
+        needs_key = f"{NeedsAKey.__name__}: "
+        own_key = f"{OwnKeyRefused.__name__}: "
+        if result.error and result.error.startswith(own_key):
+            notes["error"] = f"{self.name} cannot answer: {result.error[len(own_key):]}"
+        if result.error and result.error.startswith(needs_key):
+            notes["error"] = f"{self.name} cannot answer on this node yet: {result.error[len(needs_key):]}"
+        if result.error and result.error.startswith(relay_said):
+            # 1.5.0: dbabrain.dev's sentence as it is - the month spent, or when the next call is allowed
+            # (its rate) - not under "failed" with a class name in front of it.
+            notes["error"] = f"{self.name} stopped here - dbabrain.dev says: {result.error[len(relay_said):]}"
         if result.stopped == "refusal":
             # Answered as the model declined - the operator's word: no fallback, no rewording.
             if text:

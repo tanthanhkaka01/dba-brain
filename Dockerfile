@@ -14,14 +14,16 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     VIRTUAL_ENV=/opt/venv \
-    PATH=/opt/venv/bin:/opt/mssql-tools18/bin:$PATH \
+    PATH=/opt/venv/bin:$PATH \
     LANG=en_US.UTF-8 \
     LC_ALL=en_US.UTF-8
 
 # System dependencies:
-#   - unixodbc + msodbcsql17/18 + mssql-tools18 : SQL Server access via pyodbc / sqlcmd
+#   - unixodbc + msodbcsql17/18               : SQL Server access via pyodbc
 #     (driver 17 is kept for legacy SQL Server 2008 R2 hosts that driver 18's
-#      stricter TLS/cert defaults reject)
+#      stricter TLS/cert defaults reject). Microsoft's EULA; its LICENSE.txt is kept in
+#      /usr/share/doc/msodbcsql*/ (Ubuntu's image excludes /usr/share/doc - included back below)
+#   - sqlcmd: go-sqlcmd (MIT, microsoft/go-sqlcmd), not mssql-tools18 - see the step below
 #   - powershell (pwsh)                      : Windows-target remote operations from Linux
 #   - openssh-client, rsync, smbclient       : Linux-target copy/exec and SMB copy
 # Ubuntu apt mirror. Defaults to an HTTPS regional mirror: the default
@@ -44,7 +46,7 @@ RUN set -eux; \
         ca-certificates curl gnupg apt-transport-https locales \
         python3 python3-venv \
         unixodbc unixodbc-dev \
-        openssh-client rsync smbclient \
+        openssh-client rsync smbclient bzip2 \
         docker.io docker-compose-v2; \
     # docker client + `docker compose` plugin: the SRE create-db-docker command drives
     # the HOST docker daemon (via the mounted /var/run/docker.sock) to provision lab DB
@@ -54,7 +56,10 @@ RUN set -eux; \
     dpkg -i packages-microsoft-prod.deb; \
     rm packages-microsoft-prod.deb; \
     apt-get $APT_OPTS update; \
-    apt-get $APT_OPTS install -y --no-install-recommends msodbcsql17 msodbcsql18 mssql-tools18 powershell; \
+    # Microsoft's licence texts stay in the image: Ubuntu's minimal image drops /usr/share/doc/*, \
+    # and the drivers are redistributed under their EULA, which the image must carry (1.5.0, 1.461). \
+    printf 'path-include=/usr/share/doc/msodbcsql*/*\n' > /etc/dpkg/dpkg.cfg.d/zz-keep-microsoft-licences; \
+    apt-get $APT_OPTS install -y --no-install-recommends msodbcsql17 msodbcsql18 powershell; \
     # Allow legacy TLS 1.0 so the ODBC drivers can reach old SQL Server 2008 R2 \
     # hosts. OpenSSL 3 blocks TLS < 1.2 by default; those servers only offer \
     # TLS 1.0, so without this every connect fails with \
@@ -71,6 +76,28 @@ RUN set -eux; \
     printf '\n[ssl_sect]\nsystem_default = system_default_sect\n\n[system_default_sect]\nMinProtocol = TLSv1\nCipherString = DEFAULT@SECLEVEL=0\n' >> /etc/ssl/openssl.cnf; \
     apt-get clean; \
     rm -rf /var/lib/apt/lists/*
+
+# sqlcmd is go-sqlcmd, Microsoft's MIT-licensed sqlcmd (1.5.0, 1.461). mssql-tools18's EULA forbids
+# distributing it "to run on a platform other than the Windows platform", so a public Linux image may
+# not carry it. dbabrain uses -S -C -U -E -l -t -b -Q and SQLCMDPASSWORD, which go-sqlcmd takes the same:
+# checked on 2026-11-30 against SQL Server 2025 through run-sqlcmd - exit codes under -b, the
+# "NN percent processed" lines of BACKUP / RESTORE WITH STATS, and the certificate import batch.
+# Pinned to a release and its SHA-256 (GitHub's own digests of v1.10.0), its licence beside it.
+ARG GO_SQLCMD_VERSION=v1.10.0
+ARG GO_SQLCMD_SHA256=92516d98c63d99b0994de5b61350c91f6915f9b76f139a59039fbcb225c2e987
+ARG GO_SQLCMD_LICENSE_SHA256=79c70fd791d8178b4d97aec43d6583c309e075845882c0e3db58d8c9c0a47c03
+RUN set -eux; \
+    cd /tmp; \
+    curl -fsSL -o sqlcmd.tar.bz2 "https://github.com/microsoft/go-sqlcmd/releases/download/${GO_SQLCMD_VERSION}/sqlcmd-linux-amd64.tar.bz2"; \
+    echo "${GO_SQLCMD_SHA256}  sqlcmd.tar.bz2" | sha256sum -c -; \
+    curl -fsSL -o LICENSE "https://raw.githubusercontent.com/microsoft/go-sqlcmd/${GO_SQLCMD_VERSION}/LICENSE"; \
+    echo "${GO_SQLCMD_LICENSE_SHA256}  LICENSE" | sha256sum -c -; \
+    mkdir -p go-sqlcmd /usr/share/doc/go-sqlcmd; \
+    tar -xjf sqlcmd.tar.bz2 -C go-sqlcmd; \
+    install -m 0755 go-sqlcmd/sqlcmd /usr/local/bin/sqlcmd; \
+    cp go-sqlcmd/NOTICE.md LICENSE /usr/share/doc/go-sqlcmd/; \
+    rm -rf go-sqlcmd sqlcmd.tar.bz2 LICENSE; \
+    sqlcmd --version
 
 # Isolated virtualenv keeps Python deps off the PEP 668 system interpreter.
 RUN python3 -m venv "$VIRTUAL_ENV"
@@ -92,7 +119,10 @@ COPY dbabrain ./dbabrain
 # documentation tells a reader to type, so an image that cannot do them is an image the docs are
 # wrong about. `--no-deps` because requirements.txt above already resolved them, and installing
 # again would let a transitive pin drift between the two layers.
-COPY pyproject.toml README.md ./
+# LICENSE, NOTICE and the third-party notices too: LICENSE and NOTICE go into the installed dist-info (pyproject's
+# license-files), and all three stay at the tool root - an image that is redistributed carries the licences it is
+# under (1.5.0, 1.461; it carried none).
+COPY pyproject.toml README.md LICENSE NOTICE THIRD_PARTY_NOTICES.md ./
 # `pip install .` runs the build backend in-tree, which leaves `build/` and `dbabrain.egg-info/`
 # beside the source — a stale second copy of the whole package inside the image, on the import path
 # under `build/lib/`. Removed in the same layer, or deleting it later would not reclaim the space.

@@ -41,6 +41,7 @@ from dbabrain.lib import run_mode as run_mode_lib
 from dbabrain.lib import app_schedule
 from dbabrain.db.store import utc_now_text
 from dbabrain.jobs import key_gate as key_gate_mod
+from dbabrain.lib.dbabrain_key import carries_the_alerts as dk_carries_the_alerts
 from dbabrain.jobs import key_watch
 from dbabrain.jobs import unlock as daemon_unlock
 from dbabrain.jobs.models import JobRun
@@ -640,13 +641,20 @@ def _key_allows(key_gate: Any, app_command: AppCommand, *, store: Any, logger: A
     if gated is None:
         return True
     feature, decision = gated
+    alerts_only = not decision.allowed and dk_carries_the_alerts(app_command.command_text)
     if not decision.allowed:
         # Only a refusal: the term and the grace are said once for the node by key_watch.
+        said_alerts = " - its metric alerts still run" if alerts_only else ""
         key_gate.say_once(feature, decision, lambda level, text: _push_daemon_telegram(
-            store=store, level=level, message=f"{app_command.display_name}: {text}",
+            store=store, level=level, message=f"{app_command.display_name}: {text}{said_alerts}",
             metadata=app_command_metadata(app_command, feature=feature),
             note="dbabrain key", source_id="dbabrain_key"))
     if decision.allowed:
+        return True
+    if alerts_only:
+        # 1.478: the instant alerts are scheduled reports; the command starts, and runs only them.
+        log_app_event(logger, "app.daemon.command.alerts_only", app_command=app_command, status="due",
+                      reason="dbabrain_key", feature=feature, detail=decision.sentence)
         return True
     log_app_event(logger, "app.daemon.command.skip_key", app_command=app_command, status="skipped",
                   reason="dbabrain_key", feature=feature, detail=decision.sentence)

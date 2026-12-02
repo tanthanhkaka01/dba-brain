@@ -72,9 +72,9 @@ dbabrain db --config config.json timezone                        # read it back
 
 Every `time_window.from_hour` is a **local** hour read against this setting, so it decides when the
 heavy overnight collections actually run. Stored timestamps are always UTC and this cannot move
-them. `init` ships `UTC`; state the zone you mean rather than inheriting it, because an unknown name
-does not fail — it falls back, and a node on the wrong clock is indistinguishable from one whose
-windows are simply never due.
+them. `init` ships `UTC`; state the zone you mean rather than inheriting it - a node on the wrong
+clock is indistinguishable from one whose windows are simply never due. `--set` refuses a name it
+does not know, so a typo cannot leave the node on another clock.
 
 **Proves:** the tree exists, the store is this node's own file, and the clock is the one you chose.
 
@@ -104,9 +104,11 @@ Start-Process -FilePath ".venv\Scripts\python.exe" `
   ForEach-Object { $_.Id | Set-Content daemon.pid }
 ```
 
-**`DBABRAIN_NODE_ROLE=worker` is not optional and is easy to miss.** Every entry in
-`app_commands.json` is `node_role: all` or `worker`; a daemon left in the default `master` role
-schedules nothing and looks like a healthy idle process.
+**`DBABRAIN_NODE_ROLE` matters once commands are split between nodes.** `init` writes every entry in
+`app_commands.json` as `node_role: all`, so a single node runs everything whatever its role (`master`
+when unset). A command marked `worker` runs only on a worker: a node whose role matches none of its
+commands schedules nothing and still looks like a healthy idle process - `self-status` lists what
+this node schedules.
 
 After two or three minutes:
 
@@ -418,7 +420,7 @@ need a day of history — a new node fills in as it goes.
 | A group that never posted | is invisible to the bot, so alerts have nowhere to go |
 | A new bot answering old commands | a freshly tokened node works through Telegram's 24-hour backlog at once, including commands sent before it existed |
 | `metrics.enabled: false` on an instance | collection is off for that target; zero rows is the correct outcome, not a fault |
-| Timezone | `config.json` ships `"UTC"`. Set it with `db timezone --set <ZONE>` before the first report is stamped — an unknown name falls back instead of failing |
+| Timezone | `config.json` ships `"UTC"`. Set it with `db timezone --set <ZONE>` before the first report is stamped — an unknown name is refused |
 
 ## 12. When something is wrong
 

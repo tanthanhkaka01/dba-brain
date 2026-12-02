@@ -2243,7 +2243,7 @@ odd one out among the status answers, and the distinction is the whole reason it
 
 | Command | Describes | Reaches |
 | --- | --- | --- |
-| `db.cli ops-status` | whether the **apps** ran on schedule | the store |
+| `db.cli ops-status` | whether the **apps** ran on schedule - answered with no Telegram group, or none at the level asked for (1.5.0, 1.464 / 1.477; it said only "nowhere to report to", then failed every minute), nothing sent | the store |
 | `common.cli host-facts` | a **monitored host** | that host, over its `cmd_access` |
 | `control.cli worker-status` | the **worker**, from the master | SSH |
 | `common.cli self-status` | **this installation and this machine**, and each app command's last run as its caller states it | nothing |
@@ -2651,6 +2651,11 @@ store is decrypted, the ref added, and the whole of it re-encrypted with the sam
   on a fresh node, whose scaffold holds no secrets, it drops every secret `instance-add` and
   `secret-set` stored. The warning says which case applies. **`also_plaintext: true`** writes both,
   for a master whose deploy regenerates the store from that file.
+- **Since 1.5.0 `encrypt-secret` refuses that** (1.462): a store holding a ref the plaintext file does
+  not - put in by `instance-add`, `secret-set` or `key-request` - is refused with the refs named, and so
+  is a store the passphrase does not open; `"force": true` replaces it anyway. Telegram's "no bot token"
+  answer and init's notes said to edit the file and run `encrypt-secret`; done as told on a new install,
+  every server's password and the node's dbabrain key went. They name `secret-set` now.
 
 ## Removing one secret (`secret-remove`, 0.40.0)
 
@@ -3933,12 +3938,13 @@ upgrade path, first against a bare instance and then against one seeded with log
 user mapping, a user-defined server role, server permissions, a credential, a linked server, an
 operator, a schedule and a two-step Agent job.
 
-Nine defects, none of which the offline tests could have found:
+Ten defects, none of which the offline tests could have found:
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | Export died on the first query | `SERVERPROPERTY()` returns `sql_variant`, which the ODBC driver refuses to hand to pyodbc (`ODBC SQL type -16 is not yet supported`) | `CAST(... AS NVARCHAR)` server-side |
 | `CREATE SERVER ROLE [public]` emitted | SQL Server reports `is_fixed_role = 0` for `public` | explicit built-in role list |
+| A SQL Server 2008 source exported no server roles (1.5.0, 1.450) | `is_fixed_role` and `owning_principal_id` came with user-defined server roles in 2012: `Invalid column name 'owning_principal_id'` (207), the gate skipped with a WARN | below major 11 the memberships are read without them - every role then is fixed and owned by sa; an unreadable build keeps the current query |
 | `sp_configure` rejected entirely | `CONFIG statement cannot be used inside a user transaction` — the connection defaulted to `autocommit=False` | replay connects with `autocommit=True` |
 | One bad statement took its whole file down | no `GO` separators, so each file was a single batch | one batch per statement; the next run applied 20 of 22 `sp_configure` settings with 2 rejected |
 | `ALTER SERVER ROLE ... ADD MEMBER [sa]` | `sa` is a *special* principal (error 15405) | membership skips the same set the logins exporter does |

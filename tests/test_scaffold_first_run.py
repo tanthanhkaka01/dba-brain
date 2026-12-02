@@ -235,6 +235,18 @@ def test_the_next_steps_name_real_commands(root: Path) -> None:
     # `encrypt-secret-text` was a `control` command, and `control` is not in the thin
     # distribution — so the documented first run named a command the release does not have. Found
     # by following the steps against a real SQL Server.
-    for command in ("dbabrain encrypt-secret", "dbabrain metrics collect --dry-run"):
+    for command in ("dbabrain common instance-add", "dbabrain metrics collect --dry-run", "timezone --set"):
         assert command in steps
     assert "dbabrain db encrypt-secret-text" not in steps
+    # 1.5.0 (1.453): the steps taught the hand edit and `encrypt-secret`, which replaces the whole store -
+    # the AGENTS.md written beside them says never after `secret-set`. One path, the registrar's.
+    assert "encrypt-secret" not in steps
+    assert "secrets/secret_text.json" not in steps
+    # Every command line names a word `dbabrain` answers, the way a reader types it.
+    from dbabrain import cli as top
+
+    words = set(top.APPS) | set(top.ALIASES)
+    for line in steps.splitlines():
+        line = line.strip()
+        if line.startswith("dbabrain "):
+            assert line.split()[1] in words, line

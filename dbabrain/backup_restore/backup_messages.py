@@ -77,6 +77,43 @@ def backup_started(item: Any, *, started_at: str) -> dict[str, Any]:
                 [f"{item.job} into {getattr(item, 'backup_dir', '') or 'its backup folder'}"])
 
 
+#: What carries an engine's server-level state when it is not SQL Server: a physical backup already holds it.
+_METADATA_INSIDE = {
+    "postgresql": "pg_basebackup copies the whole cluster, its roles included",
+    "oracle": "RMAN takes the controlfile and the spfile with it",
+}
+
+
+def metadata_line(item: Any, *, done: bool, server_metadata: Any) -> str:
+    """Step 3's line on the instance's metadata - always one (1.5.0, 1.451).
+
+    The operator, 2026-11-15: metadata and certificate steps are always said, a message even when there
+    is none. Until 1.5.0 step 3 named the export only when it failed, so a FULL that exported a bundle,
+    an entry with it off and a PostgreSQL backup that needs none all read the same - nothing - and on
+    2026-11-30 nobody could tell from the chat which servers had a bundle at all.
+    """
+    db_type = str(getattr(item, "db_type", "") or "").lower()
+    if db_type in _METADATA_INSIDE:
+        return f"- instance metadata: inside the backup - {_METADATA_INSIDE[db_type]}"
+    plan = getattr(item, "server_metadata", None)
+    if plan is None or not getattr(plan, "enabled", False):
+        return "- instance metadata: not exported by this entry (server_metadata off)"
+    if not done or not isinstance(server_metadata, dict):
+        # The export runs only after a good backup: a fresh bundle beside no backup is worse than none.
+        return "- instance metadata: not exported - the backup did not finish (the export follows a finished one)"
+    if not server_metadata.get("ok", True):
+        return f"⚠ instance metadata export failed: {' '.join(str(server_metadata.get('error') or '').split())[:160]}"
+    status = str(server_metadata.get("status") or "").upper()
+    warnings = [str(w) for w in (server_metadata.get("warnings") or [])]
+    where = ("kept on this node" if not getattr(plan, "repository_path", "")
+             else f"carried to {plan.repository_path} at step 5")
+    if status == "WARN" and warnings:
+        # The gate names before the colon say what to read in the evidence file.
+        gates = ", ".join(w.split(":", 1)[0].replace("export.", "") for w in warnings[:5])
+        return f"✅ instance metadata exported · {where} · WARN: {gates}"
+    return f"✅ instance metadata exported · {where}"
+
+
 def backup_done(item: Any, *, result: Any, started_at: str, finished_at: str | None,
                 catalog_summary: dict[str, Any] | None, scrub: dict[str, Any] | None,
                 anomalies: list[str], markers: list[str], server_metadata: Any,
@@ -102,8 +139,7 @@ def backup_done(item: Any, *, result: Any, started_at: str, finished_at: str | N
             lines.append(f"❌ stored backups changed: {len(changed)}, gone: {len(gone)} - {names}")
         elif scrub.get("unreadable"):
             lines.append(f"⚠ {len(scrub['unreadable'])} stored file(s) could not be re-read")
-    if isinstance(server_metadata, dict) and not server_metadata.get("ok", True):
-        lines.append(f"⚠ server metadata export failed: {' '.join(str(server_metadata.get('error') or '').split())[:160]}")
+    lines.append(metadata_line(item, done=done, server_metadata=server_metadata))
     if chain and chain.get("error"):
         # A warning, not a failure (the operator, 2026-11-16: the backup stands): ⚠, as every warning here.
         lines.append(f"⚠ RMAN chain not recorded - {str(chain['error'])[:240]} (a restore from the repository "
@@ -122,7 +158,7 @@ def copy_started(backup_id: str, *, files: int, size_bytes: int, repository: str
 
 
 def copy_done(backup_id: str, copied: dict[str, Any], *, repository: str, left: int = 0,
-              bundle: dict[str, Any] | None = None) -> dict[str, Any]:
+              bundle: dict[str, Any] | None = None, bundle_left_on_node: bool = False) -> dict[str, Any]:
     bad = copied.get("failed") or []
     title = f"5. Copy to {repository} " + ("FAILED" if bad else "done" if not left else "done in part")
     lines = [f"{'❌' if bad else '✅'} {copied.get('verified', 0)}/{copied.get('files', 0)} file(s) · "
@@ -132,6 +168,11 @@ def copy_done(backup_id: str, copied: dict[str, Any], *, repository: str, left: 
         lines.append(f"❌ instance metadata bundle not carried to {bundle.get('path')} - {bundle['error']}"[:400]
                      if bundle.get("error") else
                      f"✅ instance metadata bundle -> {bundle.get('path')} · sealed (age key #{bundle.get('key_id')})")
+    elif bundle_left_on_node:
+        # Exported but not carried (1.5.0, 1.449/1.451): the bundle is lost with the node, and a restore
+        # elsewhere reading `source: "repository"` finds nothing - said where the copy is said.
+        lines.append(f"⚠ instance metadata bundle not carried to {repository} - it is kept on this node only "
+                     "(state server_metadata.repository_path to carry it)")
     if left:
         lines.append(f"- {left} more file(s) of this backup go in the next pass (offload_files_per_pass)")
     return flow(backup_id, title, lines)

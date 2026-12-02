@@ -83,7 +83,7 @@ control app) — they do **not** decide this node's role. Each daemon tick logs 
 
 | Command | What it does |
 | --- | --- |
-| `bump-version [--part patch\|minor\|major] [--set X.Y.Z] [--dry-run]` | Bump `dbabrain/lib/version.py` `__version__` (re-exported by `dbabrain/__init__.py`). |
+| `bump-version [--part patch\|minor\|major] [--set X.Y.Z] [--dry-run]` | Bump `dbabrain/lib/version.py` `__version__` (re-exported by `dbabrain/__init__.py`). MINOR and PATCH never pass 99: one more carries into the part before it (2.87.99 -> 2.88.00, 2.99.99 -> 3.00.00). |
 | `request-types [--write]` | Say whether `lib/cli_types.py` and `transport/common_cli.pyi` are the reference rendered (exit 1 when stale); `--write` renders them again. Master-side tooling, run where the source is; it reads the packaged copy of the reference. |
 | `build-image [--platform] [--no-cache] [--skip-build]` | Build `dbabrain:<version>` + `dbabrain:latest` and assemble the deploy bundle locally. |
 | `copy [--host --user --password --remote-dir]` | Upload the bundle to the worker (small files as one tar, the image tar on its own, each hash-checked) (overwrites config/data/assets/image; keeps `logs/` and `runtime/dbabrain.sqlite`). The bundle also carries the canonical `data/database-inventory.json` (the master's copy, where static blocks like `sqlserver_resources`/`deployment` are edited) into the worker's `runtime/reports/database-inventory.json` — the worker-side canonical the reports app merges health into. Health blocks are rebuilt from the runtime store on the next `inventory-workflow` run, so the overwrite loses nothing durable. After the upload it also **moves aside any top-level directory under `data/` or `assets/` that the bundle no longer carries** — see [Directories the bundle owns](#directories-the-bundle-owns). |
@@ -560,7 +560,8 @@ bottom when running steps by hand.
 ```
 dbabrain:<version>  (Docker image; also tagged dbabrain:latest)
 ├── Ubuntu 24.04 base
-├── msodbcsql17 + msodbcsql18 + unixODBC + mssql-tools18  (SQL Server drivers; 17 for legacy SQL 2008 R2)
+├── msodbcsql17 + msodbcsql18 + unixODBC  (SQL Server drivers, Microsoft's EULA; 17 for legacy SQL 2008 R2)
+├── sqlcmd: go-sqlcmd v1.10.0 (MIT; not mssql-tools18 since 1.5.0 - its license is Windows-only)
 ├── PowerShell 7 (pwsh), openssh-client, rsync, smbclient
 ├── Python venv + requirements.txt           (incl. cryptography)
 └── dbabrain/ package source                    ← your application code
@@ -896,7 +897,8 @@ docker compose run -d --service-ports --name dbabrain_daemon -e DBABRAIN_NODE_RO
 
 | Component | Why |
 | --- | --- |
-| `msodbcsql17` + `msodbcsql18` + `unixodbc` + `mssql-tools18` | SQL Server access via `pyodbc` / `sqlcmd`; driver 17 is retained for legacy SQL Server 2008 R2 hosts that driver 18's TLS/cert defaults reject. |
+| `msodbcsql17` + `msodbcsql18` + `unixodbc` | SQL Server access via `pyodbc`; driver 17 is retained for legacy SQL Server 2008 R2 hosts that driver 18's TLS/cert defaults reject. Microsoft's EULA, its text kept in `/usr/share/doc/msodbcsql*/`. |
+| go-sqlcmd v1.10.0 (`/usr/local/bin/sqlcmd`) | `sqlcmd` run on this node (`run-sqlcmd` with `via: local`). MIT, pinned by SHA-256; replaced `mssql-tools18` in 1.5.0 because that license allows distribution for Windows only. Checked against SQL Server 2025: exit codes under `-b`, the *percent processed* lines, the certificate import. |
 | `powershell` (`pwsh`) | Windows-target remote operations (WinRM/`Invoke-Command`) from Linux. |
 | `openssh-client`, `rsync`, `smbclient` | Linux-target copy/exec and SMB copy paths. |
 | Python venv at `/opt/venv` + `requirements.txt` | App runtime (incl. `cryptography` for secret decryption). |

@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from dbabrain.lib import change_alert
 from dbabrain.lib import data_sources
@@ -101,9 +101,14 @@ class _Tally:
     warning_count: int = 0
     critical_count: int = 0
     no_data_count: int = 0
+    skipped_unreachable_count: int = 0
     messages: list[str] = field(default_factory=list)
+    #: server_id -> the connect failure its SQL metrics met in this pass (1.457): the rest are not asked.
+    unreachable: dict[str, str] = field(default_factory=dict)
 
     def merge(self, other: "_Tally") -> None:
+        self.skipped_unreachable_count += other.skipped_unreachable_count
+        self.unreachable.update(other.unreachable)
         self.metric_count += other.metric_count
         self.executed_count += other.executed_count
         self.skipped_interval_count += other.skipped_interval_count
@@ -244,18 +249,89 @@ def _run_target_items(
     R10; the start-up cost is measured in test_app_common_imports.py) - except a windowed one.
     """
     pending: list[tuple[MetricDefinition, int]] = []
+    server = str(target.server_id or target.target_id)
+    # 1.457 (second pass, 2026-11-30): INSTANCE_STATUS first, and once the target refused its connect the
+    # target's later SQL metrics are not asked. A windowed metric runs in a batch of its own, so the merge of
+    # one batch's refusals never saw them: a server that answered nothing still gave INSTANCE_STATUS CRITICAL
+    # and four WARNING rows (DATABASE_STATUS, AVAILABILITY_DATABASE_HEALTH, LINKED_SERVER_STATUS,
+    # SERVER_DIAGNOSTICS) on its first pass - found writing the guide from a real run.
+    items = sorted(items, key=lambda item: item[0].metric_code != "INSTANCE_STATUS")
+    skipped = 0
+
+    def refused(metric: MetricDefinition) -> bool:
+        return metric.collector_type == "sql" and server in tally.unreachable
+
     for metric, importance in items:
+        if refused(metric):
+            skipped += 1
+            continue
         tally.executed_count += 1
         if metric.schedule_window is not None:
             # A windowed metric is one of the expensive ones - DBCC CHECKDB, an index scan, a
             # restore validation - and runs in a batch of its own, so the minutes it takes never
             # hold the quick metrics' rows back from the store.
             _flush(pending, target=target, secrets=secrets, store=store, run_id=run_id, tally=tally)
+            if refused(metric):
+                tally.executed_count -= 1
+                skipped += 1
+                continue
             _flush([(metric, importance)], target=target, secrets=secrets, store=store, run_id=run_id,
                    tally=tally)
             continue
         pending.append((metric, importance))
     _flush(pending, target=target, secrets=secrets, store=store, run_id=run_id, tally=tally)
+    if skipped:
+        tally.skipped_unreachable_count += skipped
+        tally.messages.append(f"SKIP unreachable server={server} sql_metrics={skipped}: "
+                              f"{tally.unreachable.get(server, '')[:200]}")
+
+
+#: The batch of a server that runs before its others in a pass (1.5.0, 1.457): INSTANCE_STATUS is in it, and a
+#: server it cannot connect to is not asked by the server's other SQL metrics in the same pass.
+GATE_CATEGORY = "availability"
+
+
+def _connect_refused(metric: MetricDefinition, results: list[MetricResult]) -> str:
+    """The connect failure a SQL metric's whole read ended in - its one row, no item - or ''.
+
+    Only the connect: a statement that failed or timed out after connecting says nothing about the
+    other metrics, and a per-database row is one database, not the server.
+    """
+    if metric.collector_type != "sql" or len(results) != 1:
+        return ""
+    row = results[0]
+    message = str(row.message or "")
+    if row.metric_item is None and row.status.upper() not in {"OK", "LOGGING"} \
+            and message.startswith(("Connection failed:", "Credential not found", "Credential could not be resolved")):
+        return message
+    return ""
+
+
+def _skip_unreachable(items: list[tuple[MetricTarget, MetricDefinition, int]], *, unreachable: dict[str, str],
+                      tally: _Tally, quiet: bool) -> list[tuple[MetricTarget, MetricDefinition, int]]:
+    """A server whose gate batch could not connect keeps only what does not need that connection.
+
+    1.5.0 (1.457; the operator's walk of a new install, 2026-11-30): a SQL Server that answered nothing
+    gave INSTANCE_STATUS CRITICAL and ~36 more WARNING rows, one per metric, each after its own connect
+    attempt - over a minute, and an alert per row for one fact. The rest are left due: no row is written,
+    so the next pass asks again and the coverage shows them not collected, which is what they are. The OS
+    metrics go another way onto the host and still run.
+    """
+    kept: list[tuple[MetricTarget, MetricDefinition, int]] = []
+    skipped: dict[str, int] = {}
+    for target, metric, importance in items:
+        server = str(target.server_id or target.target_id)
+        if metric.collector_type == "sql" and server in unreachable:
+            skipped[server] = skipped.get(server, 0) + 1
+            continue
+        kept.append((target, metric, importance))
+    for server, count in skipped.items():
+        tally.skipped_unreachable_count += count
+        line = f"SKIP unreachable server={server} sql_metrics={count}: {unreachable[server][:200]}"
+        tally.messages.append(line)
+        if not quiet:
+            _print_line(f"METRIC_{line}")
+    return kept
 
 
 def _flush(
@@ -274,13 +350,28 @@ def _flush(
     pending.clear()
     # No store is a test run (`collect --test-run`): the rows are printed, never inserted.
     assert store is None or run_id is not None
-    for (metric, importance), results in zip(
-            planned, _collect_metric_batch(target=target, planned=planned, secrets=secrets)):
+    answered = list(zip(planned, _collect_metric_batch(target=target, planned=planned, secrets=secrets)))
+    # 1.457: the batch's SQL metrics that all met the same refused connect are one fact - kept as one row,
+    # the most severe (INSTANCE_STATUS's CRITICAL), the rest left due like the server's other batches.
+    refusals = [index for index, ((metric, _i), results) in enumerate(answered) if _connect_refused(metric, results)]
+    if len(refusals) > 1:
+        keep = next((index for index in refusals
+                     if answered[index][1][0].status.upper() == "CRITICAL"), refusals[0])
+        server = str(target.server_id or target.target_id)
+        dropped = [index for index in refusals if index != keep]
+        tally.skipped_unreachable_count += len(dropped)
+        tally.messages.append(f"SKIP unreachable server={server} sql_metrics={len(dropped)}: "
+                              f"{answered[keep][1][0].message[:200]}")
+        answered = [entry for index, entry in enumerate(answered) if index not in set(dropped)]
+    for (metric, importance), results in answered:
         if store is not None and metric.change_alert:
             # After the rows are graded and before they are stored: a change is one more row of
             # this same read, so the level reports deliver it once, like any finding.
             results = results + _change_results(metric=metric, target=target, importance=importance,
                                                 results=results, store=store)
+        refused = _connect_refused(metric, results)
+        if refused:
+            tally.unreachable.setdefault(str(target.server_id or target.target_id), refused)
         inserted = len(results) if store is None else store.insert_results(run_id=run_id, results=results)
         tally.result_count += inserted
         tally.ok_count += sum(1 for item in results if item.status.upper() in {"OK", "LOGGING"})
@@ -467,17 +558,51 @@ def collect_metrics(
             claim.__exit__(None, None, None)
         return batch_tally
 
+    # 1.5.0 (1.457): a server's availability batch - INSTANCE_STATUS - runs before its other batches, and
+    # a server it could not connect to is not asked by the rest of its SQL metrics in this pass. Only that
+    # server's batches wait, and only for that one batch; every other server runs as before.
+    order = list(batches.items())
+    gates = {key for key, items in order
+             if key[1] == GATE_CATEGORY and any(metric.collector_type == "sql" for _t, metric, _i in items)}
+
+    def run_gated(key: tuple[str, str], items: list[tuple[MetricTarget, MetricDefinition, int]],
+                  gate: Callable[[], _Tally] | None) -> _Tally:
+        skipped = _Tally()
+        if gate is not None:
+            items = _skip_unreachable(items, unreachable=gate().unreachable, tally=skipped, quiet=quiet)
+        done = run_batch(key, items) if items else _Tally()
+        done.merge(skipped)
+        return done
+
+    def gate_of(key: tuple[str, str]) -> tuple[str, str] | None:
+        gate = (key[0], GATE_CATEGORY)
+        return gate if gate in gates and gate != key else None
+
+    results: dict[tuple[str, str], _Tally] = {}
     try:
         if max_workers == 1:
-            for key, items in batches.items():
-                tally.merge(run_batch(key, items))
+            for key, items in order:
+                if key in gates:
+                    results[key] = run_batch(key, items)
+            for key, items in order:
+                if key not in gates:
+                    gate = gate_of(key)
+                    results[key] = run_gated(key, items, (lambda done=results[gate]: done) if gate else None)
         else:
             with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="metric-batch") as pool:
-                # Merged in plan order, not completion order, so the run message reads the same
-                # whatever the hosts do - a pass is compared against yesterday's by eye.
-                futures = [pool.submit(run_batch, key, items) for key, items in batches.items()]
-                for future in futures:
-                    tally.merge(future.result())
+                # The gates go into the pool first: a batch waiting on its gate starts only after every
+                # gate has started (the pool takes work in order), so a wait never holds a gate back.
+                futures = {key: pool.submit(run_batch, key, items) for key, items in order if key in gates}
+                for key, items in order:
+                    if key not in gates:
+                        gate = gate_of(key)
+                        futures[key] = pool.submit(run_gated, key, items, futures[gate].result if gate else None)
+                for key, _items in order:
+                    results[key] = futures[key].result()
+        # Merged in plan order, not completion order, so the run message reads the same
+        # whatever the hosts do - a pass is compared against yesterday's by eye.
+        for key, _items in order:
+            tally.merge(results[key])
         status = "DONE"
     except Exception:
         if store is not None and run_id is not None:
@@ -1889,4 +2014,16 @@ def _optional_text(value: Any, default: str | None = None) -> str | None:
 def _summary_message(messages: list[str]) -> str:
     if not messages:
         return ""
-    return "\n".join(messages[:20])
+    # 1.457: a server left out because it did not connect is the one line a reader of the run must see -
+    # first, before the twenty are cut, not after the "not applicable" skips of every OS metric.
+    # One line per server: every batch of a server that was left out said so on its own, and a new install's
+    # walk read twelve lines for one address (1.5.0, 1.457).
+    unreachable: dict[str, list] = {}
+    for line in messages:
+        found = re.match(r"SKIP unreachable server=(\S+) sql_metrics=(\d+): (.*)", line, re.S)
+        if found:
+            entry = unreachable.setdefault(found.group(1), [0, found.group(3)])
+            entry[0] += int(found.group(2))
+    first = [f"SKIP unreachable server={server} sql_metrics={count}: {why}"
+             for server, (count, why) in unreachable.items()]
+    return "\n".join((first + [line for line in messages if not line.startswith("SKIP unreachable")])[:20])

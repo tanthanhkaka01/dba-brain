@@ -149,6 +149,15 @@ def test_without_a_key_metrics_run_and_reports_and_backups_do_not():
     assert "dbabrain key-request" in dk.may_run(none, "reports").sentence
 
 
+def test_a_restore_asked_for_with_no_key_is_said_before_it_runs_not_as_if_it_had():
+    # 1.5.0 (1.455): "backups and restores ran without a valid dbabrain key" was printed before the run -
+    # on a new install with no restore entry, right before "none is configured".
+    asked = dk.may_run(dk.standing(None, now=NOW), "backup_restore", new_work=False)
+
+    assert asked.allowed and asked.level == "critical"
+    assert " ran " not in asked.sentence and "goes on" in asked.sentence
+
+
 def test_in_the_grace_everything_runs_and_says_so_critical(signer):
     s = dk.standing(signer.token(), now=NOW + timedelta(days=15), public_keys=signer.keys)
 

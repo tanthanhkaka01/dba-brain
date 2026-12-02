@@ -298,8 +298,10 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
         "method": method,
         "files_written": written,
         "next": [
-            f"dbabrain common.cli check-secret '{{\"server_id\": \"{server_id}\"}}'",
-            f"dbabrain common.cli host-facts '{{\"server_id\": \"{server_id}\"}}'",
+            # 1.5.0 (1.475): these said `dbabrain common.cli ...` - no such command (the module is
+            # `python -m dbabrain.common.cli`; the console script is `dbabrain common`), as 1.454 was.
+            f"dbabrain common check-secret '{{\"server_id\": \"{server_id}\"}}'",
+            f"dbabrain common host-facts '{{\"server_id\": \"{server_id}\"}}'",
         ] if wired else [
             "no cmd_access block was written, so nothing reaches this host yet - "
             "run again with method (ssh | winrm) to wire it up",

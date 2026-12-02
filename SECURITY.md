@@ -27,7 +27,7 @@ identifies it. A redacted report is more useful than a delayed one.
 | Fix or mitigation | as fast as the severity warrants; you are told the plan and the timing |
 | Credit | offered by default; say if you would rather stay anonymous |
 
-This is a small project maintained by one person. The timings above are honest commitments, not a
+This is a small project, developed and maintained by DBA Brain Studio. The timings above are honest commitments, not a
 funded SLA — if something slips, you will be told rather than left waiting.
 
 Please give a reasonable window to ship a fix before disclosing publicly, and tell us when you

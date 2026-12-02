@@ -341,9 +341,17 @@ def main(argv: list[str]) -> int:
         set_key_env(getattr(args, "key", None), getattr(args, "key_base64", None))
         # 1.0.0 (K4): reports need a dbabrain key - by hand and by the bot as by the scheduler.
         from dbabrain.lib import dbabrain_key
-        refused = dbabrain_key.said_at_the_door(dbabrain_key.gate_here("reports"), app="reports")
-        if refused is not None:
-            return refused
+        decision = dbabrain_key.gate_here("reports")
+        args.only_report_codes = None
+        if not decision.allowed and args.command == "run-scheduled":
+            # 1.478: the instant alerts are two of these reports, and they run with no key.
+            args.only_report_codes = dbabrain_key.ALERT_REPORTS
+            print(f"reports: {decision.sentence} - only the metric alerts run "
+                  f"({', '.join(sorted(dbabrain_key.ALERT_REPORTS))})", file=sys.stderr)
+        else:
+            refused = dbabrain_key.said_at_the_door(decision, app="reports")
+            if refused is not None:
+                return refused
 
         config_path = str(resolve_config_path("reports", args.config))
         config = load_config(config_path)

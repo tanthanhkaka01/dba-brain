@@ -54,8 +54,11 @@ def _add_target(parser, *, require_user: bool = True) -> None:
     default_user = default_worker_user()
     parser.add_argument("--host", "--ip", dest="host", default=None,
                         help="Worker host (default: first worker in config.json).")
-    # --user defaults to the worker's user in config.json; only required when none is set there.
-    parser.add_argument("--user", default=default_user, required=require_user and not default_user,
+    # --user defaults to the worker's user in config.json; only required when none is set there. A node with
+    # no worker at all is not asked for it here (1.5.0): argparse's "required: --user" told a new install
+    # nothing - _resolve_host says there is no worker, and what one is.
+    parser.add_argument("--user", default=default_user,
+                        required=require_user and not default_user and default_worker_host() is not None,
                         help="SSH username (default: worker 'user' in config.json).")
     parser.add_argument("--password", default=None,
                         help="SSH password. If omitted, resolved from the secret store via the worker "
@@ -70,7 +73,11 @@ def _add_target(parser, *, require_user: bool = True) -> None:
 def _resolve_host(args) -> str:
     host = args.host or default_worker_host()
     if not host:
-        raise SystemExit("No --host given and no worker node in config.json.")
+        raise SystemExit("No --host given and no worker node in config.json: this node runs everything itself. "
+                         "A worker - a second machine that runs the schedule while this one keeps the "
+                         "configuration - is named in config.json's worker[] (docs/11_control_app.md, Part A).")
+    if hasattr(args, "user") and not getattr(args, "user", None):
+        raise SystemExit(f"--user: the SSH user on {host} (or worker[].user in config.json).")
     return host
 
 

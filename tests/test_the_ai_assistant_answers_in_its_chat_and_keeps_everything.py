@@ -198,6 +198,27 @@ def test_a_reply_to_an_answer_continues_its_conversation_and_new_starts_over(tmp
     assert rows[2]["ai_conversation_id"] != rows[0]["ai_conversation_id"]
 
 
+def test_a_question_no_model_saw_does_not_ride_along_with_the_next(tmp_path):
+    # 1.473: under a wrong own key the first call fails; the next question, under the right one, must
+    # be asked alone - the walk of 1.5.0 got the refused question answered along with it.
+    root = _root(tmp_path)
+    _message(root, 1, OPERATOR, "which timezone?")
+
+    def refused(params):
+        raise RuntimeError("401 invalid x-api-key")
+
+    _run(root, refused)
+    first = _rows(root, "SELECT * FROM ai_requests WHERE kind = 'question'")[0]
+    assert first["status"] == "error" and first["question"] == "which timezone?", "the request row keeps it"
+    _message(root, 2, OPERATOR, "how many targets?")
+    model = Model()
+    _run(root, model)
+    sent = model.calls[0]["messages"]
+    assert len(sent) == 1 and "which timezone?" not in json.dumps(sent)
+    assert [row["role"] for row in _rows(root, "SELECT role FROM ai_messages ORDER BY seq")] == [
+        "user", "assistant", "user", "assistant"]
+
+
 def test_usage_answers_with_every_limit(tmp_path):
     root = _root(tmp_path)
     _message(root, 1, OPERATOR, "/usage@some_bot")

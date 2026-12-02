@@ -130,6 +130,12 @@ asks them once a scan:
   reason - only what it refuses; the term and the grace are the watch's, said once for the node. A run a person requested of backup / restore is work already asked for and runs after the
   key's grace too, said CRITICAL; a requested report is new work. A request refused is closed with
   the reason, not put back.
+- **The instant alerts are reports** (1.5.0, 1.478): the metric WARNING / CRITICAL pushes are the scheduled
+  reports `rp_metric_hourly_warning` and `rp_metric_hourly_critical` (`lib.dbabrain_key.ALERT_REPORTS`),
+  run by `reports run-scheduled`. That command (`carries_the_alerts`) is started with no key -
+  logged `app.daemon.command.alerts_only`, the refusal for the other reports said once ("its metric
+  alerts still run") - and runs those two alone. Until 1.5.0 the whole command was held back, and a
+  node with no key collected CRITICAL metrics and sent nothing.
 - **The watch** (`jobs/key_watch.py`): once a day the key is checked online (`common.cli key-status`;
   one try a day, a failed check is not a revocation), and the end is said - 14, 7, 3 and 1 day(s)
   before (WARNING, the last CRITICAL; only the steps shorter than the key's own term, so a 14-day key's

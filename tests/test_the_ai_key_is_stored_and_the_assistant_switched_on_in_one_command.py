@@ -182,6 +182,6 @@ def test_the_command_is_a_top_level_word_and_the_first_step_init_and_the_guide_g
 
     assert "ai-key" in top.ALIASES
     steps = scaffold.next_steps(Path("/root"))
-    assert steps.index("dbabrain ai-key") < steps.index("Next, to monitor one SQL Server"), "first"
+    assert steps.index("dbabrain ai-key") < steps.index("Next, to monitor one database"), "first"
     guide = (REPO_ROOT / "dbabrain" / "common" / "agents_guide.md").read_text(encoding="utf-8")
     assert guide.index("dbabrain ai-key") < guide.index("## 3. The clock"), "the first step after the passphrase"

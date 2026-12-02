@@ -127,3 +127,14 @@ def test_mask_sensitive_text_leaves_ordinary_prose_alone():
     text = "Instance 'ora_dg_cloud2' already exists (/opt/db_ops/containers/ora_dg_cloud2)."
 
     assert mask_sensitive_text(text) == text
+
+
+def test_a_word_after_a_line_break_is_not_taken_for_the_value():
+    """1.481: the assistant's "the password:" then `Remove-Item instance.json` lost the command."""
+    from dbabrain.lib.redaction import mask_sensitive_text
+
+    text = "Then delete the file, since it holds the password:\n\nRemove-Item instance.json"
+
+    assert "Remove-Item instance.json" in mask_sensitive_text(text)
+    assert mask_sensitive_text("password: hunter2") == "password=***"
+    assert mask_sensitive_text("token=abc123, next") == "token=***, next"

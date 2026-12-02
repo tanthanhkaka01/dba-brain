@@ -129,6 +129,8 @@ PUBLIC_PATHS: tuple[str, ...] = (
     "README.md",
     "LICENSE",
     "NOTICE",
+    # 1.5.0 (1.461): the licenses of the libraries and of the container image's software, beside NOTICE.
+    "THIRD_PARTY_NOTICES.md",
     "SECURITY.md",
     "CONTRIBUTING.md",
     "CODE_OF_CONDUCT.md",
@@ -335,4 +337,4 @@ PRIVATE_TESTS: dict[str, str] = {
 #: version is immutable** — it cannot be re-uploaded after deletion, so the mistake is permanent.
 #: The public tree starts where a first release starts.
 PUBLIC_DISTRIBUTION_NAME = "dbabrain"
-PUBLIC_VERSION = "1.4.0"
+PUBLIC_VERSION = "1.5.0"

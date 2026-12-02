@@ -58,6 +58,26 @@ def test_one_call_writes_the_inventory_the_credential_and_the_secret(tmp_path):
     assert _secrets(root)[answer["password_ref"]] == "s3cret"
 
 
+def test_the_next_steps_it_answers_are_commands_that_run(tmp_path):
+    # 1.5.0 (1.454): the second step said `dbabrain common.cli run-sql '{"target": ...}'` - `common.cli`
+    # is no word dbabrain answers, and run-sql takes a connection, never a server_id (R09). Found by
+    # walking a new install of 1.4.0 from PyPI: the first thing it was told to do after adding a server
+    # failed twice. The login just stored is proven by check-secret, by its ref.
+    from dbabrain import cli as top
+
+    root = _root(tmp_path)
+    answer = instance_admin.add_instance(
+        {"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab",
+         "username": "sa", "password": "s3cret"},
+        data_dir=root, key=KEY)
+
+    words = set(top.APPS) | set(top.ALIASES)
+    for line in answer["next"]:
+        assert line.split()[0] == "dbabrain" and line.split()[1] in words, line
+    assert any("check-secret" in line and answer["password_ref"] in line for line in answer["next"])
+    assert not any("run-sql" in line for line in answer["next"])
+
+
 def test_the_password_is_never_written_in_the_clear(tmp_path):
     root = _root(tmp_path)
     instance_admin.add_instance(

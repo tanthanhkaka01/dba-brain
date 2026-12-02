@@ -1128,6 +1128,9 @@ def _ops_status_command(argv: list[str]) -> int:
         return 2
 
     summary_skipped = ""
+    # 1.5.0 (1.464): with no Telegram group the status is still worked out and answered - AGENTS.md sends a
+    # reader here to ask "did every app run on time", and a fresh install got only "nowhere to report to".
+    nowhere = ""
     try:
         config = load_config(config_path)
         store = DbaBrainStore.from_config(config)
@@ -1146,20 +1149,19 @@ def _ops_status_command(argv: list[str]) -> int:
                 # command is scheduled by default, so reporting that as a failure meant a new
                 # install logged an error every minute with nothing wrong. It is a skip.
                 #
-                # **Groups exist but none carries this level** is a real misconfiguration — the
-                # operator meant to route this somewhere and the routing does not reach. Saying
-                # which level was not mapped is the whole content of that answer, so it stays a
-                # failure.
+                # **Groups exist but none carries this level** was a failure here until 1.5.0
+                # (1.477): the walk of a new install followed the Telegram guide - warning,
+                # critical and sql groups - and APP-CONTROL, whose default request names
+                # `control`, then failed every minute. A node whose operator wants no status
+                # summary in Telegram is a correct one: the status is answered, nothing is sent,
+                # and the answer names the level and the command that routes it.
                 if not active_levels:
-                    return response.emit(response.ok(
-                        "ops-status",
-                        message=("No Telegram groups are configured, so there is nowhere to "
-                                 "report to. Add one to data/telegram_groups.json with a "
-                                 "notify_level."),
-                        data={"skipped": True, "reason": "telegram_not_configured"}))
-                return response.emit(response.fail(
-                    "ops-status",
-                    f"No active Telegram group carries notify_level '{level}'."))
+                    nowhere = ("no Telegram group is configured, so nothing was sent - add one to "
+                               "data/telegram_groups.json with a notify_level")
+                else:
+                    nowhere = (f"no Telegram group carries notify_level '{level}', so nothing was sent - "
+                               f"route it with `dbabrain telegram group-level --group \"<group title>\" "
+                               f"--level {level}`")
 
         status = ops.build_ops_status(
             store=store, data_dir=data_dir,
@@ -1167,12 +1169,12 @@ def _ops_status_command(argv: list[str]) -> int:
             # "Failures since the last alert" — the alert's own queue row is the watermark, so the
             # answer does not depend on this process happening to run at the instant an app broke.
             # See ops_status: the previous "compare the two newest runs" test never once fired.
-            alerted_since=ops.last_failure_alert_at(store=store, chat_id=chat_id),
+            alerted_since=ops.last_failure_alert_at(store=store, chat_id=chat_id) if chat_id else None,
             alert_lookback_seconds=int(request.get("alert_lookback_seconds") or 3600),
         )
         queued: list[dict] = []
 
-        if mode in {"auto", "failures"} and status["just_failed"]:
+        if chat_id and mode in {"auto", "failures"} and status["just_failed"]:
             queued.append({
                 "kind": "failure_alert",
                 "send_tlgmsg_id": queue_telegram_message(
@@ -1182,7 +1184,7 @@ def _ops_status_command(argv: list[str]) -> int:
                 "apps": [item["app"] for item in status["just_failed"]],
             })
 
-        if mode in {"auto", "summary"}:
+        if chat_id and mode in {"auto", "summary"}:
             due = True
             if mode == "auto":
                 due, summary_skipped = ops.summary_is_due(
@@ -1206,6 +1208,9 @@ def _ops_status_command(argv: list[str]) -> int:
 
     failing = [item["app"] for item in status["failing"]]
     overdue = [item["app"] for item in status["overdue"]]
+    waiting = [item["app"] for item in status.get("waiting_for_key") or []]
+    waiting_said = [f"{item['app']} - its metric alerts run" if item.get("alerts_run") else item["app"]
+                    for item in status.get("waiting_for_key") or []]
     # `success` is *the watcher ran*. An app that is failing is exactly what this command exists
     # to report, and answering `success: false` for it would make "dbabrain noticed a problem" and
     # "dbabrain could not look" the same answer — for the one command whose whole job is the
@@ -1213,14 +1218,18 @@ def _ops_status_command(argv: list[str]) -> int:
     trouble = ", ".join(filter(None, [
         f"{len(failing)} failing" if failing else "",
         f"{len(overdue)} overdue" if overdue else "",
+        f"{len(waiting)} waiting for a dbabrain key ({', '.join(waiting_said)})" if waiting else "",
     ]))
     return response.emit(response.ok(
         "ops-status",
         message=(f"{len(status['apps'])} app command(s): " + (trouble or "none failing, none overdue")
-                 + (f"; {len(queued)} message(s) queued" if queued else "")),
+                 + (f"; {len(queued)} message(s) queued" if queued else "") + (f"; {nowhere}" if nowhere else "")),
         data={"ok": True, "mode": mode, "chat_id": chat_id, "queued": queued,
+              **({"skipped": True, "reason": "telegram_not_configured"} if nowhere else {}),
+              **({"level_unrouted": str(request.get("telegram_chat") or "control").strip().lower()}
+                 if nowhere and "carries notify_level" in nowhere else {}),
               "summary_skipped": summary_skipped,
-              "failing": failing, "overdue": overdue,
+              "failing": failing, "overdue": overdue, "waiting_for_key": waiting,
               "generated_at": status["generated_at"],
               "apps": status["apps"] if mode == "report" else len(status["apps"])},
         metrics={"failing": len(failing), "overdue": len(overdue), "queued": len(queued)},

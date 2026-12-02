@@ -67,6 +67,14 @@ FEATURES: dict[str, str] = {
     "ai_relay": "the AI through dbabrain.dev",
 }
 
+#: The features named in the singular, for the verb beside them (1.5.0, 1.471: "the AI through
+#: dbabrain.dev need a dbabrain key", a new install's walk).
+SINGULAR_FEATURES = frozenset({"mcp", "assistant", "ai_relay"})
+
+
+def _verb(feature: str, plural: str, singular: str) -> str:
+    return singular if feature in SINGULAR_FEATURES else plural
+
 #: The signing keys whose keys this release accepts: skid -> the raw Ed25519 public key (base64url,
 #: a JWK's ``x``). The skid is the first 16 hex of the SHA-256 of the raw key, so it cannot name
 #: another key. A new signing key is added here - an old one is kept while its keys can be live.
@@ -266,19 +274,23 @@ def _may_run(standing_: KeyStanding, feature: str, *, new_work: bool = True) -> 
     if state in ("none", "invalid"):
         why = standing_.reason if state == "invalid" else "no dbabrain key on this node"
         if not new_work:
-            return Decision(True, "critical", f"{what} ran without a valid dbabrain key ({why}) - {HOW_TO_GET}")
-        return Decision(False, "warning", f"{what} need a dbabrain key ({why}) - {HOW_TO_GET}")
+            # 1.5.0 (1.455): said "ran without a valid dbabrain key" - before the run, so a reader took it for
+            # a run already done (a restore-latest with no key and no entry printed it, then that no entry
+            # was configured). Said as what happens now, the way an ended key's asked-for run is.
+            return Decision(True, "critical",
+                            f"no valid dbabrain key ({why}) - this asked-for run goes on; {HOW_TO_GET}")
+        return Decision(False, "warning", f"{what} {_verb(feature, 'need', 'needs')} a dbabrain key ({why}) - {HOW_TO_GET}")
     key = standing_.key
     assert key is not None
     if feature not in key.features:
-        return Decision(False, "warning", f"{what} are not in this key's plan ({key.plan})")
+        return Decision(False, "warning", f"{what} {_verb(feature, 'are', 'is')} not in this key's plan ({key.plan})")
     renew = "run `dbabrain key-renew`"
     if state in ("ended", "revoked"):
         if not new_work:
             return Decision(True, "critical", f"the dbabrain key {standing_.reason} - this asked-for run goes on; {renew}")
         return Decision(False, "critical", f"{what} stopped: the dbabrain key {standing_.reason} - {renew}")
     if state == "grace":
-        return Decision(True, "critical", f"the dbabrain key {standing_.reason} - {what} stop after it; {renew}")
+        return Decision(True, "critical", f"the dbabrain key {standing_.reason} - {what} {_verb(feature, 'stop', 'stops')} after it; {renew}")
     due = standing_.warning_due
     if due is not None:
         level = "critical" if due == 1 else "warning"
@@ -302,6 +314,23 @@ COMMAND_FEATURES: dict[str, str] = {
     "dbabrain.sre.cli": "sre",
     "dbabrain.mcp.cli": "mcp",
 }
+
+#: The scheduled reports that ARE the instant alerts - the metric WARNING / CRITICAL pushes to
+#: Telegram every few minutes. They run with no key (the operator, 2026-11-21: *without a key
+#: dbabrain still does the metrics and the instant alerts*). 1.5.0 (1.478, the operator 2026-11-30):
+#: a new install's walk with no key collected CRITICAL metrics and sent nothing - these live in
+#: `reports run-scheduled`, and the whole command was held back for the key.
+ALERT_REPORTS: frozenset[str] = frozenset({"rp_metric_hourly_warning", "rp_metric_hourly_critical"})
+
+#: The gated command that carries the alerts: started with no key, it runs ALERT_REPORTS alone.
+_ALERTS_COMMAND = ("dbabrain.reports.cli", "run-scheduled")
+
+
+def carries_the_alerts(command_text: str) -> bool:
+    """A scheduled command that still runs with no key, for the alerts in it (``reports run-scheduled``)."""
+    words = str(command_text or "").split()
+    module, verb = _ALERTS_COMMAND
+    return any(word == "-m" and words[index + 1] == module for index, word in enumerate(words[:-1])) and verb in words
 
 
 def status_file(data_dir: str | Path) -> Path:

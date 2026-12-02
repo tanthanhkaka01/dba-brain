@@ -13,6 +13,69 @@ This file keeps the last 4 released versions. Older ones, back to 0.1.0, are in
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-02
+
+### Upgrading
+
+- Run `dbabrain common upgrade-config`: it updates the configuration reference file.
+- A SQL Server restore entry's `server_metadata.artifacts` now limits what is replayed: list what an entry
+  needs if it relied on the whole bundle.
+
+### Changed
+
+- `dbabrain init`: its next steps are AGENTS.md's path - the passphrase, the key (and what runs without one),
+  the clock, `instance-add`, the checks, the daemon - no longer a hand edit ended by `encrypt-secret`.
+- `dbabrain key-status` with no key also says what runs without one: metrics, alerts, SLA, SQL tasks.
+- Container image: `sqlcmd` is Microsoft's MIT-licensed go-sqlcmd, not `mssql-tools18` (its license allows
+  Windows only). The image carries LICENSE, NOTICE, `THIRD_PARTY_NOTICES.md` and Microsoft's license texts.
+- Metrics: a server that does not connect is one row - `INSTANCE_STATUS` CRITICAL - not a WARNING per metric;
+  its other SQL metrics wait for the next pass, and a batch asks a refused target once (1 s, was over a minute).
+- AI assistant through dbabrain.dev: one question makes at most 20 model calls, the relay's limit per 10
+  minutes; when the relay stops a question, the answer ends with its sentence (when the next call is allowed).
+- Backup: step 3 always says the instance's metadata - exported (and where it goes), failed, off for the entry,
+  or inside the backup for PostgreSQL and Oracle. Step 5 warns when a bundle is kept on the node only.
+- `dbabrain control bump-version`: MINOR and PATCH never pass 99 - one more carries into the part before it
+  (2.87.99 -> 2.88.00).
+- `export-instance-bundle` also carries the bundle, sealed, to the entry's `server_metadata.repository_path`, so
+  a restore from the repository need not wait for the next FULL (`--no-carry` keeps it on the node).
+
+### Fixed
+
+- `encrypt-secret` refuses to replace a store holding secrets the plaintext file does not (`"force": true`
+  to do it anyway); the Telegram "no bot token" answer and init's notes name `secret-set` instead.
+- `list-backups` and the other backup-restore reads no longer print a CRITICAL key line on a node with no key.
+- `ops-status` answers whether the apps ran on time when no Telegram group is configured; nothing is sent.
+  An app held back for a dbabrain key is "waiting for a dbabrain key", not overdue.
+- Telegram: README step 6 and the "no bot token" answer include `use-bot`, without which a stored token is
+  never used. `dbabrain mcp call`'s help says the arguments are `{"request": {...}}`.
+- `instance-add`: its next step names `dbabrain common check-secret` for the login just stored; it named
+  `dbabrain common.cli run-sql`, which does not exist.
+- A restore asked for with no dbabrain key says the run goes on; it said the run had already happened.
+- With no dbabrain key the metric alerts reach Telegram again: `reports run-scheduled` runs the two alert
+  reports alone (the other reports still need a key); until now nothing was sent.
+- `ops-status` (APP-CONTROL) answers when Telegram groups exist but none carries `control`; it failed every
+  minute on a node set up as the Telegram guide says.
+- `remote-credential-add`'s next steps name `dbabrain common check-secret` / `host-facts`, which exist.
+- `backup-add` / `restore-add` with no request print their help on a node with no key.
+- `restore-add`: a PostgreSQL / Oracle drill takes `db_type`, the engine's restore script and `target_container`
+  from the inventory; its help shows that shape. A drill registered without the container restored on the host.
+- `check-secret {}` no longer fails on the node's dbabrain key or the assistant's Anthropic key: not logins.
+- `backup-add`: its help names `databases` / `all_databases`, required on every job; a job without them is told
+  the two fields instead of "Run upgrade-config".
+- The AI assistant's and the MCP server's masking no longer takes the next line for a password's value: an
+  answer lost `Remove-Item instance.json` after "it holds the password:".
+- The AI assistant: a question that failed before any model saw it (a wrong own key) is no longer carried
+  into the next question, which answered both.
+- SQL Server: the instance export of a SQL Server 2008 source carries its server role memberships; it read
+  two columns that came in 2012 and exported no server roles at all.
+- SQL Server restore: the metadata replay applies only the entry's `server_metadata.artifacts`; it applied
+  every artifact of the source's bundle (`sp_configure`, credentials ...) and names what it left out.
+- SQL Server restore: a login whose default database is not on the target is created with `master` and named;
+  it failed, orphaning its users. A login already there with another SID is named, no longer silent.
+- SQL Server restore: step 3 / 9 say what was replayed, each failure with its error and logins, and the
+  evidence file; it said only "blocked by replay.logins". A dry run lists the metadata steps. A Windows login
+  local to the source machine is said as skipped for that reason, not as "unsupported on this edition".
+
 ## [1.4.0] - 2026-11-30
 
 ### Upgrading
@@ -81,45 +144,8 @@ This file keeps the last 4 released versions. Older ones, back to 0.1.0, are in
   goes back to the queue and the next pass sends it; the bot's run says Telegram was not reached.
 - `dbabrain mcp call` and `mcp tools` print any character on Windows: a redirected answer is UTF-8.
 
-## [1.1.0] - 2026-11-25
-
-### Upgrading
-
-- An Oracle bridge's secret (`sql_access.secret_ref`) is read from the secret store only, no longer from an
-  environment variable of that name: store it with `secret-set` if it was there.
-- `LOCK_TRANSACTION_HOLDERS`: the item `lock_scan_skipped` is now `lock_scan_sampled`, graded by its holders;
-  four new `sql_settings`, and `lock_scan_skip_above` 1,000,000. Upgrade the code before a `metric_definitions.json` that states them.
-
-### Added
-
-- `table-info`, `object-source`, `db-activity` and `query-plan`: a table's columns and indexes, an object's text,
-  what a server runs now, and a statement's estimated plan - compiled, never run. Each is an MCP tool too.
-
-### Changed
-
-- MCP: every command stays a tool; a request can no longer state how a server is reached (`sql_access`),
-  put unread text into `run-sql`'s statement, or write a file outside the node's output folders.
-- MCP: `metric-batch` takes a `server_id`; it runs no command where `run-cmd` is switched off and only
-  reads where `run-sql-write` is. `metric-batch`, `guide` and `inventory-summary` say they change something.
-- MCP: `read-file` reads no secret file of a node and answers no file holding a stored secret.
-- A login a node fills in goes only where its inventory's `sql_access` sends it.
-- MCP: `run-sql` is no longer marked read-only. It runs with the rights of the login the node stores for the server,
-  DML and DDL included; its SELECT check guards against a mistake. A login with read rights keeps it to reading.
-- MCP: `dbabrain mcp serve` and `call` start without a dbabrain key. Tools that only read answer; a tool marked
-  destructive says how to get a key. `connect` still needs one.
-- `LOCK_TRANSACTION_HOLDERS` above its limit samples the locks instead of skipping them, so the holders are
-  named at any number of locks; CRITICAL is a holder's age or who waits on it, no longer the count.
-
-### Fixed
-
-- `seal-ssh-key` without the `[ssh]` extra names the extra to install instead of `Need bcrypt module`.
-- A new install's `check-references` says the assistant's chat is not configured yet, instead of dangling.
-- `LOCK_TRANSACTION_HOLDERS` no longer writes a row per lock into tempdb while it reads them, which held up other
-  sessions when a server held more than a million write locks: they are grouped as they are read.
-- A path on a Windows share that holds a quote is refused instead of ending the `smbclient` command it is in.
-
-[Unreleased]: https://github.com/tanthanhkaka01/dba-brain/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/tanthanhkaka01/dba-brain/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v1.1.0...v1.2.0
-[1.1.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v1.0.0...v1.1.0

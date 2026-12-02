@@ -76,8 +76,12 @@ def parse_backup_databases(job: dict[str, Any] | None, *, label: str = "backup",
 
 def require_backup_databases(scope: BackupScope | None, *, label: str = "backup") -> BackupScope:
     if scope is None:
-        raise BackupScopeError(f"{label} states no databases / all_databases. Run upgrade-config (it moves "
-                               f"env.{SCRIPT_ENV} into databases) or state them.")
+        # 1.5.0 (1.483): this led with "Run upgrade-config" - the fix for a file written before 0.34.0. A new
+        # entry (the assistant's own backup.json, in a new install's walk) needs the two fields stated.
+        raise BackupScopeError(f"{label} states no databases / all_databases - state them on the job: "
+                               "\"databases\": [\"HR\", \"SALESDB\"], \"all_databases\": false, or "
+                               "\"databases\": [], \"all_databases\": true for every user database. (A file "
+                               f"written before 0.34.0: upgrade-config moves env.{SCRIPT_ENV} into them.)")
     return scope
 
 

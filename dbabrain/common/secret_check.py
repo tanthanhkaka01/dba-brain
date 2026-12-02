@@ -71,6 +71,10 @@ NOT_A_LOGIN = {
     "ORACLE_BRIDGE": "shared secret for the Oracle 8i HTTP bridge - verified by a bridge query",
     "VAULT": "API token - verified by calling the certificate API, not by a database login",
     "TELEGRAM": "bot token - verified by calling the Telegram API (getMe)",
+    # 1.5.0 (1.479): a new install's walk with a key got `check-secret {}` -> "NO_TARGET 1 ... could not be
+    # resolved to a target", ok false and exit 1, for the node's own dbabrain key - on every node holding one.
+    "DBABRAIN_KEY": "the dbabrain key - verified by `dbabrain key-status`, not by a login",
+    "AI_ASSIST_API_KEY": "the assistant's own Anthropic key - verified by asking it (`dbabrain telegram ai-ask`)",
 }
 
 #: Web logins: a real credential, just not one you reach with a database driver or a shell. Checking

@@ -326,6 +326,24 @@ SELECT r.name AS role_name, r.is_fixed_role, m.name AS member_name, o.name AS ow
  ORDER BY r.name, m.name;
 """
 
+#: SQL Server 2008 R2 and older (major 10 and below): ``sys.server_principals`` has neither
+#: ``is_fixed_role`` nor ``owning_principal_id`` - both came with user-defined server roles in 2012 -
+#: so the query above is refused at compile time (``Invalid column name 'owning_principal_id'``, 207)
+#: and the whole gate was skipped: a SQL Server 2008 source's bundle had no server roles at all (1.5.0, 1.450).
+#: Before 2012 every server role is fixed and owned by sa; only the memberships are the instance's own.
+_SERVER_ROLES_SQL_BEFORE_2012 = """
+SELECT r.name AS role_name, CAST(1 AS bit) AS is_fixed_role, m.name AS member_name,
+       CAST(NULL AS sysname) AS owner_name
+  FROM sys.server_principals AS r
+  LEFT JOIN sys.server_role_members AS rm ON rm.role_principal_id = r.principal_id
+  LEFT JOIN sys.server_principals AS m ON m.principal_id = rm.member_principal_id
+ WHERE r.type = 'R'
+ ORDER BY r.name, m.name;
+"""
+
+#: The first major version whose ``sys.server_principals`` carries ``owning_principal_id``.
+_SERVER_ROLE_COLUMNS_SINCE = 11
+
 
 #: ``public`` is a built-in server role that every instance already has, but SQL Server reports
 #: ``is_fixed_role = 0`` for it — so the "not fixed, therefore user-defined" test lets it through
@@ -340,7 +358,11 @@ def _export_server_roles(cursor, policy, info, prefix) -> str:
     skip_names = {str(name).lower() for name in (rule.get("skip_names") or ())}
     lines: list[str] = []
     created: set[str] = set()
-    for row in sql_run.query_rows(cursor, _SERVER_ROLES_SQL):
+    # An unreadable build (0) keeps the current query: a wrong guess there fails loudly as before,
+    # where reading an old instance's roles with the newer query never could succeed.
+    major = major_version(info.get("build"))
+    roles_sql = _SERVER_ROLES_SQL if (major == 0 or major >= _SERVER_ROLE_COLUMNS_SINCE) else _SERVER_ROLES_SQL_BEFORE_2012
+    for row in sql_run.query_rows(cursor, roles_sql):
         role = str(row["role_name"])
         if (not row["is_fixed_role"] and role.lower() not in _BUILT_IN_SERVER_ROLES
                 and role not in created):
@@ -1233,6 +1255,25 @@ def replay_instance(
         agent = _has_agent(info)
         secrets = _load_secrets(request)
         names = artifacts_in_order(policy, phase="" if phase == "all" else phase)
+        # `include` narrows the replay as it narrows the export (1.5.0, 1.486). A restore reads the
+        # bundle its source's FULL wrote - every artifact - and states what IT wants back: the lab
+        # drill of 2026-12-01 asked for logins, server roles and permissions and got sp_configure,
+        # credentials and endpoints too, with linked servers held back only by 15 missing secrets.
+        wanted = [str(item) for item in (request.get("include") or [])]
+        if wanted:
+            every = artifacts_in_order(policy)
+            unknown = sorted(set(wanted) - set(every))
+            if unknown:
+                raise SqlServerInstanceError(
+                    f"Unknown artifact(s): {', '.join(unknown)}. Known: {', '.join(every)}.")
+            left_out = [name for name in names if name not in wanted
+                        and (root / SERVER_DIR / f"{name}.sql").exists()]
+            names = [name for name in names if name in wanted]
+            report.note("left_out", left_out)
+            report.add("replay.include", OK,
+                       f"replays {', '.join(names) or 'nothing of this phase'}"
+                       + (f"; left out on purpose: {', '.join(left_out)}" if left_out else ""),
+                       blocking=False)
         results: list[dict[str, Any]] = []
         missing_all: set[str] = set()
 
@@ -1293,11 +1334,22 @@ def replay_instance(
                            f"would run {_count_statements(text)} statement(s) from {path.name}",
                            blocking=False)
                 continue
+            if name == "logins":
+                text = _fit_logins_to_target(cursor, text, report)
             outcome = _execute_artifact(cursor, connection, text)
             results.append({"artifact": name, **outcome})
             detail = f"{outcome['succeeded']} ok, {outcome['failed']} failed"
-            if outcome["unsupported"]:
-                detail += f", {len(outcome['unsupported'])} unsupported on this edition"
+            # Two kinds of skip, said apart (1.5.0, 1.493): a Windows login local to the SOURCE machine
+            # cannot exist anywhere else - it is not this edition's fault - and "1 unsupported on this
+            # edition" sent the reader of the 2026-12-01 drill looking for an edition limit that was none.
+            local = [item for item in outcome["unsupported"] if _is_not_resolvable(item)]
+            edition = [item for item in outcome["unsupported"] if item not in local]
+            if edition:
+                detail += f", {len(edition)} unsupported on this edition"
+            if local:
+                names = [_named_in(item) for item in local]
+                detail += (f", {len(local)} Windows login(s) of the source machine skipped - they exist only there"
+                           + (f": {_names_said([n for n in names if n])}" if any(names) else ""))
             report.add(f"replay.{name}", outcome["status"], detail,
                        blocking=outcome["status"] == FAIL,
                        data=(outcome["errors"] + outcome["unsupported"]) or None)
@@ -1411,13 +1463,90 @@ _NOT_RESOLVABLE_MARKERS = (
 )
 
 
+def _is_not_resolvable(message: str) -> bool:
+    """Error 15401 on a Windows login: a name only its own machine resolves."""
+    return any(marker in message.lower() for marker in _NOT_RESOLVABLE_MARKERS) and "15401" in message
+
+
+def _named_in(item: str) -> str:
+    """The login a failed batch's guard names - ``''`` when it names none."""
+    found = re.search(r"WHERE name = N?'((?:[^']|'')*)'", item)
+    return found.group(1).replace("''", "'") if found else ""
+
+
 def _classify_error(message: str) -> str:
-    lowered = message.lower()
     if any(marker in message for marker in _UNSUPPORTED_MARKERS):
         return SKIP
-    if any(marker in lowered for marker in _NOT_RESOLVABLE_MARKERS) and "15401" in message:
+    if _is_not_resolvable(message):
         return SKIP
     return FAIL
+
+
+_DEFAULT_DATABASE = re.compile(r"DEFAULT_DATABASE = \[((?:[^\]]|\]\])+)\]")
+_LOGIN_GUARD_NAME = re.compile(r"sys\.server_principals WHERE name = '((?:[^']|'')*)'\)")
+_LOGIN_SID = re.compile(r"SID = (0x[0-9A-Fa-f]+)")
+
+
+def _names_said(names: list[str], limit: int = 8) -> str:
+    return ", ".join(names[:limit]) + (f" (+{len(names) - limit})" if len(names) > limit else "")
+
+
+def _fit_logins_to_target(cursor, text: str, report: GateReport) -> str:
+    """The logins file as THIS target can take it, and what it cannot take, said (1.5.0, 1.487).
+
+    A login's default database is the source's, and a restore replays logins BEFORE its databases
+    (that is what keeps their users from being orphaned) - so a login whose default is a database
+    the target does not hold yet failed outright (15010), and with it every user mapped to it: the
+    drill of 2026-12-01 lost 9 of 37 logins of a SQL Server 2008 R2 source that way. It is created with
+    ``master`` instead, and the reader is told which and what to set once the database is there.
+
+    A login already on the target under the same name is left alone (the guard), but when its SID
+    differs the restored users of that name are orphaned all the same - said, never silent.
+    """
+    try:
+        databases = {str(row["name"]).lower() for row in db_catalog.databases(cursor, "sqlserver")}
+        existing = {str(row["name"]).lower(): str(row["sid"] or "").upper() for row in sql_run.query_rows(
+            cursor, "SELECT name, CONVERT(varchar(200), sid, 1) AS sid FROM sys.server_principals "
+                    "WHERE type IN ('S', 'U', 'G');")}
+    except Exception as exc:  # noqa: BLE001 - unread, the file runs as written and its errors are said
+        report.add("replay.logins.target", WARN, f"could not read the target's databases and logins: {exc}"[:300],
+                   blocking=False)
+        return text
+    moved: dict[str, list[str]] = {}
+    clashed: list[str] = []
+    batches = []
+    for batch in _split_batches(text):
+        named = _LOGIN_GUARD_NAME.search(batch)
+        login = named.group(1).replace("''", "'") if named else ""
+        if login and "CREATE LOGIN" in batch:
+            sid = _LOGIN_SID.search(batch)
+            held = existing.get(login.lower())
+            if held is not None and sid and held != sid.group(1).upper():
+                clashed.append(login)
+
+            def _keep_or_master(match: re.Match, login: str = login) -> str:
+                database = match.group(1).replace("]]", "]")
+                if database.lower() in databases:
+                    return match.group(0)
+                moved.setdefault(database, []).append(login)
+                return "DEFAULT_DATABASE = [master]"
+
+            batch = _DEFAULT_DATABASE.sub(_keep_or_master, batch)
+        batches.append(batch)
+    if moved:
+        count = sum(len(names) for names in moved.values())
+        said = "; ".join(f"{database}: {_names_said(sorted(names))}" for database, names in sorted(moved.items()))
+        report.add("replay.logins.default_database", WARN,
+                   f"{count} login(s) created with default database master - theirs is not on the target yet "
+                   f"({said}); ALTER LOGIN ... WITH DEFAULT_DATABASE once it is restored",
+                   blocking=False, data={database: sorted(names) for database, names in moved.items()})
+    if clashed:
+        report.add("replay.logins.sid", WARN,
+                   f"{len(clashed)} login(s) already on the target with another SID, left as they are - the "
+                   f"restored users of that name stay orphaned: {_names_said(sorted(clashed))}; "
+                   "ALTER USER [name] WITH LOGIN = [name] in each database maps them",
+                   blocking=False, data=sorted(clashed))
+    return "\nGO\n".join(batches) + "\nGO\n"
 
 
 def _execute_artifact(cursor, connection, text: str) -> dict[str, Any]:

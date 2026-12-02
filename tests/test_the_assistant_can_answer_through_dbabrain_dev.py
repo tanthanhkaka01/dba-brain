@@ -152,7 +152,7 @@ def test_without_a_key_each_question_is_answered_with_how_to_get_one(node):
     key, call, missing = assistant._key_and_call(A.parse_ai_assist(_document(api_key_ref="OWN")), {"OWN": "sk"}, None)
 
     assert missing == "" and key == ""
-    with pytest.raises(assistant.FromDbabrainDev, match="dbabrain key-request"):
+    with pytest.raises(assistant.NeedsAKey, match="dbabrain key-request"):
         call({})
 
 
@@ -188,7 +188,7 @@ def test_an_ended_key_answers_with_renew(node, monkeypatch):
 
     _key, call, _missing = assistant._key_and_call(A.parse_ai_assist(_relay_document()), {dk.KEY_REF: token}, None)
 
-    with pytest.raises(assistant.FromDbabrainDev, match="key-renew"):
+    with pytest.raises(assistant.NeedsAKey, match="key-renew"):
         call({})
 
 
@@ -199,3 +199,62 @@ def test_the_relay_takes_no_api_key_ref(tmp_path):
     settings, missing = assistant.load_settings(tmp_path)
 
     assert settings is not None and missing == ""
+
+
+# 1.5.0 (the operator, 2026-11-30: is a question of many steps all right through dbabrain.dev?) - each model call
+# of a question is one of the relay's 20 per 10 minutes, and max_turns_question shipped 25: the 21st call of a
+# long question met the 429, the SDK's two one-minute retries did not outlast the ten-minute window, and the
+# question ended "failed" with a class name in front of the relay's sentence.
+def test_through_dbabrain_dev_a_question_holds_to_the_relays_window():
+    relayed = A.parse_ai_assist(_relay_document(max_turns_question=25))
+    own = A.parse_ai_assist(_document(max_turns_question=25))
+
+    assert relayed.turns_for_a_question == A.RELAY_TURNS_PER_WINDOW == 20
+    assert own.turns_for_a_question == 25
+    assert A.parse_ai_assist(_relay_document(max_turns_question=8)).turns_for_a_question == 8
+
+
+def test_the_relays_sentence_ends_a_question_in_its_own_words():
+    from dbabrain.telegram import ai_agent
+
+    said = "the free plan answers 20 model calls per 10 minutes - the next is allowed in 4 minutes"
+    holder = types.SimpleNamespace(name="Phanes")
+    result = ai_agent.AgentResult(added=[])
+    result.stopped = "error"
+    result.error = f"{assistant.FromDbabrainDev.__name__}: {said}"
+
+    text = assistant.Runner._answer_text(holder, result)
+
+    assert text == f"Phanes stopped here - dbabrain.dev says: {said}"
+
+
+def test_a_refusal_made_on_the_node_is_not_said_as_dbabrain_devs():
+    # 1.471: with no key nothing reaches dbabrain.dev, yet a new install's walk read "dbabrain.dev says: the AI
+    # through dbabrain.dev need a dbabrain key" - the node's own gate, in the relay's words and wrong English.
+    from dbabrain.lib import dbabrain_key as key
+    from dbabrain.telegram import ai_agent
+
+    sentence = key.may_run(key.standing(None, now=datetime.now(timezone.utc)), "ai_relay").sentence
+    assert sentence.startswith("the AI through dbabrain.dev needs a dbabrain key")
+    holder = types.SimpleNamespace(name="Phanes")
+    result = ai_agent.AgentResult(added=[])
+    result.stopped = "error"
+    result.error = f"{assistant.NeedsAKey.__name__}: {sentence}"
+
+    text = assistant.Runner._answer_text(holder, result)
+
+    assert text.startswith("Phanes cannot answer on this node yet: the AI through dbabrain.dev needs")
+    assert "dbabrain.dev says" not in text
+
+
+def test_a_wrong_own_anthropic_key_is_said_with_its_ref_and_the_fix(fake_sdk):
+    # 1.472: a walk with a wrong key answered the SDK's repr - "AuthenticationError: Error code: 401 - {...}".
+    _FakeClient.raise_with = _status_error(fake_sdk, 401, "invalid x-api-key")
+    settings = A.parse_ai_assist(_document(api_key_ref="AI_ASSIST_API_KEY"))
+    call = assistant.sdk_call(settings, "sk-ant-wrong")
+
+    with pytest.raises(assistant.OwnKeyRefused) as caught:
+        call({"model": settings.model, "max_tokens": 100, "messages": []})
+
+    assert "AI_ASSIST_API_KEY" in str(caught.value) and "invalid x-api-key" in str(caught.value)
+    assert "dbabrain ai-key" in str(caught.value)

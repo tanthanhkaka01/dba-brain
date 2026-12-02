@@ -414,6 +414,42 @@ def test_sa_is_never_added_to_a_server_role():
     assert "ADD MEMBER [real_dba]" in sql
 
 
+_INFO_2008 = {**_INFO, "build": "10.50.6000.34", "version_text": "Microsoft SQL Server 2008 R2"}
+
+
+def test_a_sql_server_2008_source_is_read_without_the_2012_columns():
+    """`is_fixed_role` and `owning_principal_id` came with user-defined server roles in SQL Server
+    2012. A 2008 source refused the query at compile time (`Invalid column name
+    'owning_principal_id'`) and its bundle carried no server roles at all - found in the export of
+    a real 2008 instance, where every sysadmin membership was missing from the bundle."""
+    cursor = _FakeCursor({"sys.server_role_members": [
+        {"role_name": "sysadmin", "is_fixed_role": 1, "member_name": "real_dba", "owner_name": None},
+        {"role_name": "securityadmin", "is_fixed_role": 1, "member_name": "app_admin", "owner_name": None},
+    ]})
+
+    sql = si._export_server_roles(cursor, _policy(), _INFO_2008, "SRC")
+
+    asked = " ".join(cursor.executed)
+    assert "owning_principal_id" not in asked
+    assert "r.is_fixed_role" not in asked
+    assert "ALTER SERVER ROLE [sysadmin] ADD MEMBER [real_dba]" in sql
+    assert "ALTER SERVER ROLE [securityadmin] ADD MEMBER [app_admin]" in sql
+    assert "CREATE SERVER ROLE" not in sql
+
+
+def test_a_2012_or_newer_source_still_reads_who_owns_a_role():
+    """The older query cannot see a user-defined role's owner; an instance that has them must keep
+    the query that does, or the role is recreated without its AUTHORIZATION."""
+    cursor = _FakeCursor({"sys.server_role_members": [
+        {"role_name": "app_readers", "is_fixed_role": 0, "member_name": "svc", "owner_name": "dba_owner"},
+    ]})
+
+    sql = si._export_server_roles(cursor, _policy(), {**_INFO, "build": "11.0.7001.0"}, "SRC")
+
+    assert "owning_principal_id" in " ".join(cursor.executed)
+    assert "CREATE SERVER ROLE [app_readers] AUTHORIZATION [dba_owner];" in sql
+
+
 def test_every_statement_is_its_own_batch():
     """Without GO separators a file is one batch, so the executor's per-batch resilience becomes
     "one bad statement kills the file" — which is exactly what the first live trial did to all 22

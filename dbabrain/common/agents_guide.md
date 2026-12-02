@@ -64,7 +64,8 @@ export DBABRAIN_SECRET_KEY='<passphrase>'     # PowerShell: $env:DBABRAIN_SECRET
 ```
 
 Commands also take `--key` or `--key-base64` (base64 is safer in shells where `$`, `#` or `^` mean
-something). Without the key, anything that needs a password fails, and the daemon exits.
+something). Without the key, anything that needs a password fails - each app says so in its run, and a store
+on PostgreSQL cannot be opened at all.
 
 ### The key from dbabrain.dev - get it first
 
@@ -152,7 +153,8 @@ dbabrain metrics summary-latest                 # reads the result back
 | `sql_commands.json` / `sql_targets.json` | scheduled SQL: WHAT runs / WHERE and WHEN | `sql-command-add` / `sql-target-add` |
 | `restore_config.json` | backups (`backups[]`) and restore drills (`restores[]`) | `backup-add`, `restore-add`, `entry-active` |
 | `reports_config.json` | the scheduled reports, the inventory included (`rp_inventory_health`) | - (edit; `check-objects` after) |
-| `telegram_config.json`, `telegram_groups.json` | alert routing | `telegram use-bot`, `group-level` |
+| `bot_telegram.json` | which bot this node is: the ref of its token in the store, its id and username | `telegram use-bot` |
+| `telegram_config.json`, `telegram_groups.json` | alerts on or off; which group gets which level | `group-level` |
 | `store_config.json` | where results go: SQLite (default) or PostgreSQL | `db use-store` |
 | `shared_config_objects.json` | **reference**: every config record, every `common` request and answer, and its own shape | read-only |
 
@@ -204,8 +206,8 @@ Every scheduled record carries one:
                 "retry_interval": 3600, "timeout": 7200, "weekdays": [7]}
 ```
 
-- `repeat_interval` (seconds) is measured from the previous run's **start**. `-1` = manual only
-  (listed, never scheduled). `0` = run once / run as a service.
+- `repeat_interval` (seconds) counts from the previous run's **start**: 72000 inside a few-hour window is ONCE A DAY
+  (20 h on, the window is shut; 86400 drifts). `-1` = manual only (never scheduled). `0` = run once / as a service.
 - `weekdays` is ISO: `1` Monday ... `7` Sunday. Absent = any day; `[]` = **never** on a schedule.
 - **`weekdays` decides which day, `repeat_interval` still decides whether due.** A weekly job is
   `weekdays: [7]` with `repeat_interval: 72000` - not 604800, which drifts and skips whole weeks.
@@ -337,11 +339,11 @@ dbabrain telegram use-bot --ref TELEGRAM_BOT_TOKEN
 dbabrain telegram bot-info
 ```
 
-Send the bot one message yourself and one in each group, then name their levels:
+Send the bot one message yourself and one in each group, then name their levels (`group-add --group-id <id> --level <level>` registers a group nobody has spoken in):
 
 ```bash
 dbabrain telegram user-level --user "@you" --level 100      # quote @: PowerShell reads @x as splatting
-dbabrain telegram group-level --group "<group title>" --level warning
+dbabrain telegram group-level --group "<group title>" --level warning   # logging|warning|error|critical|sla|backup|restore|sql|control|test|ai_assist, or your own
 dbabrain telegram route critical                            # which chat a level reaches
 ```
 
@@ -382,19 +384,17 @@ bundle carries `store_config.json`: point the new node at its own store, and sto
 | Every SQL Server target fails with 4060 | `service_name` holds a database name (section 4) |
 | A schedule runs at the wrong hour | the timezone (section 3) |
 | A weekly job skips weeks | `repeat_interval` too long beside `weekdays` (section 6) |
-| A field seems ignored | `check-objects` - a misspelled field is `unknown`, and the parser drops it silently |
-| `check-objects` reports `deprecated` | an old field name (section 5): `upgrade-config` moves it |
+| A field seems ignored | `check-objects`: `unknown` is a misspelling the parser drops silently; `deprecated` an old name `upgrade-config` moves (section 5) |
 | A SQL task fails naming the instances a server has | the target's `instance_name` is not one of them (section 10) |
 | A SQL task fails *database … does not exist … did you mean* | the target's `database_name` - use the server's spelling (section 10) |
 | A SQL task is `done` with a warning | SQL Server sent a warning; nothing after it was read (section 10) |
 | A restore says *restored and recovered, but the integrity check failed* | the data is there; `DBCC CHECKDB` failed (section 11) |
 | Password errors after a restore drill | the target now answers to the SOURCE's logins |
 | Telegram 409 | a second poller on the same token |
-| The daemon exited at start | `DBABRAIN_SECRET_KEY` not set |
-| Reports / backups stopped; the log says `skip_key` | `dbabrain key-status`: none, ended or replaced - `key-request` / `key-renew` (section 2) |
+| Every app that needs a password fails in its run | `DBABRAIN_SECRET_KEY` not set in the daemon's environment (the daemon itself keeps running) |
+| Reports / backups stopped (the metric alerts go on); the log says `skip_key` | `dbabrain key-status`: none, ended or replaced - `key-request` / `key-renew` (section 2) |
 
 ## Where the full documentation is
 
-<https://github.com/tanthanhkaka01/dba-brain> - `docs/first_run.md` step by step,
-`docs/configuration.md` for every file and field, `docs/architecture.md` for how the parts fit,
-and one `docs/NN_*.md` per component. Every command also answers `--help`.
+<https://github.com/tanthanhkaka01/dba-brain> - `docs/first_run.md` step by step, `docs/configuration.md` for every
+file and field, `docs/architecture.md` for how the parts fit, one `docs/NN_*.md` per component. Every command answers `--help`.

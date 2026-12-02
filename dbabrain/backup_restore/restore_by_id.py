@@ -1482,10 +1482,10 @@ def dry_run(prep: Prepared, *, catalog: Any) -> dict[str, Any]:
         return {"restore_id": restore_id, "db_type": engine, "dry_run": True, "copy_only": prep.copy_only,
                 "point_in_time": prep.point_in_time or "LATEST", "transfer_plan": transfer_plan, "lands": lands,
                 "steps": (["copy only - each file proven on the target; nothing restored"] if prep.copy_only
-                          else [step for step in DRY_RUN_STEPS.get(engine, [])
+                          else _with_metadata_steps(job, [step for step in DRY_RUN_STEPS.get(engine, [])
                                 # The vault's key only for a backup encrypted with a certificate.
                                 if not step.startswith("restore-key")
-                                or "BACKUP_ENCRYPTION_PASSWORD" in (job.env_secrets or {})]),
+                                or "BACKUP_ENCRYPTION_PASSWORD" in (job.env_secrets or {})])),
                 "would_refuse": transfer_plan.get("would_refuse") or [],
                 "changed": "nothing - no file copied, no folder made, nothing restored or deleted"}
     if prep.copy_only:
@@ -1494,7 +1494,20 @@ def dry_run(prep: Prepared, *, catalog: Any) -> dict[str, Any]:
     steps = prep.planner(job, prep.secrets, point_in_time=prep.point_in_time, host=prep.host, data_dir=prep.data_dir,
                          dry_run=True)
     return {"restore_id": restore_id, "db_type": engine, "dry_run": True,
-            "steps": [s["op"] for s in steps if s["op"] not in ("expect", "continued")]}
+            "steps": _with_metadata_steps(job, [s["op"] for s in steps if s["op"] not in ("expect", "continued")])}
+
+
+def _with_metadata_steps(job: Any, steps: list[str]) -> list[str]:
+    """The restore's steps with its metadata phases where they run (1.5.0, 1.489): before the databases
+    first, after them ahead of the clean-up."""
+    from dbabrain.backup_restore.server_metadata import dry_run_steps
+
+    before, after = dry_run_steps(getattr(job, "server_metadata", None))
+    if not before and not after:
+        return steps
+    tail = [step for step in steps if str(step).startswith("delete")]
+    body = [step for step in steps if step not in tail]
+    return [*before, *body, *after, *tail]
 
 
 def refuse_before_copy(prep: Prepared, *, catalog: Any) -> dict[str, dict[str, Any]]:

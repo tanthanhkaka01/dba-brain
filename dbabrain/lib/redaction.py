@@ -18,7 +18,10 @@ import re
 
 
 def mask_sensitive_text(text: str) -> str:
-    masked = re.sub(r"(?i)(password|token|secret|pwd)\s*[:=]\s*[^,\s]+", r"\1=***", str(text))
+    # On one line (1.5.0, 1.481): `\s*` crossed line breaks, so the assistant's "it holds the password:"
+    # followed by a blank line and `Remove-Item instance.json` came out "the password=*** instance.json" -
+    # the command to delete the file with the password in it was what got masked.
+    masked = re.sub(r"(?i)(password|token|secret|pwd)[ \t]*[:=][ \t]*[^,\s]+", r"\1=***", str(text))
     masked = re.sub(r"(?i)(-P\s+)(\"[^\"]+\"|'[^']+'|\S+)", r"\1***", masked)
     masked = re.sub(r"(?i)(--key(?:-base64|_base64)?[=\s]+)(\"[^\"]+\"|'[^']+'|\S+)", r"\1***", masked)
     # Oracle/SQL shapes a DB tool echoes back on failure, which the key=value rules above

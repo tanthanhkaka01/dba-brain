@@ -393,9 +393,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     bundle = subparsers.add_parser(
         "export-instance-bundle", parents=[config_parent],
         help="Export one backup entry's instance metadata bundle (logins, jobs ...) on THIS node - "
-             "read-only on the source - so a restore here can replay it. Runs whether or not the "
-             "entry is active on this node; its server_metadata must be on.")
+             "read-only on the source - and carry it, sealed, to the entry's "
+             "server_metadata.repository_path, so a restore can replay it without waiting for the "
+             "next FULL. Runs whether or not the entry is active on this node; its server_metadata "
+             "must be on.")
     bundle.add_argument("--backup-id", required=True)
+    bundle.add_argument("--no-carry", action="store_true",
+                        help="Keep the bundle on this node only. Without it a bundle whose entry states "
+                             "server_metadata.repository_path is sealed and carried there, as a FULL carries it.")
 
     # `verify-restore` was here until 0.24.0 - its own CHECKDB through run-sqlcmd, the job
     # `common.cli verify-restore` does on every engine (rules R43, the operator's choice). The
@@ -720,6 +725,33 @@ def _run_script_restore_on_demand(args, app_config, config_path: str, restore_id
     return 0
 
 
+def _carry_instance_bundle(config_path: str, job: Any, *, bundle_dir: Path, key: str | None,
+                           key_base64: str | None) -> dict[str, Any] | None:
+    """The exported bundle sealed and pushed to ``repository_path`` on the entry's repository - the call step 5
+    of a FULL makes (``workflow._carry_bundle``). ``None`` when the entry states no repository_path."""
+    from dbabrain.backup_restore import instance_bundle_store
+    from dbabrain.backup_restore import offload as O
+    from dbabrain.lib.secret_text import resolve_cli_key, resolve_key
+
+    where = str(getattr(job.server_metadata, "repository_path", "") or "").strip()
+    if not where:
+        return None
+    entries = [entry for entry in O.entries_to_offload(config_path) if entry.backup_id == job.backup_id]
+    if not entries:
+        return {"error": f"{job.backup_id} offloads nowhere - its repository_path has no repository to be on",
+                "path": where}
+    entry = entries[0]
+    try:
+        hosts, secrets = O.open_hosts(entry, data_dir=None, key=key, key_base64=key_base64)
+        carried = instance_bundle_store.carry_to_repository(
+            entry, bundle_dir=bundle_dir, repository_path=where, repository_host=hosts.repository_host,
+            app_config=load_config(config_path), secrets=secrets,
+            passphrase=resolve_cli_key(key, key_base64) or resolve_key() or "")
+    except Exception as exc:  # noqa: BLE001 - said in the answer, the export stands
+        return {"error": f"{type(exc).__name__}: {exc}"[:400], "path": where, "repository": entry.offload.server_id}
+    return {**carried, "repository": entry.offload.server_id}
+
+
 def _default_log_scope(command: str) -> str:
     """Long-running, separately scheduled commands get their own runtime log file."""
     if command == "restore-workflow":
@@ -729,13 +761,19 @@ def _default_log_scope(command: str) -> str:
     return "backup_restore"
 
 
-def _export_instance_bundle(config_path: str, backup_id: str) -> int:
+def _export_instance_bundle(config_path: str, backup_id: str, *, key: str | None = None,
+                            key_base64: str | None = None, carry: bool = True) -> int:
     """The bundle a restore on this node replays, exported here (1.88).
 
     It is written by the node that runs the source's backup, beside that backup - so a node that
     restores a source whose backup another node runs (the soak node; the worker runs the 100.250
     backups) never has one, and the restore replays no login. Two scripts did this by hand (1.78,
     1.88); this is that call, for any backup entry, active here or not. Read-only on the source.
+
+    Carried to the repository too when the entry states ``server_metadata.repository_path`` (1.5.0,
+    the operator, 2026-12-01: *run it on its own, by a dbabrain command*) - sealed for the server's
+    repository key, as step 5 of its FULL carries it - so a restore from the repository need not wait
+    for the next FULL. ``carry=False`` (``--no-carry``) keeps it on this node only.
     """
     import json as _json
 
@@ -757,10 +795,22 @@ def _export_instance_bundle(config_path: str, backup_id: str) -> int:
         exported = export_for_backup(job.server_metadata, server_id=job.server_id,
                                      bundle_dir=bundle_dir)
         ok = bool((exported or {}).get("ok", False))
+        carried = (_carry_instance_bundle(config_path, job, bundle_dir=bundle_dir, key=key, key_base64=key_base64)
+                   if ok and carry else None)
+        where = (f"; carried to {carried['path']} on {carried['repository']}, sealed (age key #{carried['key_id']})"
+                 if carried and not carried.get("error") else
+                 f"; NOT carried to the repository - {carried['error']}" if carried else
+                 "" if not carry else "; kept on this node - the entry states no server_metadata.repository_path")
+        if carried and carried.get("error"):
+            ok = False
         result = (_response.ok("export-instance-bundle",
-                               message=f"{job.server_id}: bundle exported to {bundle_dir}.",
-                               data={"bundle_dir": str(bundle_dir), "export": exported})
+                               message=f"{job.server_id}: bundle exported to {bundle_dir}{where}.",
+                               data={"bundle_dir": str(bundle_dir), "export": exported, "carried": carried})
                   if ok else
+                  _response.fail("export-instance-bundle",
+                                 f"{job.server_id}: bundle exported to {bundle_dir}{where}",
+                                 data={"bundle_dir": str(bundle_dir), "export": exported, "carried": carried})
+                  if carried and carried.get("error") else
                   _response.fail("export-instance-bundle",
                                  f"{job.server_id}: export failed - "
                                  f"{(exported or {}).get('error') or 'see data.export'}",
@@ -775,14 +825,25 @@ NEW_WORK_COMMANDS = frozenset({"workflow", "backup", "offload", "prune-backups",
                                "copy-backup", "delete-backup", "catalog-backfill"})
 
 
+#: Commands that only read what is configured or recorded (1.5.0, 1.463): not a run, so not held at the key's
+#: door - `list-backups` on a node with no key printed "CRITICAL: no valid dbabrain key ... this asked-for
+#: run goes on" before a list (a new install's walk, 2026-11-30). The MCP tools that only read answer the same way.
+READ_ONLY_COMMANDS = frozenset({"list-backups", "list-restores", "certificates", "restore-candidates",
+                                "catalog-verify-chain"})
+
+
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     set_key_env(getattr(args, "key", None), getattr(args, "key_base64", None))
     from dbabrain.lib import dbabrain_key
-    refused = dbabrain_key.said_at_the_door(
-        dbabrain_key.gate_here("backup_restore", new_work=args.command in NEW_WORK_COMMANDS), app="backup_restore")
-    if refused is not None:
-        return refused
+    # 1.5.0 (1.476): `backup-add` / `restore-add` with no request print their full help ("Omit for the
+    # full help") - on a node with no key the walk got the key's sentence instead of the fields.
+    asks_for_help = args.command in {"backup-add", "restore-add"} and not getattr(args, "request", None)
+    if args.command not in READ_ONLY_COMMANDS and not asks_for_help:
+        refused = dbabrain_key.said_at_the_door(
+            dbabrain_key.gate_here("backup_restore", new_work=args.command in NEW_WORK_COMMANDS), app="backup_restore")
+        if refused is not None:
+            return refused
     logger = None
     app_config = None
     start_monotonic = time.monotonic()
@@ -930,7 +991,10 @@ def main(argv: list[str]) -> int:
         if args.command == "entry-active":
             return _entry_active_command(args)
         if args.command == "export-instance-bundle":
-            return _export_instance_bundle(resolved_config_path, str(args.backup_id))
+            return _export_instance_bundle(resolved_config_path, str(args.backup_id),
+                                           key=getattr(args, "key", None),
+                                           key_base64=getattr(args, "key_base64", None),
+                                           carry=not bool(getattr(args, "no_carry", False)))
         if args.command == "list-backups":
             sys.stdout.write(_format_backup_list(load_backup_jobs(resolved_config_path)) + "\n")
             return 0

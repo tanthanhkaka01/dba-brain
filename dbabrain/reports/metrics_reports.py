@@ -348,6 +348,7 @@ def run_scheduled_reports(
     logger: Any | None = None,
     scheduler_trigger_time: str | None = None,
     config: Any | None = None,
+    only_report_codes: frozenset[str] | None = None,
 ) -> dict[str, Any]:
     store = DbaBrainStore(sqlite_path)
     report_configs = load_report_configs(reports_config_path, logger=logger)
@@ -357,6 +358,11 @@ def run_scheduled_reports(
 
     for report_config in report_configs:
         report_code = str(report_config["report_code"])
+        if only_report_codes is not None and report_code not in only_report_codes:
+            # 1.478: no dbabrain key - the alerts run, every other report waits for one.
+            results.append({"report_code": report_code, "created": 0, "queued": 0,
+                            "skipped_reason": "needs a dbabrain key"})
+            continue
         try:
             result = _run_one_scheduled_report(
                 store=store,

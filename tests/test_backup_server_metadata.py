@@ -219,9 +219,10 @@ def test_a_backup_needs_no_target_because_it_reads_its_own_instance():
     assert plan.enabled and plan.target == ""
 
 
-def test_the_replay_request_does_not_repeat_the_artifact_list(monkeypatch):
-    """`artifacts` decides what the export writes. Replay applies whatever the bundle contains,
-    so passing it again would be a second place for the same decision to live."""
+def test_the_replay_request_carries_the_restore_entrys_own_artifacts(monkeypatch):
+    """A restore replays the bundle its source's FULL wrote - every artifact - and its own
+    `artifacts` says what comes back (1.5.0, 1.486). Dropped from the request, the lab drill of
+    2026-12-01 asked for logins, roles and permissions and got sp_configure and endpoints too."""
     plan = sm.parse_server_metadata(
         {"enabled": True, "target": "T", "artifacts": ["logins"]}, label="X", for_restore=True
     )
@@ -236,7 +237,7 @@ def test_the_replay_request_does_not_repeat_the_artifact_list(monkeypatch):
     monkeypatch.setattr("dbabrain.backup_restore.instance_metadata.replay_instance", _fake)
     sm.replay_for_restore(plan, phase="pre-database", bundle_dir="/tmp/x", target="T")
 
-    assert "include" not in captured
+    assert captured["include"] == ["logins"]
     assert captured["phase"] == "pre-database"
     assert captured["confirm"] is True and captured["assume_yes"] is True
 

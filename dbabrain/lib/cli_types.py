@@ -2299,6 +2299,7 @@ GuideAnswer = TypedDict('GuideAnswer', {
 EncryptSecretRequest = TypedDict('EncryptSecretRequest', {
     'source': str | None,
     'dest': str | None,
+    'force': bool | None,
     'format': str | None,
 }, total=False)
 

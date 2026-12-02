@@ -74,6 +74,10 @@ def run(operation: str, argv: list[str], *, read_request: Any) -> int:
             message = f"dbabrain key: {standing['state']} - {standing['reason']}"
             if data["how_to_get"]:
                 message += f"; {data['how_to_get']}"
+            if not any(data["features"].values()):
+                # 1.5.0 (1.456): every feature false read as "nothing works yet" on a new install - the
+                # monitoring does not need a key, and a reader who skips it should know what still runs.
+                message += f" - without one, {admin.RUNS_WITHOUT_A_KEY} run as usual"
             return response.emit(response.ok(operation, message=message, data=data))
         if not sys.stdin.isatty() and not request.get("wait"):
             # A sign-in nobody is looking at expires in ten minutes - a scheduler or a pipe would wait

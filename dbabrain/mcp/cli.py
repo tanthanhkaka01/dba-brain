@@ -56,7 +56,11 @@ def _parser() -> argparse.ArgumentParser:
                                       "(by a `connect` run by hand) and set a refused one aside")
         if name == "call":
             command.add_argument("tool")
-            command.add_argument("arguments", help="the tool's arguments: JSON, @file or -")
+            # 1.5.0 (1.468): the help said only "JSON", and a new install's walk passed the command's own request
+            # ({"server_id": ...}) and met "request.server_id: required". The wrapping is what an MCP client sends.
+            command.add_argument("arguments", help="the tool's arguments as an MCP client sends them - for a command "
+                                                   "tool {\"request\": {...}}, e.g. '{\"request\": {}}' for "
+                                                   "list-targets: JSON, @file or -")
     return parser
 
 

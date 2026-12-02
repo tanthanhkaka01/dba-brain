@@ -64,3 +64,56 @@ def test_the_command_is_offered():
     args = cli.parse_args(["export-instance-bundle", "--backup-id", "SRC_FULL"])
 
     assert args.command == "export-instance-bundle" and args.backup_id == "SRC_FULL"
+
+
+# --------------------------------------------------------------------------- #
+# Carried to the repository (1.5.0): the operator, 2026-12-01 - export the metadata on its own, by a
+# dbabrain command, so a restore from the repository need not wait for the server's next FULL.
+# --------------------------------------------------------------------------- #
+
+def _carrying_job():
+    return SimpleNamespace(backup_id="SRC_FULL", server_id="SRC-1433",
+                           server_metadata=SimpleNamespace(enabled=True, repository_path="/mnt/nas/SRC-1433/_instance"))
+
+
+def test_a_bundle_whose_entry_names_a_repository_path_is_carried_there(monkeypatch, capsys):
+    carried = {}
+
+    def carry(config_path, job, *, bundle_dir, key, key_base64):
+        carried.update(path=job.server_metadata.repository_path, bundle_dir=str(bundle_dir))
+        return {"path": job.server_metadata.repository_path, "key_id": 11, "files": 9, "repository": "REPO-HOST"}
+
+    monkeypatch.setattr(cli, "_carry_instance_bundle", carry)
+    code, answer, _seen = _run(monkeypatch, capsys, [_carrying_job()], exported={"ok": True})
+
+    assert code == 0 and answer["success"] is True
+    assert carried["path"] == "/mnt/nas/SRC-1433/_instance"
+    assert "carried to /mnt/nas/SRC-1433/_instance on REPO-HOST, sealed (age key #11)" in answer["message"]
+
+
+def test_a_bundle_that_cannot_be_carried_is_a_failed_answer_that_says_why(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_carry_instance_bundle",
+                        lambda *_a, **_k: {"error": "OffloadRefused: no route", "path": "/mnt/nas/x"})
+    code, answer, _seen = _run(monkeypatch, capsys, [_carrying_job()], exported={"ok": True})
+
+    assert code != 0
+    assert "NOT carried to the repository - OffloadRefused: no route" in answer["error"]
+
+
+def test_without_a_repository_path_the_bundle_stays_on_the_node_and_the_answer_says_so(monkeypatch, capsys):
+    code, answer, _seen = _run(monkeypatch, capsys, [_job()], exported={"ok": True})
+
+    assert code == 0
+    assert "kept on this node - the entry states no server_metadata.repository_path" in answer["message"]
+
+
+def test_no_carry_keeps_it_on_the_node(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "load_backup_jobs", lambda _path: [_carrying_job()])
+    monkeypatch.setattr("dbabrain.backup_restore.server_metadata.export_for_backup",
+                        lambda *_a, **_k: {"ok": True})
+    monkeypatch.setattr(cli, "_carry_instance_bundle",
+                        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("carried")))
+    code = cli._export_instance_bundle("config.json", "SRC_FULL", carry=False)
+
+    assert code == 0 and "carried" not in json.loads(capsys.readouterr().out)["message"]
+    assert cli.parse_args(["export-instance-bundle", "--backup-id", "X", "--no-carry"]).no_carry is True
