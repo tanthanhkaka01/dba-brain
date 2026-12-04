@@ -45,6 +45,8 @@ so a caller in Python, a scheduled app command and a shell operator all get the 
 
 from __future__ import annotations
 
+from dbabrain.lib.secret_text import resolve_key as resolve_store_key
+
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -330,7 +332,7 @@ def _key_standing(data_dir: Path, now: datetime) -> Any:
     from dbabrain.lib.secret_text import SECRET_KEY_ENV_VAR
 
     try:
-        return dbabrain_key.node_standing(data_dir, key=os.environ.get(SECRET_KEY_ENV_VAR) or None, now=now)
+        return dbabrain_key.node_standing(data_dir, key=resolve_store_key() or None, now=now)
     except Exception:  # noqa: BLE001 - no reading of the key is no claim about it; the app is judged by its runs.
         return None
 

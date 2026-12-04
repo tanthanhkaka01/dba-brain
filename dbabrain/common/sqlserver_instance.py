@@ -36,7 +36,7 @@ What is portable between two instances is a per-estate decision, so it lives in
 
 from __future__ import annotations
 
-from dbabrain.lib import errors
+from dbabrain.lib import errors, sealed_tree
 import json
 import re
 from datetime import datetime, timezone
@@ -1115,6 +1115,9 @@ def export_instance(
         (out_root / MANIFEST_NAME).write_text(
             json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
+        # A sealed worker (2.0.0) keeps runtime/instance_bundles/ in memory: the bundle is sealed
+        # into its tree now, not by the daemon's next pass with a warning for every file.
+        sealed_tree.reseal_folder(out_root)
         report.note("bundle_dir", str(out_root))
         report.note("manifest", manifest)
         if secret_refs:
@@ -1276,6 +1279,12 @@ def replay_instance(
                        blocking=False)
         results: list[dict[str, Any]] = []
         missing_all: set[str] = set()
+        # The target's logins BEFORE this replay touches it (2.0.0, 1.497): a login of the bundle's
+        # that is already there is the target's own - the drill of 2026-12-02 found the bundle's
+        # DISABLE, server role memberships (sysadmin among them) and GRANT / DENY landing on it. Read
+        # here, once, so a login this replay creates is not mistaken for one that was there.
+        before = None if dry_run else _target_logins(cursor, report)
+        left_for_existing: dict[str, list[str]] = {}
 
         # Resolve every placeholder across every file FIRST. Failing closed here beats creating
         # a credential whose secret is the literal string "{{secret:...}}" and discovering it at
@@ -1335,10 +1344,26 @@ def replay_instance(
                            blocking=False)
                 continue
             if name == "logins":
-                text = _fit_logins_to_target(cursor, text, report)
+                text = _fit_logins_to_target(cursor, text, report, existing=before)
+            left: list[str] = []
+            if before is not None and name in _ABOUT_A_LOGIN:
+                text, left = _leave_logins_already_there(text, before)
+                if left:
+                    left_for_existing[name] = left
+            to_create = _logins_created_by(text) if name == "logins" else []
             outcome = _execute_artifact(cursor, connection, text)
-            results.append({"artifact": name, **outcome})
+            results.append({"artifact": name, **outcome, **({"left_for_existing_logins": left} if left else {})})
             detail = f"{outcome['succeeded']} ok, {outcome['failed']} failed"
+            if name == "logins" and before is not None:
+                # 1.499: a guarded CREATE LOGIN whose login is there runs as a no-op and counted "ok" -
+                # a rerun read "36 ok" and created nothing. Created and already-there, said apart.
+                refused = {_named_in(item).lower() for item in outcome["errors"] + outcome["unsupported"]}
+                created = [login for login in to_create if login.lower() not in refused]
+                detail = (f"{len(created)} created, {len(left)} already on the target, "
+                          f"{outcome['failed']} failed")
+                outcome["created"] = created
+            elif left:
+                detail += f", {len(left)} left out for logins already on the target"
             # Two kinds of skip, said apart (1.5.0, 1.493): a Windows login local to the SOURCE machine
             # cannot exist anywhere else - it is not this edition's fault - and "1 unsupported on this
             # edition" sent the reader of the 2026-12-01 drill looking for an edition limit that was none.
@@ -1354,6 +1379,14 @@ def replay_instance(
                        blocking=outcome["status"] == FAIL,
                        data=(outcome["errors"] + outcome["unsupported"]) or None)
 
+        if left_for_existing:
+            logins = sorted({login for names in left_for_existing.values() for login in names}, key=str.lower)
+            report.add("replay.logins.existing", WARN,
+                       f"{len(logins)} login(s) already on the target, left as they are - the bundle's CREATE, "
+                       "DISABLE, server role memberships and server permissions for them were not applied: "
+                       f"{_names_said(logins)}",
+                       blocking=False, data={"logins": logins, "by_artifact": {
+                           artifact: len(names) for artifact, names in left_for_existing.items()}})
         report.note("results", results)
     finally:
         connection.close()
@@ -1491,7 +1524,7 @@ def _names_said(names: list[str], limit: int = 8) -> str:
     return ", ".join(names[:limit]) + (f" (+{len(names) - limit})" if len(names) > limit else "")
 
 
-def _fit_logins_to_target(cursor, text: str, report: GateReport) -> str:
+def _fit_logins_to_target(cursor, text: str, report: GateReport, *, existing: dict[str, str] | None = None) -> str:
     """The logins file as THIS target can take it, and what it cannot take, said (1.5.0, 1.487).
 
     A login's default database is the source's, and a restore replays logins BEFORE its databases
@@ -1501,13 +1534,17 @@ def _fit_logins_to_target(cursor, text: str, report: GateReport) -> str:
     ``master`` instead, and the reader is told which and what to set once the database is there.
 
     A login already on the target under the same name is left alone (the guard), but when its SID
-    differs the restored users of that name are orphaned all the same - said, never silent.
+    differs the restored users of that name are orphaned all the same - said, never silent. Its
+    default database is not touched nor counted: it is not created here (2.0.0, 1.498 - the drill
+    of 2026-12-02 said "9 login(s) created with default database master" and created none).
+
+    ``existing`` is the target's logins as the replay read them before it ran anything; without
+    it they are read here.
     """
     try:
         databases = {str(row["name"]).lower() for row in db_catalog.databases(cursor, "sqlserver")}
-        existing = {str(row["name"]).lower(): str(row["sid"] or "").upper() for row in sql_run.query_rows(
-            cursor, "SELECT name, CONVERT(varchar(200), sid, 1) AS sid FROM sys.server_principals "
-                    "WHERE type IN ('S', 'U', 'G');")}
+        if existing is None:
+            existing = _read_target_logins(cursor)
     except Exception as exc:  # noqa: BLE001 - unread, the file runs as written and its errors are said
         report.add("replay.logins.target", WARN, f"could not read the target's databases and logins: {exc}"[:300],
                    blocking=False)
@@ -1523,6 +1560,9 @@ def _fit_logins_to_target(cursor, text: str, report: GateReport) -> str:
             held = existing.get(login.lower())
             if held is not None and sid and held != sid.group(1).upper():
                 clashed.append(login)
+            if held is not None:
+                batches.append(batch)
+                continue
 
             def _keep_or_master(match: re.Match, login: str = login) -> str:
                 database = match.group(1).replace("]]", "]")
@@ -1547,6 +1587,77 @@ def _fit_logins_to_target(cursor, text: str, report: GateReport) -> str:
                    "ALTER USER [name] WITH LOGIN = [name] in each database maps them",
                    blocking=False, data=sorted(clashed))
     return "\nGO\n".join(batches) + "\nGO\n"
+
+
+_TARGET_LOGINS_SQL = ("SELECT name, CONVERT(varchar(200), sid, 1) AS sid FROM sys.server_principals "
+                      "WHERE type IN ('S', 'U', 'G');")
+
+#: The artifacts whose statements name a login: its CREATE and DISABLE, its server role memberships,
+#: its server permissions. A login already on the target takes none of them (1.497).
+_ABOUT_A_LOGIN = ("logins", "server_roles", "permissions")
+
+_DISABLE_LOGIN = re.compile(r"^ALTER LOGIN \[((?:[^\]]|\]\])+)\] DISABLE;$")
+_GUARDED_BY_LOGIN = re.compile(r"^IF EXISTS \(SELECT 1 FROM sys\.server_principals WHERE name = '((?:[^']|'')*)'\)\n"
+                               r"\s*(?:ALTER SERVER ROLE |GRANT |DENY |REVOKE )")
+
+
+def _read_target_logins(cursor) -> dict[str, str]:
+    return {str(row["name"]).lower(): str(row["sid"] or "").upper()
+            for row in sql_run.query_rows(cursor, _TARGET_LOGINS_SQL)}
+
+
+def _target_logins(cursor, report: GateReport) -> dict[str, str] | None:
+    """The target's logins, name (lower case) to SID - ``None``, said, when they cannot be read: the
+    bundle then runs as written, its guards the only care taken, and the reader is told."""
+    try:
+        return _read_target_logins(cursor)
+    except Exception as exc:  # noqa: BLE001 - said; the replay goes on as before 2.0.0
+        report.add("replay.logins.target", WARN,
+                   f"could not read the target's logins, so a login already there is not told from one this "
+                   f"replay creates: {exc}"[:300], blocking=False)
+        return None
+
+
+def _statement_login(batch: str) -> str:
+    """The login a batch of the bundle is about: the one it creates, disables, adds to a server
+    role or grants / denies to - ``""`` for any other statement (a server role's own CREATE)."""
+    body = "\n".join(line for line in batch.splitlines() if line.strip() and not line.strip().startswith("--"))
+    named = _LOGIN_GUARD_NAME.search(body)
+    if named and "CREATE LOGIN" in body and body.startswith("IF NOT EXISTS"):
+        return named.group(1).replace("''", "'")
+    disabled = _DISABLE_LOGIN.match(body.strip())
+    if disabled:
+        return disabled.group(1).replace("]]", "]")
+    guarded = _GUARDED_BY_LOGIN.match(body)
+    return guarded.group(1).replace("''", "'") if guarded else ""
+
+
+def _leave_logins_already_there(text: str, existing: dict[str, str]) -> tuple[str, list[str]]:
+    """``text`` without the statements about a login that was on the target before the replay, and
+    those logins, each once (1.497). The header comment rides with the first batch and is kept."""
+    kept, left = [], []
+    for batch in _split_batches(text):
+        login = _statement_login(batch)
+        if login and login.lower() in existing:
+            if login not in left:
+                left.append(login)
+            header = "\n".join(line for line in batch.splitlines() if line.strip().startswith("--"))
+            if header and not kept:
+                kept.append(header)
+            continue
+        kept.append(batch)
+    return "\nGO\n".join(kept) + "\nGO\n", left
+
+
+def _logins_created_by(text: str) -> list[str]:
+    """The logins a logins file still creates, in order."""
+    found = []
+    for batch in _split_batches(text):
+        body = "\n".join(line for line in batch.splitlines() if line.strip() and not line.strip().startswith("--"))
+        named = _LOGIN_GUARD_NAME.search(body)
+        if named and "CREATE LOGIN" in body:
+            found.append(named.group(1).replace("''", "'"))
+    return found
 
 
 def _execute_artifact(cursor, connection, text: str) -> dict[str, Any]:

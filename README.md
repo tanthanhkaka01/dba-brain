@@ -590,6 +590,37 @@ directory is enough to run against it.
 
 See **[`docs/configuration.md`](./docs/configuration.md)**.
 
+### Which clock a time is in
+
+Two clocks, never mixed within one page or message, and every time a person reads names its offset.
+
+- **Stored: UTC.** Every moment in the runtime store is UTC, whatever `timezone` says: a PostgreSQL
+  store holds it as `timestamptz`, a SQLite store as `YYYY-MM-DDTHH:MM:SSZ` text, and both read it
+  back as that text. A stored value has to sort and compare, and it can do that in one zone only.
+  Changing `timezone` changes no stored row. Since 2.0.0 that includes a restore's requested moment
+  (`restore_runs.point_in_time`; a restore asked for the newest records the moment it was asked, with
+  `latest` true) and the moments a restore read off its backups' headers
+  (`restore_chain_files.backup_ended_at`, `stopat`), moved from the source server's clock by its
+  offset - or left empty when that offset cannot be read, never guessed.
+- **Shown and scheduled: the configured timezone.** `config.json` → `timezone` (an IANA name such as
+  `Asia/Ho_Chi_Minh`, or a fixed offset such as `+07:00`; `DBABRAIN_TIMEZONE` overrides it on one
+  node). It is the clock of:
+  - every report page under `/report_dba/` - fleet inventory, server metrics, SLA, index usage, backups,
+    restores (the restore calendar's days included) - each page whole in it, e.g.
+    `2026-12-03 09:41:00 +07`;
+  - Telegram messages and reports, CLI listings, log lines, the console's overview, the
+    `YYYYMMDD_HHMMSS` prefix of a generated file and the day a report is archived under (`?date=`);
+  - what a clock decides: a `time_window`'s hours and days, SLA month boundaries, the date in a
+    backup's file name and the day of the weekly full, the AI assistant's daily and monthly allowance.
+- **Two console pages read the store as it is, in UTC**, and say so on every time: *Users* (logins,
+  lock-outs) and *AI usage* (requests, its days). Each is UTC throughout.
+- **A database's own clock, printed as recorded.** Where a restored database stopped, as the target's
+  own `restorehistory` states it, is the SOURCE server's clock: a reading, not a stored moment, and the
+  page says whose clock it is. A STOPAT is asked in that clock too, and stored in UTC once the run
+  knows the offset (the plan's reading, the catalogued backups' own ends, or the backup files' names).
+
+`dbabrain db timezone --format txt` prints what a node resolved; `docs/configuration.md` §3.1 has the rest.
+
 ## Secrets
 
 Passwords and tokens live encrypted in `data/encrypted_secret_text.json` — PBKDF2-HMAC-SHA256 over

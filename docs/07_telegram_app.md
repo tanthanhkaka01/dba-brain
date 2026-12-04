@@ -1206,7 +1206,7 @@ never from a general description:
 | `steps`: the dry run first, then the run - each with `cli` (this node) and `from_master` (the master's `control.cli worker-run -- ...`, when the estate has a worker) | the entry's own `backup_id` / `restore_id` and job names; the node's install (`lib.node_environment`): `dbabrain backup-restore ...` when pip-installed, `<that Python> -m dbabrain.backup_restore.cli ...` in a source tree; every line states `--config config.json` |
 | `telegram`: the command that does the same, its level, where it may be typed, whether it asks anything | this node's `telegram_support_commands.json` - the command is found by what it **runs** (`command_argv`), so a renamed or switched-off command is read as it is here |
 | `touches`, `guards`, `will_not_run`, `will_be_refused` | the entry: an inactive job (`backup --force` leaves it out), `overwrite_existing`, `allow_production_target` held to the target's `environment` (`lib.integrity.production_target_refusal`), the lockdown rule |
-| `watch` | the entry's `notify`, `reports_config.json`'s published address for `backup-restore.html`, the store's tables, the log files |
+| `watch` | the entry's `notify`, `reports_config.json`'s published address for `backup.html` (a backup) or `restore.html` (a restore), the store's tables, the log files |
 
 Which commands an entry is given depends on its kind - the reason a line from memory is a guess:
 

@@ -152,3 +152,52 @@ def test_a_relative_local_path_resolves_against_the_tool_root_not_the_working_di
     resolved = file_transfer._resolve_local("runtime/incoming/x.bkp")
     assert resolved.is_absolute()
     assert resolved == file_transfer.TOOL_ROOT / "runtime" / "incoming" / "x.bkp"
+
+
+class _FakeSsh:
+    """An SSH session that is a dict of remote files: what send_file calls on it."""
+
+    def __init__(self, files):
+        self.files = files
+
+    def mkdirs(self, _path):
+        pass
+
+    def put(self, local, remote):
+        self.files[remote] = local.read_bytes()
+
+    def sftp(self):
+        return self
+
+    def utime(self, *_a):
+        pass
+
+    def remove(self, path):
+        self.files.pop(path, None)
+
+    def close(self):
+        pass
+
+
+def test_a_file_of_the_same_size_is_replaced_when_the_request_says_overwrite(tmp_path, monkeypatch):
+    """Over SSH only the size is compared. A build context changed by one line kept its size and was
+    skipped, though the request said overwrite - and an old image was built from it (2026-12-02)."""
+    from types import SimpleNamespace
+
+    files = {"/b/ctx.tar": b"old!"}
+    session = _FakeSsh(files)
+    target = SimpleNamespace(host="h", server_id="H", describe=lambda: "h")
+    monkeypatch.setattr(file_transfer, "_open", lambda request, **_k: (target, session))
+    monkeypatch.setattr(file_transfer, "_remote_size", lambda _s, path: len(files[path]) if path in files else None)
+
+    def replace(_s, staged, final):
+        files[final] = files.pop(staged)
+        return "rename"
+
+    monkeypatch.setattr(file_transfer, "_atomic_replace", replace)
+    local = tmp_path / "ctx.tar"
+    local.write_bytes(b"new!")
+    unasked = file_transfer.send_file({"local_path": str(local), "remote_path": "/b/ctx.tar"})
+    assert unasked["status"] == file_transfer.STATUS_SKIPPED_EXISTS and files["/b/ctx.tar"] == b"old!"
+    asked = file_transfer.send_file({"local_path": str(local), "remote_path": "/b/ctx.tar", "overwrite": True})
+    assert asked["status"] == file_transfer.STATUS_REPLACED and files["/b/ctx.tar"] == b"new!"

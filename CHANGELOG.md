@@ -13,6 +13,98 @@ This file keeps the last 4 released versions. Older ones, back to 0.1.0, are in
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-04
+
+### Upgrading
+
+- A PostgreSQL store with a big `metric_results_archive`: run `dbabrain db archive-index --apply` before the
+  upgrade - it builds the archive's new index without holding writes; the upgrade's own DDL then finds it.
+- A PostgreSQL store made before 2.0.0 is refused until it is typed and keyed: stop every writer, run
+  `dbabrain db migrate-types` (reads only), then `--apply` - every changed table is rewritten, so try a copy first.
+  A SQLite store needs nothing.
+- Or `dbabrain db migrate-types --into <schema> --apply`: a typed copy beside the old schema, left as the way
+  back; then point `store_config.json`'s `schema` at it.
+
+### Added
+
+- `metric_results_all`: every metric sample, live and archived, as one view for `store-query`; the archive is
+  indexed by server, metric and time. The agent guide and the MCP instructions point a past-day question there,
+  and to `db-activity`'s `errorlog` view before calling a vanished session finished.
+
+- The container image is published with an SPDX SBOM and a SLSA build provenance (`docker buildx imagetools inspect
+  <tag> --format '{{ json .SBOM }}'`); each GitHub Release carries the SBOM as `dbabrain-<version>-image.spdx.json`.
+- A license check on every push, weekly and at each release: every installed library is named in
+  `THIRD_PARTY_NOTICES.md`, and none is under the GPL, AGPL, SSPL or an unreviewed copyleft license.
+- `restore.html`: a calendar of the last year per instance (SQL Server per database), each day coloured by what a
+  restore from that day's backups can do now - full or diff, with or without a valid log chain; hovering a day
+  names it.
+
+### Changed
+
+- The backup & restore report is two pages, `backup.html` and `restore.html`, grouped by instance (press an
+  instance's count for its databases or drills); `backup-restore.html` points to both.
+- The report pages wear dbabrain.dev's site kit 1.12.0 around Tabler, its fonts inlined (latin subset).
+- Every report page is in the configured `timezone` throughout: the Restores table's run times, index usage's
+  *fragmentation read* and the inventory's *sampled* were UTC. README: *Which clock a time is in*.
+
+- Every store column has its type and limit: on PostgreSQL a moment is `timestamptz`, a flag `boolean`, a
+  document `json`, money and durations `numeric(p, s)`, names `varchar(4000)`; SQLite keeps its storage
+  classes, and both read back as before. Rule R55.
+- Every store table has a primary key: `app_command_requests_history` takes `request_id`; an older SQLite
+  store keys its archives when it starts, a PostgreSQL one in `db migrate-types`; an id held twice by the same
+  row is kept once, one held by rows that differ is named and left.
+- A restore's asked moment is UTC, `latest` says when the newest was asked for (it was the word `LATEST`); the
+  chain's backup ends and STOPAT are UTC, moved by the source's offset. Telegram's message date is a moment.
+- `DBABRAIN_NODE_ROLE`: unset still means `master`, now in the Telegram processor too (it assumed `worker`);
+  a word other than `master` / `worker` is refused instead of read as `master`.
+- SQL answers to an agent are smaller: MCP answers are one line of text (no structured wrapper), and `run-sql` /
+  `run-sql-adhoc` give the rows once without the connection details (`"verbose": true` keeps them).
+- `dbabrain --help` shows how to run SQL first; `run-sql-adhoc --help` shows an inline `sql_text` example.
+- `run-sql-adhoc` takes the SQL on stdin with `"sql_file": "-"`: no JSON escaping, no file path.
+- A `run-sql` statement past its time names `timeout_seconds`, says whether anything stayed committed, and how to
+  give it longer, instead of the driver's bare *Query timeout expired*.
+- MCP `run-sql` takes a SQL Server read that declares its variables first (`DECLARE @x ...;`, `SET @x = ...;`,
+  `SET NOCOUNT ON;`), each held to the same check as the SELECT.
+- MCP `query-plan` answers the plan's summary; `"plan_xml": true` adds the plan document itself.
+- MCP `run-sql` reads a `sql_file` and checks its text as it checks `sql_text`, on a node that offers `read-file`.
+- `trace-session` lists a session that blocks another whatever its age; `min_tran_seconds` filters only the rest.
+- `db-activity` has a `deadlocks` view on SQL Server: the last deadlocks system_health kept, a row per process with
+  its statement, the locks it held and the one it waited for.
+- `dbabrain db store-query` and `db store-schema`: the runtime store's read-only SELECT and its tables on the command
+  line, as MCP has them - same limits (`data/mcp_tools.json`), same refusals (a write, a blocked table).
+- `db-activity` has an `errorlog` view on SQL Server: the error log newest line first, `log_number` 0 (current) to
+  99 and an optional `search`; a login without the right is told the grant it needs (`VIEW ANY ERROR LOG`).
+
+### Fixed
+
+- The daemon measures a run by the monotonic clock: a wall clock set back (a VM's time sync) made a negative
+  `duration_ms`, which the typed store refuses - that error stopped the daemon. A length below 0 is written as 0.
+- SQL Server instance metadata replay: a login already on the target is left as it is - the bundle's DISABLE,
+  server role memberships and server permissions no longer land on it; `replay.logins` says created apart from
+  already there, and no longer counts such a login as *created with default database master*.
+- SQL Server: a `sql_variant` column holding an integer (`SERVERPROPERTY('EngineEdition')`, `DATABASEPROPERTYEX`)
+  no longer fails the whole read with *ODBC SQL type -16 is not yet supported*; it reads as the integer.
+- A warning or critical report lists a server's metric once, at its newest reading with how many it had, not once
+  per collection: a state that held printed the same line up to six times in one report.
+- SQL Server `LOCK_DEADLOCK_RECENT` counts the deadlocks in system_health's files, not its ring buffer only: the
+  ring buffer had dropped them, and a busy server read 0 at every collection while its files held dozens a day.
+
+### Security
+
+- Scripts run over SSH or locally no longer hold a secret: the worker's passphrase (`worker-run`, `worker-status`,
+  `unlock-worker`, `deploy-code`) and a script's environment values (a backup's database password) go on the
+  script's stdin, never into the script file on the host. `run-cmd` takes a `"stdin"`.
+- On a worker the daemon holds the passphrase alone: its children, the web console and the MCP connector ask
+  its secret broker (`DBABRAIN_SECRET_SOCKET`, which `deploy-code` writes into the compose file) and hold none.
+- `dbabrain common sealed-file` seals a tool root's files one by one with age (`sealed/<path>.age`) for the
+  node's own identity and an offline recovery key, and opens them; the worker's files at rest move to it next.
+- A worker can keep its files sealed at rest: with `DBABRAIN_SEALED_TREE` set, `data/`, `assets/` and `runtime/`
+  are tmpfs, opened from the sealed tree at unlock, and every write is sealed back at once.
+- `dbabrain control seal-worker` seals a clear worker's files at rest once (a plan unless `--apply`); afterwards
+  every deploy, push, merge and pull seals on the master what it sends and opens there what it reads.
+- On Linux the daemon dumps no core and its memory is unreadable to its own user; it names a swap device in use and
+  sweeps the unlock file at stop. A secret written to a file for a moment goes to `/dev/shm`, never the disk.
+
 ## [1.5.0] - 2026-12-02
 
 ### Upgrading
@@ -125,27 +217,8 @@ This file keeps the last 4 released versions. Older ones, back to 0.1.0, are in
 - Offload: the repository check no longer fails on files another offload of the same server wrote while the
   folder was being listed - it waits for the next pass, as it does when that offload was already running.
 
-## [1.2.0] - 2026-11-27
-
-### Changed
-
-- MCP: each tool's description opens with what that tool alone does - tools that share a request, such as
-  `table-info` and `query-plan` or the `smb-*` tools, no longer open with the same sentence.
-- MCP: a tool's input schema states its request's fields - type, allowed values, bounds, what each is for,
-  which are required - and `server_id` leads; the description no longer lists them.
-- MCP: a tool's description is its own sentence only; how a server is named and what an emergency operation
-  takes are said once, in the server's instructions.
-- An unknown `server_id` names `list-targets` beside `/spbot_list_server_id`, so an MCP client is pointed at a
-  tool it has.
-
-### Fixed
-
-- Telegram: a 5xx, a timeout, a reset or a TLS failure no longer marks a queued message failed - the row
-  goes back to the queue and the next pass sends it; the bot's run says Telegram was not reached.
-- `dbabrain mcp call` and `mcp tools` print any character on Windows: a redirected answer is UTF-8.
-
-[Unreleased]: https://github.com/tanthanhkaka01/dba-brain/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/tanthanhkaka01/dba-brain/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v1.5.0...v2.0.0
 [1.5.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v1.2.0...v1.3.0
-[1.2.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v1.1.0...v1.2.0

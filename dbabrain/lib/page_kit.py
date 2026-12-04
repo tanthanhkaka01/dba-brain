@@ -25,11 +25,24 @@ rely on. Rather than rewrite every one of those names, :data:`ALIASES` says whic
 one *is*, and the kit copies Tabler's rules for that class onto it - what Sass's ``@extend`` does.
 ``.b-crit`` gets Tabler's ``.bg-red-lt`` rules, word for word; nothing is restated by hand.
 
-Pure apart from reading the vendored file, once, the way ``lib.config`` reads its own.
+**dbabrain.dev's site kit around it (2.0.0).** The operator, 2026-12-03: *the reports use the old kit -
+use the new one*. dbabrain.dev's kit (``vendor/site_kit/``, its version in ``VERSION``) is the common look
+of every page the operator publishes; its ``bs/kit-bs.css`` sets Tabler's tokens from the kit's (type,
+colours light and dark, corners) so every Tabler component on a page takes the kit's look with no
+change to its markup. The kit's own order is kept: ``kit.css``, then Tabler, then ``kit-bs.css`` -
+each filtered the same way. Its fonts are inlined, as Tabler is, because a page fetches nothing - the
+worker has no internet, and a page mailed on or opened from disk must look the same: only their latin
+subset is carried (the pages are written in English; a character outside it falls back to the kit's
+system fonts), about 110 KB, 150 KB once encoded, on each page. A kit component a page uses (``k-cal``, the calendar of the restore page) comes
+with it. The kit is copied here, never edited here: a look a page needs is added to the kit first,
+with its version raised (the kit README's rule), then copied.
+
+Pure apart from reading the vendored files, once, the way ``lib.config`` reads its own.
 """
 
 from __future__ import annotations
 
+import base64
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -43,6 +56,15 @@ LICENSE_NAME = "MIT"
 VENDOR_DIR = Path(__file__).resolve().parent / "vendor" / "tabler"
 SHEET_PATH = VENDOR_DIR / "tabler.min.css"
 LICENSE_PATH = VENDOR_DIR / "LICENSE"
+
+#: dbabrain.dev's site kit (2.0.0): copied from that repository's ``kit/``, never edited here.
+SITE_KIT_DIR = Path(__file__).resolve().parent / "vendor" / "site_kit"
+
+
+@lru_cache(maxsize=1)
+def site_kit_version() -> str:
+    return (SITE_KIT_DIR / "VERSION").read_text(encoding="utf-8").strip()
+
 
 #: The marker a page's kit block opens with, so a page can be checked for carrying it once.
 MARKER = f"/* {LIBRARY} {VERSION} ({LICENSE_NAME}) - the rules this page uses */"
@@ -273,6 +295,41 @@ def _filter(css: str, words: frozenset[str], aliases: dict[str, tuple[str, ...]]
     return kept
 
 
+_FONT_URL = re.compile(r"""url\(['"]?fonts/([^)'"]+)['"]?\)""")
+
+
+@lru_cache(maxsize=1)
+def _font_data(name: str) -> str:
+    return base64.b64encode((SITE_KIT_DIR / "fonts" / name).read_bytes()).decode("ascii")
+
+
+@lru_cache(maxsize=1)
+def _site_kit_sheets() -> tuple[str, str]:
+    """``kit.css`` with its fonts inlined as ``data:`` URLs - an ``@font-face`` whose file is not carried
+    here (another subset, Noto Serif for the sites' Vietnamese pages) left out - and ``bs/kit-bs.css``."""
+    blocks = []
+    for prelude, body in _split_blocks((SITE_KIT_DIR / "kit.css").read_text(encoding="utf-8")):
+        if prelude.startswith("@font-face"):
+            found = _FONT_URL.search(body)
+            if not found or not (SITE_KIT_DIR / "fonts" / found.group(1)).is_file():
+                continue
+            body = _FONT_URL.sub(lambda m: f"url(data:font/woff2;base64,{_font_data(m.group(1))})", body)
+        blocks.append(prelude if not body and prelude.endswith(";") else prelude + "{" + body + "}")
+    return "".join(blocks), (SITE_KIT_DIR / "bs" / "kit-bs.css").read_text(encoding="utf-8")
+
+
+def _kept(css: str, words: frozenset[str], aliases: dict[str, tuple[str, ...]]) -> str:
+    """The rules of ``css`` that can apply to a page of ``words``; keyframes only when a kept rule names them."""
+    kept = _filter(css, words, aliases)
+    body = "".join(rule for rule in kept if not rule.startswith("\0"))
+    for rule in kept:
+        if rule.startswith("\0"):
+            name = rule[1:rule.index("{")].split()[-1]
+            if name in body:
+                body += rule[1:]
+    return body
+
+
 def stylesheet(page: str, aliases: dict[str, tuple[str, ...]] | None = None) -> str:
     """Tabler's rules that can apply to ``page``, in the library's own order and words.
 
@@ -282,14 +339,13 @@ def stylesheet(page: str, aliases: dict[str, tuple[str, ...]] | None = None) -> 
     defaults to :data:`ALIASES`.
     """
     words = frozenset(_WORD.findall(page))
-    kept = _filter(_sheet(), words, ALIASES if aliases is None else aliases)
-    body = "".join(rule for rule in kept if not rule.startswith("\0"))
-    for rule in kept:
-        if rule.startswith("\0"):
-            name = rule[1:rule.index("{")].split()[-1]
-            if name in body:
-                body += rule[1:]
-    return _banner() + MARKER + body
+    aliases = ALIASES if aliases is None else aliases
+    kit_css, kit_bs = _site_kit_sheets()
+    version = site_kit_version()
+    # The kit's order (its README, "Bootstrap and Tabler apps"): kit.css, Tabler, kit-bs.css.
+    return (f"/* dbabrain.dev site kit {version} - kit.css */" + _kept(kit_css, words, aliases)
+            + _banner() + MARKER + _kept(_sheet(), words, aliases)
+            + f"/* dbabrain.dev site kit {version} - bs/kit-bs.css */" + _kept(kit_bs, words, aliases))
 
 
 def inline(page: str) -> str:

@@ -62,7 +62,7 @@ def _merge(tmp_path, monkeypatch, *, master, worker, dry_run=False, unreadable=(
         (tmp_path / name).write_text(json.dumps(payload), encoding="utf-8")
     sftp = _FakeSFTP({name: json.dumps(payload) for name, payload in worker.items()},
                      unreadable=unreadable)
-    monkeypatch.setattr(worker_data, "ssh_connect", lambda *a, **k: sftp)
+    monkeypatch.setattr(worker_data, "worker_connect", lambda *a, **k: sftp)
     return worker_data.merge_worker_config(
         host="h", user="u", password="p", to_master_path=str(tmp_path), dry_run=dry_run)
 
@@ -359,7 +359,7 @@ def test_the_file_keeps_the_indent_it_already_used(tmp_path, monkeypatch, indent
                     encoding="utf-8")
     sftp = _FakeSFTP({"sql_commands.json": json.dumps(
         {"sql_commands": [{"sql_id": 16}, {"sql_id": 17}]})})
-    monkeypatch.setattr(worker_data, "ssh_connect", lambda *a, **k: sftp)
+    monkeypatch.setattr(worker_data, "worker_connect", lambda *a, **k: sftp)
 
     worker_data.merge_worker_config(host="h", user="u", password="p",
                                     to_master_path=str(tmp_path))

@@ -331,6 +331,10 @@ A two-node estate sets `"master"` or `"worker"` per command and declares each no
 between nodes cannot mislabel one. If nothing runs, the daemon says which of the three reasons it
 is (nothing defined, nothing active, or everything filtered out by role) and names the fix.
 
+**The role:** with `DBABRAIN_NODE_ROLE` unset a node is the `master` - a single machine needs
+nothing. A worker declares `DBABRAIN_NODE_ROLE=worker` (its compose file does). A word that is not
+`master` or `worker` is refused.
+
 The daemon runs its children with **its own interpreter**, not whatever `python` means on the
 machine. Installing into a virtualenv and scheduling `python -m dbabrain...` used to hand every child
 a Python without the toolkit in it — every command failing with `ModuleNotFoundError`, once a

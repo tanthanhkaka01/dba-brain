@@ -107,9 +107,9 @@ saving) or a fixed offset (`UTC`, `+07:00`, `-03:30`). It decides two things:
 * **What a `time_window`'s `from_hour`/`to_hour` mean.** `from_hour: 1, to_hour: 5` is 01:00–05:00
   in *this* zone, on every node, whatever clock the host keeps.
 
-**It does not change what is stored.** Every timestamp column holds UTC as
-`%Y-%m-%dT%H:%M:%SZ`, on both backends, and every range query in the tool compares that text
-lexically. That is what makes one configurable display clock safe.
+**It does not change what is stored.** Every moment column holds UTC - a `timestamptz` on
+PostgreSQL, `%Y-%m-%dT%H:%M:%SZ` text on SQLite (2.0.0) - and both read back as that text, so every
+range query compares one clock. That is what makes one configurable display clock safe.
 
 **Absent means UTC**, with a warning naming the file — an install that predates the field still
 starts. A value that is present and unparseable raises when the config is read, rather than
@@ -446,7 +446,7 @@ else is JSON. Start from [`.env.example`](../.env.example).
 | `DBABRAIN_UNLOCK_FILE` | Instead of the passphrase, a path (in a `tmpfs`) the daemon reads it from (1.0.0): the daemon starts locked, waits for the file, removes it once read, and keeps the passphrase in memory only. `control unlock-worker` writes it; see [`docs/03_app_command_daemon.md`](./03_app_command_daemon.md). |
 | `DBABRAIN_HOME` | The tool root, when the tool is installed and the configuration is elsewhere. |
 | `DBABRAIN_DATA_DIR` | The data folder alone. |
-| `DBABRAIN_NODE_ROLE` | `master` or `worker`. Declared per node so a configuration file copied between machines can never mislabel one. Unset means `master`. |
+| `DBABRAIN_NODE_ROLE` | `master` or `worker`. Declared per node so a configuration file copied between machines can never mislabel one. **Unset means `master`** - a single machine needs nothing; a worker declares `worker` (its compose file does). Any other word is refused. |
 | `DBABRAIN_TIMEZONE` | Overrides `config.json`'s `timezone` on this node — see §3.1. |
 | `DBABRAIN_STORE_CONFIG` | Overrides the store declaration path, for a side-install or a test. |
 | `DBABRAIN_<APP>_CONFIG` | Per-app configuration path — see §2. |

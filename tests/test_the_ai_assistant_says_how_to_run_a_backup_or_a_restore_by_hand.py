@@ -453,10 +453,11 @@ def test_an_answer_says_where_to_watch_the_run():
     watch = " ".join(_backup("ACME_APPDB_FULL")["watch"])
     for needed in ("ACME_APPDB_FULL · 1. Backup process started", "10. Backup process done", "the chat of level backup",
                    "job_runs",
-                   "backup_files", "http://192.0.2.115:8080/report_dba/backup-restore.html"):
+                   "backup_files", "http://192.0.2.115:8080/report_dba/backup.html"):
         assert needed in watch, needed
     restore = " ".join(_restore("ACME_STORE_TO_LAB")["watch"])
     assert "restore_id=ACME_STORE_TO_LAB" in restore and "restore_runs" in restore
+    assert "http://192.0.2.115:8080/report_dba/restore.html" in restore, "a restore is watched on the restore page"
     unpublished = R.build(ESTATE, backup_id="ACME_APPDB_LOG", node=WORKER, twins=TWINS, environments={})
     assert "no published address is configured" in " ".join(unpublished["backups"][0]["watch"])
 
@@ -592,7 +593,7 @@ def test_the_tool_reads_this_nodes_files_and_answers_the_runbook(tmp_path):
     assert runbook["server_environment"] == "production", "the inventory's word for the server"
     assert answer["asker"]["telegram_level"] == 100
     assert _step(runbook, "Run job database now")["cli"].startswith("dbabrain backup-restore backup")
-    assert "http://192.0.2.115:8080/report_dba/backup-restore.html" in " ".join(runbook["watch"])
+    assert "http://192.0.2.115:8080/report_dba/backup.html" in " ".join(runbook["watch"])
     index = json.loads(T.run_tool(context, "backup_runbook", {}).content)
     assert len(index["backups"]) == 5 and len(index["restores"]) == 5
 

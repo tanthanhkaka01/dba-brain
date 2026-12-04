@@ -123,13 +123,13 @@ class DbaBrainStore(JobRunsMixin, TelegramMixin, ReportsMixin, SqlRunsMixin):
                 conn,
                 table_name="telegram_command_messages",
                 column_name="processed_at",
-                column_sql="processed_at TEXT NULL",
+                column_sql="processed_at TIMESTAMPTZ NULL",
             )
             ensure_sqlite_column(
                 conn,
                 table_name="telegram_command_messages",
                 column_name="process_note",
-                column_sql="process_note TEXT NULL",
+                column_sql="process_note VARCHAR(4000) NULL",
             )
             ensure_sqlite_column(
                 conn,
@@ -151,13 +151,13 @@ class DbaBrainStore(JobRunsMixin, TelegramMixin, ReportsMixin, SqlRunsMixin):
                 conn,
                 table_name="telegram_command_messages",
                 column_name="claimed_at",
-                column_sql="claimed_at TEXT NULL",
+                column_sql="claimed_at TIMESTAMPTZ NULL",
             )
             ensure_sqlite_column(
                 conn,
                 table_name="telegram_conversation_states",
                 column_name="claimed_at",
-                column_sql="claimed_at TEXT NULL",
+                column_sql="claimed_at TIMESTAMPTZ NULL",
             )
             # What kind of message this is, so the send layer stops guessing it from the text.
             # Nullable and never backfilled: an existing row says nothing and keeps falling back
@@ -167,7 +167,7 @@ class DbaBrainStore(JobRunsMixin, TelegramMixin, ReportsMixin, SqlRunsMixin):
                 conn,
                 table_name="telegram_send_messages",
                 column_name="message_type",
-                column_sql="message_type TEXT NULL",
+                column_sql="message_type VARCHAR(4000) NULL",
             )
             conn.execute(
                 """
@@ -186,6 +186,11 @@ class DbaBrainStore(JobRunsMixin, TelegramMixin, ReportsMixin, SqlRunsMixin):
             # The rebuild migrations above copy rows with their ids, which does not advance a
             # PostgreSQL identity sequence. Re-base them before anything inserts.
             backend_mod.resync_identity_sequences(conn)
+            # 2.0.0: every table has its primary key - a SQLite store's archives keyed here, once.
+            if self.target.is_sqlite:
+                from dbabrain.db.archive_keys import key_sqlite_archives
+
+                key_sqlite_archives(conn)
             backend_mod.record_schema_version(conn, SCHEMA_OWNER, SCHEMA_VERSION)
         backend_mod.mark_schema_ready(SCHEMA_OWNER, self.target)
         backend_mod.mark_schema_ready(SCHEMA_OWNER, self.target)

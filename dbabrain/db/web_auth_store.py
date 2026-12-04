@@ -157,13 +157,13 @@ class WebAuthStore:
                 conn,
                 table_name="web_users",
                 column_name="password_ref",
-                column_sql="password_ref TEXT NOT NULL DEFAULT ''",
+                column_sql="password_ref VARCHAR(4000) NOT NULL DEFAULT ''",
             )
             ensure_sqlite_column(
                 conn,
                 table_name="web_users",
                 column_name="must_change_password",
-                column_sql="must_change_password INTEGER NOT NULL DEFAULT 0",
+                column_sql="must_change_password BOOLEAN NOT NULL DEFAULT FALSE",
             )
             backend_mod.record_schema_version(conn, "WebAuthStore", WEB_AUTH_SCHEMA_VERSION)
         backend_mod.mark_schema_ready("WebAuthStore", self.target)
@@ -191,7 +191,7 @@ class WebAuthStore:
                     (username, display_name, email, password_hash, password_ref, user_level,
                      is_active, failed_login_count, created_at, updated_at, created_by, note,
                      must_change_password)
-                VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, TRUE, 0, ?, ?, ?, ?, ?)
                 """,
                 (name, str(display_name or ""), str(email or ""), encoded, str(password_ref),
                  user_level, utc_text(utc_now()), utc_text(utc_now()), str(actor), str(note),
@@ -251,7 +251,7 @@ class WebAuthStore:
             conn.execute(
                 """
                 UPDATE web_users
-                SET is_active = 0, deactivated_at = ?, updated_at = ?, updated_by = ?, note = ?
+                SET is_active = FALSE, deactivated_at = ?, updated_at = ?, updated_by = ?, note = ?
                 WHERE web_user_id = ?
                 """,
                 (utc_text(utc_now()), utc_text(utc_now()), str(actor), str(note),
@@ -308,7 +308,7 @@ class WebAuthStore:
         name = web_auth.normalize_username(username)
         with self.connect() as conn:
             return conn.execute(
-                "SELECT * FROM web_users WHERE username = ? AND is_active = 1", (name,)
+                "SELECT * FROM web_users WHERE username = ? AND is_active = TRUE", (name,)
             ).fetchone()
 
     def get_user_by_id(self, web_user_id: int) -> Any | None:
@@ -320,7 +320,7 @@ class WebAuthStore:
 
     def list_users(self, *, include_inactive: bool = False) -> list[Any]:
         self.initialize()
-        clause = "" if include_inactive else "WHERE is_active = 1"
+        clause = "" if include_inactive else "WHERE is_active = TRUE"
         with self.connect() as conn:
             return list(conn.execute(
                 f"SELECT * FROM web_users {clause} ORDER BY is_active DESC, user_level DESC, username"
@@ -335,7 +335,7 @@ class WebAuthStore:
         self.initialize()
         with self.connect() as conn:
             row = conn.execute(
-                "SELECT count(*) AS n FROM web_users WHERE is_active = 1").fetchone()
+                "SELECT count(*) AS n FROM web_users WHERE is_active = TRUE").fetchone()
         return int(row["n"]) > 0
 
     # ------------------------------------------------------------------ #
@@ -437,7 +437,7 @@ class WebAuthStore:
         with self.connect() as conn:
             row = conn.execute(
                 "SELECT count(*) AS n FROM web_login_attempts "
-                "WHERE client_ip = ? AND succeeded = 0 AND reason <> ? AND attempted_at >= ?",
+                "WHERE client_ip = ? AND succeeded = FALSE AND reason <> ? AND attempted_at >= ?",
                 (client_ip, REASON_IP_THROTTLED, since)).fetchone()
         return int(row["n"] or 0)
 
@@ -499,7 +499,7 @@ class WebAuthStore:
                 INSERT INTO web_sessions
                     (web_user_id, token_fingerprint, csrf_token, issued_at, expires_at,
                      last_seen_at, client_ip, user_agent, is_active)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, TRUE)
                 """,
                 (int(web_user_id), web_auth.token_fingerprint(token), csrf, utc_text(issued),
                  utc_text(expires), utc_text(issued), str(client_ip)[:64], str(user_agent)[:256]),
@@ -527,7 +527,7 @@ class WebAuthStore:
                        u.must_change_password
                 FROM web_sessions s
                 JOIN web_users u ON u.web_user_id = s.web_user_id
-                WHERE s.token_fingerprint = ? AND s.is_active = 1
+                WHERE s.token_fingerprint = ? AND s.is_active = TRUE
                 """,
                 (fingerprint,),
             ).fetchone()
@@ -567,7 +567,7 @@ class WebAuthStore:
         with self.connect() as conn:
             row = conn.execute(
                 "SELECT web_session_id FROM web_sessions "
-                "WHERE token_fingerprint = ? AND is_active = 1",
+                "WHERE token_fingerprint = ? AND is_active = TRUE",
                 (web_auth.token_fingerprint(token),),
             ).fetchone()
         if row is None:
@@ -579,12 +579,12 @@ class WebAuthStore:
         self.initialize()
         with self.connect() as conn:
             rows = list(conn.execute(
-                "SELECT web_session_id FROM web_sessions WHERE web_user_id = ? AND is_active = 1",
+                "SELECT web_session_id FROM web_sessions WHERE web_user_id = ? AND is_active = TRUE",
                 (int(web_user_id),),
             ))
             for row in rows:
                 conn.execute(
-                    "UPDATE web_sessions SET is_active = 0, revoked_at = ?, revoked_reason = ? "
+                    "UPDATE web_sessions SET is_active = FALSE, revoked_at = ?, revoked_reason = ? "
                     "WHERE web_session_id = ?",
                     (utc_text(utc_now()), str(reason), int(row["web_session_id"])),
                 )
@@ -593,7 +593,7 @@ class WebAuthStore:
     def list_sessions(self, *, web_user_id: int | None = None,
                       include_inactive: bool = False, limit: int = 100) -> list[Any]:
         self.initialize()
-        where = [] if include_inactive else ["s.is_active = 1"]
+        where = [] if include_inactive else ["s.is_active = TRUE"]
         params: list[Any] = []
         if web_user_id is not None:
             where.append("s.web_user_id = ?")
@@ -613,7 +613,7 @@ class WebAuthStore:
     def _revoke_session_id(self, web_session_id: int, *, reason: str) -> None:
         with self.connect() as conn:
             conn.execute(
-                "UPDATE web_sessions SET is_active = 0, revoked_at = ?, revoked_reason = ? "
+                "UPDATE web_sessions SET is_active = FALSE, revoked_at = ?, revoked_reason = ? "
                 "WHERE web_session_id = ?",
                 (utc_text(utc_now()), str(reason), int(web_session_id)),
             )
@@ -689,44 +689,44 @@ SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS web_users
 (
     web_user_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    username TEXT NOT NULL,
-    display_name TEXT NOT NULL DEFAULT '',
-    email TEXT NOT NULL DEFAULT '',
-    password_hash TEXT NOT NULL,
-    password_ref TEXT NOT NULL DEFAULT '',
-    must_change_password INTEGER NOT NULL DEFAULT 0,
+    username VARCHAR(4000) NOT NULL,
+    display_name VARCHAR(4000) NOT NULL DEFAULT '',
+    email VARCHAR(4000) NOT NULL DEFAULT '',
+    password_hash VARCHAR(4000) NOT NULL,
+    password_ref VARCHAR(4000) NOT NULL DEFAULT '',
+    must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
     user_level INTEGER NOT NULL DEFAULT 1 CHECK (user_level BETWEEN 1 AND 100),
-    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
     failed_login_count INTEGER NOT NULL DEFAULT 0,
-    locked_until TEXT NULL,
-    last_login_at TEXT NULL,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    deactivated_at TEXT NULL,
-    created_by TEXT NOT NULL DEFAULT '',
-    updated_by TEXT NOT NULL DEFAULT '',
+    locked_until TIMESTAMPTZ NULL,
+    last_login_at TIMESTAMPTZ NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    deactivated_at TIMESTAMPTZ NULL,
+    created_by VARCHAR(4000) NOT NULL DEFAULT '',
+    updated_by VARCHAR(4000) NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT ''
 );
 
 -- Partial, like ux_config_items_active: one *active* account may hold a username, and disabling
 -- one frees the name again without deleting the row that says what it used to be able to do.
 CREATE UNIQUE INDEX IF NOT EXISTS ux_web_users_active
-    ON web_users (username) WHERE is_active = 1;
+    ON web_users (username) WHERE is_active = TRUE;
 
 CREATE TABLE IF NOT EXISTS web_sessions
 (
     web_session_id INTEGER PRIMARY KEY AUTOINCREMENT,
     web_user_id INTEGER NOT NULL,
-    token_fingerprint TEXT NOT NULL,
-    csrf_token TEXT NOT NULL DEFAULT '',
-    issued_at TEXT NOT NULL,
-    expires_at TEXT NOT NULL,
-    last_seen_at TEXT NOT NULL,
-    client_ip TEXT NOT NULL DEFAULT '',
-    user_agent TEXT NOT NULL DEFAULT '',
-    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
-    revoked_at TEXT NULL,
-    revoked_reason TEXT NOT NULL DEFAULT '',
+    token_fingerprint VARCHAR(4000) NOT NULL,
+    csrf_token VARCHAR(4000) NOT NULL DEFAULT '',
+    issued_at TIMESTAMPTZ NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    last_seen_at TIMESTAMPTZ NOT NULL,
+    client_ip VARCHAR(4000) NOT NULL DEFAULT '',
+    user_agent VARCHAR(4000) NOT NULL DEFAULT '',
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    revoked_at TIMESTAMPTZ NULL,
+    revoked_reason VARCHAR(4000) NOT NULL DEFAULT '',
     CONSTRAINT uq_web_sessions_token UNIQUE (token_fingerprint),
     CONSTRAINT fk_web_sessions_user FOREIGN KEY (web_user_id)
         REFERENCES web_users (web_user_id)
@@ -739,12 +739,12 @@ CREATE TABLE IF NOT EXISTS web_login_attempts
 (
     web_login_attempt_id INTEGER PRIMARY KEY AUTOINCREMENT,
     web_user_id INTEGER NULL,
-    username_tried TEXT NOT NULL,
-    succeeded INTEGER NOT NULL DEFAULT 0 CHECK (succeeded IN (0, 1)),
+    username_tried VARCHAR(4000) NOT NULL,
+    succeeded BOOLEAN NOT NULL DEFAULT FALSE,
     reason TEXT NOT NULL DEFAULT '',
-    client_ip TEXT NOT NULL DEFAULT '',
-    user_agent TEXT NOT NULL DEFAULT '',
-    attempted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    client_ip VARCHAR(4000) NOT NULL DEFAULT '',
+    user_agent VARCHAR(4000) NOT NULL DEFAULT '',
+    attempted_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     CONSTRAINT fk_web_login_attempts_user FOREIGN KEY (web_user_id)
         REFERENCES web_users (web_user_id)
 );

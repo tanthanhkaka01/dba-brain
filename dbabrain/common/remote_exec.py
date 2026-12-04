@@ -50,6 +50,7 @@ from __future__ import annotations
 from dbabrain.lib import errors
 import base64
 import os
+import re
 import shlex
 import socket
 import subprocess
@@ -105,6 +106,7 @@ __all__ = [
     "run_command",
     "run_script",
     "shell_prelude",
+    "env_on_stdin",
 ]
 
 METHOD_LOCAL = "local"
@@ -470,6 +472,52 @@ def shell_prelude(env: dict[str, str] | None, *, shell: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+#: The shell variables the env reader uses; unset again before the script's own first line.
+_ENV_LINE = "__dbabrain_env"
+_ENV_VALUE = "__dbabrain_v"
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+#: Reads ``NAME=<base64>`` lines off stdin up to an empty one and exports each, decoded. ``read``,
+#: ``export`` and ``printf`` are builtins and ``base64 -d`` gets the value on a pipe, so a value is
+#: on no argv; the ``x`` keeps a trailing newline the command substitution would strip.
+ENV_READER = (
+    f'while IFS= read -r {_ENV_LINE} && [ -n "${_ENV_LINE}" ]; do '
+    f'{_ENV_VALUE}="$(printf %s "${{{_ENV_LINE}#*=}}" | base64 -d; printf x)"; '
+    f'export "${{{_ENV_LINE}%%=*}}=${{{_ENV_VALUE}%x}}"; done; unset {_ENV_LINE} {_ENV_VALUE}\n'
+)
+
+
+def env_on_stdin(env: dict[str, str] | None, *, shell: str,
+                 stdin: str | bytes | None = None) -> tuple[str, str | bytes | None]:
+    """``(prelude, stdin)`` that give a POSIX shell ``env`` without writing a value down.
+
+    :func:`shell_prelude` puts each value into the script's text, and over SSH that text is a file
+    in the login's home while it runs, or the remote shell's argv for a single command: a database
+    password sat on the database host's disk, or in its process list, for the whole run (2.0.0,
+    item 1.501, E8). Here the text holds the names and a reader; the values, base64, go first on
+    the run's stdin and end at an empty line - whatever the caller hands as stdin follows them.
+
+    PowerShell and cmd are not covered: a ``-File`` script's stdin is not dependable over Windows
+    OpenSSH, and WinRM has none. They keep :func:`shell_prelude`.
+    """
+    if not env:
+        return "", stdin
+    if shell in (SHELL_POWERSHELL, SHELL_CMD):
+        return shell_prelude(env, shell=shell), stdin
+    lines = []
+    for name, value in env.items():
+        if not _ENV_NAME.fullmatch(str(name)):
+            raise RemoteExecError(f"{name!r} is not a variable name a shell can export")
+        encoded = base64.b64encode(str(value).encode("utf-8")).decode("ascii")
+        lines.append(f"{name}={encoded}\n")
+    block = "".join(lines) + "\n"
+    if stdin is None:
+        return ENV_READER, block
+    if isinstance(stdin, bytes):
+        return ENV_READER, block.encode("ascii") + stdin
+    return ENV_READER, block + str(stdin)
+
+
 def _script_to_command(script_text: str, *, shell: str) -> tuple[str, bytes | None]:
     """A ``cmd`` script as one command line - the only shell whose script is not a file.
 
@@ -503,16 +551,20 @@ def script_file_bytes(script_text: str, *, shell: str) -> bytes:
     return b"\xef\xbb\xbf" + body if shell == SHELL_POWERSHELL else body
 
 
-def script_file_command(path: str, *, shell: str) -> str:
+def script_file_command(path: str, *, shell: str, stdin_open: bool = False) -> str:
     """The command line that runs the file at ``path`` - stdin closed, the file gone afterwards.
 
     For bash the file is removed by a ``trap`` in the same command, so it goes even when the
     connection drops mid-run; the caller removes it again, which covers a run that never started.
+
+    ``stdin_open`` leaves the session's stdin to the script: the caller hands it something to read
+    there (a secret that must not be written into the file). Closed by default because a
+    ``docker exec -i`` inside a script fed on stdin used to eat the rest of it (0.25.0).
     """
     if shell == SHELL_POWERSHELL:
         return f"powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {quote_powershell(path)}"
     quoted = shlex.quote(path)
-    return f"trap {shlex.quote('rm -f ' + quoted)} EXIT; bash {quoted} < /dev/null"
+    return f"trap {shlex.quote('rm -f ' + quoted)} EXIT; bash {quoted}" + ("" if stdin_open else " < /dev/null")
 
 
 def windows_path(path: str) -> str:
@@ -582,8 +634,15 @@ class RemoteSession:
         timeout_seconds: int | None = None,
         env: dict[str, str] | None = None,
         check: bool = False,
+        stdin: str | bytes | None = None,
     ) -> RemoteResult:
-        """Ship a whole script (text, or a local file whose text is read) and run it."""
+        """Ship a whole script (text, or a local file whose text is read) and run it.
+
+        ``stdin`` is what the script reads on its standard input; without it the input is empty.
+        It is how a secret reaches a script without being written into it (2.0.0, item 1.501, K2):
+        the script is a file on the host's disk for as long as it runs, and a value inside it -
+        even 0600, even removed after - stays in the disk's blocks and in a session that dropped.
+        """
         raise NotImplementedError
 
     def close(self) -> None:
@@ -622,6 +681,14 @@ class RemoteSession:
         else:
             body = str(script)
         return shell_prelude(env, shell=shell) + body
+
+    def _script_parts(self, script: str | Path, *, shell: str, env: dict[str, str] | None,
+                      stdin: str | bytes | None) -> tuple[str, str | bytes | None]:
+        """The script's text and what it reads on stdin: the env's values go on stdin
+        (:func:`env_on_stdin`), so the text - a file on the host - names them only."""
+        body = self._script_text(script, shell=shell, env=None)
+        prelude, stdin = env_on_stdin(env, shell=shell, stdin=stdin)
+        return prelude + body, stdin
 
     def _result(self, command: str, exit_code: int, stdout: str, stderr: str, started: float) -> RemoteResult:
         return RemoteResult(
@@ -742,13 +809,15 @@ class LocalSession(RemoteSession):
         timeout_seconds: int | None = None,
         env: dict[str, str] | None = None,
         check: bool = False,
+        stdin: str | bytes | None = None,
     ) -> RemoteResult:
         target_shell = (shell or self.access.shell or SHELL_BASH).lower()
-        text = self._script_text(script, shell=target_shell, env=env)
+        text, stdin = self._script_parts(script, shell=target_shell, env=env, stdin=stdin)
         if target_shell == SHELL_CMD:
-            return self.run(_script_to_command(text, shell=SHELL_CMD)[0], timeout_seconds=timeout_seconds, check=check)
-        # mkstemp: created exclusively, readable by this user only - the env prelude can hold a
-        # passphrase. The run gets an empty stdin, never this process's own.
+            return self.run(_script_to_command(text, shell=SHELL_CMD)[0], timeout_seconds=timeout_seconds,
+                            check=check, stdin=stdin)
+        # mkstemp: created exclusively, readable by this user only - a PowerShell env prelude can
+        # still hold a value. The run gets an empty stdin, never this process's own.
         handle, path = tempfile.mkstemp(prefix=SCRIPT_FILE_PREFIX,
                                         suffix=".ps1" if target_shell == SHELL_POWERSHELL else ".sh")
         try:
@@ -759,7 +828,8 @@ class LocalSession(RemoteSession):
                         "Bypass", "-File", path]
             else:
                 argv = ["bash", path]
-            return self.run(argv, timeout_seconds=timeout_seconds, stdin="", check=check)
+            return self.run(argv, timeout_seconds=timeout_seconds, stdin="" if stdin is None else stdin,
+                            check=check)
         finally:
             try:
                 os.remove(path)
@@ -850,7 +920,10 @@ class SshSession(RemoteSession):
         timeout = self._timeout(timeout_seconds)
         text = _join_command(command, cwd=cwd)
         if env:
-            text = shell_prelude(env, shell=self.access.shell) + text
+            # The command line is the remote shell's argv, which `ps` shows to every login there:
+            # a POSIX shell gets the values on stdin (env_on_stdin).
+            prelude, stdin = env_on_stdin(env, shell=self.access.shell, stdin=stdin)
+            text = prelude + text
         client = self._connect()
         started = time.monotonic()
         if on_output is not None:
@@ -961,16 +1034,17 @@ class SshSession(RemoteSession):
         timeout_seconds: int | None = None,
         env: dict[str, str] | None = None,
         check: bool = False,
+        stdin: str | bytes | None = None,
     ) -> RemoteResult:
         target_shell = (shell or self.access.shell or SHELL_BASH).lower()
-        text = self._script_text(script, shell=target_shell, env=env)
+        text, stdin = self._script_parts(script, shell=target_shell, env=env, stdin=stdin)
         if target_shell == SHELL_CMD:
             return self.run(_script_to_command(text, shell=SHELL_CMD)[0], timeout_seconds=timeout_seconds,
-                            check=check)
+                            check=check, stdin=stdin)
         name, path = self._place_script(text, shell=target_shell)
         try:
-            return self.run(script_file_command(path, shell=target_shell), timeout_seconds=timeout_seconds,
-                            check=check)
+            return self.run(script_file_command(path, shell=target_shell, stdin_open=stdin is not None),
+                            timeout_seconds=timeout_seconds, check=check, stdin=stdin)
         finally:
             try:
                 self.sftp().remove(name)
@@ -1161,7 +1235,13 @@ class WinrmSession(RemoteSession):
         timeout_seconds: int | None = None,
         env: dict[str, str] | None = None,
         check: bool = False,
+        stdin: str | bytes | None = None,
     ) -> RemoteResult:
+        if stdin is not None:
+            # A PowerShell remoting pipeline has no stdin to hand a script; refused rather than
+            # dropped, so a secret meant for stdin is never quietly lost - nor moved into the text.
+            raise RemoteExecError("a script's stdin is offered over SSH and locally, not over WinRM",
+                                  method=self.access.method, host=self.access.host)
         # WinRM is PowerShell remoting; a bash script cannot run over it.
         text = self._script_text(script, shell=SHELL_POWERSHELL, env=env)
         # Unbounded when the caller set no deadline, as over SSH and locally. This fell back to the
@@ -1620,6 +1700,7 @@ def run_script(
     timeout_seconds: int | None = None,
     env: dict[str, str] | None = None,
     check: bool = False,
+    stdin: str | bytes | None = None,
     **normalize_kwargs: Any,
 ) -> RemoteResult:
     """Ship a script (text or a local file) to the machine described by ``access`` and run it."""
@@ -1627,5 +1708,5 @@ def run_script(
         access, credential=credential, secrets=secrets, **normalize_kwargs
     ) as session:
         return session.run_script(
-            script, shell=shell, timeout_seconds=timeout_seconds, env=env, check=check
+            script, shell=shell, timeout_seconds=timeout_seconds, env=env, check=check, stdin=stdin
         )

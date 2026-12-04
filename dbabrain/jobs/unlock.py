@@ -89,6 +89,26 @@ def take(unlock_file: Path) -> str | None:
     return raw.decode("utf-8").rstrip("\r\n")
 
 
+def discard(unlock_file: Path) -> list[str]:
+    """Remove a passphrase waiting in *unlock_file* (and a half-written ``.new``); the names removed.
+
+    Called as the daemon stops (2.0.0): a file written while it was going down - or one an
+    interrupted ``unlock-worker`` left - would otherwise hold the passphrase after dbabrain has
+    stopped, on a ``tmpfs`` the host keeps until it reboots.
+    """
+    removed = []
+    for path in (unlock_file, unlock_file.with_name(unlock_file.name + ".new")):
+        try:
+            path.unlink()
+            removed.append(path.name)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            # Stopping goes on; the next start reads (and removes) the file.
+            pass
+    return removed
+
+
 def opens_the_store(key: str, data_dir: Path) -> str:
     """Empty when *key* decrypts the node's secret store (or there is none yet); else why not."""
     try:

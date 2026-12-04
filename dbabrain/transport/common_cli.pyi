@@ -298,6 +298,9 @@ def run(command: Literal['run-sqlcmd'], request: t.RunSqlcmdRequest | dict[str, 
 def run(command: Literal['seal-ssh-key'], request: t.SealSshKeyRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> t.SealSshKeyAnswer: ...
 
 @overload
+def run(command: Literal['sealed-file'], request: t.SealedFileRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> t.SealedFileAnswer: ...
+
+@overload
 def run(command: Literal['secret-remove'], request: t.SecretRemoveRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> t.SecretRemoveAnswer: ...
 
 @overload
@@ -644,6 +647,9 @@ def run_allowing_failure(command: Literal['run-sqlcmd'], request: t.RunSqlcmdReq
 
 @overload
 def run_allowing_failure(command: Literal['seal-ssh-key'], request: t.SealSshKeyRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> tuple[bool, t.SealSshKeyAnswer, str]: ...
+
+@overload
+def run_allowing_failure(command: Literal['sealed-file'], request: t.SealedFileRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> tuple[bool, t.SealedFileAnswer, str]: ...
 
 @overload
 def run_allowing_failure(command: Literal['secret-remove'], request: t.SecretRemoveRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> tuple[bool, t.SecretRemoveAnswer, str]: ...

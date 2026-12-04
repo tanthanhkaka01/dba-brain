@@ -523,7 +523,7 @@ def build_retention(rows: list[dict]) -> list[dict]:
 def build_fleet(per_server: dict[str, tuple[list[dict], list[dict]]],
                 repository: dict[int, dict] | None = None, chains: dict[int, dict] | None = None,
                 *, limit: int = ROW_LIMIT) -> dict:
-    """Every server's files in one table - the fleet page, ``backup-restore.html``.
+    """Every server's files in one table - the fleet page, ``backup.html``.
 
     ``per_server``: ``{server_id: (server_backup_files, server_restore_files)}``. Each server's rows
     are its own table's (:func:`build_files`), tagged with the server (``host``), keeping its backups
@@ -691,7 +691,7 @@ def build_restores(runs: list[dict]) -> list[dict]:
             "run": run.get("restore_run_id"), "restoreId": str(run.get("restore_id") or ""),
             "source": str(run.get("source_server_id") or ""), "target": str(run.get("target_server_id") or ""),
             "started": run.get("started_at"), "ended": run.get("ended_at"), "phase": str(run.get("phase") or ""),
-            "moment": str(run.get("point_in_time") or "") or "LATEST", "tier": run.get("tier"),
+            "moment": str(run.get("point_in_time") or ""), "latest": bool(run.get("latest")), "tier": run.get("tier"),
             "databasesOk": run.get("databases_ok"), "databasesFailed": run.get("databases_failed"),
             "error": str(run.get("error_text") or run.get("refused_reason") or ""),
             "landed": [{"database": str(item.get("source_database") or item.get("database_name") or ""),

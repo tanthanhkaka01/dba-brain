@@ -531,7 +531,7 @@ def test_a_current_critical_becomes_a_critical_card_not_an_info_paragraph():
     assert [card["sev"] for card in cards] == ["crit"]
     assert "Blocking" in cards[0]["title"]
     assert "192.0.2.115" in cards[0]["body"]
-    assert "sampled 2026-08-01T07:00:00Z UTC" in cards[0]["body"]
+    assert "sampled 2026-08-01 07:00:00 +00" in cards[0]["body"], "in the page's clock, with its offset (2.0.0)"
     assert cards[0]["action"]
 
 

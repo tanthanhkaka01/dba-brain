@@ -124,6 +124,12 @@ def _usage() -> str:
         "",
         "usage: dbabrain <app> [args...]",
         "",
+        # The first thing an agent new to the tool looks for (the 2026-12-02 bench, S01: three --help calls
+        # before the first query).
+        "run SQL on a registered server (rolled back unless the request says commit):",
+        '  dbabrain sql-tasks run-sql-adhoc \'{"server_id": "<id>", "database": "<db>", "sql_text": "SELECT 1"}\'',
+        "  the servers: dbabrain common list-targets",
+        "",
         "apps:",
     ]
     lines += listed([name for name in apps if name not in SHARED_LAYER_COMMANDS])

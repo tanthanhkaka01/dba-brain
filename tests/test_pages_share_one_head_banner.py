@@ -181,3 +181,18 @@ def test_no_index_report_means_no_index_link_rather_than_a_404():
     assert page_banner.siblings_present(
         lambda name: name in root, index_usage="index-usage_gone.html") == (
         ("Fleet inventory", "database-inventory.html"),)
+
+
+def test_every_page_says_which_dbabrain_wrote_it_and_which_kit_it_wears():
+    """The operator, 2026-12-03: *why does this report not show the version, and the kit's too?* The
+    kit's own pages print both; a page that says neither cannot be matched to a release or a kit."""
+    from dbabrain.lib.page_kit import site_kit_version
+    from dbabrain.lib.version import __version__
+
+    with_stamp = page_banner.render(title="Restores", snapshot_at="2026-12-03 13:48:20 +07")
+    without = page_banner.render(title="Restores")
+
+    line = f"dbabrain {__version__} · kit {site_kit_version()}"
+    for markup in (with_stamp, without):
+        assert f'<span class="dbo-version">{line}</span>' in markup
+    assert page_banner.snapshot_stamp(with_stamp) == "2026-12-03 13:48:20 +07", "the stamp still reads back"

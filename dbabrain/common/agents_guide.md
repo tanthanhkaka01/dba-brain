@@ -259,6 +259,8 @@ dbabrain common app-command-set '{"app_code": "APP-METRICS", "time_window": {"re
 | Which SQL tasks exist and when they run | `dbabrain sql-tasks list-tasks --all` |
 | What an SLA says | `dbabrain sla validate` |
 | Is this node's key from dbabrain.dev valid; how long is left | `dbabrain key-status` |
+| What happened on a past day - blocking, a regression, an outage (the store keeps what a server drops) | `dbabrain db store-query '{"sql": "SELECT ... FROM metric_results_all WHERE server_id = '...' AND collected_at >= '...'"}'` - every metric sample, live and archived; every stored moment is UTC (a `timestamptz` on PostgreSQL) and compares with `'2026-10-07T00:00:00Z'`; a flag is `TRUE`/`FALSE` (`on_disk = TRUE`, never `= 1`); `db store-schema '{}'` lists the tables |
+| Was a session killed; did the instance restart, and when | `dbabrain common db-activity '{"server_id": "...", "view": "errorlog", "search": "killed"}'` (SQL Server; `log_number` 1-99 reads older logs) - a session gone from the samples may have been killed: read it before saying it "finished" |
 
 Logs: `logs/` (`logs/errors.log` holds only errors) - read after the questions above, not instead.
 
@@ -362,8 +364,7 @@ The daemon serves the console and the reports (`APP-WEBHOST`); `self-status` pri
 
 ## 14. Results store
 
-SQLite in `runtime/` by default. PostgreSQL: fill `data/store_config.json`'s `postgresql` block, then
-`dbabrain db use-store postgresql` and `db init`; nodes sharing one database need different schemas.
+SQLite in `runtime/` by default. PostgreSQL: fill `data/store_config.json`'s `postgresql` block, then `dbabrain db use-store postgresql` and `db init`; nodes sharing one database need different schemas.
 
 ## 15. Moving or copying an estate
 
@@ -373,8 +374,7 @@ dbabrain import-data '{"bundle": "estate-bundle.json", "plan_only": true, "forma
 dbabrain import-data '{"bundle": "estate-bundle.json", "force": true, "format": "txt"}'
 ```
 
-Each takes one JSON object (the old `--plan` / `--force` / `--root` flags are refused by name). The
-bundle carries `store_config.json`: point the new node at its own store, and stop the old scheduler first.
+Each takes one JSON object (the old `--plan` / `--force` / `--root` flags are refused by name). The bundle carries `store_config.json`: point the new node at its own store, and stop the old scheduler first.
 
 ## 16. When something is wrong
 

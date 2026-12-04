@@ -11,13 +11,16 @@ this module is the master's half:
   script on stdin, and waits for the daemon to take it, check it and say ``unlocked``. A file the
   daemon does not take in time is removed again: a passphrase at rest is what this replaces.
 - :func:`keyed_exec_script` - one command in the container with the passphrase in *its*
-  environment only, handed over on stdin. ``docker exec`` no longer finds the key in the
+  environment only, handed over on stdin (the broker of plan step S2 removes even that). ``docker exec`` no longer finds the key in the
   container's configuration, and ``worker-status`` used to put it on the host's argv
   (``--key_base64 <value>``), where ``ps`` showed it to every login.
 
-The passphrase travels base64-encoded inside a script on stdin and is decoded by ``printf`` and
-``base64`` in a pipe: on no argv, in no file but the unlock file, and never on the script's first
-line, the one line the remote gate echoes.
+The passphrase is **not in the script**. Over SSH a script is a file in the login's home for as long
+as it runs (``remote_exec.run_script``): 0600 and removed after, but on the host's disk, in its
+blocks once deleted, and left behind by a session that drops (2.0.0, item 1.501, E7). So each
+script here starts by reading one line from its stdin - :func:`key_stdin`, the passphrase
+base64-encoded - into an unexported shell variable, and hands it on with ``printf``, a builtin: on
+no argv, in no file but the unlock file, in no environment on the host.
 """
 
 from __future__ import annotations
@@ -35,6 +38,9 @@ from dbabrain.lib.secret_text import UNLOCK_FILE_ENV_VAR
 #: the worker's compose file; the daemon reads the file's path from ``DBABRAIN_UNLOCK_FILE``.
 UNLOCK_DIR = "/run/dbabrain"
 UNLOCK_FILE = f"{UNLOCK_DIR}/unlock"
+#: Where the unlocked daemon's secret broker listens (2.0.0, ``dbabrain.jobs.secret_broker``): on the
+#: same tmpfs, gone with a reboot; ``deploy-code`` names it in the compose file.
+SECRET_SOCKET = f"{UNLOCK_DIR}/broker.sock"
 
 #: How long the master waits for the daemon to take the file. It looks every two seconds, and
 #: checking the passphrase costs the store's key derivation (~0.3 s); a fresh container also has
@@ -42,42 +48,67 @@ UNLOCK_FILE = f"{UNLOCK_DIR}/unlock"
 UNLOCK_WAIT_SECONDS = 90
 
 
-def _encoded(secret_key: str) -> str:
-    return base64.b64encode(secret_key.encode("utf-8")).decode("ascii")
+#: The host shell's variable the passphrase is read into: not exported, so no command the script
+#: starts inherits it; ``printf`` (a builtin) is the only thing that ever sees it.
+KEY_VARIABLE = "__dbabrain_k"
+
+#: The script line that takes the passphrase off stdin. A script with nothing on its stdin stops here
+#: (exit 4) instead of handing an empty key on.
+READ_KEY_LINE = f'IFS= read -r {KEY_VARIABLE} && [ -n "${KEY_VARIABLE}" ] || exit 4'
+
+_PASS_KEY = f"printf '%s\\n' \"${KEY_VARIABLE}\""
 
 
-def keyed_exec_script(container: str, secret_key: str, command: list[str], *, header: str = "") -> str:
-    """A script that runs *command* in *container* with the passphrase in its environment only.
+def key_stdin(secret_key: str) -> str:
+    """What a script of this module reads on its stdin: the passphrase, base64, one line.
 
-    The encoded key is the first line ``sh -c`` reads on its stdin; the command gets the rest
-    (nothing). Its exit code is the script's.
+    Encoded so a passphrase holding a newline, a quote or a ``$`` is one line of plain letters."""
+    return base64.b64encode(secret_key.encode("utf-8")).decode("ascii") + "\n"
+
+
+def keyed_exec_script(container: str, command: list[str], *, header: str = "") -> str:
+    """A script that runs *command* in *container* with the passphrase in that command's environment.
+
+    Run it with :func:`key_stdin` as its stdin. Inside the container ``sh -c`` reads the encoded key
+    first; the command gets the rest (nothing). Its exit code is the script's.
     """
     quoted = " ".join(shlex.quote(token) for token in command)
-    inner = ('IFS= read -r k; DBABRAIN_SECRET_KEY="$(printf %s "$k" | base64 -d)"; unset k; '
+    # With the daemon's broker listening (2.0.0) the command asks it, and the passphrase read here is
+    # dropped unused: it reaches no environment in the container at all.
+    inner = ('IFS= read -r k; if [ -n "${DBABRAIN_SECRET_SOCKET:-}" ] && [ -S "$DBABRAIN_SECRET_SOCKET" ]; '
+             'then unset k; exec "$@"; fi; '
+             'DBABRAIN_SECRET_KEY="$(printf %s "$k" | base64 -d)"; unset k; '
              'export DBABRAIN_SECRET_KEY; exec "$@"')
     return (f"# {header or 'dbabrain: a command in the container'}\n"
-            f"printf '%s\\n' '{_encoded(secret_key)}' | "
-            f"docker exec -i {shlex.quote(container)} sh -c {shlex.quote(inner)} sh {quoted}\n")
+            f"{READ_KEY_LINE}\n"
+            f"{_PASS_KEY} | docker exec -i {shlex.quote(container)} sh -c {shlex.quote(inner)} sh {quoted}\n")
 
 
-def keyed_compose_run(service: str, secret_key: str, args: str) -> str:
-    """``docker compose run --rm`` of a dbabrain command, the passphrase given on stdin.
+def keyed_compose_run(service: str, args: str, *, sealed: bool = False, options: str = "") -> str:
+    """``docker compose run --rm`` of a dbabrain command, the passphrase handed on its stdin.
 
-    ``-e DBABRAIN_SECRET_KEY`` would put it in that container's configuration on disk while it
-    runs - the exposure the unlock file removes from the daemon's container.
+    One line of a script that has run :data:`READ_KEY_LINE` first. ``-e DBABRAIN_SECRET_KEY`` would
+    put it in that container's configuration on disk while it runs - the exposure the unlock file
+    removes from the daemon's container. On a *sealed* worker (2.0.0) the container's memory folders
+    are empty: the command runs through ``dbabrain.jobs.sealed_node``, which opens the tree first and
+    seals what the command wrote.
     """
+    program = "python -m dbabrain.jobs.sealed_node dbabrain" if sealed else "dbabrain"
     inner = ('IFS= read -r k; DBABRAIN_SECRET_KEY="$(printf %s "$k" | base64 -d)"; unset k; '
-             'export DBABRAIN_SECRET_KEY; exec dbabrain "$@"')
-    return (f"printf '%s\\n' '{_encoded(secret_key)}' | "
-            f"docker compose run --rm --no-deps -T {shlex.quote(service)} sh -c {shlex.quote(inner)} sh {args}")
+             f'export DBABRAIN_SECRET_KEY; exec {program} "$@"')
+    return (f"{_PASS_KEY} | "
+            f"docker compose run --rm --no-deps -T {options + ' ' if options else ''}{shlex.quote(service)} "
+            f"sh -c {shlex.quote(inner)} sh {args}")
 
 
-def unlock_write_script(container: str, secret_key: str) -> str:
-    """Write the passphrase into the container's unlock file: 0600, renamed into place whole."""
+def unlock_write_script(container: str) -> str:
+    """Write the passphrase (read on stdin, :func:`key_stdin`) into the container's unlock file:
+    0600, renamed into place whole."""
     inner = (f'f="${UNLOCK_FILE_ENV_VAR}"; [ -n "$f" ] || exit 3; umask 077; mkdir -p "$(dirname "$f")"; '
              'cat > "$f.new" && mv -f "$f.new" "$f"')
     return ("# dbabrain: unlock the worker's daemon\n"
-            f"printf %s '{_encoded(secret_key)}' | base64 -d | "
+            f"{READ_KEY_LINE}\n"
+            f"printf %s \"${KEY_VARIABLE}\" | base64 -d | "
             f"docker exec -i {shlex.quote(container)} sh -c {shlex.quote(inner)}\n")
 
 
@@ -141,7 +172,7 @@ def unlock_worker(client: Any, *, container: str, secret_key: str, force: bool =
     if before.get("state") == "unlocked" and not force:
         say(f"lock: {describe(before)} - nothing written.")
         return 0
-    result = client.run_script(unlock_write_script(container, secret_key))
+    result = client.run_script(unlock_write_script(container), stdin=key_stdin(secret_key))
     if not result.ok:
         say(f"ERROR: writing the unlock file failed (exit {result.exit_code}): "
             f"{(result.stderr or result.stdout).strip()[:300]}")

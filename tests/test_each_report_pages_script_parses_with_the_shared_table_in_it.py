@@ -1,7 +1,7 @@
 """Each report page's script parses with the shared backup table pasted into it (2026-11-11).
 
 Why it matters: ``backup_files.js`` is pasted into two pages - ``server-metrics.html`` and
-``backup-restore.html``. On 2026-11-11 it gained a ``const day``; the server page already declared
+``backup.html`` (``backup-restore.html`` until 2.0.0). On 2026-11-11 it gained a ``const day``; the server page already declared
 one, the browser refused the whole script ("Identifier 'day' has already been declared") and
 server-metrics.html stayed on "Loading..." for every server. The table's own tests render it alone,
 where nothing clashes. So each page's script is put together here exactly as the page is - the
@@ -25,14 +25,15 @@ SHARED = TEMPLATES / "backup_files.js"
 
 
 def _scripts(page: Path) -> str:
-    html = page.read_text(encoding="utf-8").replace("__BACKUP_FILES_JS__", SHARED.read_text(encoding="utf-8"))
+    html = (page.read_text(encoding="utf-8").replace("__BACKUP_FILES_JS__", SHARED.read_text(encoding="utf-8"))
+            .replace("__GROUPED_JS__", backup_restore_report.GROUPED_JS))
     body = "\n;\n".join(re.findall(r"<script>(.*?)</script>", html, flags=re.S))
     # Every other placeholder is a value the page is rendered with - a literal is enough to parse.
     return re.sub(r"__[A-Z][A-Z0-9_]*__", "0", body)
 
 
 @pytest.mark.skipif(not NODE, reason="a JavaScript engine parses the page's script")
-@pytest.mark.parametrize("page", ["server_report.html", "backup_restore_report.html"])
+@pytest.mark.parametrize("page", ["server_report.html", "backup_report.html", "restore_report.html"])
 def test_the_pages_script_parses_with_the_shared_table_pasted_in(page, tmp_path):
     script = tmp_path / "page.js"
     script.write_text(_scripts(TEMPLATES / page), encoding="utf-8")
@@ -45,7 +46,7 @@ def test_the_shared_table_declares_no_name_either_page_declares():
     # Top level only - written at the start of a line; a name inside a function is its own.
     declared = re.compile(r"(?:^|\n)(?:const|let|var|function)\s+([A-Za-z_$][\w$]*)")
     ours = set(declared.findall(shared))
-    for page in ("server_report.html", "backup_restore_report.html"):
+    for page in ("server_report.html", "backup_report.html"):
         html = (TEMPLATES / page).read_text(encoding="utf-8")
         theirs = set(declared.findall("\n".join(re.findall(r"<script>(.*?)</script>", html, flags=re.S))))
         assert not ours & theirs, f"{page} and backup_files.js both declare {sorted(ours & theirs)}"

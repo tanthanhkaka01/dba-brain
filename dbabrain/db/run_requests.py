@@ -56,7 +56,7 @@ from dbabrain.db.backend import StoreTarget
 from dbabrain.db.web_auth_store import utc_now, utc_text  # noqa: F401 - one definition
 
 #: Bumped when this table or its additive migrations change.
-RUN_REQUEST_SCHEMA_VERSION = 2
+RUN_REQUEST_SCHEMA_VERSION = 3
 
 STATUS_PENDING = "pending"
 STATUS_CLAIMED = "claimed"
@@ -119,6 +119,11 @@ class RunRequestStore:
         with self.connect() as conn:
             backend_mod.acquire_schema_lock(conn)
             conn.executescript(SCHEMA_SQL)
+            # 2.0.0: every table has its primary key - a SQLite store's archives keyed here, once.
+            if self.target.is_sqlite:
+                from dbabrain.db.archive_keys import key_sqlite_archives
+
+                key_sqlite_archives(conn)
             backend_mod.record_schema_version(conn, "RunRequestStore", RUN_REQUEST_SCHEMA_VERSION)
         backend_mod.mark_schema_ready("RunRequestStore", self.target)
 
@@ -344,23 +349,24 @@ class RunRequestStore:
 #: did before the fix. Defined once and appended to :data:`SCHEMA_SQL`, so the two cannot
 #: disagree about the table a store ends up with.
 APP_COMMAND_REQUESTS_HISTORY_SQL = """
--- Where a request goes when the run it points at ages out of `job_runs`. No foreign key and no
--- constraints: an archive that can refuse a row is an archive that can block the sweep, which is
--- the failure this table exists to end.
+-- Where a request goes when the run it points at ages out of `job_runs`. No foreign key: an
+-- archive that can refuse a row is an archive that can block the sweep, which is the failure this
+-- table exists to end. Its key is the id the request had (2.0.0, the operator: every table has a
+-- primary key); a request archived again is skipped by the sweep (ON CONFLICT DO NOTHING).
 CREATE TABLE IF NOT EXISTS app_command_requests_history
 (
-    request_id INTEGER,
-    app_command_id TEXT,
-    status TEXT,
-    requested_by TEXT,
-    request_source TEXT,
-    requested_at TEXT,
-    claimed_at TEXT NULL,
-    started_at TEXT NULL,
-    finished_at TEXT NULL,
+    request_id INTEGER PRIMARY KEY,
+    app_command_id VARCHAR(4000),
+    status VARCHAR(4000),
+    requested_by VARCHAR(4000),
+    request_source VARCHAR(4000),
+    requested_at TIMESTAMPTZ,
+    claimed_at TIMESTAMPTZ NULL,
+    started_at TIMESTAMPTZ NULL,
+    finished_at TIMESTAMPTZ NULL,
     job_run_id INTEGER NULL,
     note TEXT,
-    archived_at TEXT
+    archived_at TIMESTAMPTZ
 );
 
 CREATE INDEX IF NOT EXISTS ix_app_command_requests_history_command
@@ -372,15 +378,15 @@ SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS app_command_requests
 (
     request_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    app_command_id TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending'
+    app_command_id VARCHAR(4000) NOT NULL,
+    status VARCHAR(4000) NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'claimed', 'started', 'done', 'cancelled', 'expired')),
-    requested_by TEXT NOT NULL DEFAULT '',
-    request_source TEXT NOT NULL DEFAULT '',
-    requested_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    claimed_at TEXT NULL,
-    started_at TEXT NULL,
-    finished_at TEXT NULL,
+    requested_by VARCHAR(4000) NOT NULL DEFAULT '',
+    request_source VARCHAR(4000) NOT NULL DEFAULT '',
+    requested_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    claimed_at TIMESTAMPTZ NULL,
+    started_at TIMESTAMPTZ NULL,
+    finished_at TIMESTAMPTZ NULL,
     job_run_id INTEGER NULL,
     note TEXT NOT NULL DEFAULT '',
     CONSTRAINT fk_app_command_requests_job_run FOREIGN KEY (job_run_id)

@@ -1,4 +1,5 @@
-"""The fleet's backup & restore page lists every server's files on one page (0.34.0).
+"""The fleet's backup page lists every server's files on one page (0.34.0; backup.html since 2.0.0,
+when the restore half moved to restore.html and the old name became a pointer to both).
 
 Asked for on 2026-10-30, beside Fleet inventory, Server metrics, SLA and Index usage. Each server
 page lists its own files (1.217); a reader asking "which FULLs were never restore-tested" or "what
@@ -83,9 +84,14 @@ def test_the_page_is_written_under_its_stable_name_and_its_day(tmp_path, catalog
     written = page.build_page(sqlite_path=catalog.sqlite_path, output_dir=tmp_path / "reports",
                               stamp="20261030T0100Z", snapshot_date="2026-10-30 08:00:00 +07")
 
-    assert written.endswith("backup-restore.html")
-    html = (tmp_path / "reports" / "backup-restore.html").read_text(encoding="utf-8")
-    assert (tmp_path / "reports" / "20261030_backup-restore.html").exists(), "?date= reaches it"
+    assert written.endswith("backup.html")
+    html = (tmp_path / "reports" / "backup.html").read_text(encoding="utf-8")
+    for name in ("backup.html", "restore.html", "backup-restore.html"):
+        assert (tmp_path / "reports" / f"20261030_{name}").exists(), f"?date= reaches {name}"
+    restore = (tmp_path / "reports" / "restore.html").read_text(encoding="utf-8")
+    assert "id='restore-points'" in restore and "id='drills'" in restore and "id='restores'" in restore
+    old = (tmp_path / "reports" / "backup-restore.html").read_text(encoding="utf-8")
+    assert "href='backup.html'" in old and "href='restore.html'" in old, "a bookmark still lands somewhere"
     assert "__" not in "".join(t for t in html.split('"') if t.startswith("__") and t.endswith("__")), html[:80]
     assert "APPDB_FULL_1.bak" in html and "function backupFilesBlock(b, opts = {})" in html
     assert "--crit-bg" in html, "the server page's own stylesheet, one source for both"
@@ -94,14 +100,17 @@ def test_the_page_is_written_under_its_stable_name_and_its_day(tmp_path, catalog
 def test_a_catalog_that_cannot_be_opened_writes_no_page_so_no_banner_offers_one(tmp_path):
     assert page.build_page(sqlite_path=tmp_path / "no-such-dir" / "x" / "catalog.sqlite\0",
                            output_dir=tmp_path / "reports", stamp="s", snapshot_date="d") == ""
-    assert not (tmp_path / "reports" / "backup-restore.html").exists()
+    for name in ("backup.html", "restore.html", "backup-restore.html"):
+        assert not (tmp_path / "reports" / name).exists()
 
 
 def test_the_banner_offers_it_beside_the_others_only_once_it_is_published():
     labels = [label for label, _href in page_banner.SIBLING_PAGES]
-    assert labels[-1] == "Backup & restore" and labels[:3] == ["Fleet inventory", "Server metrics", "SLA"]
-    assert ("Backup & restore", "backup-restore.html") not in page_banner.siblings_present(lambda name: name != "backup-restore.html")
-    assert webhost_endpoints.STABLE_PAGES["backup_restore"] == "backup-restore.html"
+    assert labels[-2:] == ["Backups", "Restores"] and labels[:3] == ["Fleet inventory", "Server metrics", "SLA"]
+    assert ("Backups", "backup.html") not in page_banner.siblings_present(lambda name: name != "backup.html")
+    assert ("Restores", "restore.html") not in page_banner.siblings_present(lambda name: name != "restore.html")
+    assert (webhost_endpoints.STABLE_PAGES["backup"], webhost_endpoints.STABLE_PAGES["restore"]) == (
+        "backup.html", "restore.html")
 
 
 def test_the_fleet_page_is_built_before_the_pages_that_offer_it():

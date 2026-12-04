@@ -57,11 +57,21 @@ from dbabrain.control._support import (
     require_docker,
     run_local,
     ssh_capture,
-    ssh_connect,
     ssh_run,
+    worker_connect,
 )
+from dbabrain.control import sealed_worker
+from dbabrain.lib import sealed_tree
 from dbabrain.control.worker_prune import prune_worker
-from dbabrain.control.worker_unlock import UNLOCK_DIR, UNLOCK_FILE, keyed_compose_run, unlock_worker
+from dbabrain.control.worker_unlock import (
+    READ_KEY_LINE,
+    UNLOCK_DIR,
+    UNLOCK_FILE,
+    SECRET_SOCKET,
+    key_stdin,
+    keyed_compose_run,
+    unlock_worker,
+)
 from dbabrain.lib import package_rename
 from dbabrain.lib.timezone import file_stamp
 
@@ -109,6 +119,13 @@ def plan_compose(text: str, image: str) -> ComposePlan:
             lines[number] = renamed
     lines = unlock_through_a_file(lines, service_index=index)
     new_text = "".join(lines)
+    if sealed_tree.compose_is_sealed(new_text):
+        # A worker sealed by an earlier version lacks the memory mounts a later one needs (runtime/output, plan
+        # S7): without them its daemon would write task outputs to the host's disk.
+        new_text = sealed_tree.with_every_tmpfs(new_text)
+        # And the cap on what Docker keeps of the container's output (plan S9): uncapped, it is every day's daemon
+        # lines in clear under /var/lib/docker for as long as the container lives.
+        new_text = sealed_tree.with_log_cap(new_text)
     plan.changes = _changed_lines(text.splitlines(), new_text.splitlines())
     plan.text = new_text
     return plan
@@ -130,7 +147,8 @@ def _changed_lines(old_lines: list[str], new_lines: list[str]) -> list[tuple[str
 
 
 _KEY_ENTRY = re.compile(r"^(?P<lead>\s*)(?:(?P<dash>-\s*)DBABRAIN_SECRET_KEY(?:=.*)?|DBABRAIN_SECRET_KEY:.*)\s*$")
-_UNLOCK_ENTRY = re.compile(r"^\s*(?:-\s*)?DBABRAIN_UNLOCK_FILE[:=]")
+_UNLOCK_ENTRY = re.compile(r"^(?P<lead>\s*)(?P<dash>-\s*)?DBABRAIN_UNLOCK_FILE[:=]")
+_SOCKET_ENTRY = re.compile(r"^\s*(?:-\s*)?DBABRAIN_SECRET_SOCKET[:=]")
 _UNLOCK_COMMENT = ("# The passphrase is NOT here: the daemon starts locked and the master hands it over",
                    "# into this file (tmpfs), read once and removed - `control unlock-worker` (1.0.0, 1.409).")
 
@@ -161,6 +179,15 @@ def unlock_through_a_file(lines: list[str], *, service_index: int) -> list[str]:
         while top - 1 > service_index and lines[top - 1].startswith(lead + "#"):
             top -= 1
         lines[top:at + 1] = [*(f"{lead}{comment}{ending}" for comment in _UNLOCK_COMMENT), f"{entry}{ending}"]
+        start, end = _service_span(lines, service_index)
+    if not any(_SOCKET_ENTRY.match(line.rstrip("\r\n")) for line in lines[start:end]):
+        # The unlocked daemon's secret broker (2.0.0): its children - and `docker exec` - find it
+        # here and hold no passphrase. Named beside the unlock file, in the same compose spelling.
+        at = next(n for n in range(start, end) if _UNLOCK_ENTRY.match(lines[n].rstrip("\r\n")))
+        match = _UNLOCK_ENTRY.match(lines[at].rstrip("\r\n"))
+        entry = (f"{match['lead']}- DBABRAIN_SECRET_SOCKET={SECRET_SOCKET}" if match["dash"] is not None
+                 else f"{match['lead']}DBABRAIN_SECRET_SOCKET: {SECRET_SOCKET}")
+        lines[at + 1:at + 1] = [f"{entry}{ending}"]
         start, end = _service_span(lines, service_index)
     if not any(f"{UNLOCK_DIR}:" in line for line in lines[start:end]):
         volumes = [n for n in range(start, end) if re.match(r"^\s+volumes:\s*$", lines[n].rstrip("\r\n"))]
@@ -207,21 +234,24 @@ def compose_service(text: str) -> str:
     raise DeployCodeError("the compose file names no service")
 
 
-def switch_script(remote_dir: str, service: str, secret_key: str) -> str:
+def switch_script(remote_dir: str, service: str, *, sealed: bool = False) -> str:
     """Stop the old container, upgrade the configuration in the new image, start the new one.
 
-    The first line is ``cd`` - the remote gate echoes that line alone. The passphrase is in no
-    shell's environment and no container's configuration: each one-off run reads it on stdin
-    (:func:`keyed_compose_run`), and the daemon ``up -d`` starts is locked until it is handed over.
+    Run with :func:`~dbabrain.control.worker_unlock.key_stdin` as its stdin: the passphrase is not in
+    the script, which is a file on the host while it runs. The first line is ``cd`` - the remote gate
+    echoes that line alone. The passphrase is in no shell's environment and no container's
+    configuration: each one-off run reads it on stdin (:func:`keyed_compose_run`), and the daemon
+    ``up -d`` starts is locked until it is handed over.
     """
     return "\n".join([
         f"cd {shlex.quote(remote_dir)} || exit 1",
+        READ_KEY_LINE,
         "set -e",
         "docker compose stop -t 120",
         "docker compose rm -f",
-        keyed_compose_run(service, secret_key, "common upgrade-config '{}'"),
-        keyed_compose_run(service, secret_key, "common upgrade-config '{\"dry_run\": false}'"),
-        keyed_compose_run(service, secret_key, "db --config config.json sync-config '{}'"),
+        keyed_compose_run(service, "common upgrade-config '{}'", sealed=sealed),
+        keyed_compose_run(service, "common upgrade-config '{\"dry_run\": false}'", sealed=sealed),
+        keyed_compose_run(service, "db --config config.json sync-config '{}'", sealed=sealed),
         "docker compose up -d",
     ]) + "\n"
 
@@ -234,8 +264,8 @@ def _local_image_id(tag: str) -> str:
     return out.stdout.strip()
 
 
-def _remote_script(client, script: str, what: str) -> str:
-    result = client.run_script(script)
+def _remote_script(client, script: str, what: str, *, stdin: str | None = None) -> str:
+    result = client.run_script(script) if stdin is None else client.run_script(script, stdin=stdin)
     output = (result.stdout or "") + (result.stderr or "")
     print(output.rstrip())
     if not result.ok:
@@ -261,7 +291,7 @@ def deploy_code(*, host: str, user: str, password: str, port: int = 22, secret_k
     image = f"{IMAGE_REPO}:{version}"
     compose_path = f"{remote_dir.rstrip('/')}/docker-compose.yml"
 
-    client = ssh_connect(host, user, password, port)
+    client = worker_connect(host, user, password, port, remote_dir=remote_dir, passphrase=secret_key)
     try:
         code, fstype, _ = ssh_capture(client, f"stat -f -c %T {shlex.quote(UNLOCK_DIR.rsplit('/', 1)[0] or '/')}")
         if code == 0 and fstype.strip() and fstype.strip() != "tmpfs":
@@ -272,6 +302,16 @@ def deploy_code(*, host: str, user: str, password: str, port: int = 22, secret_k
             raise DeployCodeError(f"cannot read {compose_path}: {err.strip()[:200]}")
         plan = plan_compose(compose_text, image)
         service = compose_service(compose_text)
+        # A sealed worker (2.0.0): its tree and its compose file say the same, or nothing is changed.
+        sealed = sealed_worker.is_sealed(client)
+        if sealed != sealed_tree.compose_is_sealed(compose_text):
+            raise DeployCodeError(
+                f"the worker {'has' if sealed else 'has no'} sealed tree but its compose file "
+                f"{'does not name' if sealed else 'names'} {sealed_tree.SEALED_TREE_ENV_VAR}: one of them is "
+                "not what the other says - run `control seal-worker`, or fix the compose file by hand")
+        if sealed:
+            print(f"the worker keeps its files sealed ({remote_dir}/sealed): upgrade-config and sync-config "
+                  "open the tree in their own container, and seal what they change")
         print(f"version {version}: image {plan.previous_image} -> {image}; service '{service}', "
               f"container '{container}', root {remote_dir}")
         for old, new in plan.changes:
@@ -314,10 +354,11 @@ def deploy_code(*, host: str, user: str, password: str, port: int = 22, secret_k
         backup = f"runtime/pre_deploy_{version}_{file_stamp()}"
         ssh_run(client, f"cd {shlex.quote(remote_dir)} && mkdir -p {backup} && "
                         f"cp -p docker-compose.yml {backup}/docker-compose.yml.before && "
-                        f"tar czf {backup}/data.tgz data assets config.json")
+                        f"tar czf {backup}/data.tgz {'sealed' if sealed else 'data assets config.json'}")
         client.put_bytes(plan.text.encode("utf-8"), compose_path)
 
-        _remote_script(client, switch_script(remote_dir, service, secret_key), "the switch")
+        _remote_script(client, switch_script(remote_dir, service, sealed=sealed), "the switch",
+                       stdin=key_stdin(secret_key))
         # The new daemon waits locked; the predecessor's state may still be on the tmpfs, hence force.
         if unlock_worker(client, container=container, secret_key=secret_key, force=True) != 0:
             raise DeployCodeError("the new container runs but its daemon is still locked - run "

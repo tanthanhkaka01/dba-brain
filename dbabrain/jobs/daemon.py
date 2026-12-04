@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any, IO
 
 from dbabrain.lib.json_io import load_json_file
+from dbabrain.lib import secret_broker as secret_broker_client
+from dbabrain.lib import secret_text
 from dbabrain.lib.secret_text import SECRET_KEY_ENV_VAR, resolve_cli_key
 from dbabrain.lib.config import DEFAULT_CONFIG_PATH, DbaBrainConfig, load_config, resolve_config_path
 from dbabrain.lib.time_window import (
@@ -43,6 +45,10 @@ from dbabrain.db.store import utc_now_text
 from dbabrain.jobs import key_gate as key_gate_mod
 from dbabrain.lib.dbabrain_key import carries_the_alerts as dk_carries_the_alerts
 from dbabrain.jobs import key_watch
+from dbabrain.jobs import memory_guard
+from dbabrain.jobs import sealed_node
+from dbabrain.lib import sealed_tree
+from dbabrain.jobs import secret_broker as daemon_secret_broker
 from dbabrain.jobs import unlock as daemon_unlock
 from dbabrain.jobs.models import JobRun
 from dbabrain.logging_ops import LOG_SCOPE_ENV_VAR, build_log_paths, log_event, log_function_error, setup_app_logger, validate_log_scope
@@ -79,6 +85,11 @@ class RunningAppCommand:
     #: The head's start time, read right after it was launched - what lets a stop walk its tree
     #: without ever walking a stranger's (`process_liveness.stop_process_tree`).
     start_marker: str | None = None
+    #: `time.monotonic()` at the start: what a run's length and its timeout are measured by. The wall
+    #: clock steps - the worker's Hyper-V host set it back 57 s at 12:00Z on 2026-12-02 and 12-03 - and a
+    #: run that "finished before it started" was a negative duration_ms, refused by the typed store's
+    #: CHECK, which stopped the daemon and left the worker locked for two hours.
+    started_monotonic: float | None = None
 
     @property
     def request_metadata(self) -> dict[str, Any]:
@@ -273,22 +284,52 @@ def main(argv: list[str]) -> int:
     # set, and they raised UnboundLocalError on the way out (review 0.25.0, B2.5).
     config = None
     store = None
+    unlock_file = None
     running_commands: dict[str, RunningAppCommand] = {}
     try:
+        # Before the passphrase is in this process: a crash then dumps no memory to a disk, and no
+        # process of this user reads it (2.0.0 - the passphrase in RAM only, nothing after a stop).
+        guarded = memory_guard.keep_memory_off_disk()
+        # A sealed node (2.0.0, 1.500) has nothing clear until it is unlocked - config.json included -
+        # so it waits for the passphrase and opens its tree into memory before anything reads a file.
+        _BACKSTOP.clear()
+        tree = sealed_tree.tree_from_env()
+        if tree is not None:
+            opened = _open_sealed_tree(tree, data_dir=Path(args.data_dir).resolve())
         config = load_config(resolve_config_path("jobs", args.config))
         patch_stdout(config.log_dir / "jobs_runtime.log", app_name="jobs")
         logger = setup_app_logger(config, app_name="jobs", enable_telegram_alerts=False)
+        log_app_event(logger, "app.daemon.memory_guard", status="starting", **guarded)
+        if tree is not None:
+            log_app_event(logger, "app.daemon.sealed_tree", status="running", tree=str(tree), opened=len(opened))
+        elif getattr(config, "node_role", "") == "worker":
+            log_app_event(logger, "app.daemon.worker_unsealed", status="warning",
+                          reason=f"a worker keeps its files sealed ({sealed_tree.SEALED_TREE_ENV_VAR} names no tree "
+                                 "here): its configuration is clear on this host's disk")
         # Before the store: its password is in the secret store, and so is everything else. A node
         # that names an unlock file starts locked and waits for the master to hand the passphrase
         # over (dbabrain.jobs.unlock, 1.409) - never from Docker's configuration, where it was in
-        # clear on the host's disk. Read into this process only; its children still inherit it.
+        # clear on the host's disk. With a broker socket named (2.0.0) the passphrase stays in this
+        # process's memory and its children ask the broker; without one they inherit it as before.
+        broker_socket = secret_broker_client.socket_path()
+        if broker_socket:
+            # A locked daemon offers no socket: one a killed predecessor left would answer nothing.
+            daemon_secret_broker.remove_stale(broker_socket)
         unlock_file = daemon_unlock.unlock_file_from_env()
-        if unlock_file is not None and not os.environ.get(SECRET_KEY_ENV_VAR):
-            os.environ[SECRET_KEY_ENV_VAR] = daemon_unlock.wait_for_unlock(
+        if unlock_file is not None and not secret_text.passphrase_in_process():
+            take_passphrase(daemon_unlock.wait_for_unlock(
                 unlock_file, data_dir=Path(args.data_dir).resolve(),
                 on_event=lambda name, fields: log_app_event(logger, name, status="locked"
                                                             if name != "app.daemon.unlocked" else "running",
-                                                            **fields))
+                                                            **fields)))
+        if broker_socket:
+            start_secret_broker(broker_socket, logger=logger)
+            swapped_to = memory_guard.swap_devices()
+            if swapped_to:
+                # Paged-out memory stays on the device after the daemon stops: the host's to turn
+                # off or encrypt, said once a passphrase is held.
+                log_app_event(logger, "app.daemon.swap_on", status="warning", devices=", ".join(swapped_to),
+                              reason="the passphrase held in memory can be paged out to swap")
         store = DbaBrainStore.from_config(config)
         # A daemon started *during* a store restart must wait for it exactly as a running one does.
         # Without this the first attempt to bring the estate back up after a store bounce exits on
@@ -316,7 +357,7 @@ def main(argv: list[str]) -> int:
             daemon_state.record_start(
                 config.runtime_dir,
                 version=dbabrain_version,
-                node_role=os.environ.get("DBABRAIN_NODE_ROLE") or "master",
+                node_role=config.node_role,
             )
         # Before the first claim and the first reap: every run this daemon starts inherits it, and
         # the startup recovery below is what reads it - a recreated container finds the rows its
@@ -347,6 +388,8 @@ def main(argv: list[str]) -> int:
                 sweep_job_runs_history(store=store, logger=logger)
                 sweep_output_files(runtime_dir=config.runtime_dir,
                                    retention_days=config.output_retention_days, logger=logger)
+                run_sealed_backstop(logger=logger)
+                run_in_place_sealer(logger=logger)
                 _db_lock_retries = 0
                 store_waiter.recovered()
             except sqlite3.OperationalError as exc:
@@ -403,6 +446,134 @@ def main(argv: list[str]) -> int:
             log_function_error(logger, function_name="app.daemon", error_text=str(exc))
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
+    finally:
+        stop_secret_broker()
+        if unlock_file is not None:
+            # A passphrase written while this daemon went down would outlive it on the tmpfs.
+            daemon_unlock.discard(unlock_file)
+
+
+#: The sealed tree's backstop on a sealed node - none on a node that keeps its files clear.
+_BACKSTOP: list[sealed_node.Backstop] = []
+#: What seals the report pages and the archived logs where they are (plan S7) - a sealed node only.
+_IN_PLACE: list[sealed_node.InPlaceSealer] = []
+
+
+def _say_locked(name: str, fields: dict) -> None:
+    # The log is configured in config.json, which a sealed node has not opened yet: the container's log.
+    print(json.dumps({"event": name, **{k: str(v) for k, v in fields.items()}}), flush=True)
+
+
+def _open_sealed_tree(tree: Path, *, data_dir: Path) -> dict[str, str]:
+    """Refuse a clear tree on disk, wait for the passphrase, open every sealed file into memory."""
+    sealed_node.prepare(tree)
+    unlock_file = daemon_unlock.unlock_file_from_env()
+    if unlock_file is not None and not secret_text.passphrase_in_process():
+        take_passphrase(daemon_unlock.wait_for_unlock(unlock_file, data_dir=data_dir, on_event=_say_locked))
+    passphrase = secret_text.passphrase_in_process()
+    if not passphrase:
+        raise sealed_node.SealedNodeError(
+            "a sealed node opens its files with the passphrase, and none was given (dbabrain control unlock-worker)")
+    identity = sealed_node.identity_of(tree, data_dir=data_dir, passphrase=passphrase)
+    opened = sealed_tree.open_tree(tree, identity)
+    # The identity stays in this process's memory - the RAM rule - so a file the master pushes into
+    # the tree while it runs is opened by the next pass, not at the next restart.
+    backstop = sealed_node.Backstop(tree, identity=identity)
+    backstop.remember(opened)
+    _BACKSTOP.append(backstop)
+    _IN_PLACE.append(sealed_node.InPlaceSealer(tree.parent, recipients=sealed_tree.load_manifest(tree).recipients))
+    _say_locked("app.daemon.sealed_tree.opened", {"files": len(opened)})
+    return opened
+
+
+def run_sealed_backstop(*, logger: Any = None) -> None:
+    """Open what arrived in the tree; seal what a writer changed around the shared writer, and say
+    it - never silently."""
+    if not _BACKSTOP:
+        return
+    try:
+        found = _BACKSTOP[0].run()
+    except Exception as exc:  # noqa: BLE001 - a pass goes on; the next one tries again.
+        log_app_event(logger, "app.daemon.sealed_tree.backstop_failed", status="warning", error=str(exc)[:300])
+        return
+    if found["arrived"]:
+        log_app_event(logger, "app.daemon.sealed_tree.arrived", status="running",
+                      files=", ".join(found["arrived"][:20]), count=len(found["arrived"]))
+    if found.get("kept"):
+        log_app_event(logger, "app.daemon.sealed_tree.kept", status="warning",
+                      files=", ".join(found["kept"][:20]), count=len(found["kept"]),
+                      reason="arrived from the master while a write here was not yet sealed: the write here wins")
+    if found["refused"]:
+        log_app_event(logger, "app.daemon.sealed_tree.refused", status="warning",
+                      files="; ".join(found["refused"][:5]), count=len(found["refused"]),
+                      reason="a file of the tree does not open for this node: memory keeps the copy it had")
+    if found["sealed"]:
+        log_app_event(logger, "app.daemon.sealed_tree.sealed_late", status="warning",
+                      files=", ".join(found["sealed"][:20]), count=len(found["sealed"]),
+                      reason="written around lib.json_io's writer; sealed by the pass")
+    if found["gone"]:
+        log_app_event(logger, "app.daemon.sealed_tree.gone_from_memory", status="warning",
+                      files=", ".join(found["gone"][:20]), count=len(found["gone"]),
+                      reason="removed in memory, still sealed: it comes back at the next unlock")
+
+
+def run_in_place_sealer(*, logger: Any = None) -> None:
+    """Seal the report pages and archived logs the writers left clear (plan S7); say a failure, and how many
+    are left for the next pass while a backlog is worked through."""
+    if not _IN_PLACE:
+        return
+    try:
+        found = _IN_PLACE[0].run()
+    except Exception as exc:  # noqa: BLE001 - a pass goes on; the next one tries again.
+        log_app_event(logger, "app.daemon.sealed_in_place.failed", status="warning", error=str(exc)[:300])
+        return
+    if found["sealed"] and (found["left"] or len(found["sealed"]) > 50):
+        log_app_event(logger, "app.daemon.sealed_in_place.backlog", status="running",
+                      sealed=len(found["sealed"]), left=found["left"])
+    if found["failed"]:
+        log_app_event(logger, "app.daemon.sealed_in_place.failed", status="warning",
+                      files="; ".join(found["failed"][:5]), count=len(found["failed"]))
+
+
+#: The broker this daemon runs, once unlocked - none on a node whose compose file names no socket.
+_BROKER: list[daemon_secret_broker.SecretBroker] = []
+
+
+def take_passphrase(key: str) -> None:
+    """The passphrase handed to this daemon: held in its memory when it serves a broker, put into
+    its environment (and so its children's) when it does not - a master, which may run clear."""
+    if secret_broker_client.socket_path():
+        secret_text.hold_key(key)
+    else:
+        os.environ[SECRET_KEY_ENV_VAR] = key
+
+
+def start_secret_broker(path: str, *, logger: Any = None) -> bool:
+    """Listen on ``path`` with the passphrase this process holds (2.0.0, item 1.501, E1-E6).
+
+    A passphrase that came in the environment (a compose file from before 1.409) is taken out of
+    it first, so no child inherits it. With no passphrase there is nothing to serve, and the
+    children's requests are refused as "locked"."""
+    key = secret_text.passphrase_in_process()
+    if not key:
+        if logger:
+            log_app_event(logger, "app.daemon.secret_broker.idle", status="locked", socket=path,
+                          reason="no passphrase in this process")
+        return False
+    secret_text.hold_key(key)
+    _BROKER.append(daemon_secret_broker.SecretBroker(
+        path, key, on_event=(lambda name, fields: log_app_event(logger, name, status="running", **fields))
+        if logger else None).start())
+    return True
+
+
+def stop_secret_broker() -> None:
+    while _BROKER:
+        _BROKER.pop().stop()
+
+
+def broker_running() -> bool:
+    return bool(_BROKER)
 
 
 def record_node_timezone(*, store: Any, config: Any, logger: Any = None) -> None:
@@ -786,6 +957,15 @@ def release_run_request(store: Any, request: Any, *, note: str = "", logger: Any
                           level="warning", error=str(exc)[:200])
 
 
+def _elapsed_ms(running: Any, now: datetime) -> int:
+    """How long a run has gone: by the monotonic clock it started on, else by the wall clock - never
+    below 0, since a wall clock set back makes a run end before it began."""
+    started = getattr(running, "started_monotonic", None)
+    if started is not None:
+        return max(0, int((time.monotonic() - started) * 1000))
+    return max(0, int((now - running.started_at).total_seconds() * 1000))
+
+
 def collect_running_commands(
     *,
     store: DbaBrainStore,
@@ -794,7 +974,7 @@ def collect_running_commands(
 ) -> None:
     now = datetime.now(timezone.utc)
     for app_command_id, running in list(running_commands.items()):
-        elapsed_ms = int((now - running.started_at).total_seconds() * 1000)
+        elapsed_ms = _elapsed_ms(running, now)
         process = running.process
         returncode = process.poll()
         # Still running: leave it alone unless it overran its timeout. timeout_disabled
@@ -925,6 +1105,7 @@ def start_app_command(
 ) -> None:
     working_dir = resolve_working_dir(app_command.working_dir, data_dir=data_dir)
     started = datetime.now(timezone.utc)
+    started_monotonic = time.monotonic()
     stdout_file = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
     stderr_file = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
     env = os.environ.copy()
@@ -935,7 +1116,11 @@ def start_app_command(
     env.pop(app_timeout.APP_TIMEOUT_ENV_VAR, None)
     if not app_command.timeout_disabled and app_command.timeout_seconds > 0:
         env[app_timeout.APP_TIMEOUT_ENV_VAR] = str(int(app_command.timeout_seconds))
-    if forwarded_key_args and forwarded_key_args.supplied:
+    if broker_running():
+        # The child asks the broker (DBABRAIN_SECRET_SOCKET, inherited): no passphrase in its
+        # environment, whatever this daemon was started with (2.0.0, E2).
+        env.pop(SECRET_KEY_ENV_VAR, None)
+    elif forwarded_key_args and forwarded_key_args.supplied:
         # **Assigned, not `setdefault`.** The daemon was started with `--key-base64`, which is a
         # statement; an inherited `DBABRAIN_SECRET_KEY` is whatever happened to be in the shell that
         # launched it. `setdefault` let the ambient value win, so the flag silently did nothing
@@ -1031,6 +1216,7 @@ def start_app_command(
         run_request_id=int(run_request["request_id"]) if run_request is not None else None,
         requested_by=str(run_request["requested_by"] or "") if run_request is not None else "",
         start_marker=start_marker,
+        started_monotonic=started_monotonic,
     )
     if run_request is not None:
         mark_run_request_started(store, run_request, job_run_id=log_id, logger=logger)
@@ -1509,7 +1695,7 @@ def ensure_forwarded_secret_key_env(forwarded_key_args: ForwardedKeyArgs) -> Non
         return
     secret_key = forwarded_secret_key(forwarded_key_args)
     if secret_key:
-        os.environ[SECRET_KEY_ENV_VAR] = secret_key
+        take_passphrase(secret_key)
 
 
 #: Words a command may start with that mean "the Python I am running under".

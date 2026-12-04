@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from dbabrain.control import worker_unlock
-from dbabrain.control._support import DEFAULT_CONTAINER, DEFAULT_REMOTE_DIR, ssh_connect, ssh_run
+from dbabrain.control._support import DEFAULT_CONTAINER, DEFAULT_REMOTE_DIR, ssh_run, worker_connect
 from dbabrain.lib import secret_text
 from dbabrain.lib.config import DEFAULT_CONFIG_PATH, load_config
 from dbabrain.lib.paths import DEFAULT_DATA_DIR
@@ -69,7 +69,8 @@ def rotate_passphrase(*, host: str, user: str, password: str, port: int = 22, ol
     master_count = len(secret_text.load_secret_text(data_dir, key=old_key))
     target = _store_target(config_path, old_key)
     envelopes = store_rotation.plan(target, old_passphrase=old_key)
-    client = ssh_connect(host, user, password, port)
+    # A sealed worker keeps its store in its tree (2.0.0): read and written there as it is.
+    client = worker_connect(host, user, password, port, remote_dir=remote_dir, passphrase=old_key)
     try:
         worker_text = _fetch(client, worker_store)
         worker_count = len(secret_text.decrypt_secret_text(json.loads(worker_text), old_key))

@@ -3,35 +3,39 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Backup &amp; restore</title>
+<title>Backups</title>
 <style>
 __REPORT_CSS__
 __BANNER_CSS__
   section.files{margin-top:6px}
-  /* Recoverability and Restores: their rules are in the server page's stylesheet, pasted above,
-     since a server page folds the same Restores table under its backup section. */
+__GROUPED_CSS__
 </style>
 </head>
 <body>
 <header class="masthead">
   <div class="wrap">
     __PAGE_BANNER__
-    <h1 class="title">Backup &amp; restore</h1>
-    <p class="subtitle">every server's backup files and every restore that used them, from the backup
-      catalog · snapshot __SNAPSHOT_DATE__</p>
+    <h1 class="title">Backups</h1>
+    <p class="subtitle">each instance's backups and what a restore of them needs, from the backup catalog ·
+      snapshot __SNAPSHOT_DATE__ · the restore points, drills and restores are on <a href="restore.html">Restores</a></p>
     <a class="back" href="server-metrics.html">a server's own files are on its page in Server metrics →</a>
   </div>
 </header>
 
 <div class="wrap">
-  __RECOVERABILITY__
-  __RESTORES__
-  <div id="body"></div>
-  <div id="logs"></div>
+  __BACKUPS__
+  <section class="br-sec" id="files"><h2>Backup files</h2>
+    <p class="subtitle">Every file the catalog holds - its size, its SHA-256, the engine's check, where it is now, its
+      copy on the repository and every restore or copy that used it - each server's newest, folded until opened.</p>
+    <details class="fold" id="backupFiles"><summary>Backup files - full, diff and incremental, every server</summary>
+      <div class="in"><div id="body"></div></div></details>
+    <div id="logs"></div>
+  </section>
 </div>
 
 <script>
-/* BACKUP & RESTORE - one page for the fleet (the operator, 2026-10-30: beside Fleet inventory,
+__GROUPED_JS__
+/* BACKUPS - one page for the fleet (the operator, 2026-10-30: beside Fleet inventory,
    Server metrics, SLA and Index usage). Every row is the backup catalog's: what each backup wrote -
    its size in bytes, its SHA-256 recorded once and never changed, the engine's verification, whether
    it is still on disk and still the same bytes, the virus scan - and every restore or copy that used

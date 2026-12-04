@@ -32,6 +32,8 @@ HOST_LIBRARIES = frozenset({"paramiko", "pypsrp", "winrm", "smbprotocol", "smbcl
 #: of these files still fails.
 NOT_A_HOST_REACH: dict[str, tuple[int, str]] = {
     "jobs/daemon.py": (1, "runs the command lines app_commands.json configures - the scheduler's job"),
+    "jobs/sealed_node.py": (2, "runs the one command deploy-code hands it (upgrade-config, sync-config) in the new "
+                               "container, on the tree it opened - with no tree, the command alone"),
     "telegram/command_cli.py": (1, "runs the command templates the bot is configured with"),
     "telegram/command_background.py": (1, "starts the bot's own detached runner for a long command"),
     "telegram/detached_exit.py": (1, "the bot's detached runner: runs the configured command it is given"),

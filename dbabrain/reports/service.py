@@ -387,7 +387,7 @@ def stored_metric_summary(*, sqlite_path: str | Path, target_id: str, metrics_en
 def _data_dir_from_config_path(config_path: str | Path | None) -> Path:
     if config_path is None:
         return DEFAULT_DATA_DIR
-    return Path(config_path).resolve().parent / "data"
+    return Path(config_path).absolute().parent / "data"  # absolute(), never resolve(): config.json is a link into memory on a sealed worker (2.0.0)
 
 
 def create_hourly_metrics_report(*, sqlite_path: str, summary_limit: int, target_id: str) -> dict[str, Any]:

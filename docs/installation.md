@@ -151,6 +151,12 @@ means accepting them; their text is in `/usr/share/doc/msodbcsql*/LICENSE.txt` i
 not `mssql-tools18`, whose license allows it to be distributed for Windows only. Every other
 component and its license: [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
 
+From 2.0.0 the image carries a machine-readable inventory of itself - an SPDX SBOM of every OS package and
+Python library at the version built, and a SLSA provenance of the build - read with
+`docker buildx imagetools inspect ghcr.io/tanthanhkaka01/dbabrain:<version> --format '{{ json .SBOM }}'`
+(`.Provenance` for the other). The GitHub Release carries the same SBOM as a file,
+`dbabrain-<version>-image.spdx.json`.
+
 **Every release publishes it** as `ghcr.io/tanthanhkaka01/dbabrain:<version>`, and as `latest`.
 Installing it, running it under `docker compose` and upgrading it to the next release is
 [`examples/docker-node/`](../examples/docker-node) — a walkthrough rehearsed on a lab host, and the

@@ -102,3 +102,69 @@ def utc_moment_text(text: str, *, source_offset_minutes: int | None) -> str:
         return utc.strftime("%Y-%m-%d %H:%M:%S") + " +00:00"
     raise MomentError(
         f"point_in_time {raw!r} is not a moment this understands. Use 'YYYY-MM-DD HH:MM:SS +HH:MM'.")
+
+
+def stored_moment(text: str) -> str:
+    """``text`` as the store holds a moment: UTC ``YYYY-MM-DDTHH:MM:SSZ`` (2.0.0, 1.504).
+
+    The store keeps one clock (the operator, 2026-12-03: *all +0, for consistency*). A moment must state
+    its offset - ``Z`` or ``+HH:MM`` - to be stored: one without is in some server's clock, and is
+    refused rather than taken for UTC."""
+    from datetime import timezone
+
+    raw = str(text or "").strip()
+    for fmt in ("%Y-%m-%d %H:%M:%S %z", "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%d %H:%M:%S%z", "%Y-%m-%dT%H:%M:%S.%f%z"):
+        try:
+            parsed = datetime.strptime(raw, fmt)
+        except ValueError:
+            continue
+        return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    raise MomentError(f"{raw!r} is not a moment with its offset; the store holds a moment in UTC only.")
+
+
+def source_moment_to_utc(text: str, offset_minutes: int | None) -> str | None:
+    """A moment a SOURCE server stated - a backup header's end, a STOPAT - as the store's UTC text.
+
+    One with an offset is converted as it says; one without is in that server's clock, so it takes the
+    server's offset (minutes east of UTC). ``None`` when it states none and the offset is not known:
+    never guessed (1.504)."""
+    from datetime import timedelta
+
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    try:
+        return stored_moment(raw)
+    except MomentError:
+        pass
+    if offset_minutes is None:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S.%f"):
+        try:
+            parsed = datetime.strptime(raw, fmt)
+        except ValueError:
+            continue
+        return (parsed - timedelta(minutes=int(offset_minutes))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return None
+
+
+def utc_to_source_clock(text: str, offset_minutes: int) -> str:
+    """The store's UTC moment back in a source server's clock, ``YYYY-MM-DD HH:MM:SS`` - the form its
+    headers and STOPAT take."""
+    from datetime import timedelta
+
+    utc = datetime.strptime(stored_moment(text), "%Y-%m-%dT%H:%M:%SZ")
+    return (utc + timedelta(minutes=int(offset_minutes))).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def offset_between(source_clock: str, utc: str) -> int | None:
+    """The offset, in minutes, of the clock ``source_clock`` was read in, given the same moment in UTC:
+    their difference to the nearest quarter hour (a header's end and the catalog's record of the same
+    backup differ by seconds). ``None`` when either does not read or the difference is no offset."""
+    try:
+        local = datetime.strptime(str(source_clock or "").strip()[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S")
+        base = datetime.strptime(stored_moment(utc), "%Y-%m-%dT%H:%M:%SZ")
+    except (ValueError, MomentError):
+        return None
+    minutes = round((local - base).total_seconds() / 900) * 15
+    return minutes if abs(minutes) <= 14 * 60 else None

@@ -13,6 +13,8 @@ layout as the other dbabrain apps.
 
 from __future__ import annotations
 
+from dbabrain.lib.secret_text import resolve_key as resolve_store_key
+
 import getpass
 import os
 import re
@@ -22,6 +24,7 @@ import sys
 from pathlib import Path
 
 from dbabrain.lib.config import DEFAULT_CONFIG_PATH, load_config
+from dbabrain.lib.node_role import NodeRoleNotDeclared
 from dbabrain.lib.paths import TOOL_ROOT
 from dbabrain.lib.remote_host import RemoteError, RemoteHost
 from dbabrain.lib.secret_text import redact_key_arguments
@@ -87,11 +90,25 @@ def require_docker() -> None:
 # --------------------------------------------------------------------------- #
 # Cluster (read worker host etc. from config.json master/worker arrays)
 # --------------------------------------------------------------------------- #
+def _optional_config(config_path: str | Path | None):
+    """config.json, or ``None`` where there is none to read - never ``None`` for a wrong role.
+
+    A ``DBABRAIN_NODE_ROLE`` that is not a role fails the configuration, and these readers took that
+    for "no configuration": ``worker-run`` answered *no worker node in config.json* (2026-12-02,
+    while the role was required). The role is said, and nothing runs.
+    """
+    try:
+        return load_config(config_path or DEFAULT_CONFIG_PATH)
+    except NodeRoleNotDeclared as exc:
+        raise SystemExit(f"ERROR: {exc}") from exc
+    except Exception:  # noqa: BLE001 - config is optional for the deploy commands.
+        return None
+
+
 def default_worker_host(config_path: str | Path | None = None) -> str | None:
     """First worker host from config.json, used as the default --host."""
-    try:
-        config = load_config(config_path or DEFAULT_CONFIG_PATH)
-    except Exception:  # noqa: BLE001 - config is optional for the deploy commands.
+    config = _optional_config(config_path)
+    if config is None:
         return None
     for node in config.worker:
         if node.host:
@@ -101,9 +118,8 @@ def default_worker_host(config_path: str | Path | None = None) -> str | None:
 
 def default_worker_user(config_path: str | Path | None = None) -> str | None:
     """First worker SSH user from config.json (``worker[].user``), used as the default --user."""
-    try:
-        config = load_config(config_path or DEFAULT_CONFIG_PATH)
-    except Exception:  # noqa: BLE001 - config is optional for the deploy commands.
+    config = _optional_config(config_path)
+    if config is None:
         return None
     for node in config.worker:
         if node.user:
@@ -114,9 +130,8 @@ def default_worker_user(config_path: str | Path | None = None) -> str | None:
 def default_worker_password_ref(config_path: str | Path | None = None) -> str | None:
     """First worker SSH password ref from config.json (``worker[].password_ref``). The control
     app decrypts this from the secret store with the supplied key instead of prompting."""
-    try:
-        config = load_config(config_path or DEFAULT_CONFIG_PATH)
-    except Exception:  # noqa: BLE001 - config is optional for the deploy commands.
+    config = _optional_config(config_path)
+    if config is None:
         return None
     for node in config.worker:
         if node.password_ref:
@@ -145,7 +160,7 @@ def resolve_password(password: str | None, *, host: str, user: str,
         # Fall back to the DBABRAIN_SECRET_KEY env the daemon exports to its children,
         # so a daemon-scheduled command works without --key-base64 in command_text.
         if not secret_key:
-            secret_key = os.environ.get(SECRET_KEY_ENV_VAR) or None
+            secret_key = resolve_store_key() or None
         if secret_key:
             _STORE_KEY.append(secret_key)
             try:
@@ -181,16 +196,37 @@ def ssh_connect(host: str, user: str, password: str, port: int = 22) -> RemoteHo
                       call=common_cli.run_allowing_failure)
 
 
+def worker_connect(host: str, user: str, password: str, port: int = 22, *, remote_dir: str,
+                   passphrase: str | None = None) -> "RemoteHost":
+    """:func:`ssh_connect`, for a command that reads or writes the worker's tool-root files: on a sealed
+    worker (2.0.0) they go through its sealed tree - sealed on the way there, opened here on the way back
+    (``control.sealed_worker``). The host itself for a worker that keeps them clear."""
+    from dbabrain.control import sealed_worker
+
+    client = ssh_connect(host, user, password, port)
+    try:
+        return sealed_worker.worker_host(client, remote_dir=remote_dir,
+                                         passphrase=(lambda: passphrase) if passphrase else None)
+    except BaseException:
+        client.close()
+        raise
+
+
 #: The store passphrase a control command was given, kept for the key login of the same run: a
 #: sealed key's passphrase is in the store (set by :func:`resolve_password`).
 _STORE_KEY: list[str] = []
 
 
+def remember_store_key(secret_key: str) -> None:
+    """Keep the passphrase this control run was given, for the steps of the same run that need it."""
+    if secret_key and secret_key not in _STORE_KEY:
+        _STORE_KEY.append(secret_key)
+
+
 def worker_key_login(host: str, config_path: str | Path | None = None) -> tuple[str, str]:
     """``(key path, passphrase)`` for the worker node at *host*, or ``("", "")`` for a password login."""
-    try:
-        config = load_config(config_path or DEFAULT_CONFIG_PATH)
-    except Exception:  # noqa: BLE001 - no config: a password login, as before.
+    config = _optional_config(config_path)
+    if config is None:     # no config: a password login, as before
         return "", ""
     node = next((n for n in config.worker if n.host == host and n.key_file), None)
     if node is None:
@@ -205,7 +241,7 @@ def worker_key_login(host: str, config_path: str | Path | None = None) -> tuple[
     if not Path(named).is_absolute() and not is_key_name(named):
         named = str(TOOL_ROOT / named)
     path = data_sources.resolve_ssh_key(named)
-    store_key = (_STORE_KEY[-1] if _STORE_KEY else "") or os.environ.get("DBABRAIN_SECRET_KEY", "")
+    store_key = (_STORE_KEY[-1] if _STORE_KEY else "") or resolve_store_key()
     secrets = data_sources.load_secret_text(key=store_key) if store_key else None
     return path, data_sources.key_passphrase(path, secrets=secrets)
 

@@ -39,7 +39,8 @@ from dbabrain.reports import page_texts
 from dbabrain.reports.inventory_health import merged_drives, merged_sql_resources
 from dbabrain.lib.paths import TOOL_ROOT  # noqa: F401 - one definition, see that module
 from dbabrain.lib import page_banner, page_kit
-from dbabrain.lib.timezone import (file_stamp, format_offset, label_from_file_stamp,
+from dbabrain.lib import sealed_tree as _sealed
+from dbabrain.lib.timezone import (file_stamp, format_display_text, format_offset, label_from_file_stamp,
                                  offset_minutes)
 
 TEMPLATE_HTML = Path(__file__).resolve().parent / "templates" / "inventory_report.html"
@@ -796,7 +797,7 @@ def _metric_problem_cards(models: list) -> list:
             when = str(group.get("collectedAt") or "")
             entry["lines"].append(
                 f"{model['role']} ({model['ip']}) — {group.get('headline') or ''}"
-                + (f" [sampled {when} UTC]" if when else ""))
+                + (f" [sampled {format_display_text(when)}]" if when else ""))
 
     cards = []
     for code, entry in by_code.items():
@@ -1453,7 +1454,7 @@ def build_inventory_report(*, inventory: str | Path = DEFAULT_INVENTORY,
                            sqlite_path: str | Path | None = None, days: int = 7) -> dict:
     """Render the fleet report. With ``sqlite_path``, also render one metric-history page per
     server (charts over the same window) and link every server row to its page."""
-    data = json.loads(Path(inventory).read_bytes().decode("utf-8-sig"))
+    data = json.loads(_sealed.read_opened(Path(inventory)).decode("utf-8-sig"))
     stamp = date or file_stamp()
     # Displayed datetime is parsed from this file's own stamp (the YYYYMMDD_HHMMSS prefix
     # of its filename), so a snapshot served via webhost ?date= always shows the moment

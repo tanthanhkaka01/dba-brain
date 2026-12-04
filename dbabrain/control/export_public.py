@@ -66,7 +66,7 @@ TEXT_SUFFIXES: frozenset[str] = frozenset({
     # need them do not function without them.
     ".j2", ".html",
     # A template's script shared by two pages (0.34.0: the backup catalog's file table, injected
-    # into server-metrics.html and backup-restore.html) - text the scanner reads like the .html.
+    # into server-metrics.html and backup.html) - text the scanner reads like the .html.
     ".js",
     # The vendored UI kit the report pages are drawn with (lib.page_kit, 2026-10-30): Tabler's
     # minified stylesheet - text, read and filtered by the code, never executed.
@@ -81,6 +81,8 @@ TEXT_SUFFIXES: frozenset[str] = frozenset({
 TEXT_NAMES: frozenset[str] = frozenset({
     "Dockerfile", "LICENSE", "NOTICE", "Makefile", ".gitignore", ".dockerignore", ".env.example",
     ".gitattributes", ".gitleaks.toml",
+    # A vendored kit's version (dbabrain.dev's site kit, 2.0.0): one line of text.
+    "VERSION",
 })
 
 #: Public paths whose absence stops the export. The rest are copied when present and reported when

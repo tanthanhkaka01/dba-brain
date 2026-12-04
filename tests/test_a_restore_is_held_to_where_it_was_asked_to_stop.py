@@ -196,7 +196,8 @@ def test_the_targets_record_is_its_newest_restore_of_that_database(monkeypatch):
     found = verifyrestore._sqlserver_restored_to(object(), "O'Brien")
 
     assert found == {"stop_at": "2026-11-13 08:45:22", "last_backup_finished": "2026-11-13 08:54:10",
-                     "last_backup_type": "log", "restored_at": "2026-11-13 04:21:07"}
+                     "last_backup_type": "log", "restored_at": "2026-11-13 04:21:07",
+                     "last_backup_finished_utc": None}, "no time_zone read: no UTC end (2.0.0, 1.504)"
     assert "msdb.dbo.restorehistory" in asked[0] and "ORDER BY rh.restore_history_id DESC" in asked[0]
     assert "destination_database_name = N'O''Brien'" in asked[0], "a quote in the name is doubled"
 

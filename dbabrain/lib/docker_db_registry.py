@@ -17,6 +17,8 @@ upper-cased), so building the same name again refreshes its entry in place.
 
 from __future__ import annotations
 
+from dbabrain.lib.secret_text import resolve_key as resolve_store_key
+
 from dbabrain.lib import errors
 import json
 import os
@@ -194,7 +196,7 @@ def resolve_password_value(
     except Exception:  # noqa: BLE001 - no/!invalid key; fall through.
         secret_key = None
     if not secret_key:
-        secret_key = os.environ.get("DBABRAIN_SECRET_KEY") or None
+        secret_key = resolve_store_key() or None
 
     if secret_key and data_dir is not None:
         from dbabrain.lib import data_sources
@@ -217,7 +219,7 @@ def resolve_password_value(
 def _store_key(key: str | None, key_base64: str | None) -> str:
     from dbabrain.lib.secret_text import resolve_cli_key
 
-    resolved = resolve_cli_key(key, key_base64) or os.environ.get("DBABRAIN_SECRET_KEY")
+    resolved = resolve_cli_key(key, key_base64) or resolve_store_key()
     if not resolved:
         raise DockerDbRequestError(
             "Storing a password needs the secret-store passphrase (--key/--key-base64 or "

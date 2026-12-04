@@ -162,6 +162,10 @@ def _sqlserver_restored_to(cursor: Any, name: str) -> dict[str, Any] | None:
             cursor,
             "SELECT TOP (1) CONVERT(varchar(19), rh.stop_at, 120) AS stop_at, "
             "CONVERT(varchar(19), b.backup_finish_date, 120) AS last_backup_finished, "
+            # The same end in UTC, by the source's offset the backup set records (15-minute steps; 127 is
+            # unknown) - what dbabrain's store holds a backup's end in (2.0.0, 1.504).
+            "CASE WHEN b.time_zone BETWEEN -48 AND 56 THEN CONVERT(varchar(19), "
+            "DATEADD(minute, -15 * b.time_zone, b.backup_finish_date), 120) END AS last_backup_finished_utc, "
             "b.type AS last_backup_type, CONVERT(varchar(19), rh.restore_date, 120) AS restored_at "
             "FROM msdb.dbo.restorehistory rh "
             "LEFT JOIN msdb.dbo.backupset b ON b.backup_set_id = rh.backup_set_id "
@@ -174,6 +178,7 @@ def _sqlserver_restored_to(cursor: Any, name: str) -> dict[str, Any] | None:
     row = found[0]
     return {"stop_at": row.get("stop_at") or None,
             "last_backup_finished": row.get("last_backup_finished") or None,
+            "last_backup_finished_utc": row.get("last_backup_finished_utc") or None,
             "last_backup_type": kinds.get(str(row.get("last_backup_type") or "").strip().upper(),
                                           str(row.get("last_backup_type") or "") or None),
             "restored_at": row.get("restored_at") or None}

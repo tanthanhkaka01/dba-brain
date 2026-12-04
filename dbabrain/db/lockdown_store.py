@@ -33,12 +33,12 @@ SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS lockdowns
 (
     lockdown_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    started_at TEXT NOT NULL,
-    started_by TEXT NOT NULL,
+    started_at TIMESTAMPTZ NOT NULL,
+    started_by VARCHAR(4000) NOT NULL,
     reason TEXT NOT NULL,
-    ended_at TEXT NULL,
-    ended_by TEXT NULL,
-    end_note TEXT NULL,
+    ended_at TIMESTAMPTZ NULL,
+    ended_by VARCHAR(4000) NULL,
+    end_note VARCHAR(4000) NULL,
     CONSTRAINT uq_lockdowns_started UNIQUE (started_at, started_by)
 );
 

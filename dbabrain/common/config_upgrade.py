@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from dbabrain.common import field_migration
-from dbabrain.lib import config_references, earlier_defaults, package_rename, shared_objects
+from dbabrain.lib import config_references, earlier_defaults, package_rename, sealed_tree, shared_objects
 from dbabrain.lib import integrity as restore_integrity
 from dbabrain.lib import offload as offload_rules
 from dbabrain.lib import backup_scope
@@ -908,6 +908,10 @@ def upgrade(request: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     backup_dir = root.parent / "runtime" / "config_upgrade" / stamp
+    if sealed_tree.tree_from_env() is not None:
+        # A sealed worker (2.0.0): runtime/ is the host's disk and a copy there would be clear configuration
+        # left behind. Memory instead; the way back is deploy-code's tar of the sealed tree.
+        backup_dir = root.parent / "runtime" / "sealed_open" / "config_upgrade" / stamp
     backed_up: list[str] = []
 
     def before_write(path: Path) -> None:

@@ -62,6 +62,14 @@ def _run_cmd_command(argv: list[str]) -> int:
     if bool(command) == bool(script.strip()):
         return response.emit(response.fail(
             "run-cmd", 'give exactly one of "command" (one line) or "script" (text).'))
+    # What the command or script reads on its stdin - how a secret reaches it without being
+    # written into the script, which is a file on the host's disk while it runs (2.0.0, 1.501).
+    stdin_text = request.get("stdin")
+    if stdin_text is not None and not isinstance(stdin_text, str):
+        return response.emit(response.fail("run-cmd", '"stdin" is text.'))
+    if stdin_text is not None and bool(request.get("sudo", False)):
+        return response.emit(response.fail(
+            "run-cmd", '"stdin" cannot go with "sudo": sudo reads the login password there.'))
 
     from dbabrain.common import confirm, host_ops
     from dbabrain.lib import result_format
@@ -121,10 +129,10 @@ def _run_cmd_command(argv: list[str]) -> int:
             # unchanged. This is the half `hostcmd` had and `host_ops` did not, which is why
             # backup-database could reach a containerised engine and run-cmd could not.
             outcome = session.run_script(
-                host_ops.wrap_for_runtime(target, script), timeout_seconds=timeout)
+                host_ops.wrap_for_runtime(target, script), timeout_seconds=timeout, stdin=stdin_text)
         else:
             outcome = session.run(
-                host_ops.wrap_for_runtime(target, command), timeout_seconds=timeout)
+                host_ops.wrap_for_runtime(target, command), timeout_seconds=timeout, stdin=stdin_text)
     except Exception as exc:  # noqa: BLE001
         # No close() here: `finally` runs before the return completes, so adding one would close
         # the session twice.

@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import pytest
 
-from dbabrain.control import deploy_code
+from dbabrain.control import deploy_code, worker_unlock
 
 COMPOSE = """# a worker's compose file
 services:
@@ -55,11 +55,12 @@ def test_the_image_line_and_the_renamed_names_change_and_nothing_else() -> None:
     assert "SECRET_KEY" not in plan.text, "the passphrase entry and its comment are gone (1.409)"
     assert "      DBABRAIN_UNLOCK_FILE: /run/dbabrain/unlock\n" in plan.text
     assert "      - /run/dbabrain:/run/dbabrain\n" in plan.text
+    assert "      DBABRAIN_SECRET_SOCKET: /run/dbabrain/broker.sock\n" in plan.text, "the broker, 2.0.0"
     assert "./data:/app/tools/dbabrain/data" in plan.text
     for kept in ("/opt/db_ops/containers:/opt/db_ops/containers", "name: db_ops_default",
                  "image: postgres:18"):
         assert kept in plan.text, f"{kept} is the host's or another service's"
-    assert len(plan.text.splitlines()) == len(COMPOSE.splitlines()) + 3
+    assert len(plan.text.splitlines()) == len(COMPOSE.splitlines()) + 4
 
 
 def test_a_second_plan_on_the_new_file_changes_only_the_image() -> None:
@@ -88,21 +89,24 @@ def test_the_service_is_read_from_the_file() -> None:
     assert deploy_code.compose_service(COMPOSE) == "dbabrain"
 
 
-def test_the_passphrase_is_on_no_argv_and_not_on_the_echoed_line() -> None:
-    script = deploy_code.switch_script("/opt/dbabrain", "dbabrain", "Pa$$#word^1")
-    first, *rest = script.splitlines()
+def test_the_passphrase_is_in_no_script_on_no_argv_and_not_on_the_echoed_line() -> None:
+    """The switch script is a file on the worker's host while it runs: the key is its stdin instead."""
+    script = deploy_code.switch_script("/opt/dbabrain", "dbabrain")
+    first, second, *rest = script.splitlines()
     encoded = "UGEkJCN3b3JkXjE="
 
-    assert first.startswith("cd ") and encoded not in first
-    assert "Pa$$#word^1" not in script, "the key travels encoded, decoded inside the container"
+    assert first.startswith("cd ")
+    assert second == worker_unlock.READ_KEY_LINE, "read off stdin before anything else runs"
+    assert worker_unlock.key_stdin("Pa$$#word^1") == encoded + "\n"
     assert "export DBABRAIN_SECRET_KEY=" not in script, "not in the host shell's environment"
     assert "-e DBABRAIN_SECRET_KEY" not in script, "never in a container's configuration"
-    assert all(encoded in line for line in rest if line.startswith("printf"))
+    assert sum(f'"${worker_unlock.KEY_VARIABLE}"' in line for line in rest) == 3
 
 
 class _Client:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
+        self.stdins: list[str | None] = []
 
     def put(self, local, remote):
         self.calls.append(("put", remote))
@@ -110,8 +114,9 @@ class _Client:
     def put_bytes(self, content, remote):
         self.calls.append(("write", remote))
 
-    def run_script(self, script):
+    def run_script(self, script, *, stdin=None):
         self.calls.append(("script", script))
+        self.stdins.append(stdin)
         return type("R", (), {"ok": True, "stdout": "", "stderr": "", "exit_code": 0})()
 
     def run(self, command):
@@ -130,7 +135,7 @@ def worker(monkeypatch):
     client = _Client()
     commands: list[str] = []
     built: list[list[str]] = []
-    monkeypatch.setattr(deploy_code, "ssh_connect", lambda *a, **k: client)
+    monkeypatch.setattr(deploy_code, "worker_connect", lambda *a, **k: client)
     monkeypatch.setattr(deploy_code, "read_version", lambda: "2.88.0")
     monkeypatch.setattr(deploy_code, "require_docker", lambda: None)
     monkeypatch.setattr(deploy_code, "run_local", lambda cmd, cwd=None: built.append(cmd))
@@ -181,7 +186,10 @@ def test_with_apply_the_way_back_is_kept_before_the_compose_file_is_written(work
     assert built[0][:2] == ["docker", "build"] and built[1][:2] == ["docker", "save"]
     kinds = [kind for kind, _ in client.calls]
     assert kinds == ["put", "write", "script", "script", "close"]
-    backup = next(command for command in commands if "pre_deploy_2.88.0_" in command)
+    # The switch and the unlock: each takes the key on its stdin, and neither script holds it.
+    assert client.stdins == [worker_unlock.key_stdin("k3y")] * 2
+    assert not any(worker_unlock.key_stdin("k3y").strip() in text for kind, text in client.calls if kind == "script")
+    backup =next(command for command in commands if "pre_deploy_2.88.0_" in command)
     assert "docker-compose.yml.before" in backup and "data.tgz data assets config.json" in backup
     assert commands.index(backup) < len(commands) - 2, "kept before the switch"
 

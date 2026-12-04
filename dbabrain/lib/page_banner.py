@@ -37,8 +37,10 @@ SIBLING_PAGES: tuple[tuple[str, str], ...] = (
     ("Server metrics", "server-metrics.html"),
     ("SLA", "sla.html"),
     # The fleet's backup files and restores (0.34.0) - offered, like every sibling, only once it is
-    # published: a report root whose catalog has never been opened has no such page.
-    ("Backup & restore", "backup-restore.html"),
+    # published: a report root whose catalog has never been opened has no such page. Two pages since
+    # 2.0.0 (backup-restore.html was one, and is now only a pointer to the first).
+    ("Backups", "backup.html"),
+    ("Restores", "restore.html"),
 )
 
 #: The mark beside the product name - dbabrain.dev's own (its favicon), so a report and the
@@ -64,18 +66,19 @@ SUN_SVG = _ICON.format(name="sun", paths='<path d="M12 12m-4 0a4 4 0 1 0 8 0a4 4
                        'm-12.1 -.7l-.7 .7"/>')
 
 #: Light or dark, as on dbabrain.dev (2026-10-30): the reader's own choice if they made one, kept in
-#: this browser only, else the system's. It sets Tabler's ``data-bs-theme`` on the page, and every
+#: this browser only, else the system's. It sets Tabler's ``data-bs-theme`` on the page - and, from 2.0.0,
+#: the site kit's ``data-theme``, which its own tokens follow (``lib.page_kit``) - and every
 #: colour on these pages is one of Tabler's variables, so the whole page follows. Run where the
 #: banner is, at the top of the body - before the tables are drawn. Nothing is sent anywhere.
 THEME_SCRIPT = """<script>(function(){var r=document.documentElement,k="dbabrain-theme",t=null;
 try{t=localStorage.getItem(k)}catch(e){}
 if(t!=="light"&&t!=="dark")t=window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";
-r.setAttribute("data-bs-theme",t);
+function set(v){r.setAttribute("data-bs-theme",v);r.setAttribute("data-theme",v)}set(t);
 var b=document.querySelector(".dbo-banner .dbo-theme");if(!b)return;
 function show(){var d=r.getAttribute("data-bs-theme")==="dark";
 b.setAttribute("aria-label",d?"Switch to light mode":"Switch to dark mode");b.title=b.getAttribute("aria-label")}
 b.addEventListener("click",function(){var n=r.getAttribute("data-bs-theme")==="dark"?"light":"dark";
-r.setAttribute("data-bs-theme",n);try{localStorage.setItem(k,n)}catch(e){}show()});show()})();</script>"""
+set(n);try{localStorage.setItem(k,n)}catch(e){}show()});show()})();</script>"""
 
 #: The banner's own rules: only its layout. Its look is Tabler's navbar - light or dark with the
 #: page - its links the navbar's ghost buttons, the page on show the primary one
@@ -98,9 +101,11 @@ CSS = """
 .dbo-banner .dbo-title{font-weight:600}
 .dbo-banner .dbo-scope{font-family:var(--tblr-font-monospace);color:var(--tblr-secondary)}
 .dbo-banner .dbo-stamp{margin-left:auto;white-space:nowrap;color:var(--tblr-secondary);font-size:12px}
+.dbo-banner .dbo-version{margin-left:auto;white-space:nowrap;color:var(--tblr-secondary);font-size:12px}
+.dbo-banner .dbo-stamp+.dbo-version{margin-left:0}
 @media print{.dbo-banner{background:#fff!important;color:#000;border:1px solid #000}
   .dbo-banner .dbo-title,.dbo-banner .dbo-product,.dbo-banner .dbo-scope,
-  .dbo-banner .dbo-stamp{color:#000}.dbo-banner .dbo-links,.dbo-banner .dbo-theme{display:none}}
+  .dbo-banner .dbo-stamp,.dbo-banner .dbo-version{color:#000}.dbo-banner .dbo-links,.dbo-banner .dbo-theme{display:none}}
 """
 
 
@@ -156,6 +161,14 @@ def _escape(value: object) -> str:
             .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;"))
 
 
+def version_line() -> str:
+    """``dbabrain 2.0.0 · kit 1.12.0``: the code that wrote the page and dbabrain.dev's kit it carries."""
+    from dbabrain.lib.page_kit import site_kit_version
+    from dbabrain.lib.version import __version__
+
+    return f"dbabrain {__version__} · kit {site_kit_version()}"
+
+
 def render(*, title: str, snapshot_at: str = "", scope: str = "",
            here: str = "", links: Iterable[tuple[str, str]] | None = None) -> str:
     """The banner, as one block of markup.
@@ -189,6 +202,10 @@ def render(*, title: str, snapshot_at: str = "", scope: str = "",
         meta.append(f'<span class="dbo-scope">{_escape(scope)}</span>')
     if snapshot_at:
         meta.append(f'<span class="dbo-stamp">snapshot {_escape(snapshot_at)}</span>')
+    # Which dbabrain wrote the page and which kit it wears, as the kit's own pages say theirs (its
+    # README: the page's version and the kit's, at the foot of the menu). A reader comparing two
+    # pages, or a page with a release note, reads them here.
+    meta.append(f'<span class="dbo-version">{_escape(version_line())}</span>')
     parts.append('<span class="dbo-meta">' + "".join(meta) + "</span>")
     return '<div class="dbo-banner">' + "".join(parts) + "</div>" + THEME_SCRIPT
 

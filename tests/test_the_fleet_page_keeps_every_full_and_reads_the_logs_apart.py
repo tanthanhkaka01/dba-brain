@@ -80,7 +80,7 @@ def test_a_full_older_than_a_servers_newest_500_logs_is_on_the_page(tmp_path, ca
 
     page.build_page(sqlite_path=catalog.sqlite_path, output_dir=tmp_path, stamp="20261117T0100Z",
                     snapshot_date="2026-11-17")
-    files = _files_of((tmp_path / "backup-restore.html").read_text(encoding="utf-8"))
+    files = _files_of((tmp_path / "backup.html").read_text(encoding="utf-8"))
 
     assert [f["type"] for f in files["files"]] == ["FULL"], "the full is there, and no log is embedded"
     assert files["logs"] == [{"server": "SRV-A", "file": "backup-restore-logs_srv-a.json",
@@ -150,7 +150,7 @@ def test_a_copy_read_from_the_repository_is_its_backups_and_not_a_row_of_its_own
 # The page's log block
 # --------------------------------------------------------------------------- #
 def test_the_log_block_is_closed_until_opened_and_reads_the_chosen_servers_file():
-    html = (TEMPLATES / "backup_restore_report.html").read_text(encoding="utf-8")
+    html = (TEMPLATES / "backup_report.html").read_text(encoding="utf-8")
     block = html[html.index("function logsBlock"):]
     assert '<details class="fold" id="logBackups">' in block, "closed: no `open`"
     assert "fetch(withDate(file" in block, "the chosen server's file, that day's when the page is dated"

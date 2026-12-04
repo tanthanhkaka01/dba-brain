@@ -39,6 +39,7 @@ from typing import Any
 from dbabrain.lib import errors, secret_text
 from dbabrain.lib.cmd_access import PASSPHRASES_FILENAME
 from dbabrain.lib.json_io import atomic_write_text
+from dbabrain.lib.secret_temp import secret_temp_dir
 
 
 class SealError(errors.RequestError):
@@ -110,7 +111,7 @@ def prove_it_opens(data: bytes, passphrase: str, expected_public: str) -> None:
         raise SealError("the sealed key does not open to the same public key; nothing was changed")
     from dbabrain.common.ssh import open_key_file
 
-    handle, name = tempfile.mkstemp(suffix=".key")
+    handle, name = tempfile.mkstemp(suffix=".key", dir=secret_temp_dir())
     try:
         with os.fdopen(handle, "wb") as out:
             out.write(data)

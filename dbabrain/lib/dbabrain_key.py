@@ -37,6 +37,8 @@ key (the AI relay, the public connector).
 
 from __future__ import annotations
 
+from dbabrain.lib.secret_text import resolve_key as resolve_store_key
+
 import base64
 import hashlib
 import json
@@ -391,7 +393,7 @@ def gate_here(feature: str, *, new_work: bool = True, data_dir: str | Path | Non
     from dbabrain.lib.secret_text import SECRET_KEY_ENV_VAR
 
     here = node_standing(data_dir if data_dir is not None else resolve_data_dir(),
-                         key=os.environ.get(SECRET_KEY_ENV_VAR) or None,
+                         key=resolve_store_key() or None,
                          now=now or datetime.now(timezone.utc))
     return may_run(here, feature, new_work=new_work)
 

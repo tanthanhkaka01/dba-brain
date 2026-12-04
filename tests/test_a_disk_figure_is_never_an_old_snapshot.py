@@ -178,12 +178,15 @@ def test_a_linux_root_keeps_its_name():
 
 
 def test_the_fragmented_list_says_when_fragmentation_was_read():
-    """E1: it runs on its own schedule and sat under the usage run's stamp."""
+    """E1: it runs on its own schedule and sat under the usage run's stamp. In the page's clock, as every
+    other moment on it (2.0.0: it was the one UTC stamp on the page)."""
+    from dbabrain.lib import timezone as display_timezone
     from dbabrain.reports.index_report import _fragmented_section
 
+    display_timezone.bind_display_timezone("+07:00")
     lines = _fragmented_section([{"item": "dbo.T.IX", "pct": "91.0", "size_mb": "10"}], None,
                                 as_of="2026-11-03T18:00:00Z")
-    assert "fragmentation read 2026-11-03 18:00:00 UTC" in lines[0]
+    assert "fragmentation read 2026-11-04 01:00:00 +07" in lines[0]
 
 
 def test_the_markdown_readers_list_a_drive_by_its_verdict_like_the_page():

@@ -103,6 +103,8 @@ ALL_COMMANDS = [
     "check-credentials",
     # 1.0.0 (1.410): one SSH private key encrypted, its passphrase into the store - no secret in the request.
     "seal-ssh-key",
+    # 2.0.0 (1.500): a tool root's files sealed with age one by one, and opened - paths in, paths and hashes out.
+    "sealed-file",
     # 1.0.0: this node's dbabrain key - the key arrives from dbabrain.dev, never in the request.
     "key-request", "key-renew", "key-status",
     # Left this file on 2026-08-15 and covered elsewhere now, for the same reason in each case —

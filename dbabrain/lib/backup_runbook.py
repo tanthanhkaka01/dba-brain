@@ -494,7 +494,7 @@ def _backup_flow(entry: dict[str, Any], repository: dict[str, Any]) -> list[dict
 
 def _watch(*, kind: str, entry_id: str, notify: dict[str, str], report_base: str,
            jobs: list[str] | None = None) -> list[str]:
-    page = STABLE_PAGES["backup_restore"]
+    page = STABLE_PAGES["backup" if kind == "backup" else "restore"]
     url = (report_base.rstrip("/") + "/" + page) if report_base else ""
     lines = []
     if kind == "backup":
@@ -514,7 +514,7 @@ def _watch(*, kind: str, entry_id: str, notify: dict[str, str], report_base: str
         lines.append("the log on the node that ran it: logs/restore_workflow*.log (restore-workflow), "
                      "logs/backup_restore*.log (restore-by-id, restore-latest)")
     lines.append(f"the report page {page}" + (f": {url}" if url else
-                                               " - the console's Reports link `Backup & restore` (no "
+                                               f" - the console's Reports link `{'Backups' if kind == 'backup' else 'Restores'}` (no "
                                                "published address is configured on this node)"))
     return lines
 

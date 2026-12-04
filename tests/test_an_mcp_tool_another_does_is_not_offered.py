@@ -73,7 +73,7 @@ def _names(S, node):
 def test_a_covered_command_is_not_listed_and_the_tools_that_do_it_are(tmp_path):
     S, node = _node(tmp_path)
     names = _names(S, node)
-    assert not names & (set(M.COVERED_TOOLS) | M.TERMINAL_TOOLS)
+    assert not names & (set(M.COVERED_TOOLS) | M.TERMINAL_TOOLS | M.NODE_ONLY_TOOLS)
     covers = {tool for cover in M.COVERED_TOOLS.values() for tool in cover.split(" + ")}
     assert covers <= names
 
@@ -81,7 +81,7 @@ def test_a_covered_command_is_not_listed_and_the_tools_that_do_it_are(tmp_path):
 def test_every_covered_command_and_its_cover_are_commands_of_the_reference():
     commands = set(M.command_entries(shared_objects.load()))
     covers = {tool for cover in M.COVERED_TOOLS.values() for tool in cover.split(" + ")}
-    assert set(M.COVERED_TOOLS) | covers | M.TERMINAL_TOOLS <= commands
+    assert set(M.COVERED_TOOLS) | covers | M.TERMINAL_TOOLS | M.NODE_ONLY_TOOLS <= commands
 
 
 def test_a_call_to_a_command_that_is_not_a_tool_says_what_to_call(tmp_path, ran):
@@ -92,13 +92,18 @@ def test_a_call_to_a_command_that_is_not_a_tool_says_what_to_call(tmp_path, ran)
     for asking in M.TERMINAL_TOOLS:
         answer = json.loads(S.call_tool(node, asking, {"request": {"prompt": "go?"}}))
         assert answer["success"] is False and "terminal" in answer["error"]
+    # 2.0.0: a worker's files are opened at the node, never where an MCP request says.
+    for own in M.NODE_ONLY_TOOLS:
+        answer = json.loads(S.call_tool(node, own, {"request": {"action": "open", "root": "/", "path": "config.json"}}))
+        assert answer["success"] is False and "not an MCP tool" in answer["error"]
     assert ran == []
 
 
 def test_a_command_that_is_not_a_tool_is_not_offered_even_when_nothing_is_switched_off():
     settings = M.parse_mcp_tools(dict(M.DEFAULTS))
     assert settings.disabled_tools == ()
-    assert not any(settings.offers(name) for name in [*M.COVERED_TOOLS, *M.TERMINAL_TOOLS, *M.RENAMED_TOOLS])
+    assert not any(settings.offers(name) for name in [*M.COVERED_TOOLS, *M.TERMINAL_TOOLS, *M.NODE_ONLY_TOOLS,
+                                                      *M.RENAMED_TOOLS])
     assert not any(settings.offers(name) for name in GROUPED - set(M.GROUPED_TOOLS))
 
 

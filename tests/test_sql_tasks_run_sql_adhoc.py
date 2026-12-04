@@ -14,6 +14,7 @@ reaches the caller as `run-sql` gave it; a rehearsal never shows the password.
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 
@@ -87,6 +88,28 @@ def test_the_sql_file_is_read_by_the_app_so_run_sql_receives_the_whole_of_what_r
     assert "sql_file" not in request
 
 
+def test_a_dash_for_sql_file_reads_the_sql_from_stdin_as_it_is(tmp_path):
+    """Claude bench S04/S05 (2026-12-02): an agent in Git Bash had to escape SQL into JSON or write it to a
+    /tmp path Windows Python cannot open; on stdin the SQL needs neither."""
+    sql = "SELECT N'it''s' AS a, \"b\" = 1\nGO\nSELECT 2"
+    request = adhoc.checked({"server_id": SERVER, "sql_file": "-"}, cwd=tmp_path, read_stdin=lambda: sql)
+
+    assert request["sql_text"] == sql and "sql_file" not in request
+
+
+def test_a_dash_for_sql_file_is_refused_when_stdin_carries_the_request_or_holds_nothing(tmp_path):
+    with pytest.raises(adhoc.AdhocRequestError, match="already carries the request"):
+        adhoc.checked({"server_id": SERVER, "sql_file": "-"}, cwd=tmp_path, read_stdin=None)
+    with pytest.raises(adhoc.AdhocRequestError, match="held no SQL"):
+        adhoc.checked({"server_id": SERVER, "sql_file": "-"}, cwd=tmp_path, read_stdin=lambda: " \n")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a Git Bash path is a Windows-only confusion")
+def test_a_git_bash_path_that_windows_cannot_open_says_how_to_send_the_sql(tmp_path):
+    with pytest.raises(adhoc.AdhocRequestError, match='cygpath -w.*"sql_file": "-"'):
+        adhoc.checked({"server_id": SERVER, "sql_file": "/tmp/no-such-dir/q.sql"}, cwd=tmp_path)
+
+
 def test_an_empty_or_missing_sql_file_is_refused(tmp_path):
     (tmp_path / "empty.sql").write_text("  \n", encoding="utf-8")
     with pytest.raises(adhoc.AdhocRequestError, match="is empty"):
@@ -114,7 +137,8 @@ def test_a_read_asks_nobody_and_answers_with_run_sqls_own_answer(calls, capsys, 
     code, out, _err = _run(capsys, {"server_id": SERVER, "sql_text": "SELECT 1"}, tmp_path=tmp_path)
 
     assert code == 0
-    assert out == '{"success": true, "operation": "run-sql"}\n'
+    # run-sql's answer, on one line for a reader that is not a terminal (answer_text).
+    assert out == '{"success":true,"operation":"run-sql"}\n'
     assert calls["authorize"] == []
     [(command, request)] = calls["spawn"]
     assert command == "run-sql"

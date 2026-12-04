@@ -37,6 +37,12 @@ MUST_BE_IN_THE_WHEEL: tuple[tuple[str, str], ...] = (
     # Every report page inlines its rules; without it the pages are bare HTML.
     ("dbabrain/lib/vendor/tabler/tabler.min.css", "the UI kit the report pages are drawn with"),
     ("dbabrain/lib/vendor/tabler/LICENSE", "the kit's MIT license, which must travel with it"),
+    # dbabrain.dev's site kit around Tabler (2.0.0): its rules and its fonts, inlined by lib.page_kit.
+    ("dbabrain/lib/vendor/site_kit/kit.css", "dbabrain.dev's site kit the report pages wear"),
+    ("dbabrain/lib/vendor/site_kit/bs/kit-bs.css", "the kit's mapping of Tabler's tokens"),
+    ("dbabrain/lib/vendor/site_kit/VERSION", "the kit's version, in every page's stylesheet"),
+    ("dbabrain/lib/vendor/site_kit/fonts/manrope/manrope-latin-400-normal.woff2", "the pages' body font"),
+    ("dbabrain/lib/vendor/site_kit/fonts/manrope/LICENSE", "the font's OFL, which must travel with it"),
 )
 
 

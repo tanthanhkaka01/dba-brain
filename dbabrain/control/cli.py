@@ -495,6 +495,18 @@ def parse_args(argv):
     rp.add_argument("--container", default=DEFAULT_CONTAINER)
     rp.add_argument("--apply", action="store_true", help="Do it. Without it every store is read and the plan printed.")
 
+    sw = sub.add_parser("seal-worker",
+                        help="Move the worker's files from clear to its sealed tree, once (2.0.0, 1.500): seal every "
+                             "file in a one-off container and prove each, move the clear tree to archive/ for the "
+                             "operator to delete, switch the compose file, start and unlock. A plan unless --apply.")
+    _add_target(sw)
+    sw.add_argument("--recovery-recipient", dest="recovery_recipients", action="append", default=[],
+                    help="An age1... public key whose private half the operator keeps off every machine; required "
+                         "with --apply, may be given more than once.")
+    sw.add_argument("--remote-dir", default=DEFAULT_REMOTE_DIR)
+    sw.add_argument("--container", default=DEFAULT_CONTAINER)
+    sw.add_argument("--apply", action="store_true", help="Do it. Without it the worker is read and the plan printed.")
+
     wu = sub.add_parser("unlock-worker",
                         help="Hand the worker's daemon its passphrase: it starts locked after every start, restart "
                              "or reboot and runs nothing until then (1.409). Written into its tmpfs unlock file "
@@ -893,6 +905,12 @@ def _run(args) -> int:
         return passphrase_rotation.rotate_passphrase(
             host=host, user=args.user, password=password, port=args.port, old_key=old_key, new_key=new_key,
             remote_dir=args.remote_dir, container=args.container, apply=args.apply)
+    elif args.command == "seal-worker":
+        from dbabrain.control import seal_worker
+        secret_key = deploy_ops._daemon_secret_key(args.key_base64, args.key) if args.apply else ""
+        return seal_worker.seal_worker(host=host, user=args.user, password=password, port=args.port,
+                                       secret_key=secret_key, recovery_recipients=args.recovery_recipients,
+                                       remote_dir=args.remote_dir, container=args.container, apply=args.apply)
     elif args.command == "unlock-worker":
         from dbabrain.control import worker_unlock
         from dbabrain.control._support import ssh_connect

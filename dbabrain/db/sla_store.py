@@ -70,8 +70,8 @@ class SlaStore:
             conn.executescript(SCHEMA_SQL)
             # Additive migrations for stores created before per-instance results existed.
             _ensure_column(conn, "sla_runs", "result_count", "result_count INTEGER NOT NULL DEFAULT 0")
-            _ensure_column(conn, "sla_results", "target_id", "target_id TEXT NOT NULL DEFAULT '*'")
-            _ensure_column(conn, "sla_results", "details_json", "details_json TEXT NOT NULL DEFAULT '{}'")
+            _ensure_column(conn, "sla_results", "target_id", "target_id VARCHAR(4000) NOT NULL DEFAULT '*'")
+            _ensure_column(conn, "sla_results", "details_json", "details_json JSON NOT NULL DEFAULT '{}'")
             backend_mod.record_schema_version(conn, "SlaStore", SLA_SCHEMA_VERSION)
         backend_mod.mark_schema_ready("SlaStore", self.target)
         backend_mod.mark_schema_ready("SlaStore", self.target)
@@ -575,16 +575,16 @@ SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS sla_runs
 (
     sla_run_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    started_at TEXT NOT NULL,
-    finished_at TEXT,
-    status TEXT NOT NULL,
+    started_at TIMESTAMPTZ NOT NULL,
+    finished_at TIMESTAMPTZ,
+    status VARCHAR(4000) NOT NULL,
     policy_count INTEGER NOT NULL DEFAULT 0,
     result_count INTEGER NOT NULL DEFAULT 0,
     passed_count INTEGER NOT NULL DEFAULT 0,
     at_risk_count INTEGER NOT NULL DEFAULT 0,
     failed_count INTEGER NOT NULL DEFAULT 0,
     no_data_count INTEGER NOT NULL DEFAULT 0,
-    window_end TEXT,
+    window_end TIMESTAMPTZ,
     message TEXT
 );
 
@@ -595,27 +595,27 @@ CREATE TABLE IF NOT EXISTS sla_results
 (
     sla_result_id INTEGER PRIMARY KEY AUTOINCREMENT,
     sla_run_id INTEGER NOT NULL,
-    policy_id TEXT NOT NULL,
-    name TEXT,
-    target_id TEXT NOT NULL DEFAULT '*',
-    scope TEXT,
-    category TEXT,
-    status TEXT NOT NULL,
-    objective_percent REAL NOT NULL,
-    actual_percent REAL NOT NULL,
-    error_budget_percent REAL NOT NULL DEFAULT 0,
-    budget_consumed_percent REAL NOT NULL DEFAULT 0,
-    budget_remaining_percent REAL NOT NULL DEFAULT 0,
+    policy_id VARCHAR(4000) NOT NULL,
+    name VARCHAR(4000),
+    target_id VARCHAR(4000) NOT NULL DEFAULT '*',
+    scope VARCHAR(4000),
+    category VARCHAR(4000),
+    status VARCHAR(4000) NOT NULL,
+    objective_percent NUMERIC(12,4) NOT NULL,
+    actual_percent NUMERIC(12,4) NOT NULL,
+    error_budget_percent NUMERIC(12,4) NOT NULL DEFAULT 0,
+    budget_consumed_percent NUMERIC(12,4) NOT NULL DEFAULT 0,
+    budget_remaining_percent NUMERIC(12,4) NOT NULL DEFAULT 0,
     total_count INTEGER NOT NULL DEFAULT 0,
     good_count INTEGER NOT NULL DEFAULT 0,
     bad_count INTEGER NOT NULL DEFAULT 0,
-    no_data INTEGER NOT NULL DEFAULT 0 CHECK (no_data IN (0, 1)),
+    no_data BOOLEAN NOT NULL DEFAULT FALSE,
     window_hours INTEGER NOT NULL DEFAULT 24,
-    window_start TEXT,
-    window_end TEXT,
-    failures_by_status_json TEXT NOT NULL DEFAULT '{}',
-    details_json TEXT NOT NULL DEFAULT '{}',
-    collected_at TEXT NOT NULL,
+    window_start TIMESTAMPTZ,
+    window_end TIMESTAMPTZ,
+    failures_by_status_json JSON NOT NULL DEFAULT '{}',
+    details_json JSON NOT NULL DEFAULT '{}',
+    collected_at TIMESTAMPTZ NOT NULL,
     FOREIGN KEY (sla_run_id) REFERENCES sla_runs (sla_run_id)
 );
 

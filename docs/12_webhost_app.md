@@ -199,8 +199,8 @@ App" is and stops reading. The sidebar dot is what the grid was actually good at
 apps would hide the broken one.
 
 Under the apps sits a **Reports** group — the fleet inventory, server metrics, the SLA page and
-the backup & restore page (`pages.REPORT_PAGES`), each listed only once its file exists (added
-2026-09-10). The console and the published reports had always been two mounts on one
+the backups and restores pages (`pages.REPORT_PAGES`; one backup & restore page until 2.0.0), each
+listed only once its file exists (added 2026-09-10). The console and the published reports had always been two mounts on one
 listener with nothing joining them: a signed-in user could not reach any of those pages without
 being told the URL by somebody who already knew it. Two properties make these links different from
 the ones `report_base_url` builds:

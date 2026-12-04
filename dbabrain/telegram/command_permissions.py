@@ -7,7 +7,6 @@ name, so no import changes.
 
 from __future__ import annotations
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -210,13 +209,12 @@ def _command_runs_on_node(command_node_role: str, node_role: str) -> bool:
 
 
 def _resolve_node_role(config_path: str | Path | None = None) -> str:
-    """This node's role for telegram command routing. The Telegram workflow is a worker-side
-    app (APP-TELEGRAM runs with DBABRAIN_NODE_ROLE=worker), so the role comes from that env and
-    **defaults to ``worker``** when unset — that keeps legacy/undefined commands on the worker
-    and matches where the processor actually runs. Set DBABRAIN_NODE_ROLE=master to route the
-    ``master``/``all`` commands on a master-side processor."""
-    role = (os.getenv("DBABRAIN_NODE_ROLE", "") or "").strip().lower()
-    return role if role in ("master", "worker") else "worker"
+    """This node's role for telegram command routing: ``DBABRAIN_NODE_ROLE``, unset meaning
+    ``master`` as everywhere else (2.0.0; it defaulted to ``worker`` here - one variable, two
+    guesses). APP-TELEGRAM runs on the worker, whose compose file declares ``worker``."""
+    from dbabrain.lib.node_role import declared_node_role
+
+    return declared_node_role()
 
 
 def command_permission(*, row: Any, command: SupportCommand, data_dir: Path) -> dict[str, Any]:

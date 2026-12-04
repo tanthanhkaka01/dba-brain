@@ -13,6 +13,8 @@ where the folder is on this machine.
 
 from __future__ import annotations
 
+from dbabrain.lib.secret_text import resolve_key as resolve_store_key
+
 import os
 from pathlib import Path
 from typing import Any
@@ -135,7 +137,7 @@ def resolve_ssh_password(
     except Exception:  # noqa: BLE001 - invalid/missing key; try the env below.
         secret_key = None
     if not secret_key:
-        secret_key = os.environ.get("DBABRAIN_SECRET_KEY") or None
+        secret_key = resolve_store_key() or None
     if not secret_key:
         raise SshError(
             f"password_ref {password_ref} needs the secret-store passphrase "

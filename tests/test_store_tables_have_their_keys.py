@@ -28,17 +28,14 @@ CONFIG_TABLES = ("config_items", "config_collections", "config_sources", "config
 
 
 def test_every_store_table_has_a_primary_key(tmp_path):
-    """Built by the apps' own initializers, as a node builds it."""
-    from dbabrain.backup_restore.history import BackupRestoreHistory
-    from dbabrain.db import DbaBrainStore
-    from dbabrain.metrics.storage import MetricStore
-    from dbabrain.sla.storage import SlaStore
+    """Built by every store's initializer, as ``db migrate-types`` builds a store - not four of them:
+    with four, the requests' archive was keyless for months unnoticed (the operator, 2026-12-03:
+    every table has a primary key, on SQLite and PostgreSQL). PostgreSQL takes the same DDL."""
+    from dbabrain.db.cli import _every_store_class
 
     path = tmp_path / "dbabrain.sqlite"
-    DbaBrainStore(path).initialize()
-    MetricStore(path).initialize()
-    SlaStore(path).initialize()
-    BackupRestoreHistory(path).store.initialize()
+    for store_class in _every_store_class():
+        store_class(path).initialize()
 
     with sqlite3.connect(path) as conn:
         tables = [row[0] for row in conn.execute(

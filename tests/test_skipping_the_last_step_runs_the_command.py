@@ -57,6 +57,9 @@ class _Chat:
             {"telegram_users": [{"user_id": USER, "user_type": 2, "status": "active"}]}), encoding="utf-8")
         (tmp_path / "telegram_groups.json").write_text(json.dumps({"telegram_groups": []}), encoding="utf-8")
         self.store = DbaBrainStore(self.sqlite_path)
+        # The bot that runs /spbot_backup is the worker's (APP-TELEGRAM runs there); the suite's default
+        # role is master, which leaves a worker command for the other node.
+        monkeypatch.setenv("DBABRAIN_NODE_ROLE", "worker")
         self.next_id = 10
         self.ran: list[list[str]] = []
 

@@ -3404,6 +3404,14 @@ that restored one database of a SQL Server 2008 R2 instance onto SQL Server 2025
   stayed orphaned (9 of 37 in the drill). A login already on the target with another SID is left
   alone and named (`replay.logins.sid`) - its users stay orphaned; `ALTER USER ... WITH LOGIN` maps
   them.
+- **A login already on the target is the target's own** (2.0.0, 1.497-1.499 - the drill of 2026-12-02).
+  The replay reads the target's logins before it runs anything; for a login already there the bundle's
+  `CREATE LOGIN`, `ALTER LOGIN ... DISABLE`, server role memberships (sysadmin included) and server
+  `GRANT` / `DENY` are left out, and `replay.logins.existing` (WARN) names those logins. Until 2.0.0 only the
+  `CREATE` was guarded: the rest landed on the target's login. Its default database is neither changed nor
+  counted as *created with default database master*, and `replay.logins` reads *N created, M already on
+  the target, F failed* - a rerun no longer reads like a first run. Unreadable logins: said
+  (`replay.logins.target`), the bundle runs as written.
 - Step 3 (and 9) says each artifact replayed with its counts, each failure once per distinct error
   with the logins it hit, each warning (up to 400 characters, so the names and the fix are not cut),
   and the evidence file - not only *blocked by replay.logins*. A Windows login local to the source

@@ -23,6 +23,16 @@ Three findings kept the translation layer small:
    only in column DEFAULTs plus one UPDATE, so the timestamp rewrite has a small, known surface.
 
 What is left to translate is listed in :func:`translate_statement`.
+
+**Typed columns (2.0.0, 1.504).** The DDL declares each column's real type and limits -
+``TIMESTAMPTZ``, ``DATE``, ``BOOLEAN``, ``NUMERIC(p, s)``, ``VARCHAR(n)``, ``JSON`` - beside
+``TEXT``/``INTEGER``. PostgreSQL takes them as written. SQLite has no such types (a column's type there
+only picks an *affinity*), so :class:`SqliteConnection` writes each as the storage class it always had:
+a moment, a day and a JSON document ``TEXT``, a flag ``INTEGER`` 0/1, a measured number ``REAL``. Read
+back, both backends answer in the same shapes: a moment as UTC ``YYYY-MM-DDTHH:MM:SS[.ffffff]Z`` text, a
+day as ``YYYY-MM-DD``, a flag as 0/1, a number as ``float``, a JSON document as its text - so the store
+code reads a typed PostgreSQL store exactly as it reads SQLite (the operator, 2026-12-03: *SQLite has no
+types, so text there; PostgreSQL must store a proper type, with a clear limit, for every column*).
 """
 
 from __future__ import annotations
@@ -36,13 +46,131 @@ from typing import Any, Iterator, Sequence
 
 from dbabrain.lib.config import POSTGRESQL_BACKEND, SQLITE_BACKEND, StoreConfig
 
-# SQLite's UTC-now expression and the PostgreSQL expression that renders the identical string.
-# The store writes timestamps as ISO-8601 UTC text (``utc_now_text()``), so both engines must
-# produce exactly that format or rows written by a DEFAULT stop matching rows written by Python.
+# SQLite's UTC-now expression and PostgreSQL's. SQLite writes the moment as UTC text, the form
+# ``utc_now_text()`` writes; PostgreSQL's moment columns are ``timestamptz`` (1.504), so it is now().
 SQLITE_UTC_NOW_PATTERN = re.compile(
     r"strftime\(\s*'%Y-%m-%dT%H:%M:%SZ'\s*,\s*'now'\s*\)", re.IGNORECASE
 )
-POSTGRES_UTC_NOW = """to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')"""
+POSTGRES_UTC_NOW = "now()"
+
+# The typed DDL as SQLite stores it (1.504). Upper case only: the DDL writes types in capitals and
+# identifiers in lower case, so a column named ``date`` is never taken for the type.
+_SQLITE_TYPES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bTIMESTAMPTZ\b"), "TEXT"),
+    (re.compile(r"\bJSONB\b"), "TEXT"),
+    (re.compile(r"\bJSON\b"), "TEXT"),
+    (re.compile(r"\bDATE\b"), "TEXT"),
+    (re.compile(r"\bBOOLEAN\b"), "INTEGER"),
+    (re.compile(r"\bNUMERIC\(\s*\d+\s*,\s*\d+\s*\)"), "REAL"),
+    (re.compile(r"\bVARCHAR\(\s*\d+\s*\)"), "TEXT"),
+)
+_TYPED_DDL = re.compile(r"\b(CREATE\s+TABLE|ALTER\s+TABLE)\b", re.IGNORECASE)
+
+
+def render_sqlite_ddl(sql: str) -> str:
+    """A typed DDL statement or script as SQLite stores it; anything that is not DDL unchanged."""
+    if not sql or not _TYPED_DDL.search(sql):
+        return sql
+    for pattern, replacement in _SQLITE_TYPES:
+        sql = pattern.sub(replacement, sql)
+    return sql
+
+
+class SqliteConnection(sqlite3.Connection):
+    """The store's SQLite connection: ``sqlite3`` itself, writing typed DDL as SQLite stores it (1.504).
+
+    Only ``CREATE TABLE`` / ``ALTER TABLE`` text changes, and only its type words; every other
+    statement reaches SQLite as it was written."""
+
+    def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:  # type: ignore[override]
+        return super().execute(render_sqlite_ddl(sql), parameters)
+
+    def executescript(self, sql_script: str, /) -> sqlite3.Cursor:  # type: ignore[override]
+        return super().executescript(render_sqlite_ddl(sql_script))
+
+
+#: Every column the store declares ``BOOLEAN`` (1.504) - no other column of the store has one of these
+#: names (``tests/test_every_store_column_has_its_type.py`` holds both to the DDL).
+BOOLEAN_COLUMNS = frozenset({
+    "active", "checksum_matches", "daily_report_created", "encrypted", "is_active", "is_error", "is_secret",
+    "latest", "must_change_password", "no_data", "on_disk", "price_known", "source_checksum_matches",
+    "source_on_disk", "succeeded", "target_checksum_matches", "target_on_disk", "with_recovery"})
+_INSERT_COLUMNS = re.compile(r"^\s*INSERT\s+INTO\s+[\w.\"]+\s*\(([^)]*)\)\s*VALUES\s*\(", re.IGNORECASE)
+_COMPARED = re.compile(r"(\w+)\s*(?:=|<>|!=)\s*$")
+
+
+def _placeholder_columns(sql: str) -> list[str]:
+    """The column each ``?`` of a statement is written to or compared with, ``""`` where none is read:
+    an ``INSERT (columns) VALUES (?, ...)`` by position, and ``column = ?`` by the name before it."""
+    names: list[str] = []
+    inserted = _INSERT_COLUMNS.match(sql)
+    values: list[str] = []
+    if inserted:
+        values = [name.strip().strip('"') for name in inserted.group(1).split(",")]
+    quote, in_values, depth, item = None, bool(inserted), 0, 0
+    start = inserted.end() if inserted else 0
+    for index, char in enumerate(sql):
+        if quote:
+            quote = None if char == quote else quote
+            continue
+        if char in ("'", '"'):
+            quote = char
+            continue
+        if in_values and index >= start:
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                if depth == 0:
+                    in_values = False
+                else:
+                    depth -= 1
+            elif char == "," and depth == 0:
+                item += 1
+        if char != "?":
+            continue
+        if in_values and index >= start and depth == 0 and item < len(values):
+            names.append(values[item])
+        else:
+            found = _COMPARED.search(sql[max(0, index - 80):index])
+            names.append(found.group(1) if found else "")
+    return names
+
+
+def flags_as_booleans(sql: str, parameters: tuple[Any, ...]) -> tuple[Any, ...]:
+    """A flag written or compared as ``0`` / ``1`` sent as ``False`` / ``True`` (1.504).
+
+    pg8000 sends a Python int as an ``integer``, and PostgreSQL will not take an integer for a
+    ``boolean`` column - so every writer that passes ``on_disk=0`` would fail there, and a SQLite store
+    (a flag is an integer) takes either. Read off the statement, so no caller has to know the backend."""
+    if not parameters or not any(type(value) is int and value in (0, 1) for value in parameters):
+        return parameters
+    columns = _placeholder_columns(sql)
+    if not any(name in BOOLEAN_COLUMNS for name in columns):
+        return parameters
+    return tuple(bool(value) if index < len(columns) and columns[index] in BOOLEAN_COLUMNS
+                 and type(value) is int and value in (0, 1) else value
+                 for index, value in enumerate(parameters))
+
+
+def _moment_text(data: str) -> str:
+    """A ``timestamptz`` as PostgreSQL sends it in a UTC session (``2026-12-03 03:44:14.5+00``) as the
+    UTC text the store has always answered (``2026-12-03T03:44:14.500000Z``)."""
+    if data in ("infinity", "-infinity"):
+        return data
+    body = data[:-3] if data.endswith("+00") else data
+    stamp, _, fraction = body.partition(".")
+    return f"{stamp[:10]}T{stamp[11:]}" + (f".{fraction.ljust(6, '0')}" if fraction else "") + "Z"
+
+
+#: What a typed PostgreSQL column is read back as (1.504): the shapes SQLite gives the same columns.
+_POSTGRES_READS: dict[int, Any] = {
+    1184: _moment_text,                    # timestamptz -> UTC ...Z text
+    1082: str,                             # date -> YYYY-MM-DD
+    16: lambda data: 1 if data == "t" else 0,  # boolean -> 0 / 1
+    1700: float,                           # numeric(p, s) -> float, as REAL is
+    3802: str,                             # jsonb -> its text
+    114: str,                              # json -> its text
+}
 
 
 def quote_identifier(name: str) -> str:
@@ -99,6 +227,24 @@ POSTGRES_COMPAT_DDL = (
         RETURN NULL;
     END
     $json_extract$
+    """,
+    # A JSON document column is ``json`` since 1.504: its type is the validation, and its text is kept as
+    # written (``jsonb`` would reorder the keys of what a caller wrote). The same calls take it.
+    """
+    CREATE OR REPLACE FUNCTION json_valid(candidate json) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT CASE WHEN candidate IS NULL THEN NULL ELSE true END $$
+    """,
+    """
+    CREATE OR REPLACE FUNCTION json_extract(candidate json, path text) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT json_extract(candidate::text, path) $$
+    """,
+    # A moment is ``timestamptz`` since 1.504, and the store's SQL cuts one to its day or minute with
+    # ``substr(collected_at, 1, 16)`` - on SQLite's text. Cut here from the same UTC text the backend
+    # reads a moment back as, so the call and its answer are one on both engines.
+    """
+    CREATE OR REPLACE FUNCTION substr(moment timestamptz, start integer, count integer) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
+    $$ SELECT substr(to_char(moment AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), start, count) $$
     """,
 )
 
@@ -351,15 +497,21 @@ class PostgresConnection:
     def __init__(self, connection: Any, *, search_path: str = "") -> None:
         self.raw = connection
         self._closed = False
-        if search_path:
-            cursor = self.raw.cursor()
-            try:
+        register = getattr(connection, "register_in_adapter", None)
+        if register is not None:
+            for oid, reader in _POSTGRES_READS.items():
+                register(oid, reader)
+        cursor = self.raw.cursor()
+        try:
+            # A moment is read in UTC, whatever the server's own TimeZone: _moment_text reads "+00".
+            cursor.execute("SET TIME ZONE 'UTC'")
+            if search_path:
                 # Identifier, so it cannot be bound as a parameter; the schema name is validated by
                 # postgres_store.validate_identifier before it ever reaches here.
                 cursor.execute(f'SET search_path TO "{search_path}"')
-            finally:
-                cursor.close()
-            self.raw.commit()
+        finally:
+            cursor.close()
+        self.raw.commit()
 
     # -- context manager -------------------------------------------------- #
     def __enter__(self) -> "PostgresConnection":
@@ -384,7 +536,7 @@ class PostgresConnection:
             return cursor
         # pg8000 does len() on the parameter tuple, so an empty tuple is required where sqlite3
         # would also accept None.
-        cursor._cursor.execute(translated, tuple(parameters) if parameters else ())
+        cursor._cursor.execute(translated, flags_as_booleans(translated, tuple(parameters)) if parameters else ())
         cursor._inserted = translated.lstrip()[:6].upper() == "INSERT"
         return cursor
 
@@ -392,7 +544,8 @@ class PostgresConnection:
         translated = translate_statement(sql)
         cursor = PostgresCursor(self.raw.cursor(), self)
         if translated is not None:
-            cursor._cursor.executemany(translated, [tuple(item) for item in seq_of_parameters])
+            cursor._cursor.executemany(translated, [flags_as_booleans(translated, tuple(item))
+                                                    for item in seq_of_parameters])
         return cursor
 
     def executescript(self, script: str) -> None:
@@ -476,7 +629,7 @@ def open_sqlite_connection(sqlite_path: str | Path) -> sqlite3.Connection:
     """The store's standard SQLite connection: WAL, NORMAL sync, foreign keys, busy timeout."""
     path = Path(sqlite_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=10)
+    conn = sqlite3.connect(path, timeout=10, factory=SqliteConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
@@ -546,6 +699,28 @@ def acquire_schema_lock(conn: Any) -> None:
     """
     if isinstance(conn, PostgresConnection):
         conn.execute("SELECT pg_advisory_lock(?)", (_SCHEMA_LOCK_KEY,))
+        if postgres_store_is_untyped(conn):
+            raise StoreBackendError(UNTYPED_STORE)
+
+
+#: Said by every store on a PostgreSQL store made before 2.0.0 (1.504), until it is migrated.
+UNTYPED_STORE = (
+    "This PostgreSQL store was made before 2.0.0: its columns are untyped text, and this version reads "
+    "typed ones (timestamptz, boolean, numeric, varchar, json). Stop every dbabrain process that writes "
+    "it, then run `dbabrain db migrate-types` (read what it plans), then `dbabrain db migrate-types --apply`.")
+
+
+def postgres_store_is_untyped(conn: Any) -> bool:
+    """Is this a PostgreSQL store made before its columns were typed (1.504)? Read off ``schema_meta``:
+    every store records into it, a typed store makes its ``updated_at`` a ``timestamptz``, and the
+    migration converts it last - so it says whether the whole store has been converted. A store with no
+    ``schema_meta`` is a new one, made typed."""
+    if not isinstance(conn, PostgresConnection):
+        return False
+    row = conn.execute(
+        "SELECT data_type FROM information_schema.columns WHERE table_schema = current_schema() "
+        "AND table_name = 'schema_meta' AND column_name = 'updated_at'").fetchone()
+    return row is not None and str(row[0]) == "text"
 
 
 def remote_schema_is_current(target: "StoreTarget", owner: str, version: int) -> bool:
@@ -567,7 +742,8 @@ def remote_schema_is_current(target: "StoreTarget", owner: str, version: int) ->
         row = conn.execute(
             "SELECT schema_version FROM schema_meta WHERE schema_name = ?", (owner,)
         ).fetchone()
-        return row is not None and int(row[0]) == int(version)
+        # An untyped store is never current (1.504): the DDL path is where it is refused, by name.
+        return row is not None and int(row[0]) == int(version) and not postgres_store_is_untyped(conn)
     except Exception:  # noqa: BLE001 - missing table/database: not current.
         return False
     finally:
@@ -586,9 +762,9 @@ def remote_schema_is_current(target: "StoreTarget", owner: str, version: int) ->
 SCHEMA_META_DDL = """
 CREATE TABLE IF NOT EXISTS schema_meta
 (
-    schema_name TEXT NOT NULL PRIMARY KEY,
+    schema_name VARCHAR(4000) NOT NULL PRIMARY KEY,
     schema_version INTEGER NOT NULL,
-    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 )
 """
 

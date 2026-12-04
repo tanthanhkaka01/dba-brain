@@ -65,7 +65,7 @@ def test_every_command_the_reference_describes_is_a_tool_and_the_store_has_two(t
     # run without - is not offered (no secret enters through MCP); every other one is a tool.
     commands = {name for name, entry in entries.items() if not M.takes_a_secret_only(name, entry)}
     # 1.3.0: a command another tool does the same as is not one of its own (test_an_mcp_tool_another_does_is_not_offered).
-    commands -= set(M.COVERED_TOOLS) | M.TERMINAL_TOOLS
+    commands -= set(M.COVERED_TOOLS) | M.TERMINAL_TOOLS | M.NODE_ONLY_TOOLS
     # 1.3.0, 1.439: a grouped tool is its commands, one field choosing (test_an_mcp_tool_another_does_is_not_offered).
     grouped = {command for _field, choices, _text in M.GROUPED_TOOLS.values() for command in choices.values()}
     assert commands - grouped and commands - grouped <= names, "a command without its tool"

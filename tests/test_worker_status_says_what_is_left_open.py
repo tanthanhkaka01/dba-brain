@@ -41,3 +41,19 @@ def test_a_match_block_that_lets_passwords_back_in_keeps_the_check_open():
     script = worker_status.secret_hygiene_script("/opt/dbabrain", "dbabrain")
 
     assert 'tolower($1)=="match"' in script and "off, except:" in script
+
+
+def test_an_archive_the_login_cannot_list_is_never_called_empty():
+    """seal-worker leaves the clear tree under archive/, root's and 0700: the SSH login listing it saw
+    nothing and said "none" on the rehearsal of 2026-12-02, with a whole clear tree in it."""
+    script = worker_status.secret_hygiene_script(remote_dir="/opt/x", container="c")
+    assert "cannot list it" in script
+    assert 'echo "clear tree kept by seal-worker|ok|none"' in script.split("cannot list it", 1)[1]
+
+
+def test_the_masters_plaintext_secret_source_on_a_worker_is_said_and_moved_aside():
+    """A worker reads the encrypted store only; secrets/secret_text.json found there is clear and of no use."""
+    from dbabrain.control import seal_worker
+
+    assert "secrets/secret_text.json" in worker_status.secret_hygiene_script(remote_dir="/opt/x", container="c")
+    assert "secrets" in seal_worker.CLEAR_PLACES

@@ -13,8 +13,10 @@ nothing. ``commit`` or ``autocommit`` is a write on a server nobody scheduled it
 typed ``yes`` through ``common.cli authorize`` (operation ``run-sql-adhoc``, level 50) - the ladder
 every other operation of that weight is priced on.
 
-The answer is ``run-sql``'s own, passed through: its JSON envelope, or the rendering the request asked
-for in ``format``. Nothing is written to the runtime store - this is not a task run.
+The answer is ``run-sql``'s own: the rendering the request asked for in ``format`` as it came, or its JSON
+envelope with the rows once and without how the connection was opened (``verbose`` keeps all of it) - on one
+line when no terminal reads it (:func:`answer_text`). Nothing is written to the runtime store - this is not a
+task run.
 """
 
 from __future__ import annotations
@@ -38,22 +40,32 @@ RUN_SQL_OPTIONS = ("format", "output_path", "max_rows", "capture", "timeout_seco
                    "connect_timeout_seconds", "max_result_sets")
 #: What this command reads itself.
 OWN_FIELDS = ("server_id", "database", "credential_name", "sql_text", "sql_file",
-              "commit", "autocommit", "confirm", "confirm_target", "assume_yes", "reason")
+              "commit", "autocommit", "confirm", "confirm_target", "assume_yes", "reason", "verbose")
 ACCEPTED = OWN_FIELDS + RUN_SQL_OPTIONS
-_FLAGS = ("commit", "autocommit", "assume_yes")
+_FLAGS = ("commit", "autocommit", "assume_yes", "verbose")
 
 USAGE = (
     'run-sql-adhoc {"server_id": "<server_id>", "database": "master", "sql_file": "q.sql"}\n'
     "\n"
-    "  One JSON object: inline, @file or - (on Windows use @file; single-quoted JSON breaks there).\n"
+    "  The SQL inline, from a POSIX shell (Git Bash, Linux):\n"
+    '    dbabrain sql-tasks run-sql-adhoc \'{"server_id": "<id>", "database": "<db>", "sql_text": "SELECT 1"}\'\n'
+    "  or the request on stdin:  ... | dbabrain sql-tasks run-sql-adhoc -\n"
+    "  or the SQL on stdin, no JSON escaping (\"sql_file\": \"-\"):\n"
+    '    dbabrain sql-tasks run-sql-adhoc \'{"server_id": "<id>", "database": "<db>", "sql_file": "-"}\' < q.sql\n'
+    "  Several statements in one sql_text answer only the first result set unless \"capture\": \"all\".\n"
+    "\n"
+    "  One JSON object: inline, @file or - (from cmd or PowerShell use @file or -: single-quoted JSON breaks\n"
+    "  there).\n"
     "  server_id        the instance in db_instances.json (required)\n"
     "  database         the database to run in; omitted, run-sql's own choice (master on SQL Server)\n"
     "  credential_name  the login in users.json; omitted, the instance's default_credential_name\n"
-    "  sql_text | sql_file   the SQL, exactly one; sql_file is read here (a leading @ is allowed)\n"
+    "  sql_text | sql_file   the SQL, exactly one; sql_file is read here (a leading @ is allowed), \"-\" reads stdin\n"
     "  commit / autocommit   true to keep what the SQL changed - asks for one typed yes first.\n"
     "                   Omitted, everything is rolled back.\n"
     "  confirm \"yes\", assume_yes, reason   the answer to that question, when not at a terminal\n"
     "  confirm_target   the target's id typed back, where the write costs two answers\n"
+    "  verbose          true to keep how the connection was opened (login, driver, engine) in the answer;\n"
+    "                   omitted, the answer is the rows once, the counts and whether it committed\n"
     "  " + ", ".join(RUN_SQL_OPTIONS) + "   passed to run-sql as they are\n"
 )
 
@@ -62,10 +74,12 @@ class AdhocRequestError(errors.InvalidRequest):
     """The request cannot be run as it is written."""
 
 
-def checked(request: dict[str, Any], *, cwd: Path | None = None) -> dict[str, Any]:
+def checked(request: dict[str, Any], *, cwd: Path | None = None,
+            read_stdin: Callable[[], str] | None = None) -> dict[str, Any]:
     """``request`` checked, with the SQL read: every field this command or ``run-sql`` takes, and
     nothing else - a misspelt ``comit`` read as "not asked" would roll back what the operator meant
-    to keep, and say success."""
+    to keep, and say success. ``"sql_file": "-"`` reads the SQL from ``read_stdin`` (None: the request
+    itself came on stdin, so the SQL cannot)."""
     unknown = sorted(set(request) - set(ACCEPTED))
     if unknown:
         raise AdhocRequestError(f"{COMMAND}: unknown field(s) {', '.join(unknown)}; "
@@ -93,6 +107,18 @@ def checked(request: dict[str, Any], *, cwd: Path | None = None) -> dict[str, An
         raise AdhocRequestError(f"{COMMAND}: exactly one of sql_text and sql_file.")
     result = dict(request)
     result["server_id"] = server_id.strip()
+    if has_file and str(request["sql_file"]).strip() == "-":
+        # The SQL as it is, no JSON escaping, and no path for two shells to disagree on - Claude bench
+        # S04/S05 (2026-12-02): an agent in Git Bash wrote its SQL to /tmp, which Windows Python cannot
+        # open, and built a wrapper script to turn every path and request around.
+        if read_stdin is None:
+            raise AdhocRequestError(f'{COMMAND}: "sql_file": "-" reads the SQL from stdin, which already '
+                                    "carries the request; give the request inline or as @file.")
+        result["sql_text"] = read_stdin()
+        result.pop("sql_file")
+        if not result["sql_text"].strip():
+            raise AdhocRequestError(f'{COMMAND}: "sql_file": "-" and stdin held no SQL.')
+        return result
     if has_file:
         # Read here, so the request run-sql receives is the whole of what runs: it never opens a
         # file the operator named relative to a directory it does not share.
@@ -102,11 +128,40 @@ def checked(request: dict[str, Any], *, cwd: Path | None = None) -> dict[str, An
         try:
             result["sql_text"] = path.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeDecodeError) as exc:
-            raise AdhocRequestError(f"{COMMAND}: sql_file {path}: {exc}") from exc
+            hint = ""
+            if sys.platform == "win32" and str(request["sql_file"]).strip().removeprefix("@").startswith("/"):
+                hint = (" - a Git Bash path such as /tmp/q.sql is not one Windows can open: give its "
+                        '`cygpath -w` form, or send the SQL on stdin with "sql_file": "-"')
+            raise AdhocRequestError(f"{COMMAND}: sql_file {path}: {exc}{hint}") from exc
         result.pop("sql_file")
         if not result["sql_text"].strip():
             raise AdhocRequestError(f"{COMMAND}: sql_file {path} is empty.")
     return result
+
+
+def answer_text(stdout: str, request: dict[str, Any], *, terminal: bool | None = None) -> str:
+    """What is printed of run-sql's answer.
+
+    A rendering the request asked for (``format`` txt, csv, ...) is printed as it came. The JSON envelope is slimmed
+    (:func:`dbabrain.lib.result_format.slim_sql_envelope`) unless ``verbose``, and is indented for a terminal and on
+    one line for a program or an agent, whose every turn after re-reads it (the 2026-12-02 bench, S01)."""
+    if str(request.get("format") or "json").strip().lower() not in ("", "json"):
+        return stdout
+    try:
+        envelope = json.loads(stdout)
+    except ValueError:
+        return stdout
+    if not isinstance(envelope, dict):
+        return stdout
+    from dbabrain.lib import result_format
+
+    if request.get("verbose") is not True:
+        envelope = result_format.slim_sql_envelope(envelope)
+    if terminal is None:
+        terminal = sys.stdout.isatty()
+    if terminal:
+        return json.dumps(envelope, ensure_ascii=False, default=str, indent=1) + "\n"
+    return result_format.compact_json(envelope) + "\n"
 
 
 def writes(request: dict[str, Any]) -> bool:
@@ -189,6 +244,11 @@ def authorize_write(request: dict[str, Any], *, data_dir: Path | None = None,
     return bool(authorized)
 
 
+def _read_stdin() -> str:
+    # Bytes, decoded here: the console's code page (cp1252) is not what an editor or a heredoc wrote.
+    return sys.stdin.buffer.read().decode("utf-8-sig")
+
+
 def main(source: str, *, data_dir: Path, dry_run: bool = False, logger: Any = None,
          log: Callable[..., Any] | None = None) -> int:
     """Run the request in ``source`` (inline JSON, ``@file`` or ``-``); the exit code of the answer."""
@@ -203,7 +263,8 @@ def main(source: str, *, data_dir: Path, dry_run: bool = False, logger: Any = No
     if raw is None:
         return code
     try:
-        request = checked(raw, cwd=Path.cwd())
+        request = checked(raw, cwd=Path.cwd(),
+                          read_stdin=None if source.strip() == "-" else _read_stdin)
         built = finished(run_sql_request(request), data_dir=data_dir)
     except (errors.InvalidRequest, errors.NotConfigured) as exc:
         return response.emit(response.fail(COMMAND, str(exc), kind=exc.kind))
@@ -237,8 +298,9 @@ def main(source: str, *, data_dir: Path, dry_run: bool = False, logger: Any = No
     if result is None:
         note("error", f"sql_tasks.adhoc.failed|{where}|error={error}")
         return response.emit(response.fail(COMMAND, error))
-    # run-sql's answer as it gave it - the envelope, or the rendering `format` asked for.
-    sys.stdout.write(result.stdout)
+    # run-sql's answer - the rendering `format` asked for as it is; the JSON envelope with the rows once and not how
+    # the connection was opened (`verbose` keeps all of it), on one line when no terminal reads it.
+    sys.stdout.write(answer_text(result.stdout, request))
     if result.stderr:
         sys.stderr.write(result.stderr)
     note("logging" if result.returncode == 0 else "error",

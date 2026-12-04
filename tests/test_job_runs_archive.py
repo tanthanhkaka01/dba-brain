@@ -206,6 +206,32 @@ def test_the_request_is_moved_rather_than_dropped(tmp_path):
     assert row["archived_at"]
 
 
+@pytest.mark.parametrize("keyed", [True, False], ids=["keyed-archive", "archive-before-its-key"])
+def test_a_request_already_in_the_archive_is_skipped_and_the_sweep_goes_on(tmp_path, keyed):
+    """The archive is keyed by request_id since 2.0.0 (the operator: every table has a primary key);
+    a request found there again is skipped, never refused - on a store whose archive has the key and
+    on one made before, which keeps it keyless until ``db archive-keys``."""
+    store = _store_with_runs(tmp_path, [40])
+    with store.connect() as conn:
+        log_id = int(conn.execute("SELECT log_id FROM job_runs").fetchone()["log_id"])
+    _request_pointing_at(store, tmp_path, log_id)
+    with store.connect() as conn:
+        if not keyed:
+            conn.execute("DROP TABLE app_command_requests_history")
+            conn.execute("CREATE TABLE app_command_requests_history (request_id INTEGER, app_command_id TEXT, "
+                         "status TEXT, requested_by TEXT, request_source TEXT, requested_at TEXT, claimed_at TEXT, "
+                         "started_at TEXT, finished_at TEXT, job_run_id INTEGER, note TEXT, archived_at TEXT)")
+        request_id = int(conn.execute("SELECT request_id FROM app_command_requests").fetchone()["request_id"])
+        conn.execute("INSERT INTO app_command_requests_history (request_id, app_command_id, archived_at) "
+                     "VALUES (?, 'APP-0', '2026-12-01T00:00:00Z')", (request_id,))
+        conn.commit()
+
+    assert store.archive_old_job_runs(retention_days=15) == 1
+
+    assert _count(store, "job_runs") == 0 and _count(store, "app_command_requests") == 0
+    assert _count(store, "app_command_requests_history") == 1
+
+
 def test_a_request_for_a_run_that_stays_is_left_alone(tmp_path):
     """Only the requests naming an archived run move. A live one is still somebody's open record."""
     store = _store_with_runs(tmp_path, [40, 1])

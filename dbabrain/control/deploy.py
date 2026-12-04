@@ -26,9 +26,13 @@ from dbabrain.control._support import (
     sftp_put_files,
     sftp_put_tree,
     ssh_capture,
+    remember_store_key,
     ssh_connect,
     ssh_run,
+    worker_connect,
 )
+from dbabrain.control import sealed_worker
+from dbabrain.lib import sealed_tree
 from dbabrain.lib.data_files import local_only_names, required_in_bundle
 from dbabrain.lib.timezone import file_stamp
 from dbabrain.lib.secret_text import resolve_cli_key
@@ -197,12 +201,18 @@ def superseded_dirs(bundle: Path, remote_subdirs: dict[str, list[str]]) -> dict[
     return superseded
 
 
+def _files_root(client, remote_dir: str) -> str:
+    """Where the worker's ``data/`` and ``assets/`` folders are: its sealed tree on a sealed worker."""
+    return sealed_worker.tree_dir(remote_dir) if sealed_worker.is_sealed(client) else remote_dir
+
+
 def _remote_subdirs(client, remote_dir: str) -> dict[str, list[str]]:
     """The top-level subdirectory names the worker currently has under each owned directory."""
     found: dict[str, list[str]] = {}
+    root = _files_root(client, remote_dir)
     for owned in BUNDLE_OWNED_DIRS:
         rc, out, _err = ssh_capture(
-            client, f"find {shlex.quote(f'{remote_dir}/{owned}')} -mindepth 1 -maxdepth 1 -type d"
+            client, f"find {shlex.quote(f'{root}/{owned}')} -mindepth 1 -maxdepth 1 -type d"
         )
         if rc != 0:
             # A first deploy has no such directory yet; there is nothing to compare against.
@@ -225,7 +235,7 @@ def prune_superseded_dirs(client, bundle: Path, remote_dir: str) -> dict[str, li
     for owned, names in superseded.items():
         ssh_run(client, f"mkdir -p {shlex.quote(f'{quarantine}/{owned}')}", quiet=True)
         for name in names:
-            ssh_run(client, f"mv {shlex.quote(f'{remote_dir}/{owned}/{name}')} "
+            ssh_run(client, f"mv {shlex.quote(f'{_files_root(client, remote_dir)}/{owned}/{name}')} "
                             f"{shlex.quote(f'{quarantine}/{owned}/{name}')}")
     return superseded
 
@@ -235,8 +245,16 @@ def copy_bundle(*, host: str, user: str, password: str, port: int = 22,
     bundle = Path(bundle) if bundle else BUNDLE_DIR
     if not (bundle / IMAGE_TAR_NAME).exists():
         raise SystemExit(f"{bundle / IMAGE_TAR_NAME} not found. Run build-image first.")
-    client = ssh_connect(host, user, password, port)
+    client = worker_connect(host, user, password, port, remote_dir=remote_dir)
     try:
+        if sealed_worker.is_sealed(client):
+            # A sealed worker (2.0.0): config.json, data/, assets/ and the inventory go into its tree
+            # sealed with its public key (control.sealed_worker), and the compose file the bundle
+            # carries is the sealed one - the template's clear binds would put them back on its disk.
+            compose = bundle / "docker-compose.yml"
+            compose.write_text(sealed_tree.sealed_compose(compose.read_text(encoding="utf-8")), encoding="utf-8")
+            print(f"The worker keeps its files sealed: they are sealed here and land in {remote_dir}/sealed; "
+                  "its daemon opens them into memory at unlock.")
         print(f"Preparing {remote_dir} (sudo) ...")
         # The deploy user must own what the bundle overwrites, but the chown must NOT reach
         # `containers/`: the lab DB containers bind-mount their data and backup directories from
@@ -313,8 +331,12 @@ def push_selected(*, host: str, user: str, password: str, port: int = 22,
     reclaim_worker_files(host=host, user=user, password=password, port=port,
                          remote_dir=remote_dir)
 
-    client = ssh_connect(host, user, password, port)
+    client = worker_connect(host, user, password, port, remote_dir=remote_dir)
     try:
+        sealed = sealed_worker.is_sealed(client)
+        if sealed:
+            print("The worker keeps its files sealed: each is sealed here with its public key and lands in "
+                  f"{remote_dir}/sealed; its daemon opens it into memory within a pass (about 10 s).")
         print("\n=== push ===")
         done = [0]
 
@@ -326,9 +348,13 @@ def push_selected(*, host: str, user: str, password: str, port: int = 22,
     finally:
         client.close()
 
-    print(f"\nPushed {len(pairs)} file(s). The worker reads them on its next run: data/ and "
-          "assets/ are bind mounts, the scheduler re-reads app_commands.json every scan, and "
-          "every app command is a fresh process - so nothing is restarted here.")
+    if sealed:
+        print(f"\nPushed {len(pairs)} file(s), sealed. The daemon opens them into memory on its next pass; "
+              "a locked daemon at its unlock - nothing is restarted here.")
+    else:
+        print(f"\nPushed {len(pairs)} file(s). The worker reads them on its next run: data/ and "
+              "assets/ are bind mounts, the scheduler re-reads app_commands.json every scan, and "
+              "every app command is a fresh process - so nothing is restarted here.")
     print("A change under dbabrain/ is code, not config; that still needs a full deploy.")
     return len(pairs)
 
@@ -399,7 +425,8 @@ def reclaim_worker_files(*, host: str, user: str, password: str, port: int = 22,
         # A directory the worker does not have is skipped, so a fresh host is silent, not an error.
         rc = ssh_run(
             client,
-            f"for d in {shlex.quote(f'{remote_dir}/data')} {shlex.quote(f'{remote_dir}/assets')}; do "
+            f"for d in {shlex.quote(f'{remote_dir}/data')} {shlex.quote(f'{remote_dir}/assets')} "
+            f"{shlex.quote(sealed_worker.tree_dir(remote_dir))}; do "
             f"[ -d \"$d\" ] && chown -R {shlex.quote(f'{user}:{user}')} \"$d\"; done; true",
             sudo=True,
             check=False,
@@ -476,6 +503,13 @@ def deploy(*, host: str, user: str, password: str, port: int = 22,
               "the bot since the last deploy — SQL tasks, Telegram groups/users, docker db\n"
               "connections — is DELETED. Pass --merge to keep it.")
     if merge_worker:
+        # A sealed worker's files are opened here with this passphrase (2.0.0, control.sealed_worker).
+        try:
+            _store_key = resolve_cli_key(key, key_base64)
+        except ValueError:
+            _store_key = ""
+        if _store_key:
+            remember_store_key(_store_key)
         # BEFORE build-image, because the bundle is assembled from the master's data/ and assets/
         # and then overwrites the worker's wholesale. Anything the bot registered on the worker
         # since the last deploy — a SQL task, a chat, a user, a database password — exists only

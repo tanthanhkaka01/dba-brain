@@ -35,6 +35,7 @@ from typing import Any
 
 from dbabrain.lib import errors
 from dbabrain.lib import ai_assist as A
+from dbabrain.lib import sealed_tree as _sealed
 # Every value of the secret store taken out of an answer - one class, lib's, since the MCP server
 # needed it too (0.38.0); this module carried a second copy of it.
 from dbabrain.lib.redaction import Redactor
@@ -215,7 +216,8 @@ def _list_files(context: ToolContext, args: dict[str, Any]) -> ToolOutput:
 
 
 def _text_of(path: Path) -> str:
-    data = path.read_bytes()
+    # An archived log or a report page is sealed in place on a sealed worker (plan S7): opened in memory.
+    data = _sealed.read_opened(path)
     if b"\x00" in data[:8192]:
         raise ValueError("a binary file is not read.")
     return data.decode("utf-8", errors="replace")

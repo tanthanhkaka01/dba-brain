@@ -125,6 +125,8 @@ class SqlRunsMixin:
         self.initialize()
         result_json = json.dumps(result if result is not None else {}, ensure_ascii=False, sort_keys=True)
         metadata_json = json.dumps(metadata or {}, ensure_ascii=False, sort_keys=True)
+        # Never below 0: a wall clock set back under the run is not the run's length (2026-12-03).
+        duration_ms = None if duration_ms is None else max(0, int(duration_ms))
         values = [status, level, message, finished_at, duration_ms, row_count, result_json,
                   error_text, metadata_json, sql_run_id]
         guard = ""

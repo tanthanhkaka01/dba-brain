@@ -57,6 +57,16 @@ jobs:
             exit 1
           fi
 
+      # The licenses check once more, on the day of the release (2.0.0): the requirements are ranges, so
+      # the libraries the image is about to be built with are resolved today, not on the day the commit's
+      # `licenses` run went green. Same test, same complete environment.
+      - name: Every library is named in the notices and none is under an unreviewed license
+        env:
+          DBABRAIN_LICENSE_CHECK: complete
+        run: |
+          python -m pip install ".[all]" -r requirements.txt pytest packaging
+          python -m pytest tests/test_third_party_notices_cover_every_installed_library.py -q -p no:cacheprovider
+
       - uses: actions/upload-artifact@v4
         with:
           name: distributions
@@ -122,12 +132,23 @@ jobs:
           labels: |
             org.opencontainers.image.description=DBA Brain - open-source DBA toolkit for SQL Server, Oracle, PostgreSQL and MySQL
 
+      # A buildx builder of its own (docker-container driver): the default `docker` driver cannot write
+      # attestations, and asked to, the build fails.
+      - uses: docker/setup-buildx-action@v3
+
+      # 2.0.0: the image carries an SPDX SBOM - every OS package and Python library in it, at the version
+      # built - and a SLSA provenance of how it was built, both made by BuildKit and pushed beside the
+      # image. Read with `docker buildx imagetools inspect <tag> --format '{{ json .SBOM }}'` (`.Provenance`).
+      # The image is the one artifact of a release whose dependency versions are fixed; the package's are
+      # ranges resolved at install time, so it has no inventory of its own to publish.
       - uses: docker/build-push-action@v6
         with:
           context: .
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          sbom: true
+          provenance: mode=max
 
       # The image is documented as runnable with nothing mounted, and as not running as root.
       # Both are checked here, against the image that was just pushed, because an image nobody
@@ -140,3 +161,37 @@ jobs:
           test "$uid" != "0" || { echo "the image runs as root"; exit 1; }
           docker run --rm "$tag" --help > /dev/null
           echo "ok: $tag runs as uid $uid with no config mounted"
+
+  # The image's SBOM as a file on the GitHub Release (2.0.0), for a reader with no Docker to run
+  # `imagetools inspect`. A job of its own so that only it holds `contents: write`, which attaching a
+  # file to a release needs, and the job that pushes the image does not.
+  sbom-asset:
+    needs: image
+    runs-on: ubuntu-latest
+    if: github.event_name == 'release'
+    permissions:
+      contents: write        # to attach the file to the release
+      packages: read
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # One platform is built, so `.SBOM` is `{"SPDX": ...}` (read on a test build, 2026-12-03); a
+      # multi-platform image would key it by platform, and the second form takes the first one then.
+      # `-e` fails the step on a missing SBOM instead of attaching `null`.
+      - name: Attach the image's SBOM to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          image="ghcr.io/${{ github.repository_owner }}/dbabrain:${version}"
+          file="dbabrain-${version}-image.spdx.json"
+          docker buildx imagetools inspect "$image" --format '{{ json .SBOM }}' \
+            | jq -e 'if has("SPDX") then .SPDX else (to_entries[0].value.SPDX) end' > "$file"
+          jq -e '.spdxVersion and (.packages | length > 0)' "$file" > /dev/null
+          echo "$(jq '.packages | length' "$file") packages in $file"
+          gh release upload "$GITHUB_REF_NAME" "$file" --repo "$GITHUB_REPOSITORY" --clobber

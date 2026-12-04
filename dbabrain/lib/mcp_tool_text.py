@@ -94,7 +94,9 @@ TOOL_TEXT: dict[str, str] = {
     "query-plan": "Show one statement's estimated plan without running it: SQL Server SHOWPLAN_XML with cost, top "
                   "operators and missing indexes; PostgreSQL and MySQL EXPLAIN without ANALYZE.",
     "db-activity": "Show what a server runs now: running requests, who blocks whom, current waits, and the top "
-                   "queries since their plans were cached.",
+                   "queries since their plans were cached - and, on SQL Server, the last deadlocks system_health kept "
+                   "(view deadlocks: each process's statement, the locks it held and the one it waited for) and its error log "
+                   "(view errorlog: log_number 0 is the current log, search filters the lines).",
     "trace-session": "List every open transaction on one SQL Server with the application user behind it (decoded "
                      "from context_info), filtered by age, session or blocking.",
     "db-status": "Check one instance's state at the depth asked - reachable, each database queryable - with one "

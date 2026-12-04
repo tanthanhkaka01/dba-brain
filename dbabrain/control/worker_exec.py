@@ -21,7 +21,7 @@ import shlex
 import sys
 
 from dbabrain.control._support import DEFAULT_CONTAINER, ssh_connect, ssh_run
-from dbabrain.control.worker_unlock import keyed_exec_script
+from dbabrain.control.worker_unlock import key_stdin, keyed_exec_script
 from dbabrain.lib.secret_text import redact_key_arguments
 
 
@@ -46,8 +46,8 @@ def run_worker_command(*, host: str, user: str, password: str | None, port: int 
         try:
             print(f"# worker {user}@{host}", flush=True)
             print(f"[remote] $ docker exec {container} {redact_key_arguments(quoted)}", flush=True)
-            result = client.run_script(keyed_exec_script(container, secret_key, cmd,
-                                                         header="dbabrain: worker-run"))
+            result = client.run_script(keyed_exec_script(container, cmd, header="dbabrain: worker-run"),
+                                       stdin=key_stdin(secret_key))
             if result.stdout:
                 print(result.stdout.rstrip())
             if result.stderr:

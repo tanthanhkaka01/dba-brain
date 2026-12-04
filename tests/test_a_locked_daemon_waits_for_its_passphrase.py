@@ -183,10 +183,9 @@ class _Worker:
         waiting = "pending" if self.file is not None else "none"
         return _Run(f"/run/dbabrain/unlock\n{waiting}\n{json.dumps(self.state)}\n")
 
-    def run_script(self, script):
+    def run_script(self, script, *, stdin=None):
         self.scripts.append(script)
-        encoded = script.split("printf %s '", 1)[1].split("'", 1)[0]
-        self.file = base64.b64decode(encoded).decode("utf-8")
+        self.file = base64.b64decode(stdin.strip()).decode("utf-8")
         return _Run()
 
 
@@ -202,7 +201,8 @@ def test_a_locked_daemon_is_handed_its_passphrase_and_says_unlocked():
     code, said = _unlock(worker)
 
     assert code == 0 and "unlocked" in said[-1]
-    assert len(worker.scripts) == 1 and SECRET not in worker.scripts[0]
+    encoded = base64.b64encode(SECRET.encode()).decode()
+    assert len(worker.scripts) == 1 and SECRET not in worker.scripts[0] and encoded not in worker.scripts[0]
     first_line = worker.scripts[0].splitlines()[0]
     assert first_line.startswith("#"), "the one line the remote gate echoes carries nothing"
 
@@ -255,27 +255,38 @@ def test_the_scripts_hand_the_passphrase_over_on_no_argv(tmp_path):
            "DBABRAIN_UNLOCK_FILE": str(tmp_path / "run" / "unlock")}
     env.pop("DBABRAIN_SECRET_KEY", None)
 
-    subprocess.run(["sh", "-s"], input=worker_unlock.unlock_write_script("dbabrain", SECRET),
+    # Run as remote_exec runs a script over SSH: from a file, the key on the session's stdin.
+    unlock_script = tmp_path / "unlock.sh"
+    unlock_script.write_text(worker_unlock.unlock_write_script("dbabrain"), encoding="utf-8")
+    subprocess.run(["sh", str(unlock_script)], input=worker_unlock.key_stdin(SECRET),
                    text=True, check=True, env=env)
     written = tmp_path / "run" / "unlock"
     assert written.read_text(encoding="utf-8") == SECRET and oct(written.stat().st_mode)[-3:] == "600"
 
-    shown = subprocess.run(["sh", "-s"], input=worker_unlock.keyed_exec_script(
-        "dbabrain", SECRET, [sys.executable, "-c", "import os; print(os.environ['DBABRAIN_SECRET_KEY'])"]),
-        text=True, check=True, env=env, capture_output=True)
+    exec_script = tmp_path / "exec.sh"
+    exec_script.write_text(worker_unlock.keyed_exec_script(
+        "dbabrain", [sys.executable, "-c", "import os; print(os.environ['DBABRAIN_SECRET_KEY'])"]),
+        encoding="utf-8")
+    shown = subprocess.run(["sh", str(exec_script)], input=worker_unlock.key_stdin(SECRET),
+                           text=True, check=True, env=env, capture_output=True)
     assert shown.stdout.strip() == SECRET
+    encoded = base64.b64encode(SECRET.encode()).decode()
+    for placed in (unlock_script, exec_script):
+        text = placed.read_text(encoding="utf-8")
+        assert SECRET not in text and encoded not in text, "the script file on the host holds no key"
     assert SECRET not in argv_log.read_text(encoding="utf-8")
 
 
 def test_worker_status_puts_the_passphrase_on_no_argv(monkeypatch):
-    commands, scripts = [], []
+    commands, scripts, stdins = [], [], []
 
     class Client:
         def run(self, command):
             return _Run(f"/run/dbabrain/unlock\nnone\n{json.dumps({'state': 'unlocked', 'at': '1'})}\n")
 
-        def run_script(self, script):
+        def run_script(self, script, *, stdin=None):
             scripts.append(script)
+            stdins.append(stdin)
             return _Run("status ok")
 
         def close(self):
@@ -289,7 +300,9 @@ def test_worker_status_puts_the_passphrase_on_no_argv(monkeypatch):
 
     encoded = base64.b64encode(SECRET.encode()).decode()
     assert not any(encoded in command or "--key" in command for command in commands)
-    assert len(scripts) == 1 and "dbabrain.db.cli node-status" in scripts[0] and SECRET not in scripts[0]
+    assert len(scripts) == 1 and "dbabrain.db.cli node-status" in scripts[0]
+    assert SECRET not in scripts[0] and encoded not in scripts[0], "the key is on stdin, not in the script"
+    assert stdins == [encoded + "\n"]
 
 
 # --------------------------------------------------------------------------- #
@@ -310,6 +323,7 @@ def test_a_list_style_entry_becomes_the_unlock_file_too():
     plan = deploy_code.plan_compose(LIST_STYLE, "dbabrain:1.1")
 
     assert "      - DBABRAIN_UNLOCK_FILE=/run/dbabrain/unlock\n" in plan.text
+    assert "      - DBABRAIN_SECRET_SOCKET=/run/dbabrain/broker.sock\n" in plan.text
     assert "SECRET_KEY" not in plan.text
     assert plan.text.index("/run/dbabrain:/run/dbabrain") < plan.text.index("./data:")
 

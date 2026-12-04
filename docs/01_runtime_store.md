@@ -216,8 +216,67 @@ What the adapter does translate:
 | `INTEGER` / `REAL` / `BLOB` (DDL only) | `BIGINT` / `DOUBLE PRECISION` / `BYTEA` | restricted to DDL so a query mentioning "integer" in a string literal is untouched |
 | `cursor.lastrowid` | `lastval()` | session-scoped, and every `with store.connect()` owns its connection, so nothing else can move it |
 | `json_valid()`, `json_extract()` | compatibility functions created in the store schema | `json_valid` is in 12 CHECK constraints; a regex rewrite would have to understand JSON path syntax. As functions, the store's SQL text stays valid on both engines |
+| `substr(moment, 1, 16)` | `substr(timestamptz, int, int)`, a compatibility function (2.0.0) | the store cuts a moment to its day or minute on its UTC text; the function cuts the same text from a `timestamptz` |
 
 `PostgresConnection` also mirrors `sqlite3`'s context-manager contract (commit on clean exit, roll back on exception) and additionally **closes** the connection — the store never reuses one after its `with` block, and PostgreSQL has a bounded `max_connections`, so leaving them open would exhaust the server.
+
+### Typed columns (2.0.0, 1.504)
+
+Every column is declared once, in the store's DDL, with its type and its limit - the operator,
+2026-12-03: *PostgreSQL must not store text for a datetime column; every column with its type and a clear
+limit*. Until 2.0.0 the DDL was SQLite's (588 bare `TEXT`, 247 `INTEGER`, 11 `REAL`) and PostgreSQL took it
+as written.
+
+| Declared | PostgreSQL | SQLite | Read back as (both) |
+| --- | --- | --- | --- |
+| `TIMESTAMPTZ` - every moment, UTC | `timestamptz` (the session runs in UTC) | `TEXT` | `YYYY-MM-DDTHH:MM:SS[.ffffff]Z` |
+| `BOOLEAN` - every flag | `boolean` | `INTEGER` | `0` / `1` |
+| `NUMERIC(p, s)` - money (18,8), durations (18,3), SLA percentages (12,4) | `numeric(p, s)` | `REAL` | float |
+| `JSON` - every document column | `json` (not `jsonb`: its text is kept as written) | `TEXT` | its text |
+| `VARCHAR(4000)` - names, codes, paths, states | `varchar(4000)` | `TEXT` | text |
+| `TEXT` - free text only (an answer, an error, a command's output, a message) | `text` | `TEXT` | text |
+| `INTEGER` | `bigint` | `INTEGER` | int |
+
+SQLite gets the same DDL through `SqliteConnection` (a `sqlite3.Connection` that renders the type words of a
+`CREATE`/`ALTER TABLE` as its storage classes; nothing else changes), so it runs as it always has. A
+SQL literal compares a flag with `TRUE`/`FALSE`, which both engines read; an optional moment filter binds
+`NULL`, never `''`, which is no `timestamptz`. Telegram's `message_date` is a moment since 2.0.0 (it held the
+Unix time). New columns follow the same table: never a bare `TEXT` for a moment, a flag or a document -
+`tests/test_every_store_column_has_its_type.py` holds it.
+
+**A PostgreSQL store made before 2.0.0 is refused** by every store until it is moved (its `schema_meta.updated_at`
+is still `text`):
+
+```bash
+# every dbabrain process that writes the store stopped first
+python -m dbabrain.db.cli migrate-types            # reads: what changes, and what would not convert
+python -m dbabrain.db.cli migrate-types --apply    # moves it; refused while a dbabrain session is connected
+```
+
+It compares the live columns against what this version makes - every store builds its schema into a scratch
+`<schema>_typed_probe` beside the live one, dropped at the end - and counts, in one scan per table, the values
+that would not convert (a moment that does not read as one, JSON that is not, a text past its limit). With
+`--apply`: the restore moments written in other clocks are moved to UTC; the views are dropped; each table is
+moved in one transaction and one rewrite (`''` becomes `NULL`, `0/1` false/true, a Unix time a moment; a text is
+assigned, never cut); its partial indexes and 0/1 CHECKs are made again as the scratch schema has them;
+`schema_meta` goes last; every store's `initialize` then puts back the views and functions. A table that fails
+rolls back alone and is named, and the command run again goes on from there. Every changed table is rewritten
+whole: measure it on a copy of the store first. A SQLite store has nothing to move; an older SQLite file keeps
+the rows it wrote before (`LATEST`, Unix times) as they are.
+
+**Or copy it into a new schema** and leave the old one as the way back:
+
+```bash
+python -m dbabrain.db.cli migrate-types --into dbabrain --apply [--replace]
+```
+
+Every store's `initialize` makes the typed store in that schema; each table is then copied into its twin in one
+`INSERT ... SELECT` with the same conversions (its plain indexes and CHECKs set aside for the load and made again,
+the foreign keys' triggers off - the rows come whole from a store that held them - the identity carried on from
+the highest id). The restore moments are moved on a session copy of their two tables, so the source schema is
+never written; `schema_meta` is the new version's own. `--replace` drops the schema first when it already holds
+tables. The copy holds the rows of the moment each table was read: stop the writers for the one that is kept,
+then point `data/store_config.json`'s `schema` at the new schema on every node.
 
 ### Schema initialization and concurrency
 
@@ -296,7 +355,9 @@ DBABRAIN_STORE_CONFIG=/tmp/pg_store_config.json python -m dbabrain.db.cli check
 
 The schema is introspected from the live SQLite database (`sqlite_master` + `PRAGMA`), never restated in the migration code — the store's tables are created in four modules (`db/store.py`, `db/metric_store.py`, `db/sla_store.py`, `db/backup_restore_history.py`) and grow by additive migration, so a hand-written PostgreSQL copy would drift. What the translation guarantees:
 
-- SQLite affinity rules → `BIGINT` / `TEXT` / `DOUBLE PRECISION` / `BYTEA` / `NUMERIC`.
+- SQLite affinity rules → `BIGINT` / `TEXT` / `DOUBLE PRECISION` / `BYTEA` / `NUMERIC`. The copy is therefore
+  an untyped store, refused by 2.0.0 until `db.cli migrate-types --apply` has moved it (see *Typed columns*):
+  run it after the copy and before the first node starts on the new store.
 - `INTEGER PRIMARY KEY AUTOINCREMENT` → `BIGINT GENERATED **BY DEFAULT** AS IDENTITY`, so the original ids are inserted as-is; the sequence is re-based from the copied data afterwards. (`ALWAYS` would reject them, and skipping the re-base makes the first post-migration insert collide.)
 - Composite primary keys, `UNIQUE` table constraints (kept as constraints, so `ON CONFLICT` upserts keep working), and `DESC` index direction all survive.
 - The store's `strftime('%Y-%m-%dT%H:%M:%SZ','now')` default becomes `to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')` — byte-identical output. An untranslatable expression default **raises** rather than being dropped.
@@ -441,7 +502,11 @@ The path form is deliberate: ~20 call sites in `dbabrain/` and the whole test su
 found them). Each row keeps the id it had in `job_runs` / `metric_results`, and that is its key now:
 a store made from 0.24.0 declares `log_id` and `result_id` `PRIMARY KEY` (`BIGINT PRIMARY KEY` on
 PostgreSQL - a key, not an identity, so the migration tool still copies the archive by its
-timestamp).
+timestamp). 2.0.0 keys the third archive, `app_command_requests_history`, by `request_id` (the
+operator, 2026-12-03: *every table has a primary key, SQLite and PostgreSQL*); the sweep skips a request
+already there. Every archive's insert is `ON CONFLICT DO NOTHING` with no target - two metric batches
+archiving at once collided on the key the minute the worker moved onto it - which also runs on a store
+whose archive has no key yet, so a key never refuses a row and never stops a sweep.
 
 A store made before keeps its tables: `CREATE TABLE IF NOT EXISTS` changes nothing that exists.
 **No app adds the key on its own.** On this estate's `dbabrain` schema the archive is ~14 million rows
@@ -454,9 +519,40 @@ python -m dbabrain.db.cli archive-keys                # reads only: rows, missin
 python -m dbabrain.db.cli archive-keys --apply        # keys every table the report found clean
 ```
 
-Each table answers `keyed` (nothing to do), `ready`, `blocked` (a missing or duplicated id - left
-alone, named, exit 1) or, with `--apply`, `keyed-now`. On PostgreSQL the key is added where the
-table stands; a SQLite table is rebuilt from the new declaration and its indexes re-made.
+Each table answers `keyed` (nothing to do), `ready`, `blocked` (a missing id, or an id held by rows that
+differ - left alone, named, exit 1) or, with `--apply`, `keyed-now`. An id held twice by the same row (an
+archive pass run again; the estate's archives held 544 and 9232) is kept once and the key goes on.
+
+**2.0.0: no store is left keyless** (the operator, 2026-12-03: *every table has a primary key, SQLite and
+PostgreSQL*). A SQLite store keys its archives itself when it is initialized - one node's file, rebuilt in
+seconds; a PostgreSQL store is keyed by `db migrate-types` (in place, after the types; `--into` makes every
+table keyed from the start). `archive-keys` stays for a store that answered `blocked`. On PostgreSQL the key is added where the
+table stands; a SQLite table is rebuilt from the new declaration and its indexes re-made (in SQLite's
+legacy rename, so `metric_results_all` keeps reading the archive by its name).
+
+### One relation for a past day - `metric_results_all` and `db.cli archive-index` (2.88.13)
+
+A question about a day months back - what blocked a server on 7 October - is answered only from rows the
+collector has moved to `metric_results_archive`; the server itself (Agent job history, the DMVs, the plan cache)
+has long forgotten it. Every agent in the Claude bench's round 2 UNIONed the two tables by hand, and one such
+SELECT took 44 s on a 50 M-row archive that was indexed by `collected_at` only - the archive was deliberately left
+unindexed as "read by hand" (see `store_schema.py`), which stopped being true once agents trace history in it.
+
+- **`metric_results_all`** (a view, `MetricStore` schema 2): every live and archived sample, the archive's
+  columns; `archived_at` is NULL for a live row. `CREATE VIEW IF NOT EXISTS` on SQLite, `CREATE OR REPLACE VIEW`
+  on PostgreSQL. `store-schema` lists it; `store-query` reads it.
+- **`ix_metric_results_archive_server_metric_time`** on `(server_id, metric_code, collected_at)`, the live
+  table's own read index.
+
+A store made before gets both from the schema-2 DDL, but a plain `CREATE INDEX` on a big archive holds every
+write to it - with the schema lock taken - while it builds. Build it first, without stopping writes:
+
+```bash
+python -m dbabrain.db.cli archive-index            # reads only: present / missing / INVALID
+python -m dbabrain.db.cli archive-index --apply    # CREATE INDEX CONCURRENTLY on PostgreSQL, then the view
+```
+
+An `INVALID` index (a concurrent build that was stopped) is dropped and rebuilt by `--apply`.
 
 ## Core Tables
 
@@ -796,7 +892,7 @@ under rules R03 - *`db` does not import `common` either*; they import only `lib`
 
 | Module | Responsibility | Key public API |
 | --- | --- | --- |
-| `read_only_query.py` | (0.38.0, 1.312 - moved down from `telegram.ai_tools`) The store read for a model: `store_schema` (its tables and columns, a blocked table neither listed nor readable) and `store_query` (one SELECT through `lib.read_only_sql`, in a read-only transaction with a statement timeout, always rolled back, capped at `max_rows` and saying when it was cut). Used by the Telegram assistant and the MCP server | `store_schema`, `store_query` |
+| `read_only_query.py` | (0.38.0, 1.312 - moved down from `telegram.ai_tools`) The store read for a model: `store_schema` (its tables and columns, a blocked table neither listed nor readable) and `store_query` (one SELECT through `lib.read_only_sql`, in a read-only transaction with a statement timeout, always rolled back, capped at `max_rows` and saying when it was cut). Used by the Telegram assistant, the MCP server and, since 2.88.12, the command line: `db.cli store-schema '{"table": ...}'` and `db.cli store-query '{"sql": "SELECT ...", "max_rows": N}'` (JSON, `@file` or `-`), with the MCP server's limits from `data/mcp_tools.json` - a CLI agent had no way to the store's rows but the ready-made reports (Claude bench round 2) | `store_schema`, `store_query` |
 | `restore_drill.py` | Was a restore actually *proven* for this database inside its policy window — the question behind the `restore-drill-status` CLI. A backup that exists is not a backup that restores. | drill status per database |
 | `sql_run_history.py` | What the SQL task runner has actually been **doing** — `sql_runs` read back for a person, newest first, each run with the reason it failed. `sql_tasks` answers what is configured; this answers what ran, and the two never import each other. | `collect`, `render` |
 | `node_status.py` | (1.0.0, was `jobs.status`) This node's app commands - on this node?, active, last run, its status, due now, inside its window - and metric freshness per target: `db.cli node-status [--json] [--no-metrics]`. It reads by `lib.app_schedule`, the rules the daemon schedules by, so the master's `control worker-status` runs a shared command in the worker's container, not the jobs app's CLI (rules R42; the full suite of 2026-11-21). `python -m dbabrain.jobs.status` still answers, as this module | `build_status`, `render` |

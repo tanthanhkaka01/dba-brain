@@ -26,6 +26,7 @@ from dbabrain.lib.coerce import as_float
 from dbabrain.lib.paths import TOOL_ROOT  # noqa: F401 - one definition, see that module
 from dbabrain.lib.target_flags import is_reports_enabled
 from dbabrain.lib.timezone import file_stamp, label_from_file_stamp
+from dbabrain.lib import sealed_tree as _sealed
 
 
 DISK_WARN_PCT = 15.0
@@ -738,7 +739,7 @@ def _render_markdown(data, date_iso, exclude_ip_prefixes=EXCLUDE_IP_PREFIXES):
 def build_inventory_summary(*, inventory: str | Path = DEFAULT_INVENTORY,
                             output_dir: str | Path = ".", date: str | None = None,
                             exclude_ip_prefixes=EXCLUDE_IP_PREFIXES) -> dict:
-    data = json.loads(Path(inventory).read_bytes().decode("utf-8-sig"))
+    data = json.loads(_sealed.read_opened(Path(inventory)).decode("utf-8-sig"))
     stamp = date or file_stamp()
     date_iso = label_from_file_stamp(stamp)
     out_dir = Path(output_dir)

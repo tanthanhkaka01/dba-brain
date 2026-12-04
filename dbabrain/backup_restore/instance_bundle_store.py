@@ -30,6 +30,7 @@ from typing import Any
 
 from dbabrain.lib import errors
 from dbabrain.lib import repository_keys as K
+from dbabrain.lib.secret_temp import secret_temp_dir
 from dbabrain.transport import common_cli
 
 #: The files a carried bundle is, in its repository folder.
@@ -146,7 +147,8 @@ def open_for_restore(plan: Any, *, source_server_id: str, data_dir: Any = None, 
     source = str(getattr(plan, "source", "") or "node")
     if source == "node":
         return OpenedBundle(instance_bundle_dir(source_server_id), said=f"the dbabrain node's copy for {source_server_id}")
-    temporary = Path(tempfile.mkdtemp(prefix="dbabrain_bundle_"))
+    # An opened bundle holds the source's logins: in memory (a tmpfs on a Linux node), never on disk.
+    temporary = Path(tempfile.mkdtemp(prefix="dbabrain_bundle_", dir=secret_temp_dir()))
     try:
         if source == "server":
             host = _host_of(str(plan.server_id), secrets=secrets or {}, data_dir=data_dir)

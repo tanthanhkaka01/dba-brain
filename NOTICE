@@ -7,6 +7,9 @@ This product bundles Tabler 1.6.1, Copyright 2018-2026 The Tabler Authors, under
 which includes portions of Bootstrap, Copyright 2011-2026 The Bootstrap Authors, under the MIT
 License: dbabrain/lib/vendor/tabler/LICENSE and dbabrain/lib/vendor/tabler/LICENSE-bootstrap.txt.
 
+This product bundles the fonts Manrope, Space Grotesk and JetBrains Mono, under the
+SIL Open Font License 1.1: dbabrain/lib/vendor/site_kit/fonts/<family>/LICENSE.
+
 The licenses of the libraries DBA Brain uses, and of the software in its container image
 (ghcr.io/tanthanhkaka01/dbabrain) - among it Microsoft ODBC Driver 17 and 18 for SQL Server,
 under Microsoft's license terms - are in THIRD_PARTY_NOTICES.md.

@@ -37,7 +37,14 @@ class DbInspectError(errors.RequestError):
 #: A name as a person writes it: `schema.table`, `[dbo].[Orders]`, `"Sales"."Order Lines"`. No quote of the
 #: literal kind, no comment, no separator - it is written into the SQL as a literal.
 _NAME = re.compile(r"""^[\w$#@ .\[\]"`-]{1,256}$""", re.UNICODE)
-VIEWS = ("requests", "blocking", "waits", "top_queries")
+VIEWS = ("requests", "blocking", "waits", "top_queries", "deadlocks", "errorlog")
+#: Views only SQL Server answers: its system_health session keeps the deadlocks; PostgreSQL and Oracle write theirs
+#: to the server log and the alert log, which this command does not read. The error log is read through
+#: sp_readerrorlog, which a read-only run-sql refuses (it is an EXEC) - so an agent had no way to it at all.
+SQLSERVER_ONLY_VIEWS = ("deadlocks", "errorlog")
+#: SQL Server keeps the current error log and, by default, six before it (up to 99 when the DBA raises it).
+MAX_LOG_NUMBER = 99
+MAX_SEARCH_CHARS = 200
 DEFAULT_MAX_ROWS = 50
 MAX_PLAN_CHARS = 200_000
 
@@ -354,6 +361,49 @@ SELECT TOP ({n}) qs.execution_count, qs.total_worker_time / 1000 AS total_cpu_ms
 FROM sys.dm_exec_query_stats qs CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) t
 ORDER BY qs.total_worker_time DESC
 """,
+    # The last {n} deadlocks system_health kept (SQL Server 2017+: timestamp_utc), one row per process: what it ran,
+    # what it held and what it waited for. Claude bench S10 (2026-12-03): every agent wrote this XQuery by hand.
+    ("sqlserver", "deadlocks"): """
+WITH d AS (
+    SELECT TOP ({n}) CAST(event_data AS xml) AS x, timestamp_utc
+    FROM sys.fn_xe_file_target_read_file('system_health*.xel', NULL, NULL, NULL)
+    WHERE object_name = 'xml_deadlock_report' ORDER BY timestamp_utc DESC)
+SELECT CONVERT(varchar(33), d.timestamp_utc, 126) AS deadlock_utc, p.value('@id', 'varchar(64)') AS process_id,
+       CASE WHEN p.value('@id', 'varchar(64)')
+                 = d.x.value('(event/data/value/deadlock/victim-list/victimProcess/@id)[1]', 'varchar(64)')
+            THEN 1 ELSE 0 END AS victim,
+       p.value('@spid', 'int') AS session_id, p.value('@clientapp', 'nvarchar(128)') AS program_name,
+       p.value('@hostname', 'nvarchar(128)') AS host_name, p.value('@loginname', 'nvarchar(128)') AS login_name,
+       DB_NAME(p.value('@currentdb', 'int')) AS database_name, p.value('@isolationlevel', 'nvarchar(60)') AS isolation,
+       p.value('@trancount', 'int') AS trancount, p.value('@logused', 'bigint') AS log_used,
+       p.value('@lockMode', 'varchar(16)') AS lock_mode_wanted, p.value('@waitresource', 'nvarchar(256)') AS wait_resource,
+       STUFF((SELECT '; ' + r.value('local-name(.)', 'varchar(40)') + ' ' + ISNULL(r.value('@objectname', 'nvarchar(300)'), '')
+                     + ISNULL(' ' + r.value('@indexname', 'nvarchar(300)'), '') + ' ' + o.value('@mode', 'varchar(16)')
+              FROM d.x.nodes('event/data/value/deadlock/resource-list/*') AS rr(r)
+              CROSS APPLY r.nodes('owner-list/owner') AS oo(o)
+              WHERE o.value('@id', 'varchar(64)') = p.value('@id', 'varchar(64)') FOR XML PATH('')), 1, 2, '') AS holds,
+       STUFF((SELECT '; ' + r.value('local-name(.)', 'varchar(40)') + ' ' + ISNULL(r.value('@objectname', 'nvarchar(300)'), '')
+                     + ISNULL(' ' + r.value('@indexname', 'nvarchar(300)'), '') + ' ' + w.value('@mode', 'varchar(16)')
+              FROM d.x.nodes('event/data/value/deadlock/resource-list/*') AS rr(r)
+              CROSS APPLY r.nodes('waiter-list/waiter') AS ww(w)
+              WHERE w.value('@id', 'varchar(64)') = p.value('@id', 'varchar(64)') FOR XML PATH('')), 1, 2, '') AS waits_for,
+       LEFT(NULLIF(TRIM(CHAR(13) + CHAR(10) + CHAR(9) + ' ' FROM p.value('(executionStack/frame)[1]', 'nvarchar(max)')),
+                   'unknown'), 2000) AS statement,
+       LEFT(TRIM(CHAR(13) + CHAR(10) + CHAR(9) + ' ' FROM p.value('(inputbuf)[1]', 'nvarchar(max)')), 2000) AS input_buffer
+FROM d CROSS APPLY d.x.nodes('event/data/value/deadlock/process-list/process') AS q(p)
+ORDER BY d.timestamp_utc DESC, victim DESC
+""",
+    # The error log, newest line first: log 0 is the current one, 1 the one before the last restart or cycle. A
+    # search is the procedure's own (a substring, case-insensitive). Claude bench round 2 (2026-12-03): an outage
+    # is traced in the log, and an agent on MCP could not read it - run-sql refuses an EXEC. sp_readerrorlog, not
+    # xp_readerrorlog: VIEW ANY ERROR LOG (2022+) opens the procedure only - the xp stays refused (229), measured.
+    ("sqlserver", "errorlog"): """
+SET NOCOUNT ON;
+DECLARE @log TABLE (log_date datetime, process_info nvarchar(64), text nvarchar(max));
+INSERT INTO @log EXEC master.sys.sp_readerrorlog {log_number}, 1, {search};
+SELECT TOP ({n}) CONVERT(varchar(23), log_date, 126) AS log_time, process_info, LEFT(text, 2000) AS text
+FROM @log ORDER BY log_date DESC
+""",
     ("postgresql", "requests"): """
 SELECT pid AS session_id, usename AS login_name, client_addr::text AS host_name, application_name AS program_name,
        datname AS database_name, state AS status, wait_event_type, wait_event,
@@ -431,15 +481,44 @@ def db_activity(request: Any) -> dict[str, Any]:
         raise DbInspectError(f"db-activity has no {view!r} view for {db_type}; it has: "
                              f"{', '.join(v for e, v in _ACTIVITY if e == db_type) or 'none'}.")
     limit = _limit(request)
+    # deadlocks: max_rows counts deadlocks, and each is a row per process - two or more.
+    rows_cap = limit * 8 if view == "deadlocks" else limit
+    log_number, search = _errorlog_fields(request, view)
+    text = sql.format(n=limit, log_number=log_number,
+                      search="NULL" if not search else "N'" + _literal(search) + "'")
     try:
-        rows = (_run(parsed, sql.format(n=limit), database=parsed["database"], max_rows=limit) or [[]])[0]
+        rows = (_run(parsed, text, database=parsed["database"], max_rows=rows_cap) or [[]])[0]
     except DbInspectError as exc:
+        if view == "errorlog" and ("readerrorlog" in str(exc) or "(229)" in str(exc)):
+            raise DbInspectError("this login may not read the error log: SQL Server 2022 and later need VIEW ANY "
+                                 "ERROR LOG (GRANT VIEW ANY ERROR LOG TO <login>), earlier versions securityadmin - "
+                                 "a grant the DBA makes. The server said: " + str(exc)) from exc
         if "pg_stat_statements" in str(exc):
             raise DbInspectError("top_queries on PostgreSQL reads pg_stat_statements, which this database does not "
                                  "have: it needs shared_preload_libraries = 'pg_stat_statements' and CREATE EXTENSION "
                                  "pg_stat_statements - a change the DBA makes.") from exc
         raise
-    return {**_head(resolved, db_type, parsed["database"]), "view": view, "rows": rows, "count": len(rows)}
+    answer = {**_head(resolved, db_type, parsed["database"]), "view": view, "rows": rows, "count": len(rows)}
+    if view == "errorlog":
+        answer.update(log_number=log_number, search=search)
+    return answer
+
+
+def _errorlog_fields(request: dict[str, Any], view: str) -> tuple[int, str]:
+    """``(log_number, search)`` of an errorlog request; refused on any other view, where they would be ignored."""
+    log_number, search = request.get("log_number"), request.get("search")
+    if view != "errorlog":
+        if log_number is not None or search not in (None, ""):
+            raise DbInspectError(f"log_number and search belong to view errorlog; this is view {view!r}.")
+        return 0, ""
+    if log_number is None:
+        log_number = 0
+    if isinstance(log_number, bool) or not isinstance(log_number, int) or not 0 <= log_number <= MAX_LOG_NUMBER:
+        raise DbInspectError(f"log_number is a whole number 0 (the current log) to {MAX_LOG_NUMBER}; got {log_number!r}.")
+    search = "" if search is None else search
+    if not isinstance(search, str) or len(search) > MAX_SEARCH_CHARS:
+        raise DbInspectError(f"search is text of at most {MAX_SEARCH_CHARS} characters; got {search!r}.")
+    return log_number, search
 
 
 def _limit(request: dict[str, Any]) -> int:

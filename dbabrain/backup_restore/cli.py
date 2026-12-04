@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dbabrain.lib.secret_text import resolve_key as resolve_store_key
+
 from dbabrain.lib import errors
 import argparse
 import dataclasses
@@ -481,7 +483,7 @@ def _registration_command(args) -> int:
     except ValueError as exc:
         return _emit(response.fail(args.command, str(exc)))
     try:
-        outcome = add(request, key=os.environ.get("DBABRAIN_SECRET_KEY") or None)
+        outcome = add(request, key=resolve_store_key() or None)
     except registration.RegistrationError as exc:
         return _emit(response.fail(args.command, str(exc)))
     name = outcome.get("backup_id") or outcome.get("restore_id")

@@ -1,5 +1,5 @@
 """The *Restores* table - each restore, and under it the files it applied in order - drawn one way on
-the fleet page (``backup-restore.html``) and on a server's page (``server-metrics.html``) (0.39.0,
+the fleet's restore page (``restore.html``; ``backup-restore.html`` until 2.0.0) and on a server's page (``server-metrics.html``) (0.39.0,
 1.365).
 
 The fleet page drew it first, in Python, from :func:`backup_catalog_sections.build_restores`. The
@@ -8,16 +8,19 @@ JavaScript would drift from this one - the reason ``backup_files.js`` is one fil
 pages. So the server page carries this table as HTML, every value escaped here, and its script only
 folds it under its backup section.
 
-Two clocks, each said: a run's start and end and a file's *applied* are dbabrain's own, in UTC and
-labelled so; a backup's end, a STOPAT and where a database stopped are the SOURCE server's clock, as
-the backups' own headers state them, and are printed as recorded. What a run did not record reads
-*not recorded* - never a blank that reads as *none*.
+One clock for what dbabrain stores: a run's start and end, the moment it was asked to reach, a file's
+*applied*, a backup's end and a STOPAT are held in UTC (2.0.0, 1.504) and shown in the configured clock
+with its offset, as every moment of the page around the table. *Restored to* is that moment, or *latest*
+and the moment the newest was asked for. Where a database stopped is what the TARGET recorded, in the
+source server's clock, and is printed as recorded - a reading, not a row of the store. What a run did
+not record reads *not recorded* - never a blank that reads as *none*.
 """
 
 from __future__ import annotations
 
 from html import escape
 
+from dbabrain.lib.timezone import format_display_text
 from dbabrain.reports import backup_catalog_sections
 
 #: How many of the newest restores a page lists - the fleet's, or one server's.
@@ -26,14 +29,15 @@ RESTORE_ROWS = 60
 NOT_RECORDED = "<span class='rs-none'>not recorded</span>"
 
 
-def utc_text(value) -> str:
-    """One of dbabrain's own moments (UTC), to the minute and labelled; ``-`` when there is none."""
+def when_text(value) -> str:
+    """One of dbabrain's own moments (stored UTC) in the configured clock, labelled with its offset;
+    ``-`` when there is none."""
     text = str(value or "").strip()
-    return escape(text[:16].replace("T", " ") + " UTC") if text else "-"
+    return escape(format_display_text(text)) if text else "-"
 
 
 def as_recorded(value) -> str:
-    """A moment the TARGET or a backup's header recorded - the source server's clock, not UTC - as it is."""
+    """A moment the TARGET recorded of where a database stopped - the source server's clock - as it is."""
     text = str(value or "").strip()
     return escape(text[:19].replace("T", " ")) if text else "-"
 
@@ -97,16 +101,23 @@ def _chain_row(row: dict) -> str:
     unknown = "" if row["inCatalog"] else " <span class='rs-none'>(not in the backup catalog)</span>"
     # A skipped log carries SQL Server's reason, a failed step its error: the reason is the result.
     result = escape(row["result"]) + (" - " + escape(row["error"][:200]) if row["error"] else "")
-    last = ("STOPAT " + as_recorded(row["stopat"])) if row["stopat"] else ("recovers" if row["recovers"] else "-")
+    last = ("STOPAT " + when_text(row["stopat"])) if row["stopat"] else ("recovers" if row["recovers"] else "-")
     # Only an applied file has an applied time; one the run applied and did not stamp is not recorded.
-    applied = (utc_text(row["appliedAt"]) if row["appliedAt"]
+    applied = (when_text(row["appliedAt"]) if row["appliedAt"]
                else NOT_RECORDED if row["result"] == "applied" else "-")
     return (f"<tr><td>{escape(str(row['position']))}</td><td>{escape(row['step'])}</td>"
             f"<td class='db'>{_named(row['database'], row['restoredAs'])}</td>"
             f"<td class='file'>{escape(row['file'])}{unknown}</td>"
-            f"<td>{as_recorded(row['backupEnded']) if row['backupEnded'] else NOT_RECORDED}</td>"
+            f"<td>{when_text(row['backupEnded']) if row['backupEnded'] else NOT_RECORDED}</td>"
             f"<td class='st-{escape(row['result'])}'>{result}</td><td>{applied}</td>"
             f"<td>{last}</td></tr>")
+
+
+def _restored_to(item: dict) -> str:
+    """*Restored to*: the moment asked, or *latest* and when the newest was asked for (1.504)."""
+    if item.get("latest"):
+        return f"latest<div class='rs-run rs-when'>asked {when_text(item['moment'])}</div>"
+    return f"<span class='rs-when'>{when_text(item['moment'])}</span>"
 
 
 def restores_table(restores: list[dict], *, empty: str) -> str:
@@ -126,7 +137,7 @@ def restores_table(restores: list[dict], *, empty: str) -> str:
             chain_row_html = (
                 "<tr class='chain-row'><td colspan='7'><details><summary>the files, in the order they went in"
                 "</summary><table class='chain'><thead><tr><th>#</th><th>Step</th><th>Database</th><th>File</th>"
-                "<th>Backup finished (source's clock)</th><th>Result</th><th>Applied</th><th>Ends with</th></tr></thead>"
+                "<th>Backup finished</th><th>Result</th><th>Applied</th><th>Ends with</th></tr></thead>"
                 f"<tbody>{''.join(_chain_row(row) for row in item['chain'])}</tbody></table></details></td></tr>")
         else:
             counts = NOT_RECORDED
@@ -135,13 +146,13 @@ def restores_table(restores: list[dict], *, empty: str) -> str:
             f"<td>{escape(item['restoreId'])}<div class='rs-run'>run {escape(str(item['run']))}"
             + (f" · {escape(str(item['tier']))}" if item["tier"] else "") + "</div></td>"
             f"<td class='rs-route'><div>{escape(item['source'])}</div><div>&rarr; {escape(item['target'])}</div></td>"
-            f"<td class='rs-when'>{utc_text(item['started'])}</td>"
-            f"<td class='st-{escape(how)}'>{escape(how)}<div class='rs-run rs-when'>{utc_text(item['ended']) if item['ended'] else 'not closed'}</div>"
+            f"<td class='rs-when'>{when_text(item['started'])}</td>"
+            f"<td class='st-{escape(how)}'>{escape(how)}<div class='rs-run rs-when'>{when_text(item['ended']) if item['ended'] else 'not closed'}</div>"
             # The reason's first 160 characters, the whole of it on hover (1.394): 400 in that column
             # stood a failed run ~20 lines high.
             + (f"<div class='rs-why' title='{escape(item['error'][:2000])}'>{escape(item['error'][:160])}"
                f"{'...' if len(item['error']) > 160 else ''}</div>" if item["error"] else "") + "</td>"
-            f"<td>{escape(item['moment'])}</td><td>{landed}</td><td>{counts}</td></tr>{chain_row_html}")
+            f"<td>{_restored_to(item)}</td><td>{landed}</td><td>{counts}</td></tr>{chain_row_html}")
     body = "".join(rows) or f"<tr><td colspan='7'>{escape(empty)}</td></tr>"
     return ("<table><thead><tr><th>Restore</th><th>From &rarr; onto</th><th>Started</th><th>Ended</th>"
             "<th>Restored to</th><th>Where each database stopped</th><th>Files applied</th></tr></thead>"

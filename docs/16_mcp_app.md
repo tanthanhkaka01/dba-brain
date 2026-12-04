@@ -89,7 +89,9 @@ Package `dbabrain/mcp/` (`cli.py`, `server.py`, `relay.py` - way 2's `connect` -
   instance's `default_credential_name` in `users.json`, or the request's `credential_name`. What that login may
   do, they may do, DML and DDL included: **`run-sql` is not read-only, and is not marked so** (1.1.0, the
   operator, 2026-11-23). `run-sql` takes one statement as `sql_text`, checks that it is one SELECT
-  (`lib.read_only_sql`) and never commits; the check reads text and can be passed, so it is a guard against a
+  (`lib.read_only_sql`; on SQL Server `DECLARE @x ...;`, `SET @x = ...;` and `SET NOCOUNT ON;` may come before it,
+  each held to the same check - `read_only_batch`) and never commits; a `sql_file` is read by the node and its
+  text checked the same way, only where the node offers `read-file` (never a secret file); the check reads text and can be passed, so it is a guard against a
   mistake, not a boundary. `run-sql-write` keeps what it changed only when the request says `commit`. To keep a
   server to reading, store a login there that can only read. Both name each engine's SQL reference.
 
@@ -131,7 +133,11 @@ An app (R03): it never imports `common` - each command runs as `python -m dbabra
    `metric-batch`, `guide` and `inventory-summary` are marked as changing something. A tool marked read-only, and each
    of its fields, is named in `tests/test_an_mcp_request_cannot_reach_past_its_tool.py`: a new one fails there until it
    is judged.
-5. **Every answer is capped** at `max_chars` and says how much was cut.
+5. **Every answer is capped** at `max_chars` and says how much was cut. It is JSON on one line and text only (no
+   structured wrapper, which sent the JSON again as an escaped string); `run-sql` and `run-sql-write` answer the rows
+   once, the counts and whether it committed - not the login, driver and engine profile it connected with
+   (`lib.result_format.slim_sql_envelope`; the Claude bench of 2026-12-02 measured 14,602 characters for 62 rows
+   before, 2,195 as a table). `tests/test_an_agent_reads_sql_answers_without_padding.py`.
 6. **Every call is recorded** (`log_calls`): a `job_runs` row `mcp.<tool>` - the tool, the
    `server_id`, the node's user, duration, done or failed - shown on the console's runs page.
 7. **A tool is switched off by name** in `disabled_tools`; `enabled: false` offers none.
@@ -277,8 +283,10 @@ public `x` ships in `lib.dbabrain_key.SIGNING_PUBLIC_KEYS`); 14 days, 365 for an
 `OPERATOR_EMAILS`; one active key per account (the earlier is marked `replaced`). KV keeps each key's
 SHA-256 -> `{kid, email, iat, exp, state, node}`, never the key. `GET /key/status` (bearer: the key)
 answers its state - `active`, `grace`, `ended`, `replaced`, `revoked`, `unknown`; `POST
-/admin/key/revoke {email | kid}` takes `AUDIT_TOKEN`. The audit trail gains `key_issue` (method
-`free` / `operator`) and `key_revoke`. `dbabrain mcp connect` needs a key on the node; `serve` and
+/admin/key/revoke {email | kid}` takes `AUDIT_TOKEN`, and so does `POST /admin/key/issue {email, days,
+node?}`: a key for 1-365 days with no sign-in, for an account the operator runs (the public demo's, 30
+days, 2026-12-03), answered once as `{email, kid, expires_at, dbabrain_key}`. The audit trail gains
+`key_issue` (method `free` / `operator` / `admin`) and `key_revoke`. `dbabrain mcp connect` needs a key on the node; `serve` and
 `call` answer the tools that only read without one, and need it for a tool marked destructive (1.1.0);
 `tools` needs none.
 

@@ -99,6 +99,10 @@ KEPT_VALUES = [
     (r"'db\"ops',\s*\"DBOPS\"",
      "misspellings of the store's database name, in the list of names it may not have"),
     (r"DB Ops [·-] QuotaStaging", "what a shipped showcase page was titled on 2026-09-12, quoted"),
+    (r'source="db_ops"|\("", "db_ops"\)|"db_ops"\."t"|db_ops_typed_probe',
+     "the store's schema as a store made before 2.0.0 names it, which `db migrate-types` copies from"),
+    (r"V:\\Projects\\db_ops",
+     "this repository's folder on the operator's PC, which keeps the old name (CLAUDE.md)"),
 ]
 _KEPT = re.compile("|".join(f"(?:{pattern})" for pattern, _ in KEPT_VALUES))
 

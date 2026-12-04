@@ -96,8 +96,9 @@ def run_worker_status(*, host: str, user: str, password: str | None, port: int =
         command = ["python", "-m", "dbabrain.db.cli", "node-status", *flags]
         print()
         if secret_key:
-            result = client.run_script(worker_unlock.keyed_exec_script(container, secret_key, command,
-                                                                       header="dbabrain: worker-status"))
+            result = client.run_script(worker_unlock.keyed_exec_script(container, command,
+                                                                       header="dbabrain: worker-status"),
+                                       stdin=worker_unlock.key_stdin(secret_key))
             rc, out, err = result.exit_code, result.stdout or "", result.stderr or ""
         else:
             rc, out, err = ssh_capture(client, f"docker exec {shlex.quote(container)} "
@@ -145,6 +146,43 @@ r={root}; c={container}; me=$(id -un)
 names=$(docker inspect -f '{{{{range .Config.Env}}}}{{{{println .}}}}{{{{end}}}}' "$c" 2>/dev/null | cut -d= -f1)
 if printf '%s\n' "$names" | grep -qx 'DBABRAIN_SECRET_KEY'; then echo "passphrase in docker inspect|BAD|DBABRAIN_SECRET_KEY is in the container's configuration (on disk in config.v2.json)"
 else echo "passphrase in docker inspect|ok|not there"; fi
+if [ -e "$r/sealed/sealed_tree.json" ]; then
+  n=$(find "$r/sealed" -type f -name '*.age' 2>/dev/null | wc -l)
+  echo "worker files at rest|ok|sealed ($n files in sealed/)"
+  clear=""; for x in config.json data assets secrets runtime/instance_bundles runtime/evidence runtime/sealed_open; do
+    [ -n "$(find "$r/$x" -type f -print -quit 2>/dev/null)" ] && clear="$clear $x"; done
+  [ -z "$clear" ] && echo "clear copies on the host's disk|ok|none" || echo "clear copies on the host's disk|BAD|$clear"
+  # archive/ is root's and 0700 (it holds the clear tree): a login that cannot list it says so, never "none".
+  if [ -d "$r/archive" ] && {{ [ ! -r "$r/archive" ] || [ ! -x "$r/archive" ]; }}; then
+    echo "clear tree kept by seal-worker|BAD|$r/archive is there and $me cannot list it: look as root, delete clear_* in it"
+  else
+    left=$(ls -d "$r"/archive/clear_* 2>/dev/null | wc -l)
+    [ "$left" = 0 ] && echo "clear tree kept by seal-worker|ok|none" || echo "clear tree kept by seal-worker|BAD|$left under $r/archive (delete it)"
+  fi
+  echo "key files wider than 600|ok|sealed in the tree, clear only in the container's memory"
+  # Report pages, the SLA months and archived logs are sealed where they are by the daemon's pass (plans S7, S9):
+  # a clear one older than a minute is one the pass has not reached - a backlog, or a daemon that is not sealing.
+  for x in runtime/reports runtime/sla logs; do
+    if [ "$x" = logs ]; then set -- -maxdepth 1 -regex '.*/[^/]*_[0-9]\{{8\}}\(\.[A-Za-z0-9]*\)\?'; else set --; fi
+    n=$(find "$r/$x" "$@" -type f ! -name '.*' -mmin +1 -print0 2>/dev/null | xargs -0 -r grep -L -m1 -a '^age-encryption.org/v1' 2>/dev/null | wc -l)
+    [ "$n" = 0 ] && echo "clear files in $x|ok|none (sealed in place)" || echo "clear files in $x|BAD|$n (the daemon's pass seals them; a backlog: sealed-file seal-in-place)"
+  done
+  for x in runtime/output runtime/metric_claims; do
+    if docker inspect -f '{{{{json .HostConfig.Tmpfs}}}}' "$c" 2>/dev/null | grep -q "/$x\""; then
+      echo "$x in memory|ok|tmpfs"
+    else echo "$x in memory|BAD|not a tmpfs: it lands on the host's disk (deploy-code adds it)"; fi
+  done
+  # What Docker keeps of the container's output is clear: capped, it is the last hours only (plan S9).
+  if docker inspect -f '{{{{json .HostConfig.LogConfig}}}}' "$c" 2>/dev/null | grep -q '"max-size"'; then
+    echo "container output kept by Docker|ok|capped ($(docker inspect -f '{{{{index .HostConfig.LogConfig.Config "max-size"}}}}' "$c"))"
+  else echo "container output kept by Docker|BAD|uncapped: every day's lines in clear under /var/lib/docker (deploy-code caps it)"; fi
+  mode=$(stat -c %a "$r/sealed" 2>/dev/null)
+  case "$mode" in "") echo "sealed/ readable by any login|BAD|cannot stat $r/sealed";;
+    *[1-7]) echo "sealed/ readable by any login|BAD|$mode";; *) echo "sealed/ readable by any login|ok|$mode";; esac
+else
+echo "worker files at rest|BAD|clear on the host's disk (control seal-worker)"
+# The master's plaintext source has no use on a worker (it reads the encrypted store only).
+[ -e "$r/secrets/secret_text.json" ] && echo "plaintext secret source|BAD|$r/secrets/secret_text.json is on the worker (seal-worker moves it aside)"
 k="$r/data/ssh_keys"
 if [ -r "$k" ] && [ -x "$k" ]; then
   wide=$(find "$k" -type f -name '*.key' -perm /077 | wc -l)
@@ -160,6 +198,7 @@ else echo "key files wider than 600|BAD|$k not readable by $me - not checked"; f
 mode=$(stat -c %a "$r/data" 2>/dev/null)
 case "$mode" in "") echo "data/ readable by any login|BAD|cannot stat $r/data";;
   *[1-7]) echo "data/ readable by any login|BAD|$mode";; *) echo "data/ readable by any login|ok|$mode";; esac
+fi
 left=$(ls -d "$r"/runtime/pre_deploy_* "$r"/runtime/pre_soak_* 2>/dev/null | wc -l)
 [ "$left" = 0 ] && echo "pre-deploy copies of data/|ok|none" || echo "pre-deploy copies of data/|BAD|$left (worker-prune)"
 imgs=$(docker images --format '{{{{.Repository}}}}' 2>/dev/null | grep -cx dbabrain)

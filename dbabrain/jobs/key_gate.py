@@ -17,6 +17,8 @@ once per scan, before it starts a due command:
 
 from __future__ import annotations
 
+from dbabrain.lib.secret_text import resolve_key as resolve_store_key
+
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,7 +43,7 @@ class KeyGate:
     @classmethod
     def for_scan(cls, data_dir: str | Path, *, now: datetime | None = None,
                  public_keys: Any = None) -> "KeyGate":
-        return cls(dk.node_standing(data_dir, key=os.environ.get(SECRET_KEY_ENV_VAR) or None,
+        return cls(dk.node_standing(data_dir, key=resolve_store_key() or None,
                                     now=now or datetime.now(timezone.utc), public_keys=public_keys))
 
     def decide(self, command_text: str, *, requested: bool) -> tuple[str, dk.Decision] | None:

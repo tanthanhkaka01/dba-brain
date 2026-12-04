@@ -84,6 +84,8 @@ CONFIGURATION_IS_ITS_JOB = frozenset({
     "ai-key",
     # 1.0.0 (1.410): one SSH key sealed in place, its passphrase into the node's store - secret-set's kind.
     "seal-ssh-key",
+    # 2.0.0 (1.500): a sealed tree's identity into the node's store, its files sealed and opened by full path.
+    "sealed-file",
     # 1.0.0: the node's dbabrain key into its store, and read from it - secret-set's kind again.
     "key-request", "key-renew", "key-status",
 })
@@ -404,6 +406,8 @@ _ON_AN_EMPTY_ROOT = {
     "key-status": {},
 }
 _TEST_KEY = "a-throwaway-passphrase-for-this-test-only"
+#: A recovery key's public half for the sealed tree's runs; its private half was thrown away.
+_RECOVERY_RECIPIENT = "age1wujcyqhx9flw37xl2smfqzn3l8cmhkhrrcd8tgga3pxm4w96m3nq4zstyf"
 
 _INSTANCE = {"server_id": "LAB-192-0-2-10", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab", "port": 1433}
 
@@ -444,6 +448,12 @@ def _on_a_root_init_wrote(work: Path, root: Path) -> dict[str, list[tuple[str, d
         # 0.41.0: a secret is removed after it was stored - in order, on its own root.
         "secret-remove": [("secret-set", {"ref": "LAB_PASSWORD", "value": "not-a-real-password"}),
                           ("secret-remove", {"ref": "LAB_PASSWORD", "value": "not-a-real-password"})],
+        # 2.0.0, 1.500: a tree made on the root init wrote, its config.json sealed, then opened elsewhere.
+        "sealed-file": [("sealed-file", {"action": "init", "root": str(root / "sealed-file"),
+                                         "recovery_recipients": [_RECOVERY_RECIPIENT]}),
+                        ("sealed-file", {"action": "seal", "root": str(root / "sealed-file"), "path": "config.json"}),
+                        ("sealed-file", {"action": "open", "root": str(root / "sealed-file"), "path": "config.json",
+                                         "out": str(work / "opened_config.json")})],
         # 1.0.0, 1.410: a pair made and sealed at the full path the request names.
         "seal-ssh-key": [("seal-ssh-key", {"key_file": str(work / "sealed_keys" / "lab.key"),
                                            "passphrase_ref": "LAB_SSH_KEY", "generate": True})],

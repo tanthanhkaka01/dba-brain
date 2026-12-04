@@ -41,19 +41,19 @@ SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS repository_keys
 (
     key_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    server_id TEXT NOT NULL,
-    algorithm TEXT NOT NULL,
-    recipient TEXT NOT NULL,
-    identity_envelope TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    encrypt_until TEXT NOT NULL,
+    server_id VARCHAR(4000) NOT NULL,
+    algorithm VARCHAR(4000) NOT NULL,
+    recipient VARCHAR(4000) NOT NULL,
+    identity_envelope JSON NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    encrypt_until TIMESTAMPTZ NOT NULL,
     lifetime_days INTEGER NOT NULL,
-    created_by TEXT NOT NULL,
-    sealed_file TEXT NULL,
-    proven_at TEXT NULL,
-    retired_at TEXT NULL,
+    created_by VARCHAR(4000) NOT NULL,
+    sealed_file VARCHAR(4000) NULL,
+    proven_at TIMESTAMPTZ NULL,
+    retired_at TIMESTAMPTZ NULL,
     replaced_by INTEGER NULL,
-    retired_reason TEXT NULL
+    retired_reason VARCHAR(4000) NULL
 );
 
 CREATE INDEX IF NOT EXISTS ix_repository_keys_server ON repository_keys (server_id, encrypt_until);
@@ -62,21 +62,21 @@ CREATE TABLE IF NOT EXISTS repository_encrypted_files
 (
     encrypted_file_id INTEGER PRIMARY KEY AUTOINCREMENT,
     file_id INTEGER NOT NULL,
-    backup_id TEXT NOT NULL,
-    server_id TEXT NOT NULL,
-    repository_server_id TEXT NOT NULL,
-    plain_path TEXT NOT NULL,
+    backup_id VARCHAR(4000) NOT NULL,
+    server_id VARCHAR(4000) NOT NULL,
+    repository_server_id VARCHAR(4000) NOT NULL,
+    plain_path VARCHAR(4000) NOT NULL,
     plain_size_bytes INTEGER NOT NULL,
-    plain_sha256 TEXT NOT NULL,
-    encrypted_path TEXT NOT NULL,
+    plain_sha256 VARCHAR(4000) NOT NULL,
+    encrypted_path VARCHAR(4000) NOT NULL,
     encrypted_size_bytes INTEGER NOT NULL,
-    encrypted_sha256 TEXT NOT NULL,
-    algorithm TEXT NOT NULL,
+    encrypted_sha256 VARCHAR(4000) NOT NULL,
+    algorithm VARCHAR(4000) NOT NULL,
     key_id INTEGER NOT NULL,
-    age_version TEXT NOT NULL DEFAULT '',
-    encrypted_at TEXT NOT NULL,
-    proven_at TEXT NULL,
-    plain_deleted_at TEXT NULL,
+    age_version VARCHAR(4000) NOT NULL DEFAULT '',
+    encrypted_at TIMESTAMPTZ NOT NULL,
+    proven_at TIMESTAMPTZ NULL,
+    plain_deleted_at TIMESTAMPTZ NULL,
     CONSTRAINT uq_repository_encrypted_files_path UNIQUE (repository_server_id, encrypted_path)
 );
 
@@ -85,11 +85,11 @@ CREATE INDEX IF NOT EXISTS ix_repository_encrypted_files_file ON repository_encr
 CREATE TABLE IF NOT EXISTS repository_encrypted_rows
 (
     file_id INTEGER PRIMARY KEY,
-    backup_id TEXT NOT NULL,
-    repository_server_id TEXT NOT NULL,
+    backup_id VARCHAR(4000) NOT NULL,
+    repository_server_id VARCHAR(4000) NOT NULL,
     encrypted_files INTEGER NOT NULL,
     key_id INTEGER NOT NULL,
-    completed_at TEXT NOT NULL
+    completed_at TIMESTAMPTZ NOT NULL
 );
 """
 

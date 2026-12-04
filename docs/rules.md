@@ -110,6 +110,7 @@ R38-R45 keep their numbers and stand with the other layer rules; R43 is R11's si
 | R21 | [`server_id` is the only key for a machine](#r21) | absolute | - |
 | R46 | [Group and join on `server_id`, never on an ip](#r46) | review | - |
 | R22 | [Every store table has its keys; config rows are switched off, never deleted](#r22) | absolute (code) | a store made before 0.24.0: `db.cli archive-keys` |
+| R55 | [Every store column has its type and limit; every stored moment is UTC](#r55) | absolute | a PostgreSQL store made before 2.0.0: `db.cli migrate-types` |
 | R23 | ["Not configured" is a state, not a failure](#r23) | absolute | - |
 
 ### 4. Behaviour every engine and app keeps
@@ -126,6 +127,8 @@ R38-R45 keep their numbers and stand with the other layer rules; R43 is R11's si
 | R47 | [A restore names its target; nothing about it is taken from the source](#r47) | absolute | - |
 | R50 | [A record states which thing is acted on; one left to a default is refused where it is used](#r50) | absolute | - |
 | R52 | [No secret enters through MCP, and none leaves](#r52) | absolute | - |
+| R53 | [On a worker the passphrase is in no environment, argv or file; it is read through `secret_text` only](#r53) | absolute | - |
+| R54 | [A sealed worker keeps no clear file on a disk; every write goes back sealed](#r54) | absolute | - |
 
 ### 5. Code, tests and documentation
 
@@ -567,10 +570,11 @@ Every runtime-store table has its keys - primary, foreign, unique. A configurati
 - `tests/test_store_tables_have_their_keys.py::test_every_store_table_has_a_primary_key`
 - `tests/test_store_tables_have_their_keys.py::test_no_code_deletes_a_configuration_row`
 - `tests/test_archive_tables_take_their_keys.py::test_a_new_store_declares_both_keys`
+- `tests/test_every_store_column_has_its_type.py::test_an_id_held_twice_by_the_same_row_is_kept_once_and_one_that_differs_stops_the_table`
 
-**Mark:** absolute (code) - for what the code creates and deletes. The guard's first run (0.24.0) found `job_runs_history` and `metric_results_archive` keyless; a store made since declares both, keyed by the id each row kept (`log_id`, `result_id`).
+**Mark:** absolute (code) - for what the code creates and deletes. The guard's first run (0.24.0) found `job_runs_history` and `metric_results_archive` keyless; a store made since declares both, keyed by the id each row kept (`log_id`, `result_id`). 2.0.0: the operator, 2026-12-03 - *every table has a primary key, SQLite and PostgreSQL*: the guard builds every store (it built four, and missed `app_command_requests_history`, keyless by design until then and keyed by `request_id` since).
 
-- **Left on a store made before 0.24.0:** both archives stay keyless until `python -m dbabrain.db.cli archive-keys --apply` runs on it. `CREATE TABLE IF NOT EXISTS` changes nothing that exists, and no app does it on starting: a long-running store's archive is millions of rows, adding the key reads every one, and one duplicated id would fail it. The command reports first - rows, missing ids, duplicate ids - and keys only a table it found clean. See [`01_runtime_store.md`](./01_runtime_store.md).
+- **2.0.0:** a SQLite store keys its archives when it is initialized, a PostgreSQL one by `db migrate-types` (which every 2.0.0 store needs first) - `tests/test_archive_tables_take_their_keys.py::test_a_sqlite_store_made_before_is_keyed_when_it_is_initialized`. Before 2.0.0, on a store made before 0.24.0 (the requests' archive: before 2.0.0): the archives stayed keyless until `python -m dbabrain.db.cli archive-keys --apply` runs on it. `CREATE TABLE IF NOT EXISTS` changes nothing that exists, and no app does it on starting: a long-running store's archive is millions of rows, adding the key reads every one, and one duplicated id would fail it. The command reports first - rows, missing ids, duplicate ids - and keys only a table it found clean. See [`01_runtime_store.md`](./01_runtime_store.md).
 
 ### R23
 
@@ -710,6 +714,87 @@ completes from its own store is not such a secret. Going out, every answer is re
 - `tests/test_claude_reaches_dbabrain_through_mcp.py::test_no_secret_value_and_never_the_filled_request_reaches_the_model`
 
 **Mark:** absolute since 0.39.0.
+
+### R53
+
+**On a worker the passphrase is in no environment, argv or file; it is read through `secret_text`
+only.** The worker's daemon holds it in memory and answers its children through the secret broker
+(`DBABRAIN_SECRET_SOCKET`, [03](./03_app_command_daemon.md#the-secret-broker-no-child-holds-the-passphrase-200)):
+a child's environment names the socket and carries no passphrase, and `secret_text.resolve_key()`
+gives it a stand-in that only the daemon seals and opens with. So nothing reads `DBABRAIN_SECRET_KEY`
+out of the environment but `lib.secret_text` - on a worker it is empty, and a reader of its own
+finds nothing and stops. A script run on a host - the worker's or a database's - takes a secret on
+its stdin, never in its text: the script is a file on that host's disk while it runs. A master may
+run clear (plan `audits/20261202_plan_worker_sealed_at_rest.md`, section 0) and is not held to this.
+In memory while dbabrain runs, and nowhere once it stops: the daemon dumps no core and its own user
+cannot read its memory, a passphrase waiting in the unlock file is removed at stop, and a secret
+that must be a file for a moment goes to a tmpfs (`lib.secret_temp`).
+
+**Guard:**
+
+- `tests/test_the_passphrase_is_held_by_the_daemon_alone.py::test_only_secret_text_reads_the_passphrase_out_of_the_environment`
+- `tests/test_the_passphrase_is_held_by_the_daemon_alone.py::test_the_store_opens_and_is_written_through_the_broker`
+- `tests/test_jobs_daemon.py::test_with_its_broker_running_the_daemon_gives_no_child_the_passphrase`
+- `tests/test_a_script_is_a_file_never_the_shells_stdin.py::test_a_secret_handed_as_stdin_reaches_the_channel_and_never_the_placed_file`
+- `tests/test_a_script_is_a_file_never_the_shells_stdin.py::test_an_ssh_script_names_its_env_and_carries_the_values_on_stdin`
+- `tests/test_deploy_code_ships_the_code_only.py::test_the_passphrase_is_in_no_script_on_no_argv_and_not_on_the_echoed_line`
+- `tests/test_a_stopped_worker_leaves_no_secret_behind.py::test_the_daemon_sweeps_the_unlock_file_on_its_way_out`
+- `tests/test_a_stopped_worker_leaves_no_secret_behind.py::test_the_daemon_guards_its_memory_before_it_holds_the_passphrase`
+- `tests/test_a_stopped_worker_leaves_no_secret_behind.py::test_an_smb_login_file_is_written_into_the_secret_folder`
+
+**Mark:** absolute since 2.0.0 - the operator, 2026-12-02: *the environment too - no key, no
+password, no config exposed on the worker*; and *the key in RAM so the worker can run is fine, but
+once dbabrain is stopped no key is exposed, and while it runs only in RAM*.
+
+### R54
+
+**A sealed worker keeps no clear file on a disk; every write goes back sealed.** A node naming
+`DBABRAIN_SEALED_TREE` has its configuration, data, assets, instance bundles and evidence on disk
+only as the sealed tree; the clear files are in `tmpfs` folders, opened at unlock, and the daemon
+refuses to start when one of them is not a `tmpfs` or a clear `config.json` sits on the
+container's layer. A file is written through `lib.json_io.atomic_write_text`, which seals it in
+the same call; the daemon's backstop seals what a writer changed around it, and says so, a warning
+being a writer to move onto the shared one. The master seals what it sends a sealed worker and opens
+what it reads from one on its own side (`control.sealed_worker`): no clear file of the tree crosses
+the wire to it ([03](./03_app_command_daemon.md#a-sealed-worker-its-files-in-memory-sealed-on-disk-200)).
+
+**Guard:**
+
+- `tests/test_a_sealed_worker_keeps_its_files_in_memory.py::test_a_clear_folder_on_a_disk_is_refused_before_anything_opens`
+- `tests/test_a_sealed_worker_keeps_its_files_in_memory.py::test_a_sealed_daemon_opens_its_tree_before_it_reads_its_configuration`
+- `tests/test_a_sealed_worker_keeps_its_files_in_memory.py::test_config_json_is_a_link_into_memory_and_a_clear_one_on_disk_is_refused`
+- `tests/test_a_sealed_worker_keeps_its_files_in_memory.py::test_a_write_through_the_shared_writer_is_sealed_in_the_same_call`
+- `tests/test_a_sealed_worker_keeps_its_files_in_memory.py::test_a_write_around_the_writer_is_sealed_by_the_pass_and_said`
+- `tests/test_a_sealed_worker_is_written_sealed_and_read_opened.py::test_a_pushed_file_lands_sealed_and_no_clear_copy_reaches_the_worker`
+- `tests/test_a_sealed_worker_is_written_sealed_and_read_opened.py::test_a_sealed_folder_without_a_manifest_is_refused`
+- `tests/test_a_sealed_worker_is_written_sealed_and_read_opened.py::test_deploy_code_runs_its_one_off_containers_through_the_runner_on_a_sealed_worker`
+
+**Mark:** absolute since 2.0.0 - the operator, 2026-12-02: *on the worker the json files, the
+data, the secrets, even the sql, py, metric sql files must all be encrypted*.
+
+### R55
+
+**Every store column is declared once, with its type and its limit; every stored moment is UTC.** A
+moment is `TIMESTAMPTZ`, a flag `BOOLEAN`, a number with a fraction `NUMERIC(p, s)`, a document `JSON`,
+a name, code or path `VARCHAR(4000)`; only free text (an answer, an error, a command's output) is a bare
+`TEXT`. PostgreSQL takes the types as written and SQLite as its own storage classes
+(`backend.SqliteConnection`); both read back in one shape - a moment as UTC `...Z` text, a flag as 0/1 -
+so no app reads two. A moment is stored in UTC with nothing else beside it: a restore asked for the
+newest records the moment it was asked, with `latest`; a moment read in a source server's clock is moved
+by that server's offset, or stored empty, never guessed. A PostgreSQL store made before is refused by every
+store until `db.cli migrate-types` has moved it ([01](./01_runtime_store.md#typed-columns-200-1504)).
+
+**Guard:**
+
+- `tests/test_every_store_column_has_its_type.py::test_no_column_is_declared_as_bare_text_unless_it_is_free_text`
+- `tests/test_every_store_column_has_its_type.py::test_every_moment_column_is_a_timestamptz`
+- `tests/test_every_store_column_has_its_type.py::test_the_flags_the_backend_sends_as_booleans_are_exactly_the_boolean_columns`
+- `tests/test_every_store_column_has_its_type.py::test_a_postgresql_store_made_before_is_known_by_its_schema_meta`
+- `tests/test_a_restore_records_its_moments_in_utc.py::test_a_moment_that_states_no_offset_is_refused_not_taken_for_utc`
+- `tests/test_a_restore_records_its_moments_in_utc.py::test_a_latest_restore_records_the_moment_it_was_asked_and_says_latest`
+
+**Mark:** absolute since 2.0.0 - the operator, 2026-12-03: *PostgreSQL must store a proper timestamptz for
+every datetime column* and *every column with its type and a clear limit, done in the DB backend*.
 
 ## 5. Code, tests and documentation
 

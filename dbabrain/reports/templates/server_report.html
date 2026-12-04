@@ -219,7 +219,7 @@
   .foot{margin-top:16px; padding:9px 12px; background:var(--surface-2); border:1px solid var(--line);
         border-radius:8px; font-size:11.5px; color:var(--muted)}
 
-  /* ---------- Recoverability and Restores (backup-restore.html; Restores also here, 0.39.0) ----------
+  /* ---------- Recoverability and Restores (restore.html since 2.0.0; Restores also here, 0.39.0) ----------
      Drawn in Python (reports/restores_table.py) and folded on this page under the backup files;
      the fleet page reads this whole block as its own stylesheet, so the two draw one table alike.
      In the page's colour tokens, so the table reads in the dark theme as well. */
@@ -2488,9 +2488,8 @@ function restoresBlock(r){
       asked to restore to, where the target itself says each database stopped, and - opened - the files
       it applied in the order they went in: each one's step, database and the name it was restored as,
       when its backup finished, its result (a skipped or failed file with the engine's reason), when it
-      was applied, and the STOPAT or the recovery the last one carried. A backup's end, a STOPAT and a
-      stop point are the source server's clock, as the backups' own headers state them; the run's own
-      times are UTC. <i>not recorded</i>: a restore from before 0.39.0, one that failed before its first
+      was applied, and the STOPAT or the recovery the last one carried. Every time is in this page's clock,
+      except where a database stopped: the target's own record, in the source server's clock. <i>not recorded</i>: a restore from before 0.39.0, one that failed before its first
       file, or an engine that lays down a whole instance.</p>
     ${r.html}</div></details>`;
 }

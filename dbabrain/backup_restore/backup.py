@@ -18,6 +18,8 @@ Python) means a DBA can read and adjust the backup commands without touching the
 
 from __future__ import annotations
 
+from dbabrain.lib.secret_text import resolve_key as resolve_store_key
+
 import json
 import os
 import re
@@ -1101,7 +1103,7 @@ def _load_secrets(
         secret_key = resolve_cli_key(key, key_base64)
     except Exception:  # noqa: BLE001 - no/invalid key on argv; the env may still carry one.
         secret_key = None
-    secret_key = secret_key or os.environ.get("DBABRAIN_SECRET_KEY") or None
+    secret_key = secret_key or resolve_store_key() or None
     try:
         return data_sources.load_secret_text(data_dir, key=secret_key) if secret_key \
             else data_sources.load_secret_text(data_dir)

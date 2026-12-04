@@ -111,7 +111,10 @@ def scan(request: dict[str, Any] | None = None, *, data_dir: str | Path | None =
     root = Path(request.get("root") or TOOL_ROOT)
     paths = tuple(request.get("paths") or DEFAULT_PATHS)
 
-    resolved_key = key or os.environ.get("DBABRAIN_SECRET_KEY") or None
+    # The passphrase itself is what it searches for - never the broker's stand-in (2.0.0).
+    from dbabrain.lib.secret_text import passphrase_in_process
+
+    resolved_key = key or passphrase_in_process() or None
     try:
         resolved_key = resolve_key(resolved_key)
     except Exception as exc:  # noqa: BLE001 - a missing key is a usage error, not a crash.
@@ -120,6 +123,12 @@ def scan(request: dict[str, Any] | None = None, *, data_dir: str | Path | None =
             "store cannot be read, and a scan with nothing to search for would report every tree "
             "clean - which is the one answer this check must never give."
         ) from exc
+    from dbabrain.lib.secret_broker import BROKER_KEY
+
+    if resolved_key == BROKER_KEY:
+        raise SecretLiteralError(
+            "this node holds no passphrase (its daemon's broker does): pass --key/--key-base64 - "
+            "the scan searches for the passphrase itself, and the broker never gives it out.")
 
     store = Path(request.get("store") or (Path(data_dir or (root / "data"))
                                           / "encrypted_secret_text.json"))

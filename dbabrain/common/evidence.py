@@ -38,6 +38,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from dbabrain.lib.json_io import atomic_write_text
 from dbabrain.lib.timezone import file_stamp, format_display
 
 __all__ = [
@@ -233,9 +234,9 @@ class GateReport:
         directory = directory / self.operation
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / f"{self.run_id}.json"
-        with path.open("w", encoding="utf-8") as handle:
-            json.dump(self.to_dict(overrides), handle, ensure_ascii=False, indent=2, default=str)
-            handle.write("\n")
+        # The shared writer: whole or not at all, and sealed in the same call on a sealed worker
+        # (2.0.0), where runtime/evidence/ is memory.
+        atomic_write_text(path, json.dumps(self.to_dict(overrides), ensure_ascii=False, indent=2, default=str) + "\n")
         return path
 
 

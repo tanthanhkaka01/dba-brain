@@ -39,6 +39,7 @@ from typing import Any
 
 from dbabrain.common import identifier_scan
 from dbabrain.lib import interval_rates, page_banner, page_kit, pseudonym, timezone as display_timezone
+from dbabrain.lib import sealed_tree as _sealed
 
 #: Where a showcase is written unless the caller says otherwise. **Under `runtime/`, which never
 #: ships and is never scanned**, and deliberately not under `examples/`.
@@ -1129,7 +1130,7 @@ def build(request: dict[str, Any] | None = None, *,
     # One pass to learn the vocabulary, a second to rewrite: an object name that appears only on
     # day three must be mapped on day one's page too, or the same table is two things across the
     # window and the showcase stops being one estate.
-    sources = {path: path.read_text(encoding="utf-8", errors="replace") for path in pages}
+    sources = {path: _sealed.read_opened(path).decode("utf-8", errors="replace") for path in pages}
     mapping = build_mapping(data_dir=data_dir,
                             pages_text="\n".join(sources.values()),
                             extra_terms=payload.get("extra_terms"))

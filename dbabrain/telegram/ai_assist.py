@@ -367,7 +367,7 @@ class Runner:
                  deliver: Any = None) -> None:
         self.config = config
         self.config_path = Path(config_path)
-        self.data_dir = self.config_path.resolve().parent / "data"
+        self.data_dir = self.config_path.absolute().parent / "data"  # absolute(), never resolve(): config.json is a link into memory on a sealed worker (2.0.0)
         self.settings = settings
         #: What the assistant is called in every reply - the settings' field, never a word of this file.
         self.name = settings.assistant_name
@@ -385,7 +385,7 @@ class Runner:
         self.node = {"host": socket.gethostname(), "role": str(getattr(config, "node_role", "") or ""),
                      "backend": str(self.target.store.backend), "timezone": str(getattr(config, "timezone", ""))}
         self.redact = ai_tools.Redactor(secrets)
-        self.tool_root = (tool_root or self.config_path.resolve().parent).resolve()
+        self.tool_root = (tool_root or self.config_path.absolute().parent).resolve()
         # How this node runs, so a proposed command line is written for its shell and its install
         # (1.267). Stable for the node's life, so it sits in the cached system prompt.
         self.environment = node_environment.describe(self.tool_root)
@@ -901,7 +901,7 @@ def ask_from_cli(*, config: Any, config_path: str | Path, question: str, asker: 
 
     from dbabrain.lib.secret_text import load_secret_text
 
-    data_dir = Path(config_path).resolve().parent / "data"
+    data_dir = Path(config_path).absolute().parent / "data"
     settings, missing = load_settings(data_dir, need_chat=False)
     if settings is None:
         return {"ok": True, "skipped": True, "reason": missing}
@@ -928,7 +928,7 @@ def run_ai_assist(*, config: Any, config_path: str | Path, call: ai_agent.ModelC
     """One run of the job. *Not configured* and *not installed* are states: said, and skipped."""
     from dbabrain.lib.secret_text import load_secret_text
 
-    data_dir = Path(config_path).resolve().parent / "data"
+    data_dir = Path(config_path).absolute().parent / "data"
     settings, missing = load_settings(data_dir)
     if settings is None:
         return {"ok": True, "skipped": True, "reason": missing}

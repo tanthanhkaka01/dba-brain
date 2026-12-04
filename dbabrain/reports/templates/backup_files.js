@@ -1,6 +1,6 @@
 /* The backup catalog's file table - one implementation, injected into the server page
-   (server-metrics.html, a server's own files) and the fleet page (backup-restore.html, every
-   server's). It needs the page's `esc` and `when`. 0.34.0, 1.217; shared since the fleet page. */
+   (server-metrics.html, a server's own files) and the fleet page (backup.html - backup-restore.html
+   until 2.0.0 - every server's). It needs the page's `esc` and `when`. 0.34.0, 1.217; shared since the fleet page. */
 /* ---------- Backup & restore files (0.34.0) ----------
    The backup catalog, file by file, newest first, in ONE table (the operator: backup and restore
    need not be two reports). A backup row carries what the backup wrote - its size in bytes, its
@@ -270,7 +270,7 @@ function dbOptions(files, server){
   return names.map(n => `<option>${esc(n)}</option>`).join("");
 }
 
-/* `opts.fleet`: the fleet page (backup-restore.html) - a Server column and filter, and the table
+/* `opts.fleet`: the fleet page (backup.html) - a Server column and filter, and the table
    always open; the server page folds it under its Backup section. */
 /* Each backup entry's retention and point-in-time reach (0.35.0, 1.233), as its newest run recorded them. */
 function retentionLine(rows){

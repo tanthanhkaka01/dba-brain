@@ -51,7 +51,9 @@ def test_the_notices_name_what_is_bundled_and_what_the_image_holds():
     third = (REPO / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
     assert "Tabler" in notice and "Bootstrap" in notice and "THIRD_PARTY_NOTICES.md" in notice
     assert "does not bundle" not in notice
-    for name in ("go-sqlcmd", "msodbcsql18", "paramiko", "pymssql", "LGPL", "GPL-3.0", "Tabler"):
+    assert "Manrope" in notice and "SIL Open Font License" in notice
+    for name in ("go-sqlcmd", "msodbcsql18", "paramiko", "pymssql", "LGPL", "GPL-3.0", "Tabler", "Manrope",
+                 "Space Grotesk", "JetBrains Mono", "site kit"):
         assert name in third, name
 
 
@@ -60,6 +62,9 @@ def test_the_bundled_stylesheets_licenses_ship_in_the_package():
     for name in ("vendor/tabler/LICENSE", "vendor/tabler/LICENSE-bootstrap.txt"):
         assert f'"{name}"' in pyproject, name
         assert (REPO / "dbabrain" / "lib" / name).is_file(), name
+    assert '"vendor/site_kit/fonts/*/LICENSE"' in pyproject, "each font's OFL travels with it"
+    for font in (REPO / "dbabrain" / "lib" / "vendor" / "site_kit" / "fonts").iterdir():
+        assert (font / "LICENSE").is_file() and "SIL OPEN FONT LICENSE" in (font / "LICENSE").read_text(encoding="utf-8").upper(), font
 
 
 def test_the_public_tree_carries_the_third_party_notices():

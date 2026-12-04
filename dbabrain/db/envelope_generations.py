@@ -25,7 +25,7 @@ from dbabrain.db.store import utc_now_text
 from dbabrain.lib import secret_text
 
 #: What a retired row carries; NULL on the active one.
-RETIRE_COLUMNS = (("retired_at", "TEXT NULL"), ("replaced_by", "INTEGER NULL"), ("retired_reason", "TEXT NULL"))
+RETIRE_COLUMNS = (("retired_at", "TIMESTAMPTZ NULL"), ("replaced_by", "INTEGER NULL"), ("retired_reason", "VARCHAR(4000) NULL"))
 _RETIRE_NAMES = tuple(name for name, _ in RETIRE_COLUMNS)
 
 

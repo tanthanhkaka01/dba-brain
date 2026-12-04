@@ -6,6 +6,8 @@ name, so no import changes.
 """
 
 from __future__ import annotations
+
+from dbabrain.lib.secret_text import resolve_key as resolve_store_key
 import json
 import os
 import subprocess
@@ -68,7 +70,7 @@ def execute_cli_background_command(
     # Key resolution: report presence only, NEVER the value. Restore needs the secret key
     # to decrypt SMB/SQL credentials, so a missing key must fail loudly here rather than
     # let the detached workflow stop silently after "started".
-    key_present = bool(os.environ.get(SECRET_KEY_ENV_VAR, "").strip())
+    key_present = bool(resolve_store_key().strip())
     _dispatch_log(dlog, f"dispatch key_resolution env_var={SECRET_KEY_ENV_VAR} present={key_present}")
     if bool(config.get("requires_secret_key")) and not key_present:
         message = (

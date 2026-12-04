@@ -74,6 +74,7 @@ USAGE = (
     "  secret-set       Store one secret encrypted, never in clear; request on stdin (see --help)\n"
     "  secret-remove    Remove one secret, proven by its value; request on stdin (see --help)\n"
     "  seal-ssh-key     Encrypt one SSH private key, its passphrase into the store (see --help)\n"
+    "  sealed-file      A tool root's files sealed with age one by one: init, seal, open, check\n"
     "  entry-remove     Retire: remove ONE record of a data/*.json list, refused while named (see --help)\n"
     "  credential-remove  Retire: remove ONE login of users.json, refused while named (see --help)\n"
     "  instance-remove  Retire: remove ONE server from db_instances.json, refused while named (see --help)\n"
@@ -402,6 +403,42 @@ SEAL_SSH_KEY_USAGE = (
     "Needs DBABRAIN_SECRET_KEY (the store's passphrase). A key already encrypted is refused. The\n"
     "passphrase is stored and read back BEFORE the key is replaced, and the sealed key is proven to\n"
     "open to the same public key; it is never printed or returned.\n"
+)
+
+SEALED_FILE_USAGE = (
+    "usage: python -m dbabrain.common.cli sealed-file '<json-request>' | @file.json | -\n"
+    "\n"
+    "A tool root's files sealed at rest, one age file for one file (2.0.0): data/x.json is kept as\n"
+    "sealed/data/x.json.age, for the tree's own age identity (in this node's encrypted store) and\n"
+    "the operator's offline recovery keys. config.json, data/, assets/, runtime/instance_bundles/\n"
+    "and runtime/evidence/ are sealed;\n"
+    "data/encrypted_secret_text.json is kept in the tree as it is.\n"
+    "\n"
+    '  {"action": "init", "root": "/app/tools/dbabrain", "recovery_recipients": ["age1..."]}\n'
+    '  {"action": "seal", "root": "<full path>", "path": "data/sql_commands.json"}\n'
+    '  {"action": "seal-tree", "root": "<full path>"}\n'
+    '  {"action": "seal-in-place", "root": "<full path>", "max_bytes": 10000000000}\n'
+    '  {"action": "open", "root": "<full path>", "path": "data/sql_commands.json", "out": "<full path>"}\n'
+    '  {"action": "check", "root": "<full path>", "path": "assets/tasks/33/run.sql"}\n'
+    "\n"
+    "  action               required. init: a new identity into the store under identity_ref and\n"
+    "                       sealed/sealed_tree.json (never over one). seal: one file for every\n"
+    "                       recipient - public keys only, no passphrase. seal-tree: every clear file\n"
+    "                       of the root the tree keeps, each opened again and held to its SHA-256\n"
+    "                       (the clear files stay). seal-in-place: every report page and archived\n"
+    "                       log (logs/<name>_YYYYMMDD.log) sealed where it is, same name - public\n"
+    "                       keys only; resumable, a sealed file is skipped. open: one file back, written\n"
+    "                       to out with the mode it was sealed with. check: open without writing\n"
+    "  root                 required. The tool root's FULL path (this command reads no configuration)\n"
+    "  path                 seal / open / check: the file's path inside the root, with /\n"
+    "  source               seal: the clear file's full path (default: root/path)\n"
+    "  out                  open: where the clear file is written (default: root/path)\n"
+    "  identity_ref         init: the store ref for the identity (default WORKER_DATA_AGE_IDENTITY)\n"
+    "  recovery_recipients  init: required, at least one age1... key kept off every machine\n"
+    "  max_bytes            seal-in-place: stop after this many bytes were sealed (a run in parts)\n"
+    "\n"
+    "init, seal-tree, open and check need DBABRAIN_SECRET_KEY (or the worker's broker). A sealed file is held\n"
+    "to its SHA-256 and to the name it is opened under. No file's content is ever in an answer.\n"
 )
 
 SECRET_REMOVE_USAGE = (
@@ -915,6 +952,7 @@ RUN_CMD_USAGE = (
     '  {\"access\": {...},          // (required) the host login - see Fields below\n'
     '   \"target\": \"CLOUD-203-0-113-188-ORA-1521\",  // the label (the server_id)\n'
     '   \"command\": \"df -h /\",     // OR \"script\": \"multi-line text run as a script\"\n'
+    '   \"stdin\": \"...\",           // what it reads on stdin: a secret goes here, never into the script\n'
     '   \"timeout_seconds\": 60,\n'
     '   \"confirm\": true,          // REQUIRED: this runs arbitrary code on a real host\n'
     '   \"assume_yes\": false,      // skip the terminal prompt (for non-interactive callers)\n'
@@ -1006,7 +1044,7 @@ TRACE_SESSION_USAGE = (
     + STATED_CONNECTION +
     "  database         database whose transaction log usage is reported (default: login's)\n"
     "  session_id       trace exactly one SPID instead of scanning\n"
-    "  min_tran_seconds ignore transactions younger than this (default 60)\n"
+    "  min_tran_seconds ignore transactions younger than this (default 60) - unless the session blocks another\n"
     "  blocking_only    only sessions that are blocking someone\n"
     "  timeout_seconds  connect/statement timeout\n"
     "\n"

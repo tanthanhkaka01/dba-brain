@@ -44,7 +44,7 @@ def world(tmp_path, monkeypatch):
         json.dumps(secret_text.encrypt_secret_text({"M": "1"}, OLD, iterations=1000)), encoding="utf-8")
     worker = _Worker(json.dumps(secret_text.encrypt_secret_text({"W": "2", "X": "3"}, OLD, iterations=1000)))
     order: list[str] = []
-    monkeypatch.setattr(R, "ssh_connect", lambda *a, **k: worker)
+    monkeypatch.setattr(R, "worker_connect", lambda *a, **k: worker)
     monkeypatch.setattr(R, "ssh_run", lambda _c, command, **_k: order.append(command.split("&& ")[-1]) or 0)
     monkeypatch.setattr(R, "_store_target", lambda _p, key: key)
     monkeypatch.setattr(R.worker_unlock, "unlock_worker",

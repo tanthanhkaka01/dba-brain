@@ -52,10 +52,64 @@ __all__ = [
     "NULL_TEXT",
     "RESULT_FORMATS",
     "ResultFormatError",
+    "compact_json",
     "normalize_format",
     "render_result",
+    "slim_plan_envelope",
+    "slim_sql_envelope",
     "write_result",
 ]
+
+#: What run-sql answers about HOW it connected - the login, the driver it chose and why, the engine it found.
+#: A person debugging a connection reads them; an agent reading rows pays for them on every call and every turn
+#: after (the 2026-12-02 bench, S01: 62 rows were 2,195 characters as a table and 14,602 as the MCP sent them).
+CONNECTION_DIAGNOSTICS = ("ok", "credential_name", "username", "target_profile", "tool", "transport", "db_version")
+
+
+def slim_sql_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
+    """A ``run-sql`` JSON answer with what an agent reads and nothing else: the rows once, the counts, whether it
+    committed, the warnings when there are any. Every other key of the envelope is kept as it is.
+
+    The rows were there twice - ``columns``/``rows`` (the first set, for callers written before result sets) and
+    ``result_sets[0]`` - so one set is kept: the top-level pair for one result set, ``result_sets`` for several.
+    An answer that is not run-sql's (a failure, another command) comes back unchanged."""
+    data = envelope.get("data")
+    if not isinstance(data, dict) or "rows" not in data:
+        return envelope
+    slim = {k: v for k, v in data.items() if k not in CONNECTION_DIAGNOSTICS}
+    sets = slim.get("result_sets") or []
+    if len(sets) <= 1:
+        slim.pop("result_sets", None)
+        if not slim.get("result_sets_truncated"):
+            slim.pop("result_sets_truncated", None)
+    else:
+        for key in ("columns", "rows", "truncated"):
+            slim.pop(key, None)
+    if not slim.get("warnings"):
+        slim.pop("warnings", None)
+    return {**envelope, "data": slim}
+
+
+def slim_plan_envelope(envelope: dict[str, Any], *, keep_plan: bool = False) -> dict[str, Any]:
+    """A ``query-plan`` answer an agent reads: the summary (cost, top operators, missing indexes) without the plan
+    document itself unless ``keep_plan`` - its length said instead - and without how the connection was opened.
+
+    Claude bench S08 (2026-12-02): each plan came back as ~35,000 characters of showplan XML beside the summary
+    that already said what it showed; two of them were a fifth of the run's input. An answer that is not
+    query-plan's comes back unchanged."""
+    data = envelope.get("data")
+    if not isinstance(data, dict) or "plan" not in data:
+        return envelope
+    slim = {k: v for k, v in data.items() if k not in CONNECTION_DIAGNOSTICS}
+    if not keep_plan:
+        slim["plan_chars"] = len(str(slim.pop("plan") or ""))
+        slim["plan_note"] = 'the plan document is left out; "plan_xml": true returns it'
+    return {**envelope, "data": slim}
+
+
+def compact_json(value: Any) -> str:
+    """JSON on one line - for an answer a program or a model reads, where indentation is only tokens."""
+    return json.dumps(value, ensure_ascii=False, default=str, separators=(",", ":"))
 
 
 class ResultFormatError(errors.RequestError):

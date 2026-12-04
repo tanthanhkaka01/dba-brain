@@ -27,6 +27,8 @@ otherwise stop working silently.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 #: Packages the public distribution ships, as subpackage names under ``dbabrain``.
 #:
 #: `v0.1.0` shipped seven of these — the import closure of four entry points, chosen because a
@@ -184,6 +186,15 @@ PUBLIC_BINARIES: dict[str, str] = {
     "docs/img/one-run-end-to-end.svg": "diagram: the path of one run, drawn for the README",
     "docs/img/who-may-call-whom.svg": "diagram: which component may import or start which",
 }
+#: The fonts of dbabrain.dev's site kit (2.0.0), inlined into the report pages: Manrope, Space Grotesk
+#: and JetBrains Mono, their latin subset, from the kit's own ``fonts/`` (Fontsource 5.3.0, SIL OFL 1.1,
+#: each family's LICENSE beside it). By folder and suffix rather than one line each: they are copied from the
+#: kit whole (``lib.page_kit``), and a file of any other kind there is still refused.
+PUBLIC_BINARIES.update({
+    f"dbabrain/lib/vendor/site_kit/fonts/{font.parent.name}/{font.name}":
+        f"font of dbabrain.dev's site kit ({font.parent.name}, SIL OFL 1.1)"
+    for font in sorted((Path(__file__).resolve().parent / "vendor" / "site_kit" / "fonts").glob("*/*.woff2"))
+})
 
 #: Paths that never leave this repository, each with the reason. `G-10` is this table.
 #:
@@ -337,4 +348,4 @@ PRIVATE_TESTS: dict[str, str] = {
 #: version is immutable** — it cannot be re-uploaded after deletion, so the mistake is permanent.
 #: The public tree starts where a first release starts.
 PUBLIC_DISTRIBUTION_NAME = "dbabrain"
-PUBLIC_VERSION = "1.5.0"
+PUBLIC_VERSION = "2.0.0"

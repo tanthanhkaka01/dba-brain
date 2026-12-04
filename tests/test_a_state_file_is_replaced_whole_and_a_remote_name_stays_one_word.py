@@ -80,8 +80,13 @@ class _Client:
 
 
 def _one_word(command: str, name: str) -> bool:
-    """Does ``name`` survive the shell's word splitting as (part of) a single word?"""
-    return any(name in word for word in shlex.split(command))
+    """Does ``name`` survive the shell's word splitting as (part of) a single word?
+
+    A line that is a comment is the shell's to skip, as bash skips it: worker-status's hygiene script carries
+    comments with an apostrophe (*archive/ is root's*), which shlex would read as an unclosed quote.
+    """
+    lines = [line for line in command.splitlines() if not line.lstrip().startswith("#")]
+    return any(name in word for word in shlex.split("\n".join(lines)))
 
 
 def test_a_deploy_into_a_directory_with_a_space_keeps_it_one_word(tmp_path, monkeypatch):
@@ -90,6 +95,7 @@ def test_a_deploy_into_a_directory_with_a_space_keeps_it_one_word(tmp_path, monk
     (bundle / deploy.IMAGE_TAR_NAME).write_bytes(b"")
     commands: list[str] = []
     monkeypatch.setattr(deploy, "ssh_connect", lambda *a, **k: _Client())
+    monkeypatch.setattr(deploy, "worker_connect", lambda *a, **k: _Client())
     monkeypatch.setattr(deploy, "ssh_run", lambda client, command, **k: commands.append(command) or 0)
     monkeypatch.setattr(deploy, "ssh_capture", lambda client, command, **k: (commands.append(command), (1, "", ""))[1])
     monkeypatch.setattr(deploy, "sftp_put_tree", lambda *a, **k: None)

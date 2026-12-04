@@ -102,14 +102,14 @@ class BackupRestoreHistory:
                 CREATE TABLE IF NOT EXISTS backup_restore_history
                 (
                     restore_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    database_name TEXT NOT NULL,
-                    backup_file TEXT NOT NULL,
-                    restore_start TEXT NOT NULL,
-                    restore_end TEXT NULL,
-                    duration_seconds REAL NULL,
-                    status TEXT NOT NULL CHECK (status IN ('RUNNING', 'SUCCESS', 'FAILED')),
-                    error_message TEXT NULL,
-                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+                    database_name VARCHAR(4000) NOT NULL,
+                    backup_file VARCHAR(4000) NOT NULL,
+                    restore_start TIMESTAMPTZ NOT NULL,
+                    restore_end TIMESTAMPTZ NULL,
+                    duration_seconds NUMERIC(18,3) NULL,
+                    status VARCHAR(4000) NOT NULL CHECK (status IN ('RUNNING', 'SUCCESS', 'FAILED')),
+                    error_message VARCHAR(4000) NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
                 );
 
                 CREATE INDEX IF NOT EXISTS ix_backup_restore_history_db_created

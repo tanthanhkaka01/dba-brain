@@ -301,8 +301,11 @@ READ_ONLY_TOOLS = {
     "check-secret": "allow_name_host match refs timeout_seconds",
     "check-secret-literals": "paths root store",
     "db-status": "connection database_name database_names depth target",
-    "db-activity": "connection credential_name database_name max_rows object sql_access sql_text target timeout_seconds "
-                   "view",
+    # 2.0.0: db-activity's `errorlog` view (SQL Server) takes `log_number` (0-99, which error log) and `search` (a
+    # text the line must hold) - both read the error log through sp_readerrorlog and reach nothing else. The four
+    # tools share one request, so all four list them.
+    "db-activity": "connection credential_name database_name log_number max_rows object search sql_access sql_text "
+                   "target timeout_seconds view",
     "describe-object": "field object",
     "due-check": "default_repeat last_run last_status local_now now retry_default row time_window timeout_default",
     "file-checksum": "algorithm container folder host include max_files paths timeout_seconds",
@@ -323,11 +326,11 @@ READ_ONLY_TOOLS = {
     "list-schemas": "connection credential_name database_name enabled_only include_system key key_base64 sql_access "
                     "target timeout_seconds",
     "list-targets": "format",
-    "object-source": "connection credential_name database_name max_rows object sql_access sql_text target "
-                     "timeout_seconds view",
+    "object-source": "connection credential_name database_name log_number max_rows object search sql_access sql_text "
+                     "target timeout_seconds view",
     "probe-host": "host ports target timeout_seconds",
-    "query-plan": "connection credential_name database_name max_rows object sql_access sql_text target timeout_seconds "
-                  "view",
+    "query-plan": "connection credential_name database_name log_number max_rows object search sql_access sql_text "
+                  "target timeout_seconds view",
     "read-file": "host max_bytes path timeout_seconds",
     "self-status": "format last_runs store_error",
     "smb-list": "backend domain force host local_path password path paths recurse remote_path share suffixes target "
@@ -341,8 +344,8 @@ READ_ONLY_TOOLS = {
     "sqlserver-verify-instance": "assume_yes authorized_by bundle_dir confirm connection credential_name dry_run include "
                                  "on_missing_secret on_unsupported output_dir overrides phase policy reason rules "
                                  "secret_prefix secrets target",
-    "table-info": "connection credential_name database_name max_rows object sql_access sql_text target timeout_seconds "
-                  "view",
+    "table-info": "connection credential_name database_name log_number max_rows object search sql_access sql_text "
+                  "target timeout_seconds view",
     "trace-session": "blocking_only connection key key_base64 min_tran_seconds session_id target",
     "verify-encrypted-file": "host identity path plain_sha256 plain_size_bytes sha256 size_bytes timeout_seconds transfer",
     "verify-restore": "consistency consistency_jobs consistency_timeout_seconds database_name database_names db_type host "

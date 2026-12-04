@@ -75,7 +75,10 @@ def test_a_page_fetches_nothing(tmp_path):
 def test_a_page_carries_only_the_rules_it_can_use(tmp_path):
     page = _index_page(tmp_path)
     kit = page_kit.stylesheet(page)
-    assert len(kit) < len(page_kit.SHEET_PATH.read_text(encoding="utf-8")) // 4
+    fonts = re.findall(r"url\(data:font/woff2;base64,[^)]*\)", kit)
+    rules = re.sub(r"url\(data:font/woff2;base64,[^)]*\)", "url()", kit)
+    assert len(rules) < len(page_kit.SHEET_PATH.read_text(encoding="utf-8")) // 4
+    assert len(fonts) == 7 and sum(map(len, fonts)) < 160_000, "the site kit's fonts: their latin subset only"
     assert ".carousel" not in kit and ".offcanvas" not in kit, "components the page never names"
     assert ":root{" in kit, "the tokens every rule reads"
 

@@ -252,12 +252,14 @@ def test_an_argv_is_quoted_and_a_cwd_becomes_a_cd_prefix(monkeypatch):
     assert captured["command"] == "cd '/opt/dba brain' && docker compose -f 'my file.yml' up"
 
 
-def test_a_bash_script_is_a_private_file_run_with_stdin_closed_and_carries_its_env(monkeypatch):
+def test_a_bash_script_is_a_private_file_and_its_env_values_come_on_stdin(monkeypatch):
     """Nothing of ours reaches the remote environment on its own — SSH does not forward env
-    vars — so collector inputs travel inside the script text.
+    vars — so collector inputs travel with the script: the names in its text, the values on its
+    stdin (2.0.0 - in the text they sat in a file on the host's disk, passwords included).
 
     As a **file** since 0.25.0: fed to ``bash -s`` on stdin, any command in the script that reads
-    stdin read the rest of the script instead, and the run ended early with exit 0 (1.65)."""
+    stdin read the rest of the script instead, and the run ended early with exit 0 (1.65). The
+    stdin now carries the env block and ends; the script itself is never on it."""
     captured = _fake_paramiko(monkeypatch, stdout=b"[]")
 
     rx.run_script(
@@ -271,9 +273,9 @@ def test_a_bash_script_is_a_private_file_run_with_stdin_closed_and_carries_its_e
     assert name.startswith(rx.SCRIPT_FILE_PREFIX) and name.endswith(".sh")
     assert placed["open_mode"] == "wx", "created exclusively - never another run's file"
     assert placed["written_at_mode"] == 0o600, "private before a byte of it is written"
-    assert placed["bytes"] == b"export OS_SERVICE_NAMES='It'\\''s here'\necho hi"
-    assert captured["command"] == f"trap 'rm -f {path}' EXIT; bash {path} < /dev/null"
-    assert captured.get("stdin") is None, "the script is not the shell's stdin any more"
+    assert placed["bytes"] == (rx.ENV_READER + "echo hi").encode("utf-8")
+    assert captured["command"] == f"trap 'rm -f {path}' EXIT; bash {path}"
+    assert captured["stdin"] == b"OS_SERVICE_NAMES=SXQncyBoZXJl\n\n", "the values, never the script"
     assert captured["removed"] == [name] and not captured["files"]
 
 

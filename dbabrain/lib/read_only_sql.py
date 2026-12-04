@@ -98,3 +98,48 @@ def read_only_sql(sql: str, *, blocked_tables: list[str] | tuple[str, ...] = ())
         if re.search(rf"\b{re.escape(table)}\b", names, re.IGNORECASE):
             raise ReadOnlyRefusal(f"table {table} is not readable by the assistant.")
     return text
+
+
+#: What may stand before the one SELECT of a SQL Server batch: a local variable declared or set, or NOCOUNT.
+_DECLARE_VARIABLES = re.compile(r"DECLARE\s+@\w+\s", re.IGNORECASE)
+_SET_VARIABLE = re.compile(r"SET\s+@\w+\s*=", re.IGNORECASE)
+_SET_NOCOUNT = re.compile(r"SET\s+NOCOUNT\s+(ON|OFF)", re.IGNORECASE)
+_NOT_A_SCALAR = re.compile(r"\b(TABLE|CURSOR)\b", re.IGNORECASE)
+
+
+def read_only_batch(sql: str, *, blocked_tables: list[str] | tuple[str, ...] = ()) -> str:
+    """One read, with the local variables it uses declared or set before it (SQL Server): ``DECLARE @x type = ...;``,
+    ``SET @x = ...;`` and ``SET NOCOUNT ON;``, each ended by ``;``, then the one SELECT :func:`read_only_sql` passes.
+    Each statement before it is held to the same words, functions and packages as the SELECT, its keyword aside.
+
+    Claude bench S08 (2026-12-02): a report file that declared its parameters - as every report written for SSMS
+    does - was refused as "one statement only", and the agent read it through run-sql-write without commit, ten
+    times, the tool marked as one that changes things."""
+    from dbabrain.lib.sql_text import split_postgresql_statements
+
+    text = str(sql or "").strip().rstrip(";").strip()
+    statements = split_postgresql_statements(text) if ";" in _COMMENTS.sub(" ", _STRINGS.sub("''", text)) else [text]
+    if len(statements) <= 1:
+        return read_only_sql(text, blocked_tables=blocked_tables)
+    for statement in statements[:-1]:
+        bare = _COMMENTS.sub(" ", _STRINGS.sub("''", statement)).strip()
+        names = _COMMENTS.sub(" ", _LITERALS.sub("''", statement)).replace('"', "").replace("`", "")
+        if _SET_NOCOUNT.fullmatch(bare):
+            continue
+        head = _DECLARE_VARIABLES.match(bare) or _SET_VARIABLE.match(bare)
+        if not head:
+            raise ReadOnlyRefusal("one SELECT, with only DECLARE @variable ...; SET @variable = ...; or SET NOCOUNT ON; "
+                                  f"before it, each ended by ';' - this has: {bare[:60]}")
+        if _NOT_A_SCALAR.search(bare):
+            raise ReadOnlyRefusal("a TABLE or CURSOR variable is not declared here - a scalar variable only.")
+        word = _WRITE_WORDS.search(bare[head.end():])
+        if word:
+            raise ReadOnlyRefusal(f"{word.group(1).upper()} is not allowed - the tools only read.")
+        acting = WRITE_FUNCTIONS.search(names) or ACTING_PACKAGES.search(names)
+        if acting:
+            raise ReadOnlyRefusal(f"{acting.group(0).rstrip('(').strip()}() is not allowed - it acts, it does not read.")
+        for table in blocked_tables:
+            if re.search(rf"\b{re.escape(table)}\b", names, re.IGNORECASE):
+                raise ReadOnlyRefusal(f"table {table} is not readable by the assistant.")
+    read_only_sql(statements[-1], blocked_tables=blocked_tables)
+    return text

@@ -48,6 +48,9 @@ def test_the_file_name_is_recorded_and_the_listing_shows_it(tmp_path, monkeypatc
     _write(tmp_path / "telegram_users.json", "telegram_users",
            [{"user_id": USER, "user_type": 2, "status": "active"}])
     _write(tmp_path / "telegram_groups.json", "telegram_groups", [])
+    # The bot that takes the upload is the worker's (APP-TELEGRAM runs there); the suite's default role
+    # is master, which leaves a worker command for the other node.
+    monkeypatch.setenv("DBABRAIN_NODE_ROLE", "worker")
     sqlite_path = tmp_path / "runtime.sqlite"
     store = DbaBrainStore(sqlite_path)
     # `max_bytes` is the parameter's own size cap (review 0.25.0, F8.3): the processor always passes

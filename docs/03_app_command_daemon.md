@@ -33,7 +33,7 @@ See [01_runtime_store.md](01_runtime_store.md) for the table and
 
 ## Package / Files
 
-- `dbabrain/jobs/`
+- `dbabrain/jobs/` (`sealed_node.py`: a sealed worker's tree opened into memory, 2.0.0)
 - `data/app_commands.json`
 - `config.json`
 - `logs/jobs.log`
@@ -54,6 +54,12 @@ See [01_runtime_store.md](01_runtime_store.md) for the table and
 
 - `repeat_interval: 0` — **run once**: due only when it has never run yet; it is *not* repeated after a successful run (a failed run is still retried after `retry_interval`, and a stale `running` row is recovered). This is the careful fix for the old "repeat every 0 seconds" trap.
 - `timeout: 0` — **no timeout-kill**: the daemon never terminates the process for running too long. Use this for long-running services.
+
+A run's length and its timeout are measured by the monotonic clock (`RunningAppCommand.started_monotonic`), never
+by the wall clock, and the store writes a length below 0 as 0. The wall clock steps: a Hyper-V guest's clock is set
+back to its host's every day, which the worker saw at 12:00Z each day from 2026-11-01 (44 s then, 58 s by
+2026-12-03); a run straddling the step ended "before it started", the typed store refused the row, and the daemon
+stopped (2026-12-03).
 - `retry_interval: 0` — **retry/restart immediately** once the previous run has exited.
 
 A long-running service (e.g. `APP-WEBHOST`, the report web host) combines all three: `repeat_interval: 0` (started once), `timeout: 0` (never killed while serving), `retry_interval: 0` (restarted at once if it dies). Leave the `from_*`/`to_*` date-time bounds `null` for such services — do **not** set them to `0` (e.g. `to_hour: 0` would only open the window at midnight).
@@ -106,7 +112,8 @@ disk (item 1.409, plan `audits/20261120_plan_worker_secret_exposure.md`). `dbabr
 - Before it opens the store the daemon waits - **locked**, running nothing - for the file. It reads
   it, **removes it whatever it held**, and keeps the passphrase only if it opens
   `data/encrypted_secret_text.json`; a wrong one is refused (`app.daemon.unlock_refused`) and it
-  waits again. Then it holds it in its own memory and its children inherit it as before.
+  waits again. Then it holds it in its own memory - and with a broker socket named (below) nowhere
+  else; without one its children inherit it as before.
 - `<unlock file>.state` (JSON, no secret) says `locked` since when and why, `unlocked`, or
   `stopped`. It is how the master sees a locked node: a locked daemon cannot reach Telegram (the
   token is in the store).
@@ -114,6 +121,114 @@ disk (item 1.409, plan `audits/20261120_plan_worker_secret_exposure.md`). `dbabr
   A restart or a reboot loses the passphrase by design, and the daemon waits again.
 - Without `DBABRAIN_UNLOCK_FILE`, or with `DBABRAIN_SECRET_KEY` / `--key` already given, nothing
   changes: no wait.
+
+## The secret broker: no child holds the passphrase (2.0.0)
+
+On a worker the passphrase used to be in the daemon's environment and so in every child's - the
+scheduled apps, the web console, the MCP connector, every `common.cli` call they start - where
+`/proc/<pid>/environ` showed it to root and to anyone with `docker exec` (plan
+`audits/20261202_plan_worker_sealed_at_rest.md`, 1.4, E1-E5, E10). A node whose environment names
+**`DBABRAIN_SECRET_SOCKET`** (the worker's compose file: `/run/dbabrain/broker.sock`, written by
+`deploy-code`) now runs a **secret broker** (`dbabrain/jobs/secret_broker.py`):
+
+- Once unlocked, the daemon keeps the passphrase in its memory only (`secret_text.hold_key`; a
+  passphrase that came in the environment is taken out of it) and listens on the socket - `0600`,
+  every peer checked by `SO_PEERCRED` to be the daemon's own user. A locked daemon has no socket:
+  one a killed predecessor left is removed at start (only a socket - anything else at the path is
+  reported, never removed); the socket goes when the daemon stops.
+- A child's environment carries the socket's path and **no passphrase**, whatever the daemon was
+  started with. In the child `secret_text.resolve_key()` answers a stand-in
+  (`lib.secret_broker.BROKER_KEY`), and `encrypt_secret_text` / `decrypt_secret_text` hand an
+  envelope to the daemon on seeing it - so the store, the certificate vault and the repository's age
+  identity all open and seal as before. The key derivation refuses the stand-in: a store sealed with
+  it would open nowhere.
+- The broker answers `ping`, `decrypt` and `encrypt` - never the passphrase, and it opens no file. A
+  child still sees what it opens; it can no longer see the one value that opens every copy.
+- `docker exec` (`worker-run`, `worker-status`) finds the socket in the container's configuration;
+  with the daemon unlocked the passphrase the master sends is dropped unused.
+- An operator Python `input` script is not given the socket, as it is not given the passphrase.
+- What it cannot close: root on the host reads the daemon's memory (E9). A node without the
+  variable - a master, which may run clear - works as before.
+
+**In RAM while it runs, nowhere once it stops** (the operator, 2026-12-02). On Linux the daemon,
+before it takes the passphrase, sets its core limit to 0 - its children inherit it - and marks
+itself not dumpable (`jobs/memory_guard.py`, event `app.daemon.memory_guard`): a crash writes no
+memory to a disk, and no process of its own user reads its memory or `/proc/<pid>/environ`. A swap
+device in use is named at unlock (`app.daemon.swap_on`, a warning): paged-out memory outlives the
+process, and turning swap off or encrypting it is the host's. As the daemon stops it removes a
+passphrase still waiting in the unlock file (`unlock.discard`), so none is left on the host's tmpfs.
+A secret that has to be a file for a moment - an SMB login, a certificate pair on its way to a
+target, an opened instance bundle - is written to a tmpfs (`lib/secret_temp.py`: a named
+`DBABRAIN_SECRET_TMPDIR`, else `/dev/shm`), never to the container's layer on the host's disk.
+
+## A sealed worker: its files in memory, sealed on disk (2.0.0)
+
+The operator, 2026-12-02: *on the worker the json files, the data, the secrets, even the sql, py,
+metric sql files must all be encrypted*, and *once dbabrain is stopped nothing shows* (item 1.500,
+plan `audits/20261202_plan_worker_sealed_at_rest.md`, Part A, S4). A node whose environment names
+`DBABRAIN_SEALED_TREE` keeps its tool root's files on disk only as the sealed tree
+([13](./13_common.md#a-tool-roots-files-sealed-one-by-one-sealed-file-200)): `sealed/<path>.age`
+for `config.json`, `data/`, `assets/`, `runtime/instance_bundles/` and `runtime/evidence/`, and the
+secret store as it is - the passphrase already seals it. `data/`, `assets/`, those two `runtime/`
+folders and `runtime/sealed_open/` (where `config.json` opens; its place is a link) are `tmpfs`
+mounts (`docker-compose.runtime.yml` shows the layout; `jobs/sealed_node.py`). The rest of
+`runtime/` stays on the host's disk: report pages (20 GB on the worker on 2026-12-02 - the plan's
+Q2), the certificate vault's own sealed files, SLA months, claims, `node_identity`.
+
+1. **Before anything** the daemon refuses to start when any of them is not a `tmpfs` - a
+   clear file would land on a disk - and puts the secret store where the unlock looks for it.
+2. **It waits locked** for the passphrase (`control unlock-worker`), *then* takes the tree's
+   identity from the store and opens every file to its place. `config.json` is read only after
+   that: it is a link from the image's folder into `runtime/sealed_open/`, and a clear
+   `config.json` on the container's layer is refused by name. Every reader is unchanged - a
+   `data/*.json`, an `assets/tasks/*.py` run by path - the files only live in RAM.
+3. **Every write goes through.** `lib.json_io.atomic_write_text` - the writer of the registrars,
+   the bot, the secret store, the evidence files, the node identity - seals the file in its own
+   call, so a registration is on disk sealed before its command answers; an instance export
+   seals its folder as it ends. It needs only the manifest's public halves, so a child process
+   seals without the passphrase or the broker. A link is written through to its target.
+4. **A backstop each pass** (every 10 s at most) first opens what arrived in the tree - a file
+   the master pushed, sealed for this node (`app.daemon.sealed_tree.arrived`, as a deploy without
+   `--merge` does) - unless memory changed since the last pass: the write here then wins, is
+   sealed and said (`kept`), so memory is never put back to what it held before. One that does not
+   open for this node, or a secret store that is not yet whole JSON (an upload under way), is
+   `refused` and memory keeps its copy. Content decides, not times: a tree file and a clear file
+   are the same when their SHA-256 are, a file is unchanged only when its inode, mtime in ns and
+   size are and it had been still for a second (mtime moves in ticks of milliseconds), and a file
+   touched in the last 2 s waits for the next pass. Then it compares the clear files with what it
+   last saw: one a writer changed around the shared writer is sealed then and said
+   (`app.daemon.sealed_tree.sealed_late`, a warning - the writer is a bug to fix); one gone from
+   memory is said (`gone_from_memory`) and stays sealed - a file leaves the tree only from the
+   master. The daemon keeps the tree's identity in its memory for this, as it keeps the passphrase.
+5. **A container that is not the daemon's** - `deploy-code`'s one-off `upgrade-config` - runs its
+   command through `python -m dbabrain.jobs.sealed_node <command...>`: the tree opened into its own
+   memory with the passphrase it was handed, the command run, what it wrote sealed, its exit code
+   answered. The master's side is [11](./11_control_app.md#a-sealed-worker-from-the-master-seal-worker-200).
+
+A restart or a reboot empties the memory: the container comes back locked, with nothing clear
+anywhere. A worker with no tree says so at every start (`app.daemon.worker_unsealed`, a warning).
+`tmpfs` pages can be swapped out like any memory: a host swapping to an unencrypted disk can
+carry clear files there, and that is the host's to turn off or encrypt (as above).
+
+**Report pages and archived logs, sealed in place** (plan S7, the operator 2026-12-02). They are too
+big for memory (the worker held 20 GB of pages and 73 GB of logs), so they stay on the host's disk
+sealed where they are ([13](./13_common.md#a-tool-roots-files-sealed-one-by-one-sealed-file-200)):
+every pass (at most each 10 s) the daemon seals each file of `runtime/reports/` and each archived
+day `logs/<name>_YYYYMMDD.log` that is clear and has been still for 2 s - streamed, at most 256 MB a
+pass (`app.daemon.sealed_in_place.backlog` while a backlog is worked through, `.failed` for a file
+that would not seal). A file seen sealed is skipped by its inode, mtime and size. The live
+`<name>.log` stays clear: the web console tails it and a crash loses none of it. The web host opens
+a sealed page in memory when it is asked for; every reader of a page or a log opens through
+`lib.sealed_tree.read_opened`. `runtime/output/` (a task's file, sent and done with) is a `tmpfs`,
+added by `deploy-code` to a compose file sealed before it.
+
+Plan S9 closed what S7 left: `runtime/sla/` (the closed months' availability, read by the SLA page) is
+sealed in place the same way; `runtime/metric_claims/` (the collector's lock files, held by an open handle)
+is a `tmpfs`; and a sealed compose file caps what Docker keeps of the container's output
+(`logging: json-file`, `max-size` 10m, `max-file` 1) - uncapped it held every day's daemon lines in clear
+under `/var/lib/docker` for the container's life; capped it is the last hours, like the day's live log.
+`deploy-code` adds the tmpfs and the cap to a compose file sealed before; a `logging:` already there is left
+as it is.
 
 ## The dbabrain key: what starts without one, and the warnings (1.0.0)
 

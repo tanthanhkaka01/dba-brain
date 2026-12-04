@@ -33,6 +33,18 @@ from dbabrain.lib.sql_text import (  # noqa: F401 - re-exported for compatibilit
 # which is how every Query Store / sys.dm_* view with a datetimeoffset column used to blow up.
 SQL_SS_TIMESTAMPOFFSET = -155
 
+# A sql_variant holding an integer reaches pyodbc under the driver's *C* type code, which pyodbc
+# does not decode either: SERVERPROPERTY('EngineEdition'), DATABASEPROPERTYEX(...,'IsAutoShrink'),
+# sys.extended_properties.value ... failed the whole SELECT with "ODBC SQL type -16 is not yet
+# supported" (Claude bench S11 and S13, 2026-12-03; ODBC Driver 17.11 and 18.6 alike). Each code is
+# its little-endian width and sign; every other base type of a sql_variant already decodes.
+SQL_VARIANT_INTEGERS = {
+    -16: ("<i", "int"),       # SQL_C_SLONG
+    -25: ("<q", "bigint"),    # SQL_C_SBIGINT
+    -15: ("<h", "smallint"),  # SQL_C_SSHORT
+    -28: ("<B", "tinyint"),   # SQL_C_UTINYINT
+}
+
 # The SQL Server ODBC driver's "change the password at login" attribute: set before connecting,
 # it carries the old password and PWD the new one. The only way to change a password the server
 # has expired - 18487 refuses the login, so no session exists to run ALTER LOGIN from.
@@ -427,10 +439,11 @@ def _connect_pymssql(
 def register_output_converters(conn: Any) -> Any:
     """Teach a pyodbc connection the SQL Server types it cannot decode by itself.
 
-    Only ``datetimeoffset`` (``SQL_SS_TIMESTAMPOFFSET``) needs this today: pyodbc raises
-    ``HY106 ODBC SQL type -155 is not yet supported`` instead of returning a value, so a single
-    such column kills an otherwise valid SELECT. Registering the converter here — on the one
-    connect helper every app goes through — means no caller has to know the type code.
+    ``datetimeoffset`` (``SQL_SS_TIMESTAMPOFFSET``) and a ``sql_variant`` holding an integer
+    (``SQL_VARIANT_INTEGERS``): pyodbc raises ``HY106 ODBC SQL type -155 (-16 ...) is not yet
+    supported`` instead of returning a value, so a single such column kills an otherwise valid
+    SELECT. Registering the converters here — on the one connect helper every app goes through —
+    means no caller has to know the type codes.
 
     Safe on any connection object: a driver without ``add_output_converter`` (pymssql, a fake in
     tests) is left untouched. Returns ``conn`` so callers can chain.
@@ -438,7 +451,24 @@ def register_output_converters(conn: Any) -> Any:
     add_converter = getattr(conn, "add_output_converter", None)
     if callable(add_converter):
         add_converter(SQL_SS_TIMESTAMPOFFSET, decode_timestampoffset)
+        for code in SQL_VARIANT_INTEGERS:
+            add_converter(code, _variant_integer_decoder(code))
     return conn
+
+
+def _variant_integer_decoder(code: int) -> Any:
+    """The decoder of one ``SQL_VARIANT_INTEGERS`` code: its bytes as the integer they hold."""
+    fmt, _name = SQL_VARIANT_INTEGERS[code]
+    width = struct.calcsize(fmt)
+
+    def decode(raw: Any) -> Any:
+        if raw is None:
+            return None
+        data = bytes(raw)
+        # A buffer of another width is shown, not raised on: a readable cell beats a failed SELECT.
+        return struct.unpack(fmt, data)[0] if len(data) == width else data.hex()
+
+    return decode
 
 
 def decode_timestampoffset(raw: Any) -> Any:

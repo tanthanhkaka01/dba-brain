@@ -21,6 +21,7 @@ leaves no way around: ``/pass:`` is its only form, as it was when the app ran it
 from __future__ import annotations
 
 from dbabrain.lib import errors
+from dbabrain.lib.secret_temp import secret_temp_dir
 import os
 import re
 import shutil
@@ -104,7 +105,8 @@ def _unc(host: str, share: str, subpath: str = "") -> Path:
 def _auth_file(request: dict[str, Any]) -> Path:
     """The login as an ``smbclient -A`` file, readable by this user only, so no password is an arg."""
     domain, username, password = _login(request)
-    handle, name = tempfile.mkstemp(suffix=".smbauth")
+    # In memory (a tmpfs) on a Linux node: a run killed before its cleanup leaves no password on disk.
+    handle, name = tempfile.mkstemp(suffix=".smbauth", dir=secret_temp_dir())
     with os.fdopen(handle, "w", encoding="utf-8") as stream:
         stream.write(f"username = {username}\npassword = {password}\n")
         if domain:

@@ -28,6 +28,7 @@ from dbabrain.control._support import (
     DEFAULT_CONTAINER,
     DEFAULT_REMOTE_DIR,
     ssh_connect,
+    worker_connect,
 )
 from dbabrain.lib.json_io import atomic_write_text
 from dbabrain.lib.paths import OPERATOR_ASSET_KINDS
@@ -104,6 +105,13 @@ class WorkerConfigUnreadable(errors.DbaBrainError, RuntimeError):
     """A worker config file exists but cannot be read, so the merge cannot honour it."""
 
     kind = errors.KIND_CONFIG
+
+
+def _tool_root_of(folder: str) -> str:
+    """The worker's tool root above its ``data/`` or ``assets/`` folder."""
+    from pathlib import PurePosixPath
+
+    return str(PurePosixPath(folder.rstrip("/")).parent)
 
 
 def _remote_exists(client, remote: str) -> bool:
@@ -343,7 +351,8 @@ def merge_worker_secrets(
     local = to_master / SECRET_STORE_FILENAME
     remote = f"{from_worker_path.rstrip('/')}/{SECRET_STORE_FILENAME}"
 
-    client = ssh_connect(host, user, password, port)
+    client = worker_connect(host, user, password, port, remote_dir=_tool_root_of(from_worker_path),
+                            passphrase=resolve_key(key))
     try:
         print(f"# merge worker secrets {user}@{host}:{remote} -> {local}"
               f"{' (dry-run)' if dry_run else ''}", flush=True)
@@ -389,7 +398,7 @@ def merge_worker_config(
     Returns the number of records added *or* changed.
     """
     to_master = Path(to_master_path or DEFAULT_MASTER_DATA_PATH)
-    client = ssh_connect(host, user, password, port)
+    client = worker_connect(host, user, password, port, remote_dir=_tool_root_of(from_worker_path))
     try:
         def read_source(name: str):
             remote = f"{from_worker_path.rstrip('/')}/{name}"
@@ -690,7 +699,8 @@ def pull_data_config(
     """
     to_master = Path(to_master_path or DEFAULT_MASTER_DATA_PATH)
     plaintext_secret = Path(plaintext_secret_path or DEFAULT_PLAINTEXT_SECRET_PATH)
-    client = ssh_connect(host, user, password, port)
+    client = worker_connect(host, user, password, port, remote_dir=_tool_root_of(from_worker_path),
+                            passphrase=secret_key or None)
     copied: list[str] = []
     skipped: list[str] = []
     try:
@@ -796,7 +806,7 @@ def pull_sql_tree(
     so a subsequent deploy does not overwrite them away.
     """
     to_master = Path(to_master_path or DEFAULT_MASTER_SQL_PATH)
-    client = ssh_connect(host, user, password, port)
+    client = worker_connect(host, user, password, port, remote_dir=_tool_root_of(from_worker_path))
     copied: list[str] = []
     skipped: list[str] = []
     try:

@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from dbabrain.db.store_base import epoch_moment
 from dbabrain.db.ai_assist_store import AiAssistStore
 from dbabrain.db.store import DbaBrainStore
 from dbabrain.lib import ai_assist as A
@@ -75,7 +76,8 @@ def _message(root: Path, message_id: int, user_id: str, text: str, **extra) -> N
     with sqlite3.connect(root / "store.sqlite") as conn:
         conn.execute("INSERT INTO telegram_messages (message_id, message_date, chat_id, chat_type, user_id, text, "
                      "raw_json) VALUES (?, ?, ?, 'supergroup', ?, ?, ?)",
-                     (message_id, int(NOW.timestamp()), CHAT, user_id, text, json.dumps(raw)))
+                     # The store's moment (UTC text since 2.0.0, 1.504), as upsert_telegram_messages writes it.
+                     (message_id, epoch_moment(NOW.timestamp()), CHAT, user_id, text, json.dumps(raw)))
 
 
 def _run(root: Path, model=None, now=NOW):
@@ -436,7 +438,7 @@ def test_the_assistant_answers_in_the_chat_its_level_resolves_to_and_nowhere_els
                "from": {"id": int(OPERATOR), "first_name": "Op"}, "text": "in the sql chat"}
         conn.execute("INSERT INTO telegram_messages (message_id, message_date, chat_id, chat_type, user_id, text, "
                      "raw_json) VALUES (5, ?, '-999', 'supergroup', ?, 'in the sql chat', ?)",
-                     (int(NOW.timestamp()), OPERATOR, json.dumps(raw)))
+                     (epoch_moment(NOW.timestamp()), OPERATOR, json.dumps(raw)))
     answer = _run(root)
     assert answer["chat_ids"] == [CHAT]
     assert [row["chat_id"] for row in _rows(root, "SELECT chat_id FROM ai_requests")] == [CHAT]
@@ -483,7 +485,7 @@ def _in_chat(root: Path, chat_id: str, message_id: int, user_id: str, text: str,
     with sqlite3.connect(root / "store.sqlite") as conn:
         conn.execute("INSERT INTO telegram_messages (message_id, message_date, chat_id, chat_type, user_id, text, "
                      "raw_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                     (message_id, int(NOW.timestamp()), chat_id, chat_type, user_id, text, json.dumps(raw)))
+                     (message_id, epoch_moment(NOW.timestamp()), chat_id, chat_type, user_id, text, json.dumps(raw)))
 
 
 def test_the_assistant_answers_in_every_group_its_levels_resolve_to(tmp_path):

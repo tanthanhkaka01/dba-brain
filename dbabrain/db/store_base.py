@@ -60,7 +60,7 @@ class RunAlreadyClaimed(errors.Refused):
     """
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 #: Columns copied verbatim when a job_runs row ages into job_runs_history. Listed rather than
 #: `SELECT *` so a future column added to job_runs fails loudly here instead of silently
@@ -106,7 +106,11 @@ def _archive_requests_for_runs(conn: Any, ids: list[int], placeholders: str,
         f"INSERT INTO app_command_requests_history "
         f"({_APP_COMMAND_REQUEST_ARCHIVE_COLUMNS}, archived_at) "
         f"SELECT {_APP_COMMAND_REQUEST_ARCHIVE_COLUMNS}, ? FROM app_command_requests "
-        f"WHERE job_run_id IN ({placeholders})",
+        # A request already archived is skipped, not refused by the key: NOT EXISTS for a store before
+        # 2.0.0, whose table has no key until archive-keys (the table is small), and ON CONFLICT with
+        # no target for two sweeps at once on a keyed one.
+        f"WHERE job_run_id IN ({placeholders}) AND NOT EXISTS (SELECT 1 FROM app_command_requests_history h "
+        f"WHERE h.request_id = app_command_requests.request_id) ON CONFLICT DO NOTHING",
         (archived_at, *ids),
     )
     conn.execute(
@@ -117,3 +121,11 @@ def _archive_requests_for_runs(conn: Any, ids: list[int], placeholders: str,
 
 def utc_now_text() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def epoch_moment(seconds: Any) -> str | None:
+    """A Unix time (Telegram's ``date``) as the store's UTC moment - every moment is one column type
+    since 2.0.0 (1.504), and ``message_date`` held the epoch until then. ``None`` for none."""
+    if seconds is None or str(seconds).strip() == "":
+        return None
+    return datetime.fromtimestamp(int(seconds), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

@@ -788,14 +788,20 @@ stdin. Global options (`--key`, `--key-base64`, `--data-dir`, `--dry-run`) go be
 | `server_id` | required |
 | `database` | where it runs; omitted, `run-sql`'s own choice (`master` on SQL Server) |
 | `credential_name` | the login; omitted, the instance's `default_credential_name` |
-| `sql_text` / `sql_file` | exactly one. `sql_file` is read **here** (a leading `@` is allowed), so the request `run-sql` receives is the whole of what runs |
+| `sql_text` / `sql_file` | exactly one. `sql_file` is read **here** (a leading `@` is allowed), so the request `run-sql` receives is the whole of what runs; `"sql_file": "-"` reads the SQL from stdin as it is (`... '{"server_id": ..., "sql_file": "-"}' < q.sql`) - no JSON escaping, and no Git Bash `/tmp` path that Windows Python cannot open |
 | `commit` / `autocommit` | `true` keeps what the SQL changed. **Omitted, everything is rolled back** - `run-sql`'s contract, and what it does not undo is in `dbabrain/common/sql_run.py` |
 | `confirm`, `assume_yes`, `reason` | the answer to the write's question, when nobody is at a terminal |
 | `confirm_target` | the second answer - the target's `server_id` typed back - where the node's ladder prices the write at two (0.41.0, 1.403; refused as unknown before, so such a write could never be answered off a terminal) |
 | `format`, `output_path`, `max_rows`, `capture`, `timeout_seconds`, `connect_timeout_seconds`, `max_result_sets` | passed to `run-sql` as they are |
+| `verbose` | `true` keeps all of `run-sql`'s answer - the login, the driver it chose, the engine's profile |
 
 Any other field is refused: a misspelt `comit` read as "not asked" would roll back what the operator
 meant to keep, and still say success.
+
+**The answer** (2.0.0, the Claude bench): a `format` the request asked for is printed as it came. The JSON
+envelope carries the rows once (not again under `result_sets` for a single set), the counts and whether it
+committed - not how the connection was opened, unless `verbose` - indented to a terminal and on one line to a
+program or an agent, which re-reads it on every turn after. `dbabrain --help` shows this command first.
 
 **A write costs one typed `yes`.** `commit` or `autocommit` asks `common.cli authorize` for the
 operation `run-sql-adhoc` - level 50 in `emergency_operations.json`, the ladder `run-sql-task` is

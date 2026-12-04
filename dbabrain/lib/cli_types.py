@@ -383,6 +383,8 @@ DbInspectRequest = TypedDict('DbInspectRequest', {
     'view': str | None,
     'sql_text': str | None,
     'max_rows': int | None,
+    'log_number': int | None,
+    'search': str | None,
     'timeout_seconds': int | None,
     'connection': dict[str, Any] | None,
 }, total=False)
@@ -882,6 +884,35 @@ SealSshKeyAnswer = TypedDict('SealSshKeyAnswer', {
     'fingerprint': str | None,
     'registry': str | None,
     'store': str | None,
+}, total=False)
+
+
+#: What sealed-file did: the tree it made, or the file it sealed, opened or checked - paths, SHA-256 and size, never a file's content. (sealed-file)
+SealedFileAnswer = TypedDict('SealedFileAnswer', {
+    'action': str | None,
+    'root': str | None,
+    'manifest': str | None,
+    'format': str | None,
+    'identity_ref': str | None,
+    'recipient': str | None,
+    'recovery_recipients': list[str] | None,
+    'path': str | None,
+    'sealed_path': str | None,
+    'sha256': str | None,
+    'size_bytes': int | None,
+    'recipients': int | None,
+    'out': str | None,
+    'tree': str | None,
+    'files': int | None,
+    'kept_as_is': list[str] | None,
+    'listing_sha256': str | None,
+    'identity_reused': bool | None,
+    'sealed': int | None,
+    'already_sealed': int | None,
+    'left': int | None,
+    'proved': int | None,
+    'failed': list[str] | None,
+    'failed_count': int | None,
 }, total=False)
 
 
@@ -2034,6 +2065,19 @@ SealSshKeyRequest = TypedDict('SealSshKeyRequest', {
 }, total=False)
 
 
+#: One action on a tool root's sealed tree: make it, seal a file, open one, or check one. (sealed-file)
+SealedFileRequest = TypedDict('SealedFileRequest', {
+    'action': Required[str],
+    'root': Required[str],
+    'path': str | None,
+    'source': str | None,
+    'out': str | None,
+    'identity_ref': str | None,
+    'recovery_recipients': list[str] | None,
+    'max_bytes': int | None,
+}, total=False)
+
+
 #: The AI assistant's API key. Stdin only (or the prompt): never on a command line. (ai-key)
 AiKeyRequest = TypedDict('AiKeyRequest', {
     'value': Required[str],
@@ -2094,6 +2138,7 @@ RunCmdRequest = TypedDict('RunCmdRequest', {
     'profile': dict[str, Any] | None,
     'command': str | None,
     'script': str | None,
+    'stdin': str | None,
     'sudo': bool | None,
     'timeout_seconds': int | None,
     'format': str | None,
@@ -2426,6 +2471,7 @@ __all__ = [
     'SecretSetAnswer',
     'SecretRemoveAnswer',
     'SealSshKeyAnswer',
+    'SealedFileAnswer',
     'EntryRemoveRequest',
     'EntryRemoveAnswer',
     'CredentialRemoveRequest',
@@ -2505,6 +2551,7 @@ __all__ = [
     'SecretSetRequest',
     'SecretRemoveRequest',
     'SealSshKeyRequest',
+    'SealedFileRequest',
     'AiKeyRequest',
     'KeyRequestRequest',
     'KeyStatusRequest',

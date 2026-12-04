@@ -3,8 +3,8 @@
 "Retention" to an operator means how far back a restore can reach, and with windows per file type
 that is the shorter of the base and the log window - a number to print, not to infer. The reports
 never read the backup app's configuration, so every backup run records it in the catalog
-(``backup_runs.retention_json``, ``pitr_reach_seconds``), and the backup & restore page and each
-server page read the newest run's.
+(``backup_runs.retention_json``, ``pitr_reach_seconds``), and the backups page and each server page
+read the newest run's.
 """
 
 from __future__ import annotations
@@ -55,11 +55,14 @@ def test_a_kept_reach_reads_as_no_limit(tmp_path):
     assert shown["reach"] == "kept, no limit by age"
 
 
-def test_the_backup_and_restore_page_has_the_table(tmp_path):
+def test_the_backups_page_has_a_retention_column_in_days_and_each_entry_in_full_on_hover(tmp_path):
+    """2.0.0: one cell per instance - an instance's FULL, DIFF and LOG entries mostly keep one window, and
+    a line per entry under the instance's name made the table three times as tall."""
     catalog = _catalog(tmp_path)
     _run(catalog, _job_with({"FULL": 14 * DAY, "LOG": 7 * DAY, "default": 14 * DAY}), 1)
-    html = backup_restore_report.render_recoverability(catalog)
-    assert "Point-in-time reach" in html and "ACME_250_APPDB" in html and "604800s (7.0 days)" in html
+    html = backup_restore_report.render_backups(catalog, minutes=0)
+    assert "<th>Retention</th>" in html and "reach 7.0 days" in html
+    assert "ACME_250_APPDB" in html and "point-in-time reach 604800s (7.0 days)" in html, "the title keeps the record"
 
 
 def test_the_server_page_script_prints_the_line():

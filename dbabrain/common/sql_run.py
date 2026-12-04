@@ -150,6 +150,7 @@ from dbabrain.common import db_connect
 from dbabrain.common import oracle_bridge
 from dbabrain.common import sql_execution
 from dbabrain.lib.connection_spec import ConnectionSpec, ConnectionSpecError
+from dbabrain.lib import sql_task_target
 from dbabrain.lib.driver_warnings import read_next_set
 from dbabrain.lib.target_profile import SOURCE_REQUEST, TargetProfile, ToolChoice
 # Re-exported: the row/timeout limits, the sqlplus DEFINE handling and SqlRunError moved to
@@ -394,6 +395,15 @@ def run_sql(request: Any) -> dict[str, Any]:
         # Read before the connection closes; it is a property of the open session.
         observed_version = db_connect.server_version(conn, str(resolved.get("db_type") or ""))
     except Exception as exc:  # noqa: BLE001 - surface SQL/driver errors to the caller.
+        if sql_task_target.classify_connect_failure(str(exc)) == "statement_timeout":
+            # The driver's own words name no limit and say nothing of what was kept: an agent given
+            # a bare "Query timeout expired" on a committing batch delete (Claude bench S04,
+            # 2026-12-02) spent a call finding out whether anything had been deleted.
+            kept = ("statements that finished before it stay committed (autocommit)" if parsed.autocommit
+                    else "the transaction was rolled back, nothing was committed")
+            raise SqlRunError(
+                f"SQL failed: the statement ran past timeout_seconds={parsed.timeout_seconds} and was "
+                f"cancelled; {kept}. Give a larger timeout_seconds for a longer run. ({exc})") from exc
         raise SqlRunError(f"SQL failed: {exc}") from exc
     finally:
         if not committed:

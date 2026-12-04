@@ -1345,7 +1345,8 @@ def _restore_by_id_steps(request: dict[str, Any], *, data_dir: Any, key: str | N
     restoring = [s for s in steps if s.get("request") and s["op"] != "verify-restore" and not s.get("done")]
     record_run(catalog, run_id, phase="restoring")
     # Every file this restore is about to apply, in order, written before the first one goes in (0.39.0).
-    chain_of_step, chain_warning = R._record_chain(catalog, run_id, job, steps)
+    chain_of_step, chain_warning = R._record_chain(catalog, run_id, job, steps, clock=prep.source_clock_offset_minutes,
+                                                   asked=prep.point_in_time)
     if chain_warning:
         warnings.append(chain_warning)
     continued = [s["continued"] for s in steps if s.get("op") == "continued"]

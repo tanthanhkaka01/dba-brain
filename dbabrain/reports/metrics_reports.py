@@ -1729,7 +1729,28 @@ def render_metric_events(
     labels: dict[str, str],
 ) -> list[str]:
     del severity_label, section_title
-    return [f"- {_alert_line(row, labels=labels)}" for row in events]
+    # One line per server / metric / item, the newest reading - not one per collection. The window is 900 s and a
+    # metric runs every 150 s, so a state that held printed the same line up to six times (2026-12-03: the critical
+    # report said "deadlocks_24h=53" three times over, then 54 three times). The raw count stays in the header.
+    newest: dict[tuple[str, str, str], tuple[object, int]] = {}
+    for row in events:
+        key = (str(row["target_id"] or ""), str(row["metric_code"] or "").upper(), str(row["metric_item"] or "").strip())
+        kept, seen = newest.get(key, (row, 0))
+        if str(_field(row, "collected_at")) >= str(_field(kept, "collected_at")):
+            kept = row
+        newest[key] = (kept, seen + 1)
+    lines = []
+    for kept, seen in newest.values():
+        line = f"- {_alert_line(kept, labels=labels)}"
+        lines.append(f"{line} ({seen} readings, the latest shown)" if seen > 1 else line)
+    return lines
+
+
+def _field(row: object, name: str) -> object:
+    try:
+        return row[name] or ""  # type: ignore[index]
+    except (KeyError, IndexError, TypeError):
+        return ""
 
 
 def _policy_event_groups(events: list[object], *, labels: dict[str, str]) -> list[tuple[str, list[str]]]:

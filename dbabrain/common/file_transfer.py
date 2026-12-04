@@ -232,7 +232,10 @@ def send_file(request: dict[str, Any], *, data_dir=None, secrets=None) -> dict[s
     try:
         existing = _remote_size(session, remote_path)
         if existing is not None:
-            if existing == local_size:
+            # Over SSH only the size is compared, and two files of one size are not one file (a build
+            # context changed by one line kept its size, was skipped, and an old image was built from
+            # it - 2026-12-02). Asked to overwrite, it replaces; not asked, the same size is skipped.
+            if existing == local_size and not overwrite:
                 return _result(target=target, status=STATUS_SKIPPED_EXISTS, local_path=local_path,
                                remote_path=remote_path, size=local_size, started=started,
                                direction="send")

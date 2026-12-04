@@ -1,0 +1,50 @@
+# The licenses of what DBA Brain installs: on every push, and once a week with nothing pushed.
+#
+# Every requirement is a `>=` range, so the libraries pip resolves change without a commit here - a new
+# transitive library, or a new license on an old one, arrives on PyPI's schedule and not on ours. The
+# weekly run is for that: a check that ran only on push would find it at the next push, which may be
+# the release.
+#
+# It installs every extra and what the image installs (`requirements.txt`), then reads each library's
+# license from its own metadata. It fails when a library is not named in THIRD_PARTY_NOTICES.md, states no
+# license, is under the GPL, AGPL, SSPL or a proprietary license, or is under a weak copyleft license
+# nobody reviewed. The rules are the test file's; this job only gives it a complete environment.
+name: licenses
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The image's Python (Ubuntu 24.04) is 3.12: the markers that decide which libraries come in are
+      # evaluated for the same version and platform the image is built for.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install every extra and what the image installs
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[all]" -r requirements.txt pytest packaging
+
+      - name: Every library is named and none is under an unreviewed license
+        env:
+          DBABRAIN_LICENSE_CHECK: complete
+        run: python -m pytest tests/test_third_party_notices_cover_every_installed_library.py -q -p no:cacheprovider
+
+      # What was judged, for whoever reads a red run: every library and the version that was read.
+      - name: The libraries that were read
+        if: always()
+        run: python -m pip list --format=freeze

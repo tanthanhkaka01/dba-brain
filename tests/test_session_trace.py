@@ -79,6 +79,21 @@ def test_a_real_session_id_filters_to_it(monkeypatch):
     assert "DATEDIFF" not in sql.split("WHERE")[1], "an explicit SPID is not also age-filtered"
 
 
+def test_a_session_that_blocks_another_is_listed_whatever_its_age(monkeypatch):
+    """The age is a filter for transactions that only sit; a head blocker is the one being asked about.
+
+    The Claude bench's S09 (2026-12-03): 40 seconds after an UPDATE was left uncommitted with two sessions waiting
+    on it, the default threshold of 60 seconds answered "no open transaction older than the threshold".
+    """
+    recorder = _Recorder()
+    _patch(monkeypatch, recorder)
+
+    session_trace.trace_sessions({"target": "S1", "connection": CONNECTION})
+
+    where = recorder.requests[0]["sql"].split("WHERE s.is_user_process = 1")[1]
+    assert f">= {session_trace.DEFAULT_MIN_TRAN_SECONDS} OR EXISTS (SELECT 1 FROM sys.dm_exec_requests br "            "WHERE br.blocking_session_id = s.session_id)" in where
+
+
 def test_a_non_numeric_session_id_is_refused_rather_than_interpolated(monkeypatch):
     """It is interpolated into SQL, so it is validated before it gets there."""
     _patch(monkeypatch, _Recorder())

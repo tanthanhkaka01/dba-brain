@@ -73,8 +73,11 @@ docker compose run -e DBABRAIN_NODE_ROLE=master -d --name dbabrain_daemon dbabra
 ```
 
 There is **no host autodetection** and **no role baked into `config.json`** — a config copied
-between nodes can never mislabel one. With the env unset the role defaults to `master`, which
-is why running the daemon natively on the PC needs no env. The `master`/`worker` arrays in
+between nodes can never mislabel one. **Unset means `master`** (the operator, 2026-12-02: *if it is
+not declared, master as before*): a single PC needs nothing, and a worker declares `worker` in its
+compose file - the worker's does (`DBABRAIN_NODE_ROLE: worker`). A word that is neither is refused,
+so a typo cannot turn a worker into the master. The Telegram processor reads the same rule; it
+used to assume `worker` when unset. The `master`/`worker` arrays in
 `config.json` are cluster-definition metadata (e.g. where the worker host lives for the
 control app) — they do **not** decide this node's role. Each daemon tick logs the resolved
 `node_role` and the count of active commands it will run.
@@ -97,6 +100,7 @@ control app) — they do **not** decide this node's role. Each daemon tick logs 
 | `pull-node-config --from <node>/data [--merge-secrets --key... --dry-run]` | **Carry back what a LOCAL node created.** The sibling of `worker-pull-data-config` for a node that is an ordinary directory on a PC rather than the worker container - which is what the estate is since it moved off the container. Same merge rules, because it is the same function underneath: union by key with the master winning a shared key, named leaves only for field-merged files, and a secret ref that differs on both sides refuses and writes nothing. `store_config.json` and `telegram_config.json` are never carried back - a node's own store declaration and its `getUpdates` cursor are per-node state, and copying either back breaks the node it came from or the one it lands on. |
 | `worker-pull-data-config [--host --user --key... --from-worker-path --to-master-path --files --all-json --include-secrets --merge-secrets --plaintext-secret-path --overwrite --dry-run]` | Copy updated `data/` config files from the worker back to the master over SFTP (the worker's `data/` is bind-mounted on the host at `<remote-dir>/data`). Defaults to just `docker_db_connections.json`; `--all-json` widens to every `*.json` (still excluding the encrypted secret store unless `--include-secrets`). Existing master files are skipped unless `--overwrite`; `--dry-run` prints the plan. |
 | `rotate-passphrase --new-key-base64 <new> [--apply]` | **Change the secret store's passphrase** on the master and the worker (1.0.0, 1.411): the runtime store's age keys and backup certificates re-sealed as new rows (the old ones retired, kept), both secret stores sealed again, the worker stopped, started and unlocked with the new one. A plan unless `--apply`. See [Changing the passphrase](#changing-the-passphrase-rotate-passphrase-0420). |
+| `seal-worker --recovery-recipient age1... [--apply] [--remote-dir --container]` | **Seal a clear worker's files at rest, once** (2.0.0, 1.500): every file sealed and proven in a one-off container, the clear tree moved to `archive/` for the operator to delete, the compose file switched, the container started and unlocked. A plan unless `--apply`. See [A sealed worker, from the master](#a-sealed-worker-from-the-master-seal-worker-200). |
 | `unlock-worker [--force --wait-seconds N --container]` | **Hand the worker's daemon its passphrase** (1.0.0, 1.409). The worker's daemon starts **locked** after every start, restart and reboot and runs nothing until then; this writes the passphrase into its tmpfs unlock file through `docker exec -i` (a script on stdin, never an argv), waits for the daemon to take it and say `unlocked`, and removes a file it did not take. A daemon already unlocked is left alone unless `--force`. See [The worker starts locked](#the-worker-starts-locked-unlock-worker). |
 | `worker-prune [--apply] [--remote-dir --container]` | **The worker holds one dbabrain** (2026-11-20): list, or with `--apply` remove, every `dbabrain` image other than the one the running container uses, and what deploys left behind (`runtime/pre_deploy_*`, `pre_soak_*`, `config_upgrade/`, `images/`, `dbabrain_image.tar`). Refuses when the container is not running. `deploy` and `deploy-code` end with it. See [The worker holds one dbabrain](#the-worker-holds-one-dbabrain-worker-prune). |
 | `inventory-health [--host --user --password --days --date --container ...]` | **(legacy — moving to reports app)** Trigger the reports app's `build-inventory-health` inside the worker container, copy the dated overlay into `runtime/reports/`, and merge its health blocks into `data/database-inventory.json` (servers without metrics — e.g. lab VMs — are left untouched). |
@@ -182,6 +186,16 @@ snapshot of the VM (plan `audits/20261120_plan_worker_secret_exposure.md`, F1/F2
 - **One-off containers and `docker exec`** get the passphrase on stdin too: `deploy-code`'s
   `upgrade-config` / `sync-config` runs (`-e DBABRAIN_SECRET_KEY` would put it in that container's
   configuration while it runs), `worker-run` and `worker-status` in the container.
+- **The passphrase is in no script** (2.0.0, item 1.501). Over SSH a script is a file in the
+  login's home on the worker host while it runs; until 2.0.0 these scripts carried the passphrase,
+  base64, inside it. Now each script's first lines read it off the run's stdin
+  (`worker_unlock.key_stdin`) into an unexported shell variable, and `printf`, a builtin, hands it
+  to `docker exec -i`: on no argv, in no file on the host, in the host shell's environment never.
+  A script run with nothing on its stdin stops (exit 4) rather than hand an empty key on.
+- **With the daemon's broker listening (2.0.0)** the command in the container asks it
+  (`DBABRAIN_SECRET_SOCKET`, which `deploy-code` writes into the compose file beside the unlock file)
+  and the passphrase `worker-run` / `worker-status` send is dropped unused - in no environment in the
+  container. A locked daemon has no socket, and the command gets the passphrase as before.
 - A node that does not set `DBABRAIN_UNLOCK_FILE` is unchanged: `--key` / `--key-base64` or
   `DBABRAIN_SECRET_KEY` as before.
 
@@ -239,6 +253,67 @@ logins); later that day, the keys sealed, the master's and the container's own h
 and sshd's passwords off, **all 7 closed**. A `Match` block that turns passwords back on keeps the check
 open (`off, except: Match ...`) - it was the container's network for an hour, while its login moved to
 a key (`authorized_keys` `from="172.30.240.0/24"`).
+
+### A sealed worker, from the master (`seal-worker`, 2.0.0)
+
+A sealed worker keeps `config.json`, `data/`, `assets/` and some of `runtime/` on its disk only as
+`sealed/<path>.age`, clear only in its container's memory ([03](./03_app_command_daemon.md#a-sealed-worker-its-files-in-memory-sealed-on-disk-200)).
+Every command here that reads or writes those files goes through `control.sealed_worker`, which reads
+the worker's `sealed/sealed_tree.json` first - the manifest is there or it is not; a `sealed/` folder
+without one is refused:
+
+- **What the master sends is sealed here.** `deploy --type config|assets`, a full `deploy`: each file
+  the tree keeps is sealed with the worker's public key (and the recovery keys) and lands in `sealed/`;
+  no clear byte crosses the wire or reaches its disk. The secret store goes as it is - the passphrase
+  seals it - **with the worker's tree identity in it**: that identity lives only in the worker's own
+  store, and the master's store sent as it is would leave the worker unable to open its tree at the
+  next start. The wrapper opens the store going out, adds the identity the worker holds, and refuses
+  one that holds a different identity under that name (nothing is sent). A running daemon opens a pushed file into memory on its next pass (about 10 s); a full
+  deploy ships the **sealed** compose file (`lib.sealed_tree.sealed_compose`), never the template's
+  clear binds. The superseded-folder prune works inside the tree.
+- **What it reads is opened here.** `deploy --merge`, `worker-pull-data-config`, the secret merge and
+  `rotate-passphrase` fetch the sealed file and open it on the master, with the tree's identity from
+  the worker's own store - the same passphrase opens it - so the merge rules are unchanged. A listing
+  shows the clear names. A read with no passphrase given is refused by name.
+- **`deploy-code`** holds the worker's tree and its compose file to each other (one without the other
+  is refused), keeps a tar of `sealed/` as its way back, and runs `upgrade-config` and `sync-config`
+  through `python -m dbabrain.jobs.sealed_node`, which opens the tree into the one-off container's
+  memory, runs the command and seals what it wrote.
+- **`inventory-health`** reads the overlay inside the container when the host has none.
+- **`worker-status`** says `worker files at rest` (sealed, or clear and what to run), any clear copy of
+  `config.json`, `data/`, `assets/`, `secrets/`, bundles or evidence left on the host's disk, and a clear
+  tree `seal-worker` kept in `archive/` that is still to be deleted - `archive/` is root's and 0700, so
+  a login that cannot list it is told to look as root, never told it is empty.
+  Since plan S7 it also counts the clear files older than a minute in `runtime/reports/` and in the
+  archived logs (the daemon's pass seals them in place; a backlog is `sealed-file seal-in-place`), and
+  says whether `runtime/output/` is a tmpfs (`deploy-code` adds it to a compose file sealed before).
+  Plan S9 adds `runtime/sla/` to the clear-file count, `runtime/metric_claims/` to the tmpfs check, and
+  `container output kept by Docker` - capped (`max-size`) or BAD (`deploy-code` caps it).
+
+**`seal-worker`** turns a clear worker into a sealed one, once - a plan unless `--apply`:
+
+```powershell
+python -m dbabrain.control.cli seal-worker --key-base64 "<b64>" --recovery-recipient age1...            # the plan
+python -m dbabrain.control.cli seal-worker --key-base64 "<b64>" --recovery-recipient age1... --apply    # do it
+```
+
+It stops and removes the container, and refuses to go on (starting it again) while any other container
+still has the tool root's `data/` mounted. In a one-off container of the same image, the passphrase on
+stdin, it runs `sealed-file init` (the identity into the worker's store, read back - one a stopped run
+left there is used again) and `seal-tree` (every clear file sealed and opened again against its
+SHA-256) into **`sealed.new/`**, and holds the number of sealed files there to that answer. Up to here
+nothing clear has moved and nothing looks like a sealed worker: a failure starts the container again
+as it was and moves `sealed.new/` to `archive/failed_seal_<stamp>/`. Only then is `sealed.new/`
+renamed to `sealed/`. Files the container seals later keep the owner of the tree (the SSH login), so
+the master's reads and `deploy-code`'s tar of it work. Then it moves `config.json`, `data/`, `assets/`, `secrets/` (the master's plaintext source, of no use
+on a worker), `runtime/instance_bundles/`,
+`runtime/evidence/` and the old compose file to `archive/clear_<stamp>/` (0700) - the rest of `runtime/`
+stays - writes the sealed compose file, starts the container
+(locked), unlocks it and reads back from inside that `config.json` is the link into memory and
+`data/` a tmpfs. **It deletes nothing**: it ends by printing `sudo rm -rf <archive>` - until that is
+run the clear copy is still on the disk. `--recovery-recipient` is an age key whose private half is
+kept off every machine; with it a lost passphrase loses nothing (`age -d -i recovery.key`, then drop
+the first line).
 
 ### `worker-status` checks the host's container network reservations
 
@@ -922,7 +997,7 @@ with `dbabrain/` at its root). Keeping the alias fixed is what lets the same
 | --- | --- | --- |
 | `DBABRAIN_CONFIG` | `config.json` | Config path handed to the daemon. |
 | `DBABRAIN_DAEMON_DELAY` | `2` | Daemon scan delay (seconds). |
-| `DBABRAIN_NODE_ROLE` | `master` | This node's role (`master`/`worker`) — the *only* thing that decides it. Set `worker` on the deployed container (`start-daemon`/`deploy` do this by default); set `master` to run a master daemon the same way. Unset → defaults to `master`. No host autodetection; the shared `config.json` never sets the role. |
+| `DBABRAIN_NODE_ROLE` | `master` | This node's role (`master`/`worker`) — the *only* thing that decides it. Set `worker` on the deployed container (`start-daemon`/`deploy` do this by default); the operator's machine needs nothing. **Unset → `master`** (the operator, 2026-12-02: *if it is not declared, master as before*), in the Telegram processor too; **another word → the process stops and names it**, so a typo cannot make a worker the master. No host autodetection; the shared `config.json` never sets the role. |
 | `DBABRAIN_SECRET_KEY` | _(unset)_ | Decryption passphrase. On the worker the daemon takes it from its unlock file and exports it for child app commands; set it directly only for a node without an unlock file or a non-daemon one-off. |
 | `DBABRAIN_UNLOCK_FILE` | _(unset)_ | The file, in a tmpfs, the daemon waits for and takes its passphrase from (read once, removed); the compose file sets `/run/dbabrain/unlock`. Unset, the daemon starts unlocked as before. |
 | `DBABRAIN_POWERSHELL` | _(auto)_ | Force a PowerShell executable; otherwise `pwsh` is auto-detected. |

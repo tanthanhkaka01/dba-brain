@@ -16,7 +16,7 @@ from dbabrain.db.metric_results import MetricResult
 
 #: Bumped when this store's tables or additive migrations change, so
 #: dbabrain.db.backend.remote_schema_is_current can skip the DDL when nothing has.
-METRIC_SCHEMA_VERSION = 1
+METRIC_SCHEMA_VERSION = 3
 
 
 class MetricStore:
@@ -72,20 +72,20 @@ class MetricStore:
                 conn,
                 table_name="metric_results",
                 column_name="daily_report_created",
-                column_sql="daily_report_created INTEGER NOT NULL DEFAULT 0 CHECK (daily_report_created IN (0, 1))",
+                column_sql="daily_report_created BOOLEAN NOT NULL DEFAULT FALSE",
             )
             ensure_sqlite_column(conn, table_name="metric_results", column_name="raw_stdout", column_sql="raw_stdout TEXT")
             ensure_sqlite_column(conn, table_name="metric_results", column_name="raw_stderr", column_sql="raw_stderr TEXT")
             ensure_sqlite_column(conn, table_name="metric_results", column_name="exit_code", column_sql="exit_code INTEGER")
-            ensure_sqlite_column(conn, table_name="metric_results", column_name="execution_time", column_sql="execution_time REAL")
-            ensure_sqlite_column(conn, table_name="metric_results", column_name="collector_type", column_sql="collector_type TEXT")
-            ensure_sqlite_column(conn, table_name="metric_results", column_name="category", column_sql="category TEXT")
-            ensure_sqlite_column(conn, table_name="metric_results", column_name="error_type", column_sql="error_type TEXT")
+            ensure_sqlite_column(conn, table_name="metric_results", column_name="execution_time", column_sql="execution_time NUMERIC(18,3)")
+            ensure_sqlite_column(conn, table_name="metric_results", column_name="collector_type", column_sql="collector_type VARCHAR(4000)")
+            ensure_sqlite_column(conn, table_name="metric_results", column_name="category", column_sql="category VARCHAR(4000)")
+            ensure_sqlite_column(conn, table_name="metric_results", column_name="error_type", column_sql="error_type VARCHAR(4000)")
             ensure_sqlite_column(
                 conn,
                 table_name="metric_results",
                 column_name="normalized_error_signature",
-                column_sql="normalized_error_signature TEXT",
+                column_sql="normalized_error_signature VARCHAR(4000)",
             )
             conn.execute(
                 """
@@ -93,6 +93,12 @@ class MetricStore:
                     ON metric_results(daily_report_created);
                 """
             )
+            conn.execute(history_view_sql(sqlite=self.target.is_sqlite))
+            # 2.0.0: every table has its primary key - a SQLite store's archives keyed here, once.
+            if self.target.is_sqlite:
+                from dbabrain.db.archive_keys import key_sqlite_archives
+
+                key_sqlite_archives(conn)
             backend_mod.record_schema_version(conn, "MetricStore", METRIC_SCHEMA_VERSION)
         backend_mod.mark_schema_ready("MetricStore", self.target)
 
@@ -425,10 +431,14 @@ class MetricStore:
                 "SELECT COUNT(*) FROM metric_results WHERE collected_at < ?", (cutoff,)
             ).fetchone()[0]
             if count:
+                # Two metric batches archive at once: the second's rows are the first's, and the key
+                # (2.0.0) would fail its whole collection - skipped instead, as the keyless archive
+                # took them twice (9232 ids on the estate). No conflict target: a store whose
+                # archive has no key yet inserts as before, on SQLite and PostgreSQL alike.
                 conn.execute(
                     f"INSERT INTO metric_results_archive ({_ARCHIVE_COLUMNS}, archived_at) "
                     f"SELECT {_ARCHIVE_COLUMNS}, ? "
-                    f"FROM metric_results WHERE collected_at < ?",
+                    f"FROM metric_results WHERE collected_at < ? ON CONFLICT DO NOTHING",
                     (archived_at, cutoff),
                 )
                 conn.execute("DELETE FROM metric_results WHERE collected_at < ?", (cutoff,))
@@ -539,7 +549,7 @@ class MetricStore:
             cursor = conn.execute(
                 f"""
                 UPDATE metric_results
-                SET daily_report_created = 1
+                SET daily_report_created = TRUE
                 WHERE result_id IN ({placeholders});
                 """,
                 clean_ids,
@@ -1037,13 +1047,32 @@ _ARCHIVE_COLUMNS = (
     "collector_type, category, error_type, normalized_error_signature"
 )
 
+#: Every metric sample the store holds, live or archived, as one relation (2.88.13). Rows older than the
+#: archive window move to metric_results_archive, so a question about a day months back had to UNION the two
+#: tables by hand - every agent in the Claude bench's round 2 did. ``archived_at`` is NULL for a live row.
+HISTORY_VIEW = "metric_results_all"
+
+#: The archive's index for that read; ``db archive-index`` builds it on a store made before 2.88.13.
+ARCHIVE_HISTORY_INDEX = "ix_metric_results_archive_server_metric_time"
+ARCHIVE_HISTORY_INDEX_COLUMNS = "server_id, metric_code, collected_at"
+
+
+def history_view_sql(*, sqlite: bool) -> str:
+    """The view's DDL - SQLite has no ``OR REPLACE`` for a view, PostgreSQL no ``IF NOT EXISTS``."""
+    head = f"CREATE VIEW IF NOT EXISTS {HISTORY_VIEW}" if sqlite else f"CREATE OR REPLACE VIEW {HISTORY_VIEW}"
+    # archived_at is a timestamptz on PostgreSQL since 1.504, and both sides of a UNION are one type.
+    moment = "TEXT" if sqlite else "TIMESTAMPTZ"
+    return (f"{head} AS SELECT {_ARCHIVE_COLUMNS}, CAST(NULL AS {moment}) AS archived_at FROM metric_results "
+            f"UNION ALL SELECT {_ARCHIVE_COLUMNS}, archived_at FROM metric_results_archive")
+
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS metric_runs
 (
     run_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    started_at TEXT NOT NULL,
-    finished_at TEXT,
-    status TEXT NOT NULL,
+    started_at TIMESTAMPTZ NOT NULL,
+    finished_at TIMESTAMPTZ,
+    status VARCHAR(4000) NOT NULL,
     target_count INTEGER,
     metric_count INTEGER,
     result_count INTEGER,
@@ -1057,28 +1086,28 @@ CREATE TABLE IF NOT EXISTS metric_results
 (
     result_id INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id INTEGER NOT NULL,
-    target_id TEXT,
-    server_id TEXT,
-    ip TEXT,
-    db_type TEXT,
-    db_name TEXT,
-    metric_code TEXT NOT NULL,
-    metric_item TEXT,
-    metric_value TEXT,
-    metric_unit TEXT,
-    status TEXT,
+    target_id VARCHAR(4000),
+    server_id VARCHAR(4000),
+    ip VARCHAR(4000),
+    db_type VARCHAR(4000),
+    db_name VARCHAR(4000),
+    metric_code VARCHAR(4000) NOT NULL,
+    metric_item VARCHAR(4000),
+    metric_value VARCHAR(4000),
+    metric_unit VARCHAR(4000),
+    status VARCHAR(4000),
     importance INTEGER,
     message TEXT,
-    collected_at TEXT NOT NULL,
-    daily_report_created INTEGER NOT NULL DEFAULT 0 CHECK (daily_report_created IN (0, 1)),
+    collected_at TIMESTAMPTZ NOT NULL,
+    daily_report_created BOOLEAN NOT NULL DEFAULT FALSE,
     raw_stdout TEXT,
     raw_stderr TEXT,
     exit_code INTEGER,
-    execution_time REAL,
-    collector_type TEXT,
-    category TEXT,
-    error_type TEXT,
-    normalized_error_signature TEXT
+    execution_time NUMERIC(18,3),
+    collector_type VARCHAR(4000),
+    category VARCHAR(4000),
+    error_type VARCHAR(4000),
+    normalized_error_signature VARCHAR(4000)
 );
 
 CREATE INDEX IF NOT EXISTS ix_metric_results_collected_at ON metric_results(collected_at);
@@ -1093,42 +1122,47 @@ CREATE TABLE IF NOT EXISTS metric_results_archive
 (
     result_id INTEGER PRIMARY KEY,
     run_id INTEGER,
-    target_id TEXT,
-    server_id TEXT,
-    ip TEXT,
-    db_type TEXT,
-    db_name TEXT,
-    metric_code TEXT,
-    metric_item TEXT,
-    metric_value TEXT,
-    metric_unit TEXT,
-    status TEXT,
+    target_id VARCHAR(4000),
+    server_id VARCHAR(4000),
+    ip VARCHAR(4000),
+    db_type VARCHAR(4000),
+    db_name VARCHAR(4000),
+    metric_code VARCHAR(4000),
+    metric_item VARCHAR(4000),
+    metric_value VARCHAR(4000),
+    metric_unit VARCHAR(4000),
+    status VARCHAR(4000),
     importance INTEGER,
     message TEXT,
-    collected_at TEXT,
-    daily_report_created INTEGER,
+    collected_at TIMESTAMPTZ,
+    daily_report_created BOOLEAN,
     raw_stdout TEXT,
     raw_stderr TEXT,
     exit_code INTEGER,
-    execution_time REAL,
-    collector_type TEXT,
-    category TEXT,
-    error_type TEXT,
-    normalized_error_signature TEXT,
-    archived_at TEXT
+    execution_time NUMERIC(18,3),
+    collector_type VARCHAR(4000),
+    category VARCHAR(4000),
+    error_type VARCHAR(4000),
+    normalized_error_signature VARCHAR(4000),
+    archived_at TIMESTAMPTZ
 );
 
 CREATE INDEX IF NOT EXISTS ix_metric_results_archive_collected_at ON metric_results_archive(collected_at);
+-- 2.88.13: the archive is read by server and metric now - an incident months back is traced in it
+-- (Claude bench round 2: one such SELECT took 44 s on 50 M rows with only the collected_at index).
+-- On a big archive build it first without stopping writes: `dbabrain db archive-index --apply`.
+CREATE INDEX IF NOT EXISTS ix_metric_results_archive_server_metric_time
+    ON metric_results_archive(server_id, metric_code, collected_at);
 CREATE TABLE IF NOT EXISTS target_health
 (
     target_health_id INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id INTEGER NOT NULL,
-    target_id TEXT,
-    server_id TEXT,
-    ip TEXT,
-    db_type TEXT,
-    db_name TEXT,
-    status TEXT NOT NULL,
+    target_id VARCHAR(4000),
+    server_id VARCHAR(4000),
+    ip VARCHAR(4000),
+    db_type VARCHAR(4000),
+    db_name VARCHAR(4000),
+    status VARCHAR(4000) NOT NULL,
     score INTEGER NOT NULL DEFAULT 0,
     error_count INTEGER NOT NULL DEFAULT 0,
     warning_count INTEGER NOT NULL DEFAULT 0,
@@ -1136,7 +1170,7 @@ CREATE TABLE IF NOT EXISTS target_health
     no_data_count INTEGER NOT NULL DEFAULT 0,
     ok_count INTEGER NOT NULL DEFAULT 0,
     message TEXT,
-    collected_at TEXT NOT NULL
+    collected_at TIMESTAMPTZ NOT NULL
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS ux_target_health_run_target ON target_health(run_id, target_id);

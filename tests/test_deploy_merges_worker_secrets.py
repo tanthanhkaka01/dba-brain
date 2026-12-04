@@ -63,7 +63,7 @@ def _merge(tmp_path, monkeypatch, *, master, worker, plaintext=None, key=KEY, dr
     plaintext_path = tmp_path / "secret_text.json"
     if plaintext is not None:
         plaintext_path.write_text(json.dumps(plaintext), encoding="utf-8")
-    monkeypatch.setattr(worker_data, "ssh_connect",
+    monkeypatch.setattr(worker_data, "worker_connect",
                         lambda *a, **k: _FakeSFTP(worker_file))
     action = worker_data.merge_worker_secrets(
         host="h", user="u", password="p", key=key,

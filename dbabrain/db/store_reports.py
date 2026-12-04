@@ -344,7 +344,7 @@ class ReportsMixin:
             clauses.append("r.collected_at >= ?")
             params.append(collected_at_gte)
         if unreported_only:
-            clauses.append("r.daily_report_created = 0")
+            clauses.append("r.daily_report_created = FALSE")
         extra_where = " AND " + " AND ".join(clauses) if clauses else ""
         with self.connect() as conn:
             return list(
@@ -412,7 +412,7 @@ class ReportsMixin:
             clauses.append("r.collected_at <= ?")
             params.append(collected_at_lte)
         if unreported_only:
-            clauses.append("r.daily_report_created = 0")
+            clauses.append("r.daily_report_created = FALSE")
         where = "WHERE " + " AND ".join(clauses) if clauses else ""
         with self.connect() as conn:
             return list(
@@ -450,8 +450,8 @@ class ReportsMixin:
             cursor = conn.execute(
                 f"""
                 UPDATE metric_results
-                SET daily_report_created = 1
-                WHERE daily_report_created = 0
+                SET daily_report_created = TRUE
+                WHERE daily_report_created = FALSE
                   AND metric_code IN ({metric_placeholders})
                   AND target_id IN ({target_placeholders})
                   AND collected_at <= ?;

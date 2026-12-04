@@ -76,8 +76,24 @@ def run_inventory_health(*, host: str, user: str, password: str | None, port: in
         rc, _out, err = ssh_capture(client, cmd)
         if rc != 0:
             raise SystemExit(f"build-inventory-health failed (exit {rc}): {err.strip()[:400]}")
-        print(f"Fetching {host_runtime}/{file_name} -> {local_overlay}", flush=True)
-        sftp_get(client, f"{host_runtime}/{file_name}", local_overlay)
+        if client.exists(f"{host_runtime}/{file_name}"):
+            print(f"Fetching {host_runtime}/{file_name} -> {local_overlay}", flush=True)
+            sftp_get(client, f"{host_runtime}/{file_name}", local_overlay)
+        else:
+            # A sealed worker (2.0.0) keeps runtime/ in the container's memory: the file is read
+            # where it was written, never on the host's disk.
+            inside = f"{container_runtime}/{file_name}"
+            print(f"Reading {container}:{inside} -> {local_overlay}", flush=True)
+            rc, out, err = ssh_capture(client, f"docker exec {shlex.quote(container)} cat {shlex.quote(inside)}")
+            if rc != 0:
+                raise SystemExit(f"cannot read {inside} in {container} (exit {rc}): {err.strip()[:400]}")
+            local_overlay.write_text(out, encoding="utf-8")
+        # The daemon of a sealed worker seals a report file still for 2 s (plan S7): opened here.
+        from dbabrain.control import sealed_worker
+
+        host = sealed_worker.worker_host(client, remote_dir=DEFAULT_REMOTE_DIR)
+        if hasattr(host, "open_in_place"):
+            host.open_in_place(local_overlay)
     finally:
         client.close()
 

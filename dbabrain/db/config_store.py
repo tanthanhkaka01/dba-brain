@@ -209,7 +209,7 @@ class ConfigStore:
                     INSERT INTO config_sources
                         (source_file, app_code, display_name, description, source_ord,
                          is_active, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, TRUE, ?, ?)
                     """,
                     (str(source_file), str(app_code), str(display_name), str(description),
                      int(source_ord), utc_now_text(), utc_now_text()),
@@ -220,7 +220,7 @@ class ConfigStore:
                 """
                 UPDATE config_sources
                 SET app_code = ?, display_name = ?, description = ?, source_ord = ?,
-                    is_active = 1, updated_at = ?
+                    is_active = TRUE, updated_at = ?
                 WHERE config_source_id = ?
                 """,
                 (str(app_code), str(display_name), str(description), int(source_ord),
@@ -259,7 +259,7 @@ class ConfigStore:
                     INSERT INTO config_collections
                         (config_source_id, collection, key_fields_json, label_field,
                          collection_ord, is_active, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, TRUE, ?, ?)
                     """,
                     (source_id, str(collection), fields_text, str(label_field),
                      int(collection_ord), utc_now_text(), utc_now_text()),
@@ -270,7 +270,7 @@ class ConfigStore:
                 conn.execute(
                     """
                     UPDATE config_collections
-                    SET key_fields_json = ?, label_field = ?, collection_ord = ?, is_active = 1,
+                    SET key_fields_json = ?, label_field = ?, collection_ord = ?, is_active = TRUE,
                         updated_at = ?
                     WHERE config_collection_id = ?
                     """,
@@ -313,8 +313,8 @@ class ConfigStore:
         self.initialize()
         with self.connect() as conn:
             cursor = conn.execute(
-                "UPDATE config_sources SET is_active = 0, updated_at = ? WHERE source_file = ? "
-                "AND is_active = 1",
+                "UPDATE config_sources SET is_active = FALSE, updated_at = ? WHERE source_file = ? "
+                "AND is_active = TRUE",
                 (utc_now_text(), str(source_file)),
             )
             return bool(getattr(cursor, "rowcount", 0))
@@ -322,7 +322,7 @@ class ConfigStore:
     def list_sources(self, *, app_code: str | None = None, include_inactive: bool = False) -> list[Any]:
         """The synced files, for the app blocks the web UI draws."""
         self.initialize()
-        where = [] if include_inactive else ["is_active = 1"]
+        where = [] if include_inactive else ["is_active = TRUE"]
         params: list[Any] = []
         if app_code:
             where.append("app_code = ?")
@@ -337,7 +337,7 @@ class ConfigStore:
     def list_collections(self, *, source_file: str | None = None,
                          include_inactive: bool = False) -> list[Any]:
         self.initialize()
-        where = [] if include_inactive else ["c.is_active = 1"]
+        where = [] if include_inactive else ["c.is_active = TRUE"]
         params: list[Any] = []
         if source_file:
             where.append("s.source_file = ?")
@@ -373,7 +373,7 @@ class ConfigStore:
         dashboard. Pass ``include_inactive`` for the history view.
         """
         self.initialize()
-        where = [] if include_inactive else ["i.is_active = 1"]
+        where = [] if include_inactive else ["i.is_active = TRUE"]
         params: list[Any] = []
         for column, value in (("s.app_code", app_code), ("s.source_file", source_file),
                               ("c.collection", collection)):
@@ -405,7 +405,7 @@ class ConfigStore:
                 FROM config_items i
                 JOIN config_collections c ON c.config_collection_id = i.config_collection_id
                 JOIN config_sources s ON s.config_source_id = c.config_source_id
-                WHERE s.source_file = ? AND c.collection = ? AND i.item_key = ? AND i.is_active = 1
+                WHERE s.source_file = ? AND c.collection = ? AND i.item_key = ? AND i.is_active = TRUE
                 """,
                 (str(source_file), str(collection), str(item_key)),
             ).fetchone()
@@ -444,7 +444,7 @@ class ConfigStore:
                 """
                 SELECT config_item_id, content_hash, revision, item_ord, label
                 FROM config_items
-                WHERE config_collection_id = ? AND item_key = ? AND is_active = 1
+                WHERE config_collection_id = ? AND item_key = ? AND is_active = TRUE
                 """,
                 (collection_id, str(item.item_key)),
             ).fetchone()
@@ -455,7 +455,7 @@ class ConfigStore:
                     INSERT INTO config_items
                         (config_collection_id, item_key, item_ord, label, item_json, content_hash,
                          metadata_json, revision, is_active, created_at, updated_at, updated_by, note)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 1, TRUE, ?, ?, ?, ?)
                     """,
                     (collection_id, str(item.item_key), int(item.item_ord), str(item.label),
                      payload_text, digest, metadata_text, utc_now_text(), utc_now_text(),
@@ -508,7 +508,7 @@ class ConfigStore:
                 """
                 SELECT config_item_id, item_json, content_hash, revision
                 FROM config_items
-                WHERE config_collection_id = ? AND item_key = ? AND is_active = 1
+                WHERE config_collection_id = ? AND item_key = ? AND is_active = TRUE
                 """,
                 (collection_id, str(item_key)),
             ).fetchone()
@@ -519,7 +519,7 @@ class ConfigStore:
             conn.execute(
                 """
                 UPDATE config_items
-                SET is_active = 0, revision = ?, deactivated_at = ?, updated_at = ?,
+                SET is_active = FALSE, revision = ?, deactivated_at = ?, updated_at = ?,
                     updated_by = ?, note = ?
                 WHERE config_item_id = ?
                 """,
@@ -564,14 +564,14 @@ SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS config_sources
 (
     config_source_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    source_file TEXT NOT NULL UNIQUE,
-    app_code TEXT NOT NULL,
-    display_name TEXT NOT NULL DEFAULT '',
+    source_file VARCHAR(4000) NOT NULL UNIQUE,
+    app_code VARCHAR(4000) NOT NULL,
+    display_name VARCHAR(4000) NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
     source_ord INTEGER NOT NULL DEFAULT 0,
-    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 
 CREATE INDEX IF NOT EXISTS ix_config_sources_app ON config_sources (app_code, is_active);
@@ -580,13 +580,13 @@ CREATE TABLE IF NOT EXISTS config_collections
 (
     config_collection_id INTEGER PRIMARY KEY AUTOINCREMENT,
     config_source_id INTEGER NOT NULL,
-    collection TEXT NOT NULL,
-    key_fields_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(key_fields_json)),
-    label_field TEXT NOT NULL DEFAULT '',
+    collection VARCHAR(4000) NOT NULL,
+    key_fields_json JSON NOT NULL DEFAULT '[]' CHECK (json_valid(key_fields_json)),
+    label_field VARCHAR(4000) NOT NULL DEFAULT '',
     collection_ord INTEGER NOT NULL DEFAULT 0,
-    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     CONSTRAINT uq_config_collections UNIQUE (config_source_id, collection),
     CONSTRAINT fk_config_collections_source FOREIGN KEY (config_source_id)
         REFERENCES config_sources (config_source_id)
@@ -596,18 +596,18 @@ CREATE TABLE IF NOT EXISTS config_items
 (
     config_item_id INTEGER PRIMARY KEY AUTOINCREMENT,
     config_collection_id INTEGER NOT NULL,
-    item_key TEXT NOT NULL,
+    item_key VARCHAR(4000) NOT NULL,
     item_ord INTEGER NOT NULL DEFAULT 0,
-    label TEXT NOT NULL DEFAULT '',
-    item_json TEXT NOT NULL CHECK (json_valid(item_json)),
-    content_hash TEXT NOT NULL,
-    metadata_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(metadata_json)),
+    label VARCHAR(4000) NOT NULL DEFAULT '',
+    item_json JSON NOT NULL CHECK (json_valid(item_json)),
+    content_hash VARCHAR(4000) NOT NULL,
+    metadata_json JSON NOT NULL DEFAULT '{}' CHECK (json_valid(metadata_json)),
     revision INTEGER NOT NULL DEFAULT 1,
-    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    deactivated_at TEXT NULL,
-    updated_by TEXT NOT NULL DEFAULT '',
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    deactivated_at TIMESTAMPTZ NULL,
+    updated_by VARCHAR(4000) NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
     CONSTRAINT fk_config_items_collection FOREIGN KEY (config_collection_id)
         REFERENCES config_collections (config_collection_id)
@@ -616,7 +616,7 @@ CREATE TABLE IF NOT EXISTS config_items
 -- Partial, and that is the whole design: uniqueness applies only while a row is active, so
 -- retiring a record frees its key for a new one without ever deleting the old row.
 CREATE UNIQUE INDEX IF NOT EXISTS ux_config_items_active
-    ON config_items (config_collection_id, item_key) WHERE is_active = 1;
+    ON config_items (config_collection_id, item_key) WHERE is_active = TRUE;
 
 CREATE INDEX IF NOT EXISTS ix_config_items_collection
     ON config_items (config_collection_id, is_active, item_ord);
@@ -627,12 +627,12 @@ CREATE TABLE IF NOT EXISTS config_item_revisions
     config_revision_id INTEGER PRIMARY KEY AUTOINCREMENT,
     config_item_id INTEGER NOT NULL,
     revision INTEGER NOT NULL,
-    item_json TEXT NOT NULL CHECK (json_valid(item_json)),
-    content_hash TEXT NOT NULL,
-    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
-    change_type TEXT NOT NULL,
-    changed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    changed_by TEXT NOT NULL DEFAULT '',
+    item_json JSON NOT NULL CHECK (json_valid(item_json)),
+    content_hash VARCHAR(4000) NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    change_type VARCHAR(4000) NOT NULL,
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    changed_by VARCHAR(4000) NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
     CONSTRAINT uq_config_item_revisions UNIQUE (config_item_id, revision),
     CONSTRAINT fk_config_item_revisions_item FOREIGN KEY (config_item_id)

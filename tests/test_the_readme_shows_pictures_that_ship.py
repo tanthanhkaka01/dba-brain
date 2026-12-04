@@ -110,7 +110,9 @@ def test_the_export_has_a_decision_for_every_picture() -> None:
         "the tree. Name each one there, with where it came from:\n" + _listed(undecided)
     )
 
-    gone = sorted(set(PUBLIC_BINARIES) - held)
+    # Not only pictures: the report pages' inlined fonts are allowed here too (2.0.0), so a file that is
+    # gone is one missing from the tree, wherever it was.
+    gone = sorted(path for path in set(PUBLIC_BINARIES) - held if not (REPO_ROOT / path).is_file())
     assert not gone, (
         "distribution.PUBLIC_BINARIES names files that are not there. An allowance for a file "
         "that is gone is one the next file of that name inherits unread:\n" + _listed(gone)

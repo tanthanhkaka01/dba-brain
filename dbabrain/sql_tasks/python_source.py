@@ -110,7 +110,9 @@ class PythonResult:
 
 #: Never handed to an `input` script. One that reaches the database itself is given its target's
 #: connection on stdin instead (`input.target_connection`) - one login, not the key to all of them.
-_WITHHELD_FROM_FETCHERS = ("DBABRAIN_SECRET_KEY", "DBABRAIN_KEY_BASE64", "SQLCMDPASSWORD")
+#: The broker's socket (2.0.0) is withheld for the same reason: it opens every secret in the store.
+_WITHHELD_FROM_FETCHERS = ("DBABRAIN_SECRET_KEY", "DBABRAIN_KEY_BASE64", "SQLCMDPASSWORD",
+                           "DBABRAIN_SECRET_SOCKET")
 
 
 def resolve_script(script_path: str, *, tool_root: Path) -> Path:

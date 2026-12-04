@@ -45,6 +45,7 @@ from pathlib import Path
 
 from dbabrain.reports.inventory_health import build_inventory_health, merged_drives, merged_sql_resources
 from dbabrain.lib.timezone import file_stamp
+from dbabrain.lib import sealed_tree as _sealed
 
 # <tool root>/dbabrain/reports/inventory_summary.py -> parents[2] == the tool root.
 # Canonical inventory lives inside the tool root (data/) so the tool is self-contained.
@@ -75,7 +76,7 @@ def build_inventory_workflow(*, sqlite_path, config=None, days=2, date=None,
     health = build_inventory_health(sqlite_path=sqlite_path, config=config,
                                     output_dir=out_dir, days=int(days), date=stamp, logger=logger)
 
-    overlay = json.loads(Path(health["file"]).read_text(encoding="utf-8"))
+    overlay = json.loads(_sealed.read_text_opened(Path(health["file"])))
     if dry_run:
         return {"status": "SUCCESS", "stamp": stamp, "health": health,
                 "merged": 0, "dry_run": True, "summary": None}
@@ -110,7 +111,7 @@ def build_inventory_workflow(*, sqlite_path, config=None, days=2, date=None,
                                 "Register an instance and the next run builds it.")}
         _write_inventory(inv_path, data)
         seeded = True
-    data = json.loads(inv_path.read_bytes().decode("utf-8-sig"))
+    data = json.loads(_sealed.read_opened(inv_path).decode("utf-8-sig"))
     # Every run, not just the first. The seed below only fires when the file is absent, and the
     # merge only updates servers the file already lists - so without this an instance registered
     # after the seed never reaches the fleet page, however much it is collected from. See

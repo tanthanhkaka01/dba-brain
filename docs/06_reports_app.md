@@ -287,7 +287,7 @@ PostgreSQL by the rows it holds, and SQL Server otherwise.
 
 The operator: *restyle the report pages in petweb's style, using open-source UI libraries - do not
 design anything by hand*. petweb is built on **Tabler** (Bootstrap 5 underneath), so every page
-this tool publishes - `database-inventory.html`, `server-metrics.html`, `backup-restore.html`,
+this tool publishes - `database-inventory.html`, `server-metrics.html`, `backup.html`, `restore.html`,
 `sla.html`, `index-usage_<server>.html` and the hub `index.html` - is drawn with it:
 its cards, tables, badges, buttons, alerts, selects, type scale and colour tokens. Until then the
 pages took Tabler only as a *vocabulary* (`lib.page_style`, 2026-10-02) and drew it by hand.
@@ -297,6 +297,15 @@ pages took Tabler only as a *vocabulary* (`lib.page_style`, 2026-10-02) and drew
   pages has no internet, and a page mailed on, printed or opened from disk must look the same, so
   each page carries its own copy inline, like the rest of its stylesheet. Every copy opens with the
   library's own copyright comment, which the MIT license asks for.
+- **dbabrain.dev's site kit around it** (2.0.0 - the operator, 2026-12-03: *the reports use the old
+  kit - use the new one*). `dbabrain/lib/vendor/site_kit/` is a copy of dbabrain.dev's kit (`kit.css`,
+  `bs/kit-bs.css`, its version in `VERSION`, 1.12.0), never edited here: a look a page needs goes into
+  the kit first, with its version raised, then is copied. A page carries `kit.css`, then Tabler, then
+  `kit-bs.css` - the kit's own order - each filtered as below; `kit-bs.css` sets Tabler's tokens from the
+  kit's, so every Tabler component takes the kit's type, colours and corners with no change to its
+  markup. The kit's fonts (Manrope, Space Grotesk, JetBrains Mono - SIL OFL 1.1, each family's `LICENSE`
+  beside it) are inlined like the rest, their latin subset only (the pages are in English): about 150 KB
+  a page once encoded. A kit component a page uses comes with it - `k-cal`, the restore page's calendar.
 - **Only what the page uses.** `lib.page_kit.inline(page)` adds, as the page's first `<style>`, the
   rules of Tabler's that can apply to it: a rule is kept when every class it selects is a word
   somewhere in the page - markup or script, since most of these pages draw themselves in
@@ -312,7 +321,7 @@ pages took Tabler only as a *vocabulary* (`lib.page_style`, 2026-10-02) and drew
   the product's mark (the site's own, inline) and name, the sibling pages as the navbar's ghost
   buttons on the right (the page on show the primary one), and a light / dark switch - Tabler
   Icons' moon and sun - with the page's title, scope and snapshot under them. The switch sets
-  Tabler's `data-bs-theme` on the page: the reader's choice if they made one (kept in this browser
+  Tabler's `data-bs-theme` and the site kit's `data-theme` on the page: the reader's choice if they made one (kept in this browser
   only, `localStorage`, guarded), else the system's. Every colour on the pages is a Tabler variable,
   so the page follows; the kit carries Tabler's dark-theme rules because the switch names
   `data-bs-theme`. The head carries no contact, repository or author link - only the product.
@@ -499,39 +508,77 @@ injects the computed `SCOPE` / `SERVERS` / `TRIAGE` data the template renders fr
 low PLE, config drift, xp_cmdshell, un-collected hosts) plus one card per current metric problem
 (see "What 'current' means" below).
 
-## Backup & restore - the fleet page (`backup-restore.html`, 0.34.0)
+## Backups and restores - the fleet pages (`backup.html`, `restore.html`; 0.34.0, two pages since 2.0.0)
 
 Asked for on 2026-10-30, beside Fleet inventory, Server metrics, SLA and Index usage. Every
-server's backup files and every restore that used them, on one page, from the backup catalog
+server's backup files and every restore that used them, from the backup catalog
 (`docs/08_backup_restore_app.md`).
 
-**Recoverability** (0.35.0, 1.248 / 1.252 / 1.253 - gaps G8, G13, G14), above the files table, from
-the catalog, and the configured restore entries read through `lib.data_sources.load_restore_entries`
-(`backup_restore_report.render_recoverability`):
+**Two pages, grouped by instance** (2.0.0 - the operator, 2026-12-03: *this page is too hard to read:
+split it into backup and restore; group backups and drills by instance, then list the databases; one
+row per database is too noisy*). `backup_restore_report.build_page` writes:
+
+- **`backup.html`** - *Backups by instance*, then the files table and the log backups below;
+- **`restore.html`** - *Restore points* (the calendars), *Restore drills*, *Restores*;
+- **`backup-restore.html`** - only a pointer to both, forwarding to the first, so a bookmark still
+  lands somewhere. Each is written under its stable name and its day.
+
+A grouped table has one row per instance showing its weakest database (or worst drill) in each column;
+the instance's count of databases (drills) is a button that lists them under it (`GROUPED_JS`, the
+`hidden` rows of `tr[data-of]`). The sections' class names are their own (`br-*`, `rp-*`).
+
+**Backups by instance** (`render_backups`; 0.35.0's coverage, 1.248 / 1.252 / 1.253 - gaps G8, G13,
+G14), from the catalog:
+
+- **Coverage**, per database and shown per instance: the levels its present backups hold, how many are
+  copied off the host, its newest full, differential (or incremental - 1.345) and log - the instance row
+  the oldest of them and which database it is - the last restore that succeeded from one (a proven
+  copy in a `restore` run that ended `done` - 0.36.0), and what is missing - a full, log or WAL
+  backups, a copy off the host, a drill. *Complete* when nothing is. A repository and a virus scan
+  join the list when they exist (1.240, 1.242).
+
+**Restore points** (`render_calendars`, `reports/restore_calendar.py`, 2.0.0 - the operator, 2026-12-03:
+*learn from Databasus: PostgreSQL and Oracle by instance, SQL Server by database, drawn like GitHub's
+calendar of days*). A year of days, a column a week, Mon / Wed / Fri and the months named, the site
+kit's `k-cal`; each day coloured by what a restore from that day's backups can do *today*, four
+colours: a valid **full + log chain**, a valid **diff + log chain**, a valid **full** without one, a
+valid **diff** without one; a day with no valid full or diff is not coloured. Pointing at a day names
+it and lists its bases (time, logs up to when) and why any is not usable. Valid: the file's verdict is
+`ok`, it was never found changed, and it can still be had - on its server or verified on the
+repository (a file pruned by retention is not, so its day is uncoloured); a diff also needs its full
+(SQL Server's differential is cumulative; PostgreSQL's and RMAN's incrementals need every one before
+them too). A chain is valid when there is at least one log after the base and every log up to the
+next valid base is valid. Continuity is by the catalog's order, as the file table's chain is; the
+engine's own LSN / WAL check stays the restore's. A base backup of several files is one backup, valid
+when every file is. A day with several takes the best - full + log chain, diff + log chain, full, diff -
+and its text lists them all. **Each engine in its own words** (the operator, 2026-12-03: *PostgreSQL is
+not full + log*): SQL Server's full / diff / log, PostgreSQL's full / incremental base backup and its WAL,
+Oracle's RMAN level 0 / level 1 and its archivelogs - in the legend (a line per engine on the page) and in
+each day's text; the colours mean the same on all three. Days and times are the configured clock's, as every moment on every report
+page (the operator, 2026-12-03: *a report is all local or all UTC, never both*; README, *Which clock a
+time is in*); the section's line, the legend and each day's text name the offset.
+
+**Restore drills** (`render_drills`), from the catalog and the configured restore entries read
+through `lib.data_sources.load_restore_entries`, grouped by the instance each restores from:
 
 - **Drills**, one row per restore entry over twice the longest deadline (64 days, 0.36.0), and an
   active tiered entry with no run in it listed OVERDUE rather than left out: its tier (`restore_runs.tier`), its state
   against the tier's deadline - OK, OVERDUE past 26 h / 7.5 days / 32 days since the last success,
   NEVER, or UNTIERED - the last success, the last run and its phase, and the successes of 7 and 30
   days. A success ended `done` with no database failing its check.
-- **Coverage**, one row per server and database: the levels its present backups hold, how many are
-  copied off the host, its newest full, differential (or incremental - 1.345) and log, the last restore that succeeded from one (a proven
-  copy in a `restore` run that ended `done` - 0.36.0), and what is missing - a full, log or WAL
-  backups, a copy off the host, a drill. *Complete* when nothing is. A repository and a virus scan
-  join the list when they exist (1.240, 1.242).
 - **What is history, and what has no log** (0.41.0, 1.395 / 1.396 - the operator, 2026-11-17): a drill
   no longer configured and a database of a server no longer in `db_instances.json` are folded under
   their table (*N ... - history, not counted above*), never among the live rows - drills made on scratch
-  copies of the data had filled them. The Tier and State columns are drawn once a drill states a tier;
+  copies of the data had filled them. The State column (the tier beside it) is drawn once a drill states a tier;
   until then the line above the table says none is held to a deadline. A database in SIMPLE recovery -
   as collected by `DATABASE_CONFIG` (`MetricStore.latest_values`, the last 3 days) - is asked for no log
   backup and its levels say so; a model not collected assumes nothing.
-- **Retention** (1.233), one row per backup entry: its retention per file type and its
-  point-in-time reach (the shorter of the base and the log window), as the entry's newest run
-  recorded them (`backup_runs.retention_json`, `pitr_reach_seconds`). Each server page prints
+- **Retention** (1.233), a column of *Backups by instance*: its entries' retention per file type and
+  point-in-time reach (the shorter of the base and the log window) in days, each distinct pair once, and
+  every entry in full on hover - as the entry's newest run recorded them (`backup_runs.retention_json`, `pitr_reach_seconds`). Each server page prints
   its own entries' in one line above its backup files (`backup_files.js`, `retentionLine`).
 
-**Restores** (0.39.0, 1.365), under Recoverability (`backup_restore_report.render_restores`, from
+**Restores** (0.39.0, 1.365), last on `restore.html` (`backup_restore_report.render_restores`, from
 `BackupCatalogStore.restore_history` through `backup_catalog_sections.build_restores`, drawn by
 `restores_table.restores_table` - the same table a server page folds under its backup files). The
 operator, 2026-11-13: *dbabrain must keep the full chain of files a restore used, so it can be shown
@@ -564,7 +611,7 @@ What a run did not record reads *not recorded* - a restore from before 0.39.0, o
 before its first file, an engine that lays down a whole instance, a file whose backup's end the run
 did not read - never a blank that reads as none. A copy-only run restored nothing and is not listed.
 The section's class names are its own (`rs-*`): the page shares the server page's stylesheet, where
-`verdict` is the big verdict block. Its rules (and Recoverability's) are in that stylesheet,
+`verdict` is the big verdict block. Its rules are in that stylesheet,
 `server_report.html`, in the page's colour tokens so they read in the dark theme too - the fleet page
 reads them from there. A long file name wraps inside its cell (never letter by letter, `min-width`)
 and the section scrolls sideways only as a last resort: at 1366 px a chain kept on one line pushed
@@ -633,11 +680,11 @@ the table past the screen (looked at in a browser, 2026-11-14).
 - **Narrow screens** (1.394): a server id breaks at its hyphens, never inside a word (`.brk`, two lines
   at least wide) - in the Server column, the repository's host and a restore's target - so the table
   fits 1366 px.
-- **Built first.** `inventory_report` writes it before the server pages and the inventory, so every
-  banner built in that run finds it on disk. `page_banner.SIBLING_PAGES`, the console's
-  `REPORT_PAGES` and `webhost_endpoints.STABLE_PAGES` offer it, each only once the file exists. A
-  catalog that cannot be opened writes no page, so nothing links to one.
-- **Today's only.** The page is written under its stable name and its day (`?date=`). The catalog
+- **Built first.** `inventory_report` writes them before the server pages and the inventory, so every
+  banner built in that run finds them on disk. `page_banner.SIBLING_PAGES` (*Backups*, *Restores*), the
+  console's `REPORT_PAGES` and `webhost_endpoints.STABLE_PAGES` (`backup`, `restore`) offer them, each
+  only once the file exists. A catalog that cannot be opened writes no page, so nothing links to one.
+- **Today's only.** Each page is written under its stable name and its day (`?date=`). The catalog
   holds no history of itself, so a past day's page is never rebuilt from today's rows.
 
 **On a server page** the header carries `backup & restore files (N) ↓` once that server has files.
@@ -1113,8 +1160,8 @@ STOPAT or recovery of the last. `restores_table.for_server` puts it in the paylo
 page**, not a second drawing in the page's script, which would drift from it. `restoresBlock` in
 `server_report.html` only folds it: *Restores - N restore(s) of or onto this server · k failed · m
 refused*, open by itself when one failed or was refused, nothing when the catalog holds none. A run's
-own times are UTC and say so; a backup's end, a STOPAT and a stop point are the source server's
-clock, as recorded. A page rebuilt for a past day shows none, as for the files.
+own times are in the configured clock with its offset, as the rest of the page (2.0.0; UTC until then);
+a backup's end, a STOPAT and a stop point are the source server's clock, as recorded. A page rebuilt for a past day shows none, as for the files.
 
 ## Server detail — everything the inventory says about this server, and more (on `server-metrics.html`, 0.34.0)
 

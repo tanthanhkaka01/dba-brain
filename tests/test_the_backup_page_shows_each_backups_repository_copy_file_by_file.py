@@ -227,7 +227,7 @@ def test_the_coverage_table_has_a_column_for_it(tmp_path):
                                    file_path=f"/b/{name}", checksum_after_backup="a" * 64, size_bytes=1, verdict="ok",
                                    backup_ended_at=at)
 
-    html = page.render_recoverability(catalog, entries=[])
+    html = page.render_backups(catalog, minutes=0)
 
     assert "<th>Newest full</th><th>Newest diff / incr.</th><th>Newest log</th>" in html
     assert ":07" in html, "the differential's own minute is on the row"

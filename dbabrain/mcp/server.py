@@ -32,6 +32,7 @@ from typing import Any
 
 from dbabrain.lib import errors
 from dbabrain.lib import mcp_tools as M
+from dbabrain.lib import result_format
 from dbabrain.lib.redaction import Redactor, mask_sensitive_text
 from dbabrain.transport import common_cli
 
@@ -50,7 +51,11 @@ INSTRUCTIONS = (
     "the node stores for that server - DML and DDL included where the login has them; run-sql checks for one "
     "SELECT and rolls back, run-sql-write keeps what it changed only with commit. store-schema and store-query read "
     "dbabrain's own runtime store (job runs, metrics, "
-    "the backup catalog, SLA). A tool marked destructive changes something; an emergency operation takes "
+    "the backup catalog, SLA): it keeps what the server has long since dropped, so a question about a past day is "
+    "answered there - metric_results_all holds every metric sample, live and archived. Every stored moment is UTC "
+    "and compares with 'YYYY-MM-DDTHH:MM:SSZ' text; a flag is a boolean (on_disk = TRUE, never = 1). A "
+    "session that ends in the samples may have been killed or the instance restarted: db-activity's errorlog view "
+    "(SQL Server) says which. A tool marked destructive changes something; an emergency operation takes "
     "`confirm`: \"yes\" and a `reason` in its request. On a node without a dbabrain key the tools that only read "
     "answer, and a tool marked destructive answers how to get a key."
 )
@@ -185,7 +190,8 @@ def call_tool(node: Node, tool: str, arguments: dict[str, Any] | None) -> str:
             answer, ok = _command_tool(node, *_grouped_command(tool, request))
     except Exception as exc:  # noqa: BLE001 - the model reads why; nothing escapes the call
         answer = {"success": False, "tool": tool, "error": f"{type(exc).__name__}: {exc}"}
-    text = json.dumps(answer, ensure_ascii=False, indent=1, default=str)
+    # One line: the reader is a model, and indentation is tokens it pays for on this turn and every turn after.
+    text = result_format.compact_json(answer)
     text = M.capped(node.redact(text), node.settings.max_chars)
     if node.settings.log_calls:
         _log(node, tool=tool, server_id=server_id, ok=ok, started_at=started_at,
@@ -221,8 +227,13 @@ def _command_tool(node: Node, command: str, request: dict[str, Any]) -> tuple[di
         raise McpToolError(
             f"how a server is reached is this node's inventory's to say - this request states {', '.join(routes)}. "
             "Name the server_id: a server the inventory reaches through a bridge is still reached that way.")
+    keep_plan = False
+    if command == "query-plan":
+        # The plan document only when asked for (lib.result_format.slim_plan_envelope); the command never sees it.
+        request = dict(request)
+        keep_plan = bool(request.pop("plan_xml", False))
     if command == "run-sql":
-        request = _read_only_sql_request(request)
+        request = _read_only_sql_request(request, reads_files=node.settings.offers("read-file"))
     elif command == M.SQL_WRITE_TOOL:
         command = "run-sql"
     elif command == "metric-batch":
@@ -252,14 +263,41 @@ def _command_tool(node: Node, command: str, request: dict[str, Any]) -> tuple[di
                     "output": str(result.stdout or "")[-20000:], "stderr": mask_sensitive_text(str(result.stderr or ""))[-4000:]}
     # The request it ran is never handed back: it holds the password it was completed with.
     envelope.pop("request", None)
+    if command == "run-sql":
+        # The rows once and the counts - not how the connection was opened (lib.result_format.slim_sql_envelope).
+        envelope = result_format.slim_sql_envelope(envelope)
+    if command == "query-plan":
+        envelope = result_format.slim_plan_envelope(envelope, keep_plan=keep_plan)
     if command == "read-file" and _answers_a_secret(node, envelope):
         return {"success": False, "operation": command, "error":
                 "no secret leaves through MCP - the file holds a value of this node's secret store."}, False
     return envelope, bool(envelope.get("success"))
 
 
-def _read_only_sql_request(request: dict[str, Any]) -> dict[str, Any]:
-    """``run-sql``'s checked half - ``lib.mcp_tools.read_only_request``."""
+#: The most of a ``sql_file`` run-sql reads: a report, not a dump.
+MAX_SQL_FILE_BYTES = 1_000_000
+
+
+def _read_only_sql_request(request: dict[str, Any], *, reads_files: bool = False) -> dict[str, Any]:
+    """``run-sql``'s checked half - ``lib.mcp_tools.read_only_request``. A ``sql_file`` is read here and its text
+    checked as ``sql_text`` would be: refused unread, an agent with a report file to read (Claude bench S08,
+    2026-12-03) wrote a script to put the file into a JSON string, or ran it through run-sql-write.
+
+    Only on a node that offers ``read-file`` (``reads_files``): one whose caller may read its files anyway. A node
+    that switches read-file off - a public connector, a demo - keeps refusing a file, unread."""
+    path = str(request.get("sql_file") or "")
+    if path and reads_files and not request.get("sql_text"):
+        if M.is_secret_file(path):
+            raise McpToolError("no secret leaves through MCP - this path is one of a node's own secret files.")
+        file = Path(path)
+        try:
+            if file.stat().st_size > MAX_SQL_FILE_BYTES:
+                raise McpToolError(f"sql_file {path} is over {MAX_SQL_FILE_BYTES:,} bytes - run-sql reads one query.")
+            text = file.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise McpToolError(f"sql_file {path} cannot be read ({type(exc).__name__}): give an absolute path on "
+                               "this machine, or the statement as `sql_text`.") from exc
+        request = {**{k: v for k, v in request.items() if k != "sql_file"}, "sql_text": text}
     return M.read_only_request(request)
 
 
@@ -396,7 +434,10 @@ def build_server(node: Node) -> Any:
         annotations = ToolAnnotations(title=name, read_only_hint=spec["read_only"],
                                       destructive_hint=spec["destructive"], open_world_hint=spec["kind"] == "command")
         fn = _tool_function(node, name)
-        server.add_tool(fn, name=name, description=spec["description"], annotations=annotations)
+        # structured_output off: a tool answering `str` was otherwise wrapped as {"result": "<the JSON as a string>"},
+        # and a client handing the structured content to the model sent every quote and newline escaped once more.
+        server.add_tool(fn, name=name, description=spec["description"], annotations=annotations,
+                        structured_output=False)
         if spec.get("request_schema") is not None:
             # The SDK builds the advertised schema from the function's signature - one `request` of any shape. The
             # reference's fields replace it there (lib.mcp_tools.request_schema); the call itself is still checked

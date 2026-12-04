@@ -174,10 +174,16 @@ class RemoteHost:
                                    "confirm": True, "assume_yes": True}
         return self._run_cmd(request, timeout_seconds)
 
-    def run_script(self, script: str, *, timeout_seconds: int | None = None) -> RemoteRun:
-        """A multi-line script, given to the remote shell on stdin."""
+    def run_script(self, script: str, *, timeout_seconds: int | None = None,
+                   stdin: str | None = None) -> RemoteRun:
+        """A multi-line script, run from a private file on the host.
+
+        ``stdin`` is what the script reads on its standard input - the one way a secret reaches it:
+        the script is a file on the host's disk while it runs (2.0.0, item 1.501)."""
         request: dict[str, Any] = {"access": self.access(), "script": script,
                                    "confirm": True, "assume_yes": True}
+        if stdin is not None:
+            request["stdin"] = str(stdin)
         return self._run_cmd(request, timeout_seconds)
 
     def check(self, command: str, *, sudo: bool = False, timeout_seconds: int | None = None) -> RemoteRun:

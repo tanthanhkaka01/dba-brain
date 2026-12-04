@@ -14,7 +14,7 @@ from typing import Any
 from datetime import datetime, timedelta, timezone
 
 from dbabrain.lib.rows import row_value
-from dbabrain.db.store_base import utc_now_text
+from dbabrain.db.store_base import epoch_moment, utc_now_text
 from dbabrain.db.store_schema import _redacted_raw_json
 
 
@@ -46,7 +46,7 @@ class TelegramMixin:
                     (
                         item.get("update_id"),
                         item.get("message_id"),
-                        item.get("message_date"),
+                        epoch_moment(item.get("message_date")),
                         item.get("chat_id", ""),
                         item.get("chat_type", ""),
                         item.get("user_id", ""),

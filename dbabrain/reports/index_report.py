@@ -726,7 +726,7 @@ def _fragmented_section(fragmented: list[dict[str, Any]], limit: int | None, *, 
         # 22 indexes" are different findings and only the second one is true.
         heading += f" — {len(fragmented)} partitions across {len(distinct)} indexes"
     if as_of:
-        heading += f" · fragmentation read {as_of.replace('T', ' ').replace('Z', ' UTC')}"
+        heading += f" · fragmentation read {format_display_text(as_of)}"
     out = [heading, ""]
     if total_mb > 0:
         out += [f"Total {total_mb:,.1f} MB of index to rebuild. "

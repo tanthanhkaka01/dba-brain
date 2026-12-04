@@ -30,7 +30,7 @@ from typing import Any
 
 from dbabrain.lib import errors
 from dbabrain.lib.mcp_tool_text import SQL_WRITE_TEXT, TOOL_TEXT
-from dbabrain.lib.read_only_sql import ReadOnlyRefusal, read_only_sql
+from dbabrain.lib.read_only_sql import ReadOnlyRefusal, read_only_batch, read_only_sql
 from dbabrain.lib.sql_text import expand_sqlplus_defines
 
 FILE_NAME = "mcp_tools.json"
@@ -95,6 +95,11 @@ COVERED_TOOLS = {"delete-verified-file": "delete-verified-files", "delete-empty-
 #: wait or be refused. The client's own approval prompt is the person an MCP call is shown to.
 TERMINAL_TOOLS = frozenset({"ask", "authorize"})
 
+#: The node's own machinery for its files at rest (2.0.0, 1.500): ``sealed-file`` makes a node's sealed tree and
+#: opens its files - the operator's and the node's own work, at the node; over MCP it would put a worker's
+#: configuration back in clear wherever a request said.
+NODE_ONLY_TOOLS = frozenset({"sealed-file"})
+
 #: MCP tools that are several common.cli commands, one field choosing which (1.3.0, 1.439). Each group's commands
 #: share one request entry and one hint, and the choice is one enum field - the grouping the operator allows
 #: (2026-11-27: *group a few tools that are too alike*; the plan of that morning, 108 -> 97). Glama's review of 1.2.0
@@ -148,6 +153,9 @@ def not_an_mcp_tool(tool: str) -> str:
     if tool in TERMINAL_TOOLS:
         return (f"{tool} asks a person at the node's terminal, and an MCP call has none - not an MCP tool. Your "
                 "client's own approval prompt is that person.")
+    if tool in NODE_ONLY_TOOLS:
+        return (f"{tool} seals and opens the node's own files at rest - run at the node (dbabrain common.cli {tool}), "
+                "not an MCP tool.")
     grouped = grouped_in(tool)
     if grouped and grouped[0] != tool:
         return f"{tool} is the MCP tool {grouped[0]} with {GROUPED_TOOLS[grouped[0]][0]} {grouped[1]!r}."
@@ -174,7 +182,7 @@ SQL_WRITE_TOOL = "run-sql-write"
 #: ``run-sql``'s paragraph on whose rights it runs with - not ``run-sql-write``'s, which says it changes data.
 RUN_SQL_RIGHTS = ("Runs with the rights of the login this node stores for the server (users.json: the instance's "
                   "default_credential_name, or credential_name): what that login may do, this may do - DML and DDL "
-                  "included. The statement is checked to be one SELECT and the batch is rolled back, but the check reads "
+                  "included. The statement is checked to be one SELECT (DECLARE @x ...; SET @x = ...; SET NOCOUNT ON; may come before it, each ended by ';') and the batch is rolled back, but the check reads "
                   "text and does not bound what the login can do; a login with read rights only is what keeps it to "
                   "reading. ")
 #: The SQL each engine reads - a custom query tool names its language's reference (review criteria).
@@ -378,8 +386,8 @@ def read_only_request(request: dict[str, Any]) -> dict[str, Any]:
     was SQL nothing had read. ``prelude`` is the declarations of bound values and nothing more. Never committed.
     A check of text, not a boundary: what the statement may do is what the stored login may do (:func:`is_read_only`)."""
     if request.get("sql_file"):
-        raise ReadOnlyRefusal("run-sql takes the statement as `sql_text` (a file's SQL is not checked); "
-                              f"{SQL_WRITE_TOOL} runs a file.")
+        raise ReadOnlyRefusal("run-sql takes the statement as `sql_text` - a `sql_file` is read (and checked) only "
+                              "where this node offers read-file, and never beside sql_text.")
     checked = dict(request)
     text = str(checked.pop("sql_text", None) or checked.get("sql") or "")
     for field in ("sql", "commit", "autocommit"):
@@ -396,7 +404,7 @@ def read_only_request(request: dict[str, Any]) -> dict[str, Any]:
         text = expanded
     else:
         raise ReadOnlyRefusal("the substitutions do not end - a `define` value names itself.")
-    checked["sql_text"] = read_only_sql(text)
+    checked["sql_text"] = read_only_batch(text)
     prelude = str(checked.get("prelude") or "")
     if prelude.strip() and not DECLARE_PRELUDE.fullmatch(prelude):
         raise ReadOnlyRefusal("`prelude` only declares bound values here: DECLARE @name type = ?; - one per value "
@@ -520,6 +528,9 @@ def describe(command: str, entry: dict[str, Any], *, max_field_chars: int = 220,
     lines = [str(own or entry.get("one_line") or "").strip()]
     if command == "run-sql":
         lines.append(RUN_SQL_RIGHTS + f"The SQL is the target engine's: {SQL_REFERENCES}.")
+    if command == "query-plan":
+        lines.append('The answer is the plan\'s summary (cost, top operators, missing indexes); "plan_xml": true in the '
+                     "request adds the plan document itself, often tens of thousands of characters.")
     if not list_fields:
         # The tool's input schema carries every field (request_schema); the prose list would say it twice.
         return "\n".join(lines)

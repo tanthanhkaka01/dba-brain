@@ -40,7 +40,7 @@ def test_every_field_of_the_reference_becomes_a_property_with_its_purpose(entrie
     entry = entries["db-activity"]
     schema = M.request_schema("db-activity", entry, fills=request_fill.FILLS["db-activity"])
     view = schema["properties"]["view"]
-    assert view["type"] == "string" and set(view["enum"]) == {"requests", "blocking", "waits", "top_queries"}
+    assert view["type"] == "string" and set(view["enum"]) == {"requests", "blocking", "waits", "top_queries", "deadlocks", "errorlog"}
     rows = schema["properties"]["max_rows"]
     assert rows["type"] == "integer" and rows["minimum"] == 1 and rows["maximum"] == 1000
     assert all(prop.get("description") for prop in schema["properties"].values())

@@ -52,8 +52,11 @@ def ensure(runtime_dir: str | Path) -> str:
         return existing
     created = uuid.uuid4().hex
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(created + "\n", encoding="utf-8")
+        # The shared writer: on a sealed node (2.0.0) runtime/ is memory, and it seals the identity in
+        # the same call, so the next container started on this tree is still this node.
+        from dbabrain.lib.json_io import atomic_write_text
+
+        atomic_write_text(path, created + "\n")
     except OSError:
         return ""
     return created

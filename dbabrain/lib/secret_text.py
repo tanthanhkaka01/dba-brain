@@ -66,17 +66,30 @@ def _crypto():
 
 
 def _derive_fernet_key(passphrase: str, salt: bytes, iterations: int) -> bytes:
+    from dbabrain.lib.secret_broker import BROKER_KEY
+
+    if passphrase == BROKER_KEY:
+        # The stand-in is routed to the daemon before it gets here; a key derived from it would
+        # seal a store that opens nowhere.
+        raise errors.Refused("the secret broker's stand-in is not a passphrase and seals nothing")
     _, _, hashes, PBKDF2HMAC = _crypto()
     kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=iterations)
     return base64.urlsafe_b64encode(kdf.derive(passphrase.encode("utf-8")))
 
 
 def encrypt_secret_text(secrets: dict[str, Any], key: str, *, iterations: int = _PBKDF2_ITERATIONS) -> dict[str, Any]:
-    """Encrypt a secrets dict into the on-disk envelope structure."""
+    """Encrypt a secrets dict into the on-disk envelope structure.
+
+    With the broker's stand-in for a key (:func:`resolve_key` on a worker, 2.0.0) the daemon seals
+    it: this process never holds the passphrase."""
     if not key:
         raise ValueError("Encryption key must not be empty.")
     if not isinstance(secrets, dict):
         raise TypeError("secrets must be a dict.")
+    from dbabrain.lib import secret_broker
+
+    if key == secret_broker.BROKER_KEY:
+        return secret_broker.encrypt(secrets, iterations=iterations)
     Fernet, _, _, _ = _crypto()
     salt = os.urandom(_SALT_BYTES)
     fernet = Fernet(_derive_fernet_key(key, salt, iterations))
@@ -92,11 +105,17 @@ def encrypt_secret_text(secrets: dict[str, Any], key: str, *, iterations: int = 
 
 
 def decrypt_secret_text(blob: dict[str, Any], key: str) -> dict[str, str]:
-    """Decrypt an on-disk envelope back into a {name: secret} mapping."""
+    """Decrypt an on-disk envelope back into a {name: secret} mapping.
+
+    With the broker's stand-in for a key the daemon opens it (2.0.0)."""
     if not key:
         raise errors.NotConfigured(
             f"No decryption key provided. Pass --key or set the {SECRET_KEY_ENV_VAR} environment variable."
         )
+    from dbabrain.lib import secret_broker
+
+    if key == secret_broker.BROKER_KEY:
+        return secret_broker.decrypt(blob)
     Fernet, InvalidToken, _, _ = _crypto()
     try:
         salt = base64.b64decode(str(blob["salt"]))
@@ -118,11 +137,47 @@ def is_encrypted_blob(data: Any) -> bool:
     return isinstance(data, dict) and data.get("marker") == _ENCRYPTED_MARKER and "ciphertext" in data
 
 
+#: The passphrase held by THIS process and nowhere else - the worker's daemon, after it was handed
+#: over (:func:`hold_key`). Never exported: its children ask the broker instead.
+_HELD_KEY: list[str] = []
+
+
+def hold_key(key: str) -> None:
+    """Keep ``key`` in this process's memory for :func:`resolve_key`, and out of its environment.
+
+    The daemon used to write it into ``os.environ``, where every child inherited it and
+    ``/proc/<pid>/environ`` showed it (2.0.0, item 1.501, E1)."""
+    _HELD_KEY.clear()
+    if key:
+        _HELD_KEY.append(str(key))
+    os.environ.pop(SECRET_KEY_ENV_VAR, None)
+
+
+def passphrase_in_process() -> str:
+    """The passphrase itself, if this process has it - held or in its environment; never the
+    broker's stand-in. For the daemon, which serves the broker with it."""
+    return _HELD_KEY[-1] if _HELD_KEY else os.environ.get(SECRET_KEY_ENV_VAR, "")
+
+
 def resolve_key(explicit_key: str | None = None) -> str:
-    """Resolve the secret key: explicit argument first, then the environment."""
+    """The key to seal and open with: the explicit argument, the key this process holds
+    (:func:`hold_key`), the environment - and on a node with a secret broker, its stand-in
+    (:data:`dbabrain.lib.secret_broker.BROKER_KEY`), which the daemon seals and opens with. Empty
+    when there is none of them.
+
+    Every reader of the passphrase asks here; none reads ``DBABRAIN_SECRET_KEY`` itself, or a node
+    with a broker would find nothing and stop (``tests/test_the_passphrase_is_held_by_the_daemon_alone.py``).
+    """
     if explicit_key:
         return str(explicit_key)
-    return os.environ.get(SECRET_KEY_ENV_VAR, "")
+    if _HELD_KEY:
+        return _HELD_KEY[-1]
+    from_env = os.environ.get(SECRET_KEY_ENV_VAR, "")
+    if from_env:
+        return from_env
+    from dbabrain.lib import secret_broker
+
+    return secret_broker.BROKER_KEY if secret_broker.socket_path() else ""
 
 
 def decode_key_base64(key_base64: str) -> str:
@@ -144,9 +199,18 @@ def resolve_cli_key(key: str | None = None, key_base64: str | None = None) -> st
 
 def set_key_env(key: str | None, key_base64: str | None = None) -> None:
     """Export the key so spawned child processes (e.g. daemon app commands)
-    inherit it. No-op when key is empty."""
+    inherit it. No-op when key is empty.
+
+    On a node with a secret broker it is held in this process instead (:func:`hold_key`): the
+    children it starts ask the broker, and nothing exports the passphrase (2.0.0, E4)."""
     resolved_key = resolve_cli_key(key, key_base64)
-    if resolved_key:
+    if not resolved_key:
+        return
+    from dbabrain.lib import secret_broker
+
+    if secret_broker.socket_path():
+        hold_key(str(resolved_key))
+    else:
         os.environ[SECRET_KEY_ENV_VAR] = str(resolved_key)
 
 

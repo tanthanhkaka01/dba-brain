@@ -26,7 +26,10 @@ STABLE_PAGES = {
     "inventory": "database-inventory.html",
     "server_metrics": "server-metrics.html",
     "sla": "sla.html",
-    "backup_restore": "backup-restore.html",
+    # The fleet's backups and restores: one page, backup-restore.html, until 2.0.0 split it in two (that name
+    # is still written, as a pointer to backup.html).
+    "backup": "backup.html",
+    "restore": "restore.html",
 }
 
 #: Pages that exist once per server. The slug is the caller's to fill in - a real server_id in

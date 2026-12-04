@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from dbabrain.lib import sealed_tree as _sealed
 from dbabrain.lib.timezone import display_zone
 from dbabrain.sla.compliance import COLLECTION_FAILURE_TYPES, _expected_scope
 from dbabrain.sla.models import SlaPolicy
@@ -135,7 +136,9 @@ def get_month_availability(
     loaded_from_cache = False
     if cache_path is not None and cache_path.is_file():
         try:
-            raw_cache = json.loads(cache_path.read_text(encoding="utf-8"))
+            # On a sealed worker the month is sealed where it is by the daemon's pass (plan S9): opened here,
+            # a clear file read as it is.
+            raw_cache = json.loads(_sealed.read_text_opened(cache_path))
             if isinstance(raw_cache, dict):
                 prev_targets_data = raw_cache.get("targets", raw_cache)
                 loaded_from_cache = True

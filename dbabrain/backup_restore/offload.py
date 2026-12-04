@@ -1256,9 +1256,14 @@ def run_rows(entry: _Entry, *, catalog: BackupCatalogStore, backup_run_id: int) 
                                     since=entry.offload.files_since, backup_run_id=int(backup_run_id))
 
 
+#: A moment before any attempt: a failed copy is not counted. A moment, not "0" - a PostgreSQL store
+#: compares it as a timestamptz since 2.0.0 (1.504), where "0" is refused (22008, the worker, 2026-12-03).
+NEVER_RETRIED = "1970-01-01T00:00:00Z"
+
+
 def files_left(entry: _Entry, *, catalog: BackupCatalogStore, backup_run_id: int) -> int:
     """How many of a backup's files are still to copy (a failed one not counted: it waits its pause)."""
-    return len(catalog.files_to_offload(backup_id=entry.backup_id, limit=100_000, retry_before="0",
+    return len(catalog.files_to_offload(backup_id=entry.backup_id, limit=100_000, retry_before=NEVER_RETRIED,
                                         since=entry.offload.files_since, backup_run_id=int(backup_run_id)))
 
 

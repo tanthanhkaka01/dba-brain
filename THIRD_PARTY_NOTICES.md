@@ -15,6 +15,10 @@ It uses the software below, which stays under its own license. Nothing here is m
 | --- | --- | --- | --- |
 | Tabler (CSS) | 1.6.1 | MIT, Copyright 2018-2026 The Tabler Authors | `dbabrain/lib/vendor/tabler/tabler.min.css`, `LICENSE` beside it; its banner is kept in every page DBA Brain writes |
 | Bootstrap (inside Tabler's stylesheet) | 5.x | MIT, Copyright 2011-2026 The Bootstrap Authors | `dbabrain/lib/vendor/tabler/LICENSE-bootstrap.txt` |
+| dbabrain.dev site kit (CSS) | 1.12.0 | Apache-2.0, the same author as DBA Brain | `dbabrain/lib/vendor/site_kit/` (`kit.css`, `bs/kit-bs.css`, `VERSION`) |
+| Manrope (font, latin subset) | Fontsource 5 | SIL OFL 1.1, Copyright 2019 The Manrope Project Authors | `dbabrain/lib/vendor/site_kit/fonts/manrope/`, `LICENSE` beside it; inlined in every report page |
+| Space Grotesk (font, latin subset) | Fontsource 5 | SIL OFL 1.1, Copyright 2020 The Space Grotesk Project Authors | `dbabrain/lib/vendor/site_kit/fonts/space-grotesk/`, `LICENSE` beside it; inlined in every report page |
+| JetBrains Mono (font, latin subset) | Fontsource 5 | SIL OFL 1.1, Copyright 2020 The JetBrains Mono Project Authors | `dbabrain/lib/vendor/site_kit/fonts/jetbrains-mono/`, `LICENSE` beside it; inlined in every report page |
 
 ## Python libraries
 
@@ -29,7 +33,7 @@ Installed from PyPI by pip; in the image, in `/opt/venv`. The extra that brings 
 | pyodbc [mssql] | MIT-0 |
 | pymssql [mssql] | **LGPL-2.1** - see below |
 | oracledb [oracle] | UPL-1.0 OR Apache-2.0 |
-| pg8000 [postgres], scramp, asn1crypto, python-dateutil | BSD-3-Clause, MIT-0, MIT, Apache-2.0 / BSD-3-Clause |
+| pg8000 [postgres], scramp, asn1crypto, python-dateutil, six | BSD-3-Clause, MIT-0, MIT, Apache-2.0 / BSD-3-Clause, MIT |
 | PyMySQL [mysql] | MIT |
 | paramiko [ssh] | **LGPL-2.1** - see below |
 | bcrypt, PyNaCl (with libsodium, ISC), invoke [ssh] | Apache-2.0, Apache-2.0, BSD-2-Clause |
@@ -37,11 +41,16 @@ Installed from PyPI by pip; in the image, in `/opt/venv`. The extra that brings 
 | requests, urllib3, idna, charset-normalizer [winrm] | Apache-2.0, MIT, BSD-3-Clause, MIT |
 | certifi [winrm] | **MPL-2.0** - unmodified; its source is the PyPI distribution |
 | anthropic, jiter, docstring-parser, sniffio [ai] | Apache-2.0, MIT, MIT, MIT OR Apache-2.0 |
-| mcp, mcp-types, pydantic, pydantic-core, anyio, h11, jsonschema, referencing, rpds-py, attrs, PyJWT, truststore [mcp] | MIT |
+| mcp, mcp-types, pydantic, pydantic-core, annotated-types, typing-inspection, anyio, h11, jsonschema, jsonschema-specifications, referencing, rpds-py, attrs, PyJWT, truststore [mcp] | MIT |
 | starlette, uvicorn, sse-starlette, httpx2, httpcore2, click, websockets, pycparser [mcp] | BSD-3-Clause |
 | python-multipart, opentelemetry-api [mcp] | Apache-2.0 |
 | typing-extensions, cffi | PSF-2.0, MIT-0 |
-| pywin32 (Windows only) | PSF-2.0 |
+| pywin32 (Windows only), sspilib [winrm] (Windows only) | PSF-2.0, MIT |
+| pytest, pluggy, iniconfig, packaging, Pygments, colorama (Windows only) - in the image, for its self-test | MIT, MIT, MIT, Apache-2.0 OR BSD-2-Clause, BSD-2-Clause, BSD-3-Clause |
+
+Every one of them is named here. A check run on every push installs every extra, reads each installed library's
+license from its own metadata, and fails when one is not named in this table or is under a copyleft license that
+is not explained on this page.
 
 ### The LGPL libraries
 
@@ -50,6 +59,23 @@ other version pip installs. Their source is the matching release on PyPI (`pip d
 paramiko==<version>` / `pymssql==<version>`). `pymssql`'s Linux wheel contains FreeTDS (LGPL), and OpenSSL, krb5 and
 keyutils libraries it was built with, in `pymssql.libs/`; their sources are named by the pymssql release of that
 version (https://github.com/pymssql/pymssql).
+
+## Machine-readable inventory (SBOM)
+
+From 2.0.0 the container image is published with an SPDX software bill of materials and a build provenance
+attestation, made by the build itself: every operating-system package and every Python library in it, with the
+exact version that was built. Read them with
+
+```bash
+docker buildx imagetools inspect ghcr.io/tanthanhkaka01/dbabrain:<version> --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/tanthanhkaka01/dbabrain:<version> --format '{{ json .Provenance }}'
+```
+
+The same SBOM is attached to each GitHub Release as `dbabrain-<version>-image.spdx.json`.
+
+The Python package declares ranges (`>=`), not pinned versions, so what `pip install dbabrain` installs is decided
+on the day it runs. Its inventory is the environment it was installed into; one way to write it down:
+`pip install cyclonedx-bom` and `cyclonedx-py environment <path-to-that-python>`.
 
 ## In the container image only
 

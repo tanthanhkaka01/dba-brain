@@ -1230,7 +1230,7 @@ commands, with the rights of the login the request states; an app (MCP, the bot)
 | --- | --- | --- |
 | `table-info` `{"object": "dbo.Orders"}` | `columns` (type, length, nullable, identity, computed, default), `indexes` (keys, included, filter, unique, primary, disabled), `row_count`, `reserved_mb` | SQL Server, PostgreSQL, Oracle, MySQL |
 | `object-source` `{"object": "dbo.usp_x"}` | `objects`: each definition of that name - procedure, function, view, trigger (Oracle: package, type, from `ALL_SOURCE`) | the four |
-| `db-activity` `{"view": ...}` | `requests` running now, `blocking`, `waits` now, `top_queries` since the plans were cached; `max_rows` 1-1000 (50) | SQL Server, PostgreSQL (`top_queries` needs `pg_stat_statements`), Oracle; MySQL `requests` and `top_queries` |
+| `db-activity` `{"view": ...}` | `requests` running now, `blocking`, `waits` now, `top_queries` since the plans were cached, `deadlocks` (SQL Server 2017+: the last `max_rows` from system_health, a row per process with its statement, the locks held and waited for), `errorlog` (SQL Server: `sp_readerrorlog` - not the xp, which `VIEW ANY ERROR LOG` does not open - newest line first - `log_number` 0 the current log to 99, `search` a substring; run-sql refuses it as an EXEC, so this is an agent's only way to the log; 2022+ needs `VIEW ANY ERROR LOG`, earlier `securityadmin`, and the refusal says so); `max_rows` 1-1000 (50) | SQL Server, PostgreSQL (`top_queries` needs `pg_stat_statements`), Oracle; MySQL `requests` and `top_queries` |
 | `query-plan` `{"sql_text": ...}` | the estimated plan - **compiled, never run** (SQL Server `SHOWPLAN_XML`, with `estimated_cost`, `top_operators`, `missing_indexes`; PostgreSQL and MySQL `EXPLAIN` without `ANALYZE`) | not Oracle: `EXPLAIN PLAN` writes to a table |
 
 A name is checked to be a name (letters, digits, `_ $ # @ -`, spaces, dots, and `[ ] " \`` around a part) and
@@ -1257,7 +1257,7 @@ refuses a request without one.
 | Module | Responsibility | Key public API |
 | --- | --- | --- |
 | `cli.py` and what it was split into (2026-10-03, Q11) | `cli.py` is the entry point: `main` (every failure answered in the envelope, with its kind), `_dispatch` (every command name, in one place - two guards read it there), and the commands that read or write configuration (the registrars, `secret-set`, `rotate-password`, `check-secret`, `check-identifiers`, `check-secret-literals`, `metric-severity`, `list-targets`, `inventory-summary`, `self-status`, and `lift-example` beside `secret-set`). What reads nothing but its request moved out: `cli_usage.py` (the help text), `cli_request.py` (the request reader), `cli_sql.py` (`run-sql`, `trace-session`, `db-status`), `cli_host.py` (`run-cmd`, the four file transfers, `probe-host`), and `cli_gate.py` (the gated operations, `authorize`, `ask`). Those five are named config-free in `tests/test_common_layers.py`; `cli.py` re-exports every name they hold. `main` names the command it answers (`cli_request.COMMAND`), and the reader holds every request to that command's reference entry before the command sees it - a wrong value or a missing required field is refused with `error_kind` `request`, the field named (rules R49, `lib/request_check.py`; on since 0.27.0 - measured only before). | `main`, `_dispatch`, `_read_json_request` |
-| `sql_execution.py` | SQL Server connection helpers: driver selection (ODBC 18/17/…), TLS-error fallback, the pymssql cursor adapter, output converters for types pyodbc cannot decode (`datetimeoffset`), batch splitting, JSON-safe row coercion, and credential/secret loading. It executes nothing since 0.25.0: its batch reader, `execute_cursor_batches`, was the metrics' second reader beside `sql_run.execute_capture` and is gone (rules R11). | `connect_sqlserver`, `build_sqlserver_conn_str`, `choose_sqlserver_driver`, `sqlserver_driver_candidates`, `register_output_converters`, `decode_timestampoffset`, `split_sql_batches`, `make_json_safe`, `resolve_password`, `load_credentials_file`, `load_secret_text`; `MAX_RESULT_ROWS`, `SQL_SS_TIMESTAMPOFFSET` |
+| `sql_execution.py` | SQL Server connection helpers: driver selection (ODBC 18/17/…), TLS-error fallback, the pymssql cursor adapter, output converters for types pyodbc cannot decode (`datetimeoffset`, a `sql_variant` holding an integer), batch splitting, JSON-safe row coercion, and credential/secret loading. It executes nothing since 0.25.0: its batch reader, `execute_cursor_batches`, was the metrics' second reader beside `sql_run.execute_capture` and is gone (rules R11). | `connect_sqlserver`, `build_sqlserver_conn_str`, `choose_sqlserver_driver`, `sqlserver_driver_candidates`, `register_output_converters`, `decode_timestampoffset`, `split_sql_batches`, `make_json_safe`, `resolve_password`, `load_credentials_file`, `load_secret_text`; `MAX_RESULT_ROWS`, `SQL_SS_TIMESTAMPOFFSET`, `SQL_VARIANT_INTEGERS` |
 | `sql_run.py` | **Single source of truth** for *running SQL against one database target*, on **any** engine (sqlserver / postgresql / mysql / oracle): take the login the request states (`connection`, required since 0.24.0 - nothing is looked up), connect (via `db_connect`; **SQL Server always lands in `master`** unless the request names a database — scripts `USE` themselves), run the batches, capture the first result set with a row cap, and roll back unless `commit` is asked for. **Input is a JSON object** — the same shape a config file, a Telegram command, or the CLI passes through untranslated. See [the section below](#running-sql-on-one-database-sql_run). | `run_sql`, `SqlRunRequest.from_json`, `json_safe_result`, `connect_target`, `execute_capture_first`, `query_rows` / `query_value` (the one way a module holding a connection reads rows, rules R11); `SqlRunError`; `DEFAULT_MAX_ROWS`, `DEFAULT_TIMEOUT_SECONDS`, `QUERY_ROWS_CEILING` |
 | `db_connect.py` | **Single source of truth** for *opening a connection to one database*, on every engine dbabrain supports (sqlserver / postgresql / mysql / oracle) — what `remote_exec` is for reaching a VM. Owns driver import (lazy, per engine), default port and database per engine, and the in-server statement timeout each engine spells differently (`statement_timeout` / `call_timeout` / `read_timeout` / `command_timeout`). This code used to live inside the metrics app, so `sql_run` could not reuse it and supported SQL Server only — which is why `/spbot_sql_to_xlsx` refused a PostgreSQL target. Running the SQL is separate and already shared (`sql_run.execute_capture`). | `connect_engine`, `normalize_db_type`, `default_database`, `parameter_style`; `DbConnectError`; `SUPPORTED_DB_TYPES` |
 | `ssh.py` | **Single source of truth** for the SSH *connection*: opening a paramiko client (key or password, no silent agent/interactive fallback unless asked). Connect failures are classified where the paramiko exception type is still available, so callers never pattern-match a message to tell "wrong password" from "host unreachable". Auth **resolution** left on 2026-08-15 — `resolve_ssh_key` (a bare name resolves inside **`data/ssh_keys/`**) and `resolve_ssh_password` are `lib.data_sources.ssh_auth`, and the exception names are `lib.ssh_errors`, because four app modules were importing this transport for a key path or one word. Only the exception names are re-exported here: re-exporting the finders put a reader of `data/` behind this name, and that stopped in 0.24.0 (R09) - the caller hands over a key path and a password. | `open_ssh_client`, `open_key_file`; re-exported from `lib.ssh_errors`: `SshError` + `SshAuthError` / `SshConnectError` / `SshTimeoutError` / `SshHostKeyChanged`; `KNOWN_HOSTS_ENV` |
@@ -1376,14 +1376,23 @@ Rules worth knowing:
   pattern-match a message.
 - **`RemoteAccess.to_dict()` redacts the password**, so an access object is always safe to
   put in a log line or an event payload.
-- **Env vars travel inside the script.** SSH does not forward the environment and WinRM
-  starts a fresh session, so `env=` is rendered into a prelude (`shell_prelude`) prepended
-  to the script text, quoted per shell.
+- **Env vars travel with the script; their values on its stdin** (2.0.0). SSH does not forward
+  the environment and WinRM starts a fresh session. For bash - a script, or one command over SSH -
+  the text holds the names and a reader (`ENV_READER`: `read`, `export`, `printf`, `base64 -d` on a
+  pipe), and the values go first on the run's stdin, base64, ending at an empty line
+  (`env_on_stdin`); a caller's own `stdin` follows them. Written into the text, a value - a
+  backup's database password - sat in the script file on the host's disk, or on the remote
+  shell's argv for a single command. PowerShell and cmd keep the prelude (`shell_prelude`):
+  a `-File` script's stdin is not dependable over Windows OpenSSH, and WinRM has none.
+- **`run_script(..., stdin=...)`** hands the script something to read on stdin - how a secret
+  reaches a script without being written into it. Over SSH and locally; WinRM refuses one rather
+  than drop it. `run-cmd` takes it as `"stdin"` (not with `sudo`, whose stdin is the password).
 - **`local` is a method**, not a special case — an app that may or may not be remoting
   writes one code path.
 - **A script is a file, never the shell's stdin** (0.25.0). `run_script` places it in the login's
-  home - created exclusively, `0600` before a byte is written, since the env prelude can hold a
-  passphrase - runs it with stdin closed (`bash <file> < /dev/null`, a `trap` removing it;
+  home - created exclusively, `0600` before a byte is written, since a PowerShell prelude can still
+  hold a value - runs it with stdin closed (`bash <file> < /dev/null`, a `trap` removing it; open
+  only when the run has env values or a `stdin` to read, which then end;
   `powershell -File` with a UTF-8 BOM), and removes it again. Fed to `bash -s`, any command in it
   that read stdin - `docker compose exec` does by default - swallowed the rest of the script, and
   the run ended with exit 0 and its tail never run (1.65). `-EncodedCommand` ran out of command
@@ -2108,6 +2117,12 @@ with `ODBC SQL type -155 is not yet supported. column-index=N type=-155 (HY106)`
 connection it opens, so no caller has to know the type code. A driver without
 `add_output_converter` (pymssql) is left untouched.
 
+A `sql_variant` holding an integer - `SERVERPROPERTY('EngineEdition')`, `DATABASEPROPERTYEX(...)`,
+`sys.extended_properties.value` - reaches pyodbc under the driver's C type code (**-16** int, **-25**
+bigint, **-15** smallint, **-28** tinyint) and failed the same way; `SQL_VARIANT_INTEGERS` names the four,
+and each is read as the integer its bytes hold (ODBC Driver 17.11 and 18.6 alike). Every other base type of a
+`sql_variant` already decodes.
+
 ---
 
 ## Which clock this node is on (`timezone`)
@@ -2713,6 +2728,61 @@ python -m dbabrain.common.cli seal-ssh-key @request.json   # {"key_file", "passp
   sealed on the master needs the same ref and value on the worker (`secret-set` there) before its
   `data/ssh_keys/` is pushed.
 - Held by `tests/test_a_sealed_ssh_key_opens_only_with_its_passphrase.py`.
+
+## A tool root's files sealed one by one (`sealed-file`, 2.0.0)
+
+The operator, 2026-12-02: *the master may be unencrypted, for DBA and DevOps to run it; on the worker
+the json files, the data, the secrets, even the sql, py, metric sql files must all be encrypted*
+(item 1.500, plan `audits/20261202_plan_worker_sealed_at_rest.md`, Part A). This is the format and
+the command (`common.sealed_file`, rules in `lib.sealed_tree`); a worker opens the tree into memory
+at unlock and writes through it ([03](./03_app_command_daemon.md#a-sealed-worker-its-files-in-memory-sealed-on-disk-200));
+the master sealing before a push is S5.
+
+```bash
+python -m dbabrain.common.cli sealed-file '{"action": "init", "root": "/app/tools/dbabrain", "recovery_recipients": ["age1..."]}'
+python -m dbabrain.common.cli sealed-file @request.json   # {"action": "seal" | "open" | "check", "root", "path", "source", "out"}
+python -m dbabrain.common.cli sealed-file '{"action": "seal-tree", "root": "/app/tools/dbabrain"}'
+python -m dbabrain.common.cli sealed-file '{"action": "seal-in-place", "root": "/app/tools/dbabrain", "max_bytes": 10000000000}'
+```
+
+- **One file, one sealed file**: `data/sql_commands.json` is kept as `sealed/data/sql_commands.json.age`
+  - so a deploy of one file stays one file. Sealed: `config.json`, every file under `data/`,
+  `assets/`, `runtime/instance_bundles/` and `runtime/evidence/`. **Never** the secret store
+  (`data/encrypted_secret_text.json`): the passphrase opens it, and it must open first.
+- **The format**: `age` (X25519) for every recipient of the tree; inside, one JSON line - the format
+  (`dbabrain-sealed-file/1`), the file's path in the tree, its SHA-256, size and mode - then the
+  file's bytes, any bytes (a `.sql`, a `.py`, the `bin/` executable). Opening holds the bytes to
+  the SHA-256 **and the path to the name it is opened under**: a sealed file copied to another name
+  is refused, never read as that other file.
+- **The tree's manifest**, `sealed/sealed_tree.json`, is public: the store ref of the tree's private
+  identity (`WORKER_DATA_AGE_IDENTITY` unless `identity_ref` says), its public half, and **at least
+  one recovery recipient** - the operator's offline key, as the certificate vault's
+  ([`vault_file`](./14_lib.md)). A lost passphrase loses nothing: `age -d -i recovery.key`, then
+  drop the first line.
+- **`init`** makes the identity, stores it, reads it back, then writes the manifest - never over a
+  manifest, never over a ref holding another value. **`seal`** needs the public halves only, no
+  passphrase: a master seals for a worker it could not open for. **`open`** writes the clear file
+  to `out` (default: its place in the root) with the mode it was sealed with; **`check`** opens
+  without writing. Both take the identity from the store - through the worker's broker there.
+  An `init` where the store already holds the identity and no manifest is there (a migration that
+  stopped) uses that identity again (`identity_reused: true`).
+  **`seal-tree`** seals every clear file of the root the tree keeps and opens each again against its
+  SHA-256 - the clear files stay, for `control seal-worker` to move away; its answer is a count and
+  one digest over every `sha256  path` line, never a name list or a file's content.
+- **Sealed in place** (plan S7) - the folders too big for memory: every file of `runtime/reports/` and every
+  archived day of `logs/` (`<name>_YYYYMMDD.log`; the live `<name>.log` stays clear) keeps its name and
+  place, and its bytes become one age file (`dbabrain-sealed-in-place/1` header line: path, mode, size),
+  for the tree's recipients. Told by its first bytes (`age-encryption.org/v1`); mode, owner and mtime kept;
+  streamed, so a log of gigabytes is never in memory. A copy under another name opens too
+  (`report_archive` copies a page to its dated name). **`seal-in-place`** is the migration of what a
+  worker held before its daemon sealed them (the daemon's pass does it after): public keys only,
+  resumable (a sealed file is skipped), `max_bytes` for a run in parts; with the passphrase the first 20
+  files sealed are opened again against their SHA-256. Every reader opens through
+  `lib.sealed_tree.read_opened` - a clear file, any file on a master, reads as it is.
+- **No file's content is in an answer** - its path, SHA-256 and size. Not an MCP tool
+  (`lib.mcp_tools.NODE_ONLY_TOOLS`): over MCP it would put a worker's configuration back in clear
+  wherever a request said.
+- Held by `tests/test_a_worker_file_is_sealed_one_by_one.py`.
 
 ## Retiring a server, one record at a time (`entry-remove`, `credential-remove`, `instance-remove`, `report-server-remove`, 0.41.0)
 
@@ -3365,6 +3435,7 @@ python -m dbabrain.common.cli check-secret '<json>'     # secret_check: prove ea
 <request> | python -m dbabrain.common.cli secret-set -  # lib.secret_text: one secret into the encrypted store
 <request> | python -m dbabrain.common.cli secret-remove -  # lib.secret_text: one secret out, proven by its value
 python -m dbabrain.common.cli seal-ssh-key '<json>'  # common.ssh_key_seal: one SSH key encrypted, its passphrase into the store
+python -m dbabrain.common.cli sealed-file '<json>'  # common.sealed_file: a tool root's files sealed with age one by one, and opened
 python -m dbabrain.common.cli entry-remove '<json>'     # config_retire: one record of a data/*.json list, refused while named
 python -m dbabrain.common.cli credential-remove '<json>'  # config_retire: one login of users.json
 python -m dbabrain.common.cli instance-remove '<json>'  # config_retire: one server of db_instances.json

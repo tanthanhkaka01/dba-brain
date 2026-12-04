@@ -59,12 +59,12 @@ def _file(name, step, ended, **more):
                 file_path=f"D:/stage/APPDB/{name}", backup_ended_at=ended, **more)
 
 
-CHAIN = (_file("APPDB_FULL_20261112.bak", "restore-full", "2026-11-12 23:35:49"),
-         _file("APPDB_DIFF_20261113.bak", "restore-diff", "2026-11-13 00:41:12"),
-         _file("APPDB_LOG_20261113_0100.trn", "restore-log", "2026-11-13 01:00:01"),
-         _file("APPDB_LOG_20261113_0115.trn", "restore-log", "2026-11-13 01:15:01"),
-         _file("APPDB_LOG_20261113_0130.trn", "restore-log", "2026-11-13 01:30:01", with_recovery=1,
-               stopat="2026-11-13 01:20:00"))
+CHAIN = (_file("APPDB_FULL_20261112.bak", "restore-full", "2026-11-12T23:35:49Z"),
+         _file("APPDB_DIFF_20261113.bak", "restore-diff", "2026-11-13T00:41:12Z"),
+         _file("APPDB_LOG_20261113_0100.trn", "restore-log", "2026-11-13T01:00:01Z"),
+         _file("APPDB_LOG_20261113_0115.trn", "restore-log", "2026-11-13T01:15:01Z"),
+         _file("APPDB_LOG_20261113_0130.trn", "restore-log", "2026-11-13T01:30:01Z", with_recovery=1,
+               stopat="2026-11-13T01:20:00Z"))
 LANDED = [{"database_name": "APPDB_LAB", "source_database": "APPDB", "state": "ONLINE", "by_stopat": True,
            "stop_at": "2026-11-13T01:20:00", "last_backup_finished": "2026-11-13T01:30:01",
            "verdict": "stopped at the moment asked"}]
@@ -75,7 +75,7 @@ def estate(catalog):
     """A drill from this server that passed over one log, one that failed on a log, one refused before
     its first file, a restore onto this server from another, and the rows that are not its."""
     _run(catalog, "2026-11-13T07:00:00Z", chain=CHAIN, landed_json=json.dumps(LANDED),
-         point_in_time="2026-11-13 01:20:00", ended_at="2026-11-13T07:05:00Z",
+         point_in_time="2026-11-13T01:20:00Z", ended_at="2026-11-13T07:05:00Z",
          steps=[([1, 2, 3], "applied", ""), ([4], "skipped", M4326), ([5], "applied", "")])
     _run(catalog, "2026-11-12T07:00:00Z", chain=CHAIN[:4], phase="error", ended_at="2026-11-12T07:03:00Z",
          error_text="APPDB: a log is missing before APPDB_LOG_20261113_0115.trn",
@@ -139,7 +139,7 @@ def test_each_file_is_listed_in_the_order_it_went_in_with_its_step_database_and_
     assert order == sorted(order), "in the order they went in"
     assert "<td>1</td><td>full</td><td class='db'>APPDB as APPDB_LAB</td>" in first
     assert "<td>2</td><td>diff</td>" in first and "<td>3</td><td>log</td>" in first
-    assert "2026-11-12 23:35:49" in first, "the backup's end, in the source's clock, as recorded"
+    assert "2026-11-12 23:35:49 +00" in first, "the backup's end, stored UTC, in the page's clock (2.0.0)"
 
 
 def test_a_skipped_and_a_failed_file_say_why_and_have_no_applied_time(estate):
@@ -153,7 +153,7 @@ def test_a_skipped_and_a_failed_file_say_why_and_have_no_applied_time(estate):
 def test_the_last_file_carries_its_stopat_and_where_the_database_stopped_is_the_targets_word(estate):
     html = _section(estate)["html"]
 
-    assert "<td>STOPAT 2026-11-13 01:20:00</td></tr>" in html
+    assert "<td>STOPAT 2026-11-13 01:20:00 +00</td></tr>" in html
     assert "APPDB as APPDB_LAB: stopped at 2026-11-13 01:20:00" in html
 
 

@@ -41,6 +41,8 @@ Usage::
 """
 
 from __future__ import annotations
+
+from dbabrain.lib.secret_text import resolve_key as resolve_store_key
 import json
 import sys
 from pathlib import Path
@@ -78,6 +80,7 @@ from dbabrain.common.cli_usage import (  # noqa: F401 - re-exported: every name 
     SECRET_SET_USAGE,
     SECRET_REMOVE_USAGE,
     SEAL_SSH_KEY_USAGE,
+    SEALED_FILE_USAGE,
     AI_KEY_USAGE,
     SELF_STATUS_USAGE,
     SQLSERVER_INSTANCE_USAGE,
@@ -144,7 +147,7 @@ def _secret_set_command(argv: list[str]) -> int:
         return response.emit(response.fail("secret-set", "both 'ref' and 'value' are required"))
 
     source = Path(TOOL_ROOT) / "secrets" / "secret_text.json"
-    key = os.environ.get("DBABRAIN_SECRET_KEY") or None
+    key = resolve_store_key() or None
     try:
         if request.get("also_plaintext"):
             written = _secret_text.set_secret_everywhere(
@@ -220,7 +223,7 @@ def _secret_remove_command(argv: list[str]) -> int:
                                            f"remove those first: {config_retire.said(named)}. Nothing was removed."))
     try:
         done = _secret_text.remove_secret_text(DEFAULT_DATA_DIR, ref, value,
-                                               key=os.environ.get("DBABRAIN_SECRET_KEY") or None,
+                                               key=resolve_store_key() or None,
                                                plaintext_store=source)
     except Exception as exc:  # noqa: BLE001 - reported as a response like every other command.
         return response.emit(response.fail("secret-remove", str(exc).replace(value, "<value>")))
@@ -252,7 +255,7 @@ def _seal_ssh_key_command(argv: list[str]) -> int:
     plaintext = (Path(TOOL_ROOT) / "secrets" / "secret_text.json") if request.get("also_plaintext") else None
     try:
         data = ssh_key_seal.seal(request, data_dir=DEFAULT_DATA_DIR,
-                                 store_key=os.environ.get("DBABRAIN_SECRET_KEY") or "",
+                                 store_key=resolve_store_key() or "",
                                  plaintext_store=plaintext)
     except Exception as exc:  # noqa: BLE001 - every refusal is an answer, never a traceback.
         return response.emit(response.fail("seal-ssh-key", str(exc)))
@@ -261,6 +264,34 @@ def _seal_ssh_key_command(argv: list[str]) -> int:
         message=(f"{'generated and ' if data['generated'] else ''}sealed {data['key_file']}; "
                  f"its passphrase is {data['passphrase_ref']} in the store"),
         data=data))
+
+
+def _sealed_file_command(argv: list[str]) -> int:
+    """``sealed-file`` - a tool root's files sealed with age one by one, and opened (2.0.0, 1.500)."""
+    from dbabrain.common import sealed_file
+    from dbabrain.lib import response
+    from dbabrain.lib.paths import DEFAULT_DATA_DIR
+
+    if not argv or argv[0] in {"-h", "--help"}:
+        print(SEALED_FILE_USAGE)
+        return 0 if argv else 2
+    request, code = _read_json_request(argv[0], SEALED_FILE_USAGE)
+    if request is None:
+        return code
+    try:
+        data = sealed_file.run(request, data_dir=DEFAULT_DATA_DIR, store_key=resolve_store_key() or "")
+    except Exception as exc:  # noqa: BLE001 - every refusal is an answer, never a traceback.
+        return response.emit(response.fail("sealed-file", str(exc)))
+    said = {"init": f"made the sealed tree at {data.get('manifest')}; its identity is {data.get('identity_ref')} "
+                    "in the store",
+            "seal": f"sealed {data.get('path')} into {data.get('sealed_path')}",
+            "seal-tree": f"sealed {data.get('files')} file(s) into {data.get('tree')}, each opened again whole",
+        "seal-in-place": (f"sealed {data.get('sealed')} file(s) in place ({data.get('size_bytes')} bytes), "
+                          f"{data.get('already_sealed')} already sealed, {data.get('left')} left, "
+                          f"{data.get('proved')} opened again, {data.get('failed_count')} failed"),
+            "open": f"opened {data.get('path')} into {data.get('out')}",
+            "check": f"{data.get('path')} opens whole"}[data["action"]]
+    return response.emit(response.ok("sealed-file", message=said, data=data))
 
 
 def _retire_command(command: str, argv: list[str]) -> int:
@@ -359,7 +390,7 @@ def _ai_key_command(argv: list[str]) -> int:
     # The ref the settings already name is the assistant's own: a new key there is the point (a key
     # rotated). A ref the request names may be another secret's - refused unless it says overwrite.
     overwrite = bool(request.get("overwrite")) or ref == own_ref or (not named and ref == AI_KEY_REF)
-    key = os.environ.get("DBABRAIN_SECRET_KEY") or None
+    key = resolve_store_key() or None
     try:
         held = _secret_text.load_secret_text(data_dir, key=key).get(ref)
     except Exception:  # noqa: BLE001 - an empty node has no store yet; set_secret_text says what is wrong
@@ -432,7 +463,7 @@ def _instance_add_command(argv: list[str]) -> int:
         return code
     try:
         outcome = instance_admin.add_instance(
-            request, key=os.environ.get("DBABRAIN_SECRET_KEY") or None)
+            request, key=resolve_store_key() or None)
     except instance_admin.InstanceAdminError as exc:
         return response.emit(response.fail("instance-add", str(exc)))
     if isinstance(request, dict) and request.get("keep_default"):
@@ -551,7 +582,7 @@ def _remote_credential_add_command(argv: list[str]) -> int:
         return code
     try:
         outcome = remote_credential_admin.add_remote_credential(
-            request, key=os.environ.get("DBABRAIN_SECRET_KEY") or None)
+            request, key=resolve_store_key() or None)
     except remote_credential_admin.InstanceAdminError as exc:
         return response.emit(response.fail("remote-credential-add", str(exc)))
     verb = "replaced" if outcome["replaced"] else "registered"
@@ -1106,7 +1137,7 @@ def _inventory_summary_command(argv: list[str]) -> int:
     Both apps that render this summary now call the same code; this gives it a face of its own so
     the next caller has no reason to copy it a third time.
     """
-    from dbabrain.lib import inventory_render, response
+    from dbabrain.lib import inventory_render, response, sealed_tree as _sealed
 
     source = ""
     rest = list(argv)
@@ -1139,8 +1170,8 @@ def _inventory_summary_command(argv: list[str]) -> int:
         overlay = request.get("overlay")
         if overlay:
             merged = inventory_render._merge_overlay(  # noqa: SLF001 - same package
-                json.loads(Path(inventory).read_bytes().decode("utf-8-sig")),
-                json.loads(Path(str(overlay)).read_bytes().decode("utf-8-sig")),
+                json.loads(_sealed.read_opened(Path(inventory)).decode("utf-8-sig")),
+                json.loads(_sealed.read_opened(Path(str(overlay))).decode("utf-8-sig")),
             )
             inventory_render._write_inventory(Path(inventory), merged)  # noqa: SLF001
         result = inventory_render.build_inventory_summary(
@@ -1425,6 +1456,8 @@ def _dispatch(argv: list[str]) -> int:
         return _secret_remove_command(argv[1:])
     if argv[0] == "seal-ssh-key":
         return _seal_ssh_key_command(argv[1:])
+    if argv[0] == "sealed-file":
+        return _sealed_file_command(argv[1:])
     # Retiring a server, one record per call, the leaf first (1.391). Spelled out: the listing's
     # guard reads the dispatch's names from this source.
     if argv[0] in {"entry-remove", "credential-remove", "instance-remove", "report-server-remove"}:

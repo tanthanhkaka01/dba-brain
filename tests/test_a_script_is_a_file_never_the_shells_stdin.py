@@ -45,10 +45,12 @@ def test_a_local_script_runs_from_a_private_file_with_an_empty_stdin(monkeypatch
 
     assert seen["argv"][0] == "bash" and seen["argv"][1].endswith(".sh")
     assert os.path.basename(seen["argv"][1]).startswith(rx.SCRIPT_FILE_PREFIX)
-    assert seen["input"] == "", "an empty stdin, never this process's own"
-    assert seen["bytes"] == b"export PASSPHRASE='s3cret'\necho ok"
+    # The value is on the run's stdin, base64, never in the file: the file names it only (2.0.0).
+    assert seen["input"] == "PASSPHRASE=czNjcmV0\n\n", "the env block, then nothing - never this process's own"
+    assert seen["bytes"] == (rx.ENV_READER + "echo ok").encode("utf-8")
+    assert b"s3cret" not in seen["bytes"] and b"czNjcmV0" not in seen["bytes"]
     if os.name == "posix":
-        assert seen["mode"] == 0o600, "the prelude can hold a passphrase"
+        assert seen["mode"] == 0o600, "a PowerShell prelude can still hold a value"
     assert not os.path.exists(seen["argv"][1]), "removed after the run"
     assert result.stdout == "ok\n"
 
@@ -128,3 +130,143 @@ def test_a_cmd_script_is_still_one_command_line():
     command, stdin = rx._script_to_command("echo a\n\necho b", shell=rx.SHELL_CMD)
 
     assert command == "cmd.exe /c echo a && echo b" and stdin is None
+
+
+# --------------------------------------------------------------------------- #
+# A secret goes on the script's stdin, never into the file (2.0.0, item 1.501)
+# --------------------------------------------------------------------------- #
+# The file is on the host's disk while the script runs: 0600 and removed after, but in the disk's
+# blocks once deleted, and left behind by a session that drops. The worker's passphrase was written
+# into it by every `worker-run`, `worker-status`, `unlock-worker` and `deploy-code` (plan
+# 20261202, E7). A caller with a secret now hands it as the script's stdin, which the SSH channel
+# carries to the script and nothing writes down.
+
+class _RecordingSftp:
+    def __init__(self) -> None:
+        self.written = b""
+
+    def open(self, name, mode):
+        sftp = self
+
+        class _Handle:
+            def write(self, data):
+                sftp.written += data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc_info):
+                return None
+
+        return _Handle()
+
+    def chmod(self, name, mode):
+        pass
+
+    def normalize(self, name):
+        return "/home/u/" + name
+
+    def remove(self, name):
+        pass
+
+
+def _ssh_session(monkeypatch):
+    session = rx.SshSession(rx.RemoteAccess.from_json(
+        {"method": "ssh", "host": "192.0.2.10", "username": "u", "auth_type": "password", "password": "p"}))
+    sftp = _RecordingSftp()
+    monkeypatch.setattr(session, "sftp", lambda: sftp)
+    ran: dict = {}
+
+    def run(command, **kwargs):
+        ran["command"], ran["stdin"] = command, kwargs.get("stdin")
+        return rx.RemoteResult(command=command, exit_code=0, stdout="", stderr="", duration_seconds=0.0,
+                               method="ssh", host="192.0.2.10")
+
+    monkeypatch.setattr(session, "run", run)
+    return session, sftp, ran
+
+
+def test_a_secret_handed_as_stdin_reaches_the_channel_and_never_the_placed_file(monkeypatch):
+    session, sftp, ran = _ssh_session(monkeypatch)
+
+    session.run_script("IFS= read -r k\necho done", shell="bash", stdin="czNjcmV0\n")
+
+    assert b"czNjcmV0" not in sftp.written and sftp.written == b"IFS= read -r k\necho done"
+    assert ran["stdin"] == "czNjcmV0\n"
+    assert "< /dev/null" not in ran["command"], "the script's stdin is the channel, which carries the secret"
+
+
+def test_a_script_given_no_stdin_still_runs_with_it_closed(monkeypatch):
+    session, _sftp, ran = _ssh_session(monkeypatch)
+
+    session.run_script("echo hi", shell="bash")
+
+    assert ran["command"].endswith("< /dev/null") and ran["stdin"] is None
+
+
+def test_an_ssh_script_names_its_env_and_carries_the_values_on_stdin(monkeypatch):
+    session, sftp, ran = _ssh_session(monkeypatch)
+
+    session.run_script("run-backup", shell="bash", env={"MSSQL_PASSWORD": "pa$$ 'w'"}, stdin="tail\n")
+
+    assert b"pa$$" not in sftp.written and b"MSSQL_PASSWORD" not in sftp.written
+    assert ran["stdin"] == "MSSQL_PASSWORD=cGEkJCAndyc=\n\ntail\n", "the env block first, then the caller's"
+
+
+def test_a_single_ssh_command_keeps_its_env_values_off_the_remote_argv(monkeypatch):
+    """A command line over SSH is the remote shell's argv: ``ps`` on that host shows it."""
+    session = rx.SshSession(rx.RemoteAccess.from_json(
+        {"method": "ssh", "host": "192.0.2.10", "username": "u", "auth_type": "password", "password": "p",
+         "shell": "bash"}))
+    sent: dict = {}
+
+    class _Channel:
+        def __init__(self):
+            self.channel = self
+
+        def write(self, data):
+            sent["stdin"] = sent.get("stdin", b"") + data
+
+        def shutdown_write(self):
+            pass
+
+        def read(self):
+            return b""
+
+        def recv_exit_status(self):
+            return 0
+
+    class _Client:
+        def exec_command(self, text, **_kwargs):
+            sent["command"] = text
+            return _Channel(), _Channel(), _Channel()
+
+    monkeypatch.setattr(session, "_connect", lambda: _Client())
+    session.run("sqlcmd -Q 'select 1'", env={"SQLCMDPASSWORD": "s3cret"})
+
+    assert "s3cret" not in sent["command"] and "czNjcmV0" not in sent["command"]
+    assert sent["stdin"] == b"SQLCMDPASSWORD=czNjcmV0\n\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash") or not shutil.which("base64"),
+                    reason="needs a POSIX bash and base64 - ci's Linux runners have them")
+def test_the_env_reader_gives_the_script_each_value_byte_for_byte():
+    value = "a 'quoted' $value\nwith a newline and a trailing one\n"
+    with _local() as session:
+        result = session.run_script('printf "[%s]" "$SECRET"; [ -z "${__dbabrain_env:-}" ] && echo clean',
+                                    shell="bash", env={"SECRET": value})
+
+    assert result.stdout == f"[{value}]clean\n"
+
+
+def test_a_name_a_shell_cannot_export_is_refused():
+    with pytest.raises(rx.RemoteExecError, match="not a variable name"):
+        rx.env_on_stdin({"BAD NAME": "x"}, shell="bash")
+
+
+def test_winrm_refuses_a_stdin_rather_than_dropping_it_or_writing_it_into_the_script():
+    session = rx.WinrmSession(rx.RemoteAccess.from_json(
+        {"method": "winrm", "host": "192.0.2.11", "username": "u", "auth_type": "password", "password": "p"}))
+
+    with pytest.raises(rx.RemoteExecError, match="not over WinRM"):
+        session.run_script("Get-Date", stdin="s3cret")

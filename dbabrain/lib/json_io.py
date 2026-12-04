@@ -170,7 +170,16 @@ def atomic_write_text(path: Path, text: str, *, private: bool = False) -> None:
     creates turned from 0644 into 0600 with them - a node whose daemon runs as another user than
     the one who ran ``init`` could not read its own configuration. Private is a statement about
     what a file holds, made by the caller that knows (:func:`dbabrain.lib.secret_text.write_secret_file`).
+
+    **On a sealed node (2.0.0) every write goes through to the sealed tree** in the same call
+    (``lib.sealed_tree.reseal``): the clear file is in memory and is lost with the container, so a
+    registration the bot made is sealed before its command answers. A link is written through to
+    its target - ``config.json`` is a link into memory there, and replacing the link would put the
+    configuration on the container's disk.
     """
+    sealed = bool(os.environ.get("DBABRAIN_SEALED_TREE"))
+    if sealed and path.is_symlink():
+        path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         original = path.stat()
@@ -198,3 +207,7 @@ def atomic_write_text(path: Path, text: str, *, private: bool = False) -> None:
         except OSError:
             pass
         raise
+    if sealed:
+        from dbabrain.lib import sealed_tree
+
+        sealed_tree.reseal(path)

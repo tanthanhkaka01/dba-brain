@@ -41,9 +41,23 @@ FULL, DIFF = _file("FULL", 4), _file("DIFF", 6)
 LOGS = [_file("LOG", hour) for hour in (7, 8, 9)]
 
 
+def _utc(source_clock: str) -> str:
+    """A moment of the source - a +07 server here - as the store holds it: UTC (2.0.0, 1.504)."""
+    from datetime import datetime, timedelta
+
+    moment = datetime.strptime(source_clock.replace("T", " "), "%Y-%m-%d %H:%M:%S") - timedelta(hours=7)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _says(last: str) -> dict:
+    """What the target's msdb says it applied last: the backup's end in the source's clock, and in UTC by
+    the offset its backup set records."""
+    return {"last_backup_finished": last, "last_backup_finished_utc": _utc(last)[:19].replace("T", " ")}
+
+
 def _recorded(*files, run=7, result="applied", **last):
     rows = [{"restore_run_id": run, "position": number, "file_name": item["path"].rsplit("/", 1)[-1],
-             "backup_ended_at": item["finished_at"], "restored_as": "APP_COPY", "result": result}
+             "backup_ended_at": _utc(item["finished_at"]), "restored_as": "APP_COPY", "result": result}
             for number, item in enumerate(files, start=1)]
     rows[-1].update(last)
     return rows
@@ -56,15 +70,26 @@ def test_a_database_left_restoring_goes_on_after_the_last_backup_the_target_appl
     recorded = _recorded(FULL, DIFF, *LOGS, result="failed")
 
     found = restore_by_id.continuation(recorded, state="RESTORING",
-                                       restored_to={"last_backup_finished": "2026-11-12T07:00:00"})
+                                       restored_to=_says("2026-11-12T07:00:00"))
 
     assert found == {"restore_run_id": 7, "file_name": "APP_LOG_0700.bak", "after": "2026-11-12 07:00:00",
                      "complete": False}, "the catalog said the log step failed whole; the target had applied one"
 
 
+def test_the_store_holds_utc_and_the_target_its_source_clock_so_they_meet_in_utc():
+    """2.0.0 (1.504): the rows hold a backup's end in UTC, msdb states it in the source's clock and in UTC by
+    the offset its backup set records. Matched in UTC; without msdb's UTC end, nothing is taken up."""
+    recorded = _recorded(FULL, DIFF, *LOGS, result="failed")
+
+    assert restore_by_id.continuation(recorded, state="RESTORING",
+                                      restored_to={"last_backup_finished": "2026-11-12 07:00:00"}) is None
+    assert restore_by_id.continuation(recorded, state="RESTORING", restored_to={
+        "last_backup_finished": "2026-11-12 07:00:00", "last_backup_finished_utc": "2026-11-12 07:00:00"}) is None,         "the same clock reading in UTC is another backup - seven hours later"
+
+
 def test_a_restoring_database_nobody_recorded_is_not_this_entrys():
     """A log-shipping standby is RESTORING too: without this entry's own record it is never taken up."""
-    there = {"last_backup_finished": "2026-11-12 07:00:00"}
+    there = _says("2026-11-12 07:00:00")
 
     assert restore_by_id.continuation([], state="RESTORING", restored_to=there) is None
     assert restore_by_id.continuation(_recorded(FULL), state="RESTORING", restored_to=there) is None, \
@@ -74,17 +99,16 @@ def test_a_restoring_database_nobody_recorded_is_not_this_entrys():
 
 
 def test_a_database_the_unfinished_run_restored_to_its_end_is_kept():
-    recorded = _recorded(FULL, *LOGS, stopat="2026-11-12 08:30:00")
+    recorded = _recorded(FULL, *LOGS, stopat=_utc("2026-11-12 08:30:00"))
 
-    found = restore_by_id.continuation(recorded, state="ONLINE",
-                                       restored_to={"last_backup_finished": "2026-11-12 09:00:00"})
+    found = restore_by_id.continuation(recorded, state="ONLINE", restored_to=_says("2026-11-12 09:00:00"))
 
-    assert found["complete"] is True and found["stopat"] == "2026-11-12 08:30:00"
+    assert found["complete"] is True and found["stopat"] == "2026-11-12 08:30:00",         "the stop point back in the source's clock: the target's own stop_at is held to it"
     # Open, and not at its recorded end - or its last file never applied: an ordinary database that exists.
     assert restore_by_id.continuation(recorded, state="ONLINE",
-                                      restored_to={"last_backup_finished": "2026-11-12 08:00:00"}) is None
+                                      restored_to=_says("2026-11-12 08:00:00")) is None
     assert restore_by_id.continuation(_recorded(FULL, *LOGS, result="failed"), state="ONLINE",
-                                      restored_to={"last_backup_finished": "2026-11-12 09:00:00"}) is None
+                                      restored_to=_says("2026-11-12 09:00:00")) is None
 
 
 def test_any_other_state_is_held_like_a_database_that_exists():
@@ -92,7 +116,7 @@ def test_any_other_state_is_held_like_a_database_that_exists():
 
     for state in ("SUSPECT", "RECOVERY_PENDING", "OFFLINE", ""):
         assert restore_by_id.continuation(recorded, state=state,
-                                          restored_to={"last_backup_finished": "2026-11-12 07:00:00"}) is None
+                                          restored_to=_says("2026-11-12 07:00:00")) is None
 
 
 # --------------------------------------------------------------------------- #
@@ -158,7 +182,7 @@ def _job(**over):
 def _target_says(monkeypatch, **databases):
     """``name=(state, last backup finished)`` as verify-restore answers it."""
     rows = [{"database_name": name, "state": state,
-             "restored_to": {"last_backup_finished": last} if last else None}
+             "restored_to": _says(last) if last else None}
             for name, (state, last) in databases.items()]
     monkeypatch.setattr(restore_by_id, "_sqlserver_port", lambda job, **_: 1433)
     monkeypatch.setattr(restore_by_id.common_cli, "run_allowing_failure",

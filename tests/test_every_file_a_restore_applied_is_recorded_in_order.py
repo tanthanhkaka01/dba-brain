@@ -104,14 +104,14 @@ def test_the_chain_is_written_planned_in_the_order_given(catalog):
         _chain_file("APP_FULL.bak", "restore-full"),
         _chain_file("APP_DIFF.bak", "restore-diff"),
         _chain_file("APP_LOG_1.trn", "restore-log"),
-        _chain_file("APP_LOG_2.trn", "restore-log", with_recovery=1, stopat="2026-11-13 08:45:22")])
+        _chain_file("APP_LOG_2.trn", "restore-log", with_recovery=1, stopat="2026-11-13T08:45:22Z")])
 
     chain = catalog.chain_of(run)
     assert written == 4
     assert [(row["position"], row["step"], row["file_name"], row["result"]) for row in chain] == [
         (1, "restore-full", "APP_FULL.bak", "planned"), (2, "restore-diff", "APP_DIFF.bak", "planned"),
         (3, "restore-log", "APP_LOG_1.trn", "planned"), (4, "restore-log", "APP_LOG_2.trn", "planned")]
-    assert chain[3]["stopat"] == "2026-11-13 08:45:22" and chain[3]["with_recovery"] == 1
+    assert chain[3]["stopat"] == "2026-11-13T08:45:22Z" and chain[3]["with_recovery"] == 1
     assert all(row["applied_at"] is None for row in chain)
 
 
@@ -175,7 +175,7 @@ def test_every_restore_that_applied_a_file_can_be_listed(catalog):
     full = _backup_file(catalog, "APP_FULL.bak", "FULL")
     # Both starts stated: with the first left to the clock, the order depended on the hour the suite ran.
     first = _run(catalog, point_in_time="LATEST", started_at="2026-11-13T08:00:00Z")
-    second = _run(catalog, restore_id="APP_TO_LAB_COPY", point_in_time="2026-11-13 08:45:22",
+    second = _run(catalog, restore_id="APP_TO_LAB_COPY", point_in_time="2026-11-13T08:45:22Z",
                   started_at="2026-11-13T09:00:00Z")
     catalog.plan_chain(first, [_chain_file("APP_FULL.bak", "restore-full", file_id=full)])
     catalog.plan_chain(second, [_chain_file("APP_FULL.bak", "restore-full", file_id=full, restored_as="APP_COPY")])
@@ -185,7 +185,7 @@ def test_every_restore_that_applied_a_file_can_be_listed(catalog):
 
     assert [row["restore_run_id"] for row in used] == [second, first], "newest first"
     assert used[0]["restore_id"] == "APP_TO_LAB_COPY" and used[0]["restored_as"] == "APP_COPY"
-    assert used[0]["result"] == "applied" and used[0]["point_in_time"] == "2026-11-13 08:45:22"
+    assert used[0]["result"] == "applied" and used[0]["point_in_time"] == "2026-11-13T08:45:22Z"
     assert used[1]["result"] == "planned"
 
 

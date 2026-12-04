@@ -35,6 +35,7 @@ from dbabrain.lib.config import StoreConfig
 from dbabrain.db import backend as backend_mod
 from dbabrain.db.backend import StoreTarget
 from dbabrain.db.store import utc_now_text
+from dbabrain.db.store_base import epoch_moment
 
 #: Bumped when these tables change.
 AI_SCHEMA_VERSION = 1
@@ -58,15 +59,15 @@ SCHEMA_SQL = f"""
 CREATE TABLE IF NOT EXISTS ai_conversations
 (
     ai_conversation_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    chat_id TEXT NOT NULL,
-    user_id TEXT NOT NULL,
-    user_name TEXT NOT NULL DEFAULT '',
-    title TEXT NOT NULL DEFAULT '',
-    model TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    closed_at TEXT NULL,
-    closed_reason TEXT NULL CHECK (closed_reason IS NULL OR {_in('closed_reason', CLOSE_REASONS)}),
+    chat_id VARCHAR(4000) NOT NULL,
+    user_id VARCHAR(4000) NOT NULL,
+    user_name VARCHAR(4000) NOT NULL DEFAULT '',
+    title VARCHAR(4000) NOT NULL DEFAULT '',
+    model VARCHAR(4000) NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL,
+    closed_at TIMESTAMPTZ NULL,
+    closed_reason VARCHAR(4000) NULL CHECK (closed_reason IS NULL OR {_in('closed_reason', CLOSE_REASONS)}),
     CONSTRAINT uq_ai_conversations UNIQUE (chat_id, user_id, created_at)
 );
 
@@ -75,40 +76,40 @@ CREATE INDEX IF NOT EXISTS ix_ai_conversations_user ON ai_conversations (chat_id
 CREATE TABLE IF NOT EXISTS ai_requests
 (
     ai_request_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    chat_id TEXT NOT NULL,
+    chat_id VARCHAR(4000) NOT NULL,
     message_id INTEGER NOT NULL,
     telegram_message_id INTEGER NULL,
     reply_to_message_id INTEGER NULL,
     ai_conversation_id INTEGER NULL REFERENCES ai_conversations (ai_conversation_id),
-    user_id TEXT NOT NULL,
-    user_name TEXT NOT NULL DEFAULT '',
-    kind TEXT NOT NULL CHECK ({_in('kind', REQUEST_KINDS)}),
+    user_id VARCHAR(4000) NOT NULL,
+    user_name VARCHAR(4000) NOT NULL DEFAULT '',
+    kind VARCHAR(4000) NOT NULL CHECK ({_in('kind', REQUEST_KINDS)}),
     question TEXT NOT NULL DEFAULT '',
-    fingerprint TEXT NOT NULL DEFAULT '',
+    fingerprint VARCHAR(4000) NOT NULL DEFAULT '',
     context_text TEXT NOT NULL DEFAULT '',
-    attachments_json TEXT NOT NULL DEFAULT '[]',
-    status TEXT NOT NULL CHECK ({_in('status', REQUEST_STATUSES)}),
+    attachments_json JSON NOT NULL DEFAULT '[]',
+    status VARCHAR(4000) NOT NULL CHECK ({_in('status', REQUEST_STATUSES)}),
     reason TEXT NOT NULL DEFAULT '',
-    model TEXT NOT NULL DEFAULT '',
-    effort TEXT NOT NULL DEFAULT '',
-    tools_mode TEXT NOT NULL DEFAULT '',
+    model VARCHAR(4000) NOT NULL DEFAULT '',
+    effort VARCHAR(4000) NOT NULL DEFAULT '',
+    tools_mode VARCHAR(4000) NOT NULL DEFAULT '',
     est_tokens INTEGER NOT NULL DEFAULT 0 CHECK (est_tokens >= 0),
-    est_cost_usd REAL NOT NULL DEFAULT 0 CHECK (est_cost_usd >= 0),
+    est_cost_usd NUMERIC(18,8) NOT NULL DEFAULT 0 CHECK (est_cost_usd >= 0),
     input_tokens INTEGER NOT NULL DEFAULT 0 CHECK (input_tokens >= 0),
     output_tokens INTEGER NOT NULL DEFAULT 0 CHECK (output_tokens >= 0),
     cache_read_tokens INTEGER NOT NULL DEFAULT 0 CHECK (cache_read_tokens >= 0),
     cache_write_tokens INTEGER NOT NULL DEFAULT 0 CHECK (cache_write_tokens >= 0),
     total_tokens INTEGER NOT NULL DEFAULT 0 CHECK (total_tokens >= 0),
-    cost_usd REAL NOT NULL DEFAULT 0 CHECK (cost_usd >= 0),
+    cost_usd NUMERIC(18,8) NOT NULL DEFAULT 0 CHECK (cost_usd >= 0),
     turns INTEGER NOT NULL DEFAULT 0 CHECK (turns >= 0),
     tool_calls INTEGER NOT NULL DEFAULT 0 CHECK (tool_calls >= 0),
-    stop_reason TEXT NOT NULL DEFAULT '',
+    stop_reason VARCHAR(4000) NOT NULL DEFAULT '',
     answer_text TEXT NOT NULL DEFAULT '',
-    reply_send_ids TEXT NOT NULL DEFAULT '[]',
-    node_host TEXT NOT NULL DEFAULT '',
-    app_version TEXT NOT NULL DEFAULT '',
-    started_at TEXT NOT NULL,
-    finished_at TEXT NULL,
+    reply_send_ids JSON NOT NULL DEFAULT '[]',
+    node_host VARCHAR(4000) NOT NULL DEFAULT '',
+    app_version VARCHAR(4000) NOT NULL DEFAULT '',
+    started_at TIMESTAMPTZ NOT NULL,
+    finished_at TIMESTAMPTZ NULL,
     CONSTRAINT uq_ai_requests UNIQUE (chat_id, message_id)
 );
 
@@ -122,9 +123,9 @@ CREATE TABLE IF NOT EXISTS ai_messages
     ai_conversation_id INTEGER NOT NULL REFERENCES ai_conversations (ai_conversation_id),
     ai_request_id INTEGER NOT NULL REFERENCES ai_requests (ai_request_id),
     seq INTEGER NOT NULL CHECK (seq >= 0),
-    role TEXT NOT NULL CHECK ({_in('role', ROLES)}),
-    content_json TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT {_NOW},
+    role VARCHAR(4000) NOT NULL CHECK ({_in('role', ROLES)}),
+    content_json JSON NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
     CONSTRAINT uq_ai_messages UNIQUE (ai_conversation_id, seq)
 );
 
@@ -135,23 +136,23 @@ CREATE TABLE IF NOT EXISTS ai_api_calls
     ai_api_call_id INTEGER PRIMARY KEY AUTOINCREMENT,
     ai_request_id INTEGER NOT NULL REFERENCES ai_requests (ai_request_id),
     turn_no INTEGER NOT NULL CHECK (turn_no >= 1),
-    model_requested TEXT NOT NULL,
-    model_served TEXT NOT NULL DEFAULT '',
-    anthropic_request_id TEXT NOT NULL DEFAULT '',
-    stop_reason TEXT NOT NULL DEFAULT '',
-    stop_details_json TEXT NOT NULL DEFAULT '{{}}',
+    model_requested VARCHAR(4000) NOT NULL,
+    model_served VARCHAR(4000) NOT NULL DEFAULT '',
+    anthropic_request_id VARCHAR(4000) NOT NULL DEFAULT '',
+    stop_reason VARCHAR(4000) NOT NULL DEFAULT '',
+    stop_details_json JSON NOT NULL DEFAULT '{{}}',
     input_tokens INTEGER NOT NULL DEFAULT 0 CHECK (input_tokens >= 0),
     output_tokens INTEGER NOT NULL DEFAULT 0 CHECK (output_tokens >= 0),
     cache_read_tokens INTEGER NOT NULL DEFAULT 0 CHECK (cache_read_tokens >= 0),
     cache_write_tokens INTEGER NOT NULL DEFAULT 0 CHECK (cache_write_tokens >= 0),
-    cost_usd REAL NOT NULL DEFAULT 0 CHECK (cost_usd >= 0),
-    price_known INTEGER NOT NULL DEFAULT 1 CHECK (price_known IN (0, 1)),
+    cost_usd NUMERIC(18,8) NOT NULL DEFAULT 0 CHECK (cost_usd >= 0),
+    price_known BOOLEAN NOT NULL DEFAULT TRUE,
     duration_ms INTEGER NOT NULL DEFAULT 0 CHECK (duration_ms >= 0),
-    request_meta_json TEXT NOT NULL DEFAULT '{{}}',
-    response_json TEXT NOT NULL DEFAULT '{{}}',
+    request_meta_json JSON NOT NULL DEFAULT '{{}}',
+    response_json JSON NOT NULL DEFAULT '{{}}',
     error_text TEXT NOT NULL DEFAULT '',
-    started_at TEXT NOT NULL,
-    finished_at TEXT NULL,
+    started_at TIMESTAMPTZ NOT NULL,
+    finished_at TIMESTAMPTZ NULL,
     CONSTRAINT uq_ai_api_calls UNIQUE (ai_request_id, turn_no)
 );
 
@@ -160,16 +161,16 @@ CREATE TABLE IF NOT EXISTS ai_tool_runs
     ai_tool_run_id INTEGER PRIMARY KEY AUTOINCREMENT,
     ai_request_id INTEGER NOT NULL REFERENCES ai_requests (ai_request_id),
     ai_api_call_id INTEGER NULL REFERENCES ai_api_calls (ai_api_call_id),
-    tool_use_id TEXT NOT NULL,
-    tool_name TEXT NOT NULL,
-    input_json TEXT NOT NULL DEFAULT '{{}}',
+    tool_use_id VARCHAR(4000) NOT NULL,
+    tool_name VARCHAR(4000) NOT NULL,
+    input_json JSON NOT NULL DEFAULT '{{}}',
     output_text TEXT NOT NULL DEFAULT '',
     output_chars INTEGER NOT NULL DEFAULT 0 CHECK (output_chars >= 0),
     sent_chars INTEGER NOT NULL DEFAULT 0 CHECK (sent_chars >= 0),
-    is_error INTEGER NOT NULL DEFAULT 0 CHECK (is_error IN (0, 1)),
+    is_error BOOLEAN NOT NULL DEFAULT FALSE,
     row_count INTEGER NULL,
     duration_ms INTEGER NOT NULL DEFAULT 0 CHECK (duration_ms >= 0),
-    created_at TEXT NOT NULL DEFAULT {_NOW},
+    created_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
     CONSTRAINT uq_ai_tool_runs UNIQUE (ai_request_id, tool_use_id)
 );
 """
@@ -202,6 +203,10 @@ def _known(table: str, values: dict[str, Any]) -> dict[str, Any]:
     unknown = sorted(set(values) - set(_COLUMNS[table]))
     if unknown:
         raise AiAssistStoreError(f"{table} has no column(s) {', '.join(unknown)}.")
+    # A length below 0 is a wall clock set back under the call (the worker's Hyper-V host, 2026-12-03):
+    # the column's CHECK would refuse the row, and the answer must still be recorded.
+    if values.get("duration_ms") is not None:
+        values = {**values, "duration_ms": max(0, int(values["duration_ms"]))}
     return values
 
 
@@ -323,7 +328,7 @@ class AiAssistStore:
                 f"m.text, m.raw_json FROM telegram_messages m WHERE m.chat_id IN ({marks}) AND m.message_date >= ? "
                 "AND NOT EXISTS (SELECT 1 FROM ai_requests r WHERE r.chat_id = m.chat_id AND r.message_id = m.message_id) "
                 "ORDER BY m.telegram_message_id LIMIT ?",
-                (*[str(item) for item in chat_ids], int(since_epoch), int(limit))).fetchall()
+                (*[str(item) for item in chat_ids], epoch_moment(since_epoch), int(limit))).fetchall()
         return [dict(row) for row in rows]
 
     def held_by_a_bot_command(self, *, chat_id: str, user_id: str, telegram_message_id: int,

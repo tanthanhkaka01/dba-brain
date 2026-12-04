@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from dbabrain.lib import errors
+from dbabrain.lib import sealed_tree as _sealed
 from dbabrain.lib.json_io import atomic_write_text, dump_json_text, indent_of
 
 __all__ = ["RetireError", "pointers", "remove_entry", "remove_credential", "remove_instance",
@@ -78,7 +79,9 @@ def _data_dir(request: dict[str, Any]) -> Path:
 
 
 def _load(path: Path) -> Any:
-    return json.loads(path.read_text(encoding="utf-8-sig"))
+    # The report pages' inventory is sealed in place on a sealed worker (plan S7): opened here, written clear,
+    # sealed again by the daemon's next pass.
+    return json.loads(_sealed.read_opened(path).decode("utf-8-sig"))
 
 
 def _label(record: Any) -> str:

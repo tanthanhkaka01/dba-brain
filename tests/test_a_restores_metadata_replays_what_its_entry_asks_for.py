@@ -283,3 +283,81 @@ def test_a_windows_login_local_to_the_source_is_said_as_such_not_as_unsupported_
     assert "unsupported on this edition" not in gate["detail"]
     assert "1 Windows login(s) of the source machine skipped - they exist only there: SRC01\\Administrator" \
         in gate["detail"]
+
+
+# --------------------------------------------------------------------------- #
+# 1.497-1.499 - a login already on the target is the target's own (the drill of 2026-12-02)
+# --------------------------------------------------------------------------- #
+
+def _rerun_bundle(tmp_path: Path) -> Path:
+    """A source with a disabled sysadmin ``dba`` and an ordinary ``app_user1``, each granted something."""
+    root = tmp_path / "bundle"
+    (root / si.SERVER_DIR).mkdir(parents=True)
+    (root / si.MANIFEST_NAME).write_text(json.dumps({"source": {"build": "10.50.1600.1"}}), encoding="utf-8")
+    (root / si.SERVER_DIR / "logins.sql").write_text(
+        "-- dbabrain instance metadata: logins\n" + _login("dba", database="SALES_DB", sid="0x01")
+        + "ALTER LOGIN [dba] DISABLE;\nGO\n" + _login("app_user1", database="master", sid="0x02"), encoding="utf-8")
+    (root / si.SERVER_DIR / "server_roles.sql").write_text(
+        "IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = 'dba')\n"
+        "    ALTER SERVER ROLE [sysadmin] ADD MEMBER [dba];\nGO\n"
+        "IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = 'app_user1')\n"
+        "    ALTER SERVER ROLE [dbcreator] ADD MEMBER [app_user1];\nGO\n", encoding="utf-8")
+    (root / si.SERVER_DIR / "permissions.sql").write_text(
+        "IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = 'dba')\n    DENY CONNECT SQL TO [dba];\nGO\n"
+        "IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = 'app_user1')\n"
+        "    GRANT VIEW SERVER STATE TO [app_user1];\nGO\n", encoding="utf-8")
+    return root
+
+
+def _replay_onto(monkeypatch, tmp_path, logins_there: list[dict]):
+    from dbabrain.lib import data_sources
+
+    cursor = _Cursor({"FROM sys.databases": [{"name": "master"}], "FROM sys.server_principals": logins_there})
+    connection = SimpleNamespace(cursor=lambda: cursor, commit=lambda: None, close=lambda: None)
+    monkeypatch.setattr(si, "_connect", lambda _request, **_k: (connection, {}))
+    monkeypatch.setattr(si, "server_info", lambda _c: {"build": "17.0.1000.7", "edition": "Developer",
+                                                       "engine_edition": "3", "collation": ""})
+    answer = si.replay_instance({"target": "LAB", "bundle_dir": str(_rerun_bundle(tmp_path)), "phase": "pre-database",
+                                 "include": ["logins", "server_roles", "permissions"], "confirm": True,
+                                 "assume_yes": True, "evidence": False,
+                                 "policy": data_sources.load_sqlserver_instance_policy()})
+    return answer, "\n".join(cursor.executed)
+
+
+def test_a_login_already_on_the_target_is_not_disabled_made_sysadmin_or_denied_by_the_bundle(monkeypatch, tmp_path):
+    """1.497: the guard kept CREATE LOGIN off the target's own ``dba``, but DISABLE, the sysadmin
+    membership and the DENY that followed it were not tied to that guard - the target's login took them."""
+    answer, ran = _replay_onto(monkeypatch, tmp_path, [{"name": "dba", "sid": "0xFF"}])
+
+    assert "ALTER LOGIN [dba] DISABLE" not in ran
+    assert "ADD MEMBER [dba]" not in ran and "TO [dba]" not in ran
+    assert "CREATE LOGIN [app_user1]" in ran and "ADD MEMBER [app_user1]" in ran and "TO [app_user1]" in ran, \
+        "a login this replay creates takes what the bundle gives it"
+    gates = {gate["name"]: gate for gate in answer["gates"]}
+    said = gates["replay.logins.existing"]
+    assert said["status"] == "WARN" and "1 login(s) already on the target, left as they are" in said["detail"]
+    assert said["detail"].endswith(": dba")
+    assert "1 left out for logins already on the target" in gates["replay.server_roles"]["detail"]
+    assert "1 left out for logins already on the target" in gates["replay.permissions"]["detail"]
+
+
+def test_a_login_already_on_the_target_is_not_said_to_be_created_with_master(monkeypatch, tmp_path):
+    """1.498: the drill said "9 login(s) created with default database master" for nine logins that
+    were there from the day before - none was created."""
+    answer, _ = _replay_onto(monkeypatch, tmp_path, [{"name": "dba", "sid": "0x01"}])
+
+    assert not any(gate["name"] == "replay.logins.default_database" for gate in answer["gates"])
+
+
+def test_a_rerun_reads_none_created_and_every_login_already_there(monkeypatch, tmp_path):
+    """1.499: a guarded CREATE LOGIN whose login exists runs as a no-op, so a first run and a rerun
+    both read "36 ok". The count says which."""
+    first, _ = _replay_onto(monkeypatch, tmp_path / "first", [])
+    rerun, ran = _replay_onto(monkeypatch, tmp_path / "rerun", [{"name": "dba", "sid": "0x01"},
+                                                                {"name": "app_user1", "sid": "0x02"}])
+
+    detail = {gate["name"]: gate["detail"] for gate in first["gates"]}["replay.logins"]
+    assert detail.startswith("2 created, 0 already on the target, 0 failed")
+    detail = {gate["name"]: gate["detail"] for gate in rerun["gates"]}["replay.logins"]
+    assert detail.startswith("0 created, 2 already on the target, 0 failed")
+    assert "CREATE LOGIN" not in ran and "ADD MEMBER" not in ran and "GRANT" not in ran

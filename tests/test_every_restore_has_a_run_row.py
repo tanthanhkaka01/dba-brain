@@ -95,7 +95,8 @@ def test_a_share_driven_restore_row_goes_to_done_with_its_databases_and_its_sche
     row = _row(catalog, 1)
     assert catalog.phases[1] == ["verified", "restoring", "verifying_db", "done"]
     assert (row["phase"], row["databases_ok"], row["databases_failed"]) == ("done", 2, 0)
-    assert (row["job_run_id"], row["point_in_time"]) == (4711, "LATEST")
+    # The newest asked (2.0.0, 1.504): the moment it was asked, and latest.
+    assert (row["job_run_id"], row["latest"], row["point_in_time"]) == (4711, 1, row["started_at"])
     assert row["ended_at"]
 
 
@@ -153,8 +154,8 @@ def test_a_restore_that_copies_nothing_still_has_its_row(monkeypatch, catalog):
     assert (row["action"], row["source_server_id"], row["target_server_id"]) == ("restore", "LAB-A", "LAB-A")
     assert catalog.phases[1] == ["restoring", "verifying_db", "done"]
     assert (row["databases_ok"], row["databases_failed"], row["job_run_id"]) == (2, 0, 99)
-    # The moment in UTC with its offset stated (1.385): the same instant, no longer read by a clock.
-    assert row["point_in_time"] == "2026-10-29 01:00:00 +00:00"
+    # The moment in UTC (1.385), in the store's one form since 2.0.0 (1.504).
+    assert row["point_in_time"] == "2026-10-29T01:00:00Z" and row["latest"] == 0
     with catalog.connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM restore_run_files").fetchone()[0] == 0, "nothing was copied"
 

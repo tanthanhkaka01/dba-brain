@@ -72,7 +72,7 @@ class JobRunsMixin:
                         item.level,
                         item.status,
                         item.message,
-                        item.duration_ms,
+                        None if item.duration_ms is None else max(0, int(item.duration_ms)),
                         item.error_text,
                         column_host,
                         claim_key,
@@ -245,6 +245,10 @@ class JobRunsMixin:
         self.initialize()
         metadata_json = json.dumps(metadata or {}, ensure_ascii=False, sort_keys=True)
         guard = " AND lower(status) = 'running'" if only_if_running else ""
+        # A length below 0 is a wall clock set back under the run (2026-12-03, the worker's Hyper-V
+        # host): the store's CHECK refuses it, and one row refused must never stop the daemon.
+        if duration_ms is not None:
+            duration_ms = max(0, int(duration_ms))
         with self.connect() as conn:
             cursor = conn.execute(
                 f"""
@@ -414,7 +418,8 @@ class JobRunsMixin:
                 conn.execute(
                     f"INSERT INTO job_runs_history ({_JOB_RUN_ARCHIVE_COLUMNS}, archived_at) "
                     f"SELECT {_JOB_RUN_ARCHIVE_COLUMNS}, ? FROM job_runs "
-                    f"WHERE log_id IN ({placeholders})",
+                    # A run another sweep archived first is skipped, not refused by the key (2.0.0).
+                    f"WHERE log_id IN ({placeholders}) ON CONFLICT DO NOTHING",
                     (archived_at, *ids),
                 )
                 _archive_requests_for_runs(conn, ids, placeholders, archived_at)

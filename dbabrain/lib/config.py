@@ -437,13 +437,12 @@ def _parse_cluster_nodes(raw_list: Any) -> tuple[ClusterNode, ...]:
 def _resolve_node_role() -> str:
     """This node's role, declared at run time by the ``DBABRAIN_NODE_ROLE`` env — the same
     mechanism on every node (e.g. ``docker ... -e DBABRAIN_NODE_ROLE=worker`` on the worker,
-    ``-e DBABRAIN_NODE_ROLE=master`` on the master). With no env it defaults to ``master``.
-    No host autodetection and no role baked into the shared config, so a config.json copied
-    between nodes can never mislabel one."""
-    env_role = os.getenv("DBABRAIN_NODE_ROLE", "").strip().lower()
-    if env_role in ("master", "worker"):
-        return env_role
-    return "master"
+    ``-e DBABRAIN_NODE_ROLE=master`` on the master); unset means ``master``
+    (:func:`dbabrain.lib.node_role.declared_node_role`). No host autodetection and no role baked
+    into the shared config, so a config.json copied between nodes can never mislabel one."""
+    from dbabrain.lib.node_role import declared_node_role
+
+    return declared_node_role()
 
 
 #: Printed once per process when ``timezone`` is missing, so an operator upgrading an install that

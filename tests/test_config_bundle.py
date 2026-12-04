@@ -782,7 +782,7 @@ def test_stating_the_root_still_allows_an_unusual_destination(
 def test_an_estate_whose_commands_are_all_worker_says_so_after_importing(
     source_root: Path, tmp_path: Path, capsys
 ) -> None:
-    """A daemon that was not told otherwise is `master`. Import a schedule exported from a worker,
+    """A daemon declared `master` runs no `worker` command. Import a schedule exported from a worker,
     every command is `worker`, and the daemon starts and runs nothing - correctly, and for a reason
     the operator has not been given. It reaches the log on the first tick; that is too late and in
     the wrong place, so the import says it while they are still typing."""

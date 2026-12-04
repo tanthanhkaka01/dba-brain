@@ -100,6 +100,20 @@ def build_parser() -> argparse.ArgumentParser:
                       help="Add the keys. Without it this only reads: rows, missing ids, duplicate ids.")
     keys.set_defaults(handler=_handle_archive_keys)
 
+    types = subparsers.add_parser(
+        "migrate-types",
+        help="Move a PostgreSQL store made before 2.0.0 onto typed columns (timestamptz, boolean, "
+             "numeric, varchar, json). Reports first; --apply moves it, every writer stopped.")
+    _add_secret_args(types)
+    types.add_argument("--apply", action="store_true",
+                       help="Move it. Without it this only reads: what changes, and what would not convert.")
+    types.add_argument("--into", default="",
+                       help="Copy the store into this new schema, made typed, instead of moving it in place; "
+                            "the store's own schema is left as it was (the way back). Point the store at it after.")
+    types.add_argument("--replace", action="store_true",
+                       help="With --into: drop that schema first when it already holds tables.")
+    types.set_defaults(handler=_handle_migrate_types)
+
     create = subparsers.add_parser(
         "create-store-database",
         help="Create the dbabrain store database + schema on the PostgreSQL primary (idempotent).")
@@ -184,6 +198,32 @@ def build_parser() -> argparse.ArgumentParser:
     tzc.add_argument("request", nargs="?", default="",
                      help='Optional JSON object: {"format": "txt", "record": true, "list": true, "set": "UTC"}.')
     tzc.set_defaults(handler=_handle_timezone)
+
+    aidx = subparsers.add_parser(
+        "archive-index",
+        help="Build metric_results_archive's (server_id, metric_code, collected_at) index and the "
+             "metric_results_all view on a store made before 2.88.13 - CONCURRENTLY on PostgreSQL, so writes go on. "
+             "Reports first; --apply builds.")
+    _add_secret_args(aidx)
+    aidx.add_argument("--apply", action="store_true", help="Build them. Without it this only reads.")
+    aidx.set_defaults(handler=_handle_archive_index)
+
+    # The two reads of the runtime store MCP has had since 0.38 (store-schema, store-query), on the command
+    # line too: the Claude bench's round 2 (2026-12-03) gave a CLI agent history questions, and the CLI had no
+    # way to the store's rows but the ready-made reports. Same module, same limits (data/mcp_tools.json).
+    sschema = subparsers.add_parser(
+        "store-schema", help="The runtime store's tables and columns - or one table's columns with their types.")
+    _add_secret_args(sschema)
+    sschema.add_argument("request", nargs="?", default="{}",
+                         help='Optional JSON object, @file or -: {"table": "metric_results"}.')
+    sschema.set_defaults(handler=_handle_store_schema)
+
+    squery = subparsers.add_parser(
+        "store-query", help="One read-only SELECT on the runtime store, always rolled back (rows capped, timed out).")
+    _add_secret_args(squery)
+    squery.add_argument("request", nargs="?", default="",
+                        help='JSON object, @file or -: {"sql": "SELECT ...", "max_rows": 200}.')
+    squery.set_defaults(handler=_handle_store_query)
 
     # 1.0.0: this node's app commands, their last runs and its metric freshness - what the
     # master's `control worker-status` runs in the worker's container (was `jobs.status`, rules R42).
@@ -339,6 +379,102 @@ def _handle_use_store(args) -> int:
     return 0
 
 
+def _handle_archive_index(args) -> int:
+    """The archive index a history read needs, built without holding the table (2.88.13).
+
+    The schema's own ``CREATE INDEX`` would hold every write to a 50 M-row archive while it builds, with the
+    schema lock taken - every daemon process starting meanwhile would wait. Built here first, the upgrade's
+    ``IF NOT EXISTS`` finds it and costs nothing."""
+    from dbabrain.db import metric_store as M
+
+    _config, target = _active_target(args)
+    name = M.ARCHIVE_HISTORY_INDEX
+    with target.connect() as conn:
+        if target.is_sqlite:
+            present = conn.execute("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name = ?",
+                                   (name,)).fetchone()["n"]
+        else:
+            row = conn.execute("SELECT i.indisvalid AS valid FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid "
+                               "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                               "WHERE c.relname = ? AND n.nspname = current_schema()", (name,)).fetchone()
+            present = 0 if row is None else (1 if row["valid"] else -1)
+        conn.rollback()
+    state = {1: "present", 0: "missing", -1: "INVALID (a build that was stopped - --apply drops and rebuilds it)"}[present]
+    print(f"index {name}: {state}")
+    if not args.apply:
+        if present != 1:
+            print("Run again with --apply to build it" + ("" if target.is_sqlite else " (CONCURRENTLY: writes go on)."))
+        return 0
+    with target.connect() as conn:
+        if not target.is_sqlite:
+            # CONCURRENTLY cannot run inside a transaction block.
+            conn.raw.autocommit = True
+        if present == -1:
+            conn.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
+        if present != 1:
+            how = "" if target.is_sqlite else "CONCURRENTLY "
+            conn.execute(f"CREATE INDEX {how}IF NOT EXISTS {name} "
+                         f"ON metric_results_archive({M.ARCHIVE_HISTORY_INDEX_COLUMNS})")
+            print(f"index {name}: built")
+        conn.execute(M.history_view_sql(sqlite=target.is_sqlite))
+        if target.is_sqlite:
+            conn.commit()
+    print(f"view {M.HISTORY_VIEW}: in place")
+    return 0
+
+
+def _store_read_settings() -> tuple[int, int, tuple[str, ...]]:
+    """(max rows, timeout seconds, blocked tables): the node's data/mcp_tools.json, else the shipped one - the
+    limits an MCP agent has, so the two ways to the store answer alike."""
+    from dbabrain.lib import mcp_tools
+    from dbabrain.lib.json_io import load_json_file
+    from dbabrain.lib.paths import DEFAULT_DATA_DIR
+
+    path = DEFAULT_DATA_DIR / mcp_tools.FILE_NAME
+    if not path.is_file():
+        path = Path(__file__).resolve().parents[1] / "mcp" / "catalogue" / mcp_tools.FILE_NAME
+    settings = mcp_tools.parse_mcp_tools(load_json_file(path))
+    return settings.store_query_max_rows, settings.store_query_timeout_seconds, settings.store_blocked_tables
+
+
+def _store_read(args, operation: str) -> int:
+    from dbabrain.db.read_only_query import StoreReadRefused, store_query, store_schema
+    from dbabrain.lib.read_only_sql import ReadOnlyRefusal
+
+    request, code = read_json_request_answered(args.request or "", operation=operation)
+    if request is None:
+        return code
+    try:
+        _config, target = _active_target(args)
+        max_rows, timeout, blocked = _store_read_settings()
+        if operation == "store-schema":
+            data = store_schema(target, table=str(request.get("table") or ""), blocked_tables=blocked)
+            message = f"{len(data.get('tables') or {})} table(s)" if "tables" in data else f"table {data['table']}"
+        else:
+            sql = str(request.get("sql") or "").strip()
+            if not sql:
+                return response.emit(response.fail(operation, '"sql" is required: one SELECT on the store.'))
+            asked = request.get("max_rows") or max_rows
+            if isinstance(asked, bool) or not isinstance(asked, int) or asked < 1:
+                return response.emit(response.fail(operation, f"max_rows is a whole number, 1 or more; got {asked!r}."))
+            data = store_query(target, sql, max_rows=min(asked, max_rows), timeout_seconds=timeout,
+                               blocked_tables=blocked)
+            message = f"{data.get('row_count', 0)} row(s)" + (", cut at max_rows" if data.get("truncated") else "")
+    except (StoreReadRefused, ReadOnlyRefusal) as exc:
+        return response.emit(response.fail(operation, str(exc)))
+    except Exception as exc:  # noqa: BLE001 - an answer, never a traceback (rules R15)
+        return response.emit(response.fail(operation, f"{type(exc).__name__}: {exc}"))
+    return response.emit(response.ok(operation, message=message, data=data))
+
+
+def _handle_store_schema(args) -> int:
+    return _store_read(args, "store-schema")
+
+
+def _handle_store_query(args) -> int:
+    return _store_read(args, "store-query")
+
+
 def _handle_node_status(args) -> int:
     from dbabrain.db import node_status
 
@@ -391,6 +527,17 @@ def _store_classes():
 
     return (DbaBrainStore, MetricStore, SlaStore, BackupRestoreHistory, ConfigStore, WebAuthStore,
             RunRequestStore, BackupCatalogStore)
+
+
+def _every_store_class():
+    """Every store that makes tables: ``init``'s and the ones each make on their first use - what a
+    type migration compares the live schema against, so none of their tables is left untyped."""
+    from dbabrain.db.ai_assist_store import AiAssistStore
+    from dbabrain.db.certificate_vault import CertificateVault
+    from dbabrain.db.lockdown_store import LockdownStore
+    from dbabrain.db.repository_encryption_store import RepositoryEncryptionStore
+
+    return _store_classes() + (AiAssistStore, CertificateVault, LockdownStore, RepositoryEncryptionStore)
 
 
 def _active_target(args):
@@ -459,6 +606,7 @@ def _handle_archive_keys(args) -> int:
     """
     from dbabrain.db import archive_keys
     from dbabrain.db.metric_store import SCHEMA_SQL as METRIC_SCHEMA_SQL
+    from dbabrain.db.run_requests import APP_COMMAND_REQUESTS_HISTORY_SQL
     from dbabrain.db.store import SCHEMA_SQL as STORE_SCHEMA_SQL
     from dbabrain.lib import response
 
@@ -466,7 +614,8 @@ def _handle_archive_keys(args) -> int:
     backend = target.store.backend
     with target.connect() as conn:
         report = (archive_keys.apply(conn, backend=backend, schema_sql={
-            "job_runs_history": STORE_SCHEMA_SQL, "metric_results_archive": METRIC_SCHEMA_SQL})
+            "job_runs_history": STORE_SCHEMA_SQL, "metric_results_archive": METRIC_SCHEMA_SQL,
+            "app_command_requests_history": APP_COMMAND_REQUESTS_HISTORY_SQL})
             if args.apply else archive_keys.plan(conn, backend=backend))
     if args.apply and target.is_sqlite and any(entry["state"] == "keyed-now" for entry in report):
         # A SQLite table is rebuilt to take its key, and its indexes went with the old one.
@@ -477,6 +626,35 @@ def _handle_archive_keys(args) -> int:
     response.emit(response.ok("archive-keys", message=summary, data={
         "backend": backend, "applied": bool(args.apply), "tables": report}))
     return 1 if blocked else 0
+
+
+def _handle_migrate_types(args) -> int:
+    """``migrate-types`` - a PostgreSQL store made before 2.0.0 onto typed columns (1.504).
+
+    Never run by an app starting: every changed table is rewritten whole (the estate's store is ~80 GB),
+    and the store's writers must be stopped (``dbabrain/db/migrate_types.py``). The exit code is 1 when
+    something would not convert, a writer is connected, or a table failed.
+    """
+    from dbabrain.db import migrate_types
+    from dbabrain.db.backup_catalog import restore_moments_to_utc
+    from dbabrain.lib import response
+
+    _config, target = _active_target(args)
+    if getattr(args, "into", ""):
+        report = migrate_types.copy_into(target, args.into, _every_store_class(), apply=bool(args.apply),
+                                         replace=bool(args.replace), restore_moments=restore_moments_to_utc)
+    else:
+        report = migrate_types.run(target, _every_store_class(), apply=bool(args.apply),
+                                   restore_moments=restore_moments_to_utc)
+    tables = report.get("tables", [])
+    changes = sum(len(item["changes"]) for item in tables)
+    message = report.get("message") or (
+        f"{len(tables)} table(s), {changes} column(s) to change"
+        + (f"; would not convert: {report['blocked']}" if report.get("blocked") else "")
+        + (f"; connected writers: {len(report['writers'])}" if report.get("writers") else ""))
+    response.emit(response.ok("migrate-types", message=message, data=report))
+    refused = bool(report.get("blocked")) or (args.apply and not report.get("applied"))
+    return 1 if refused else 0
 
 
 def _list_tables(target) -> list[str]:

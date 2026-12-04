@@ -1133,3 +1133,29 @@ def test_two_commands_one_of_each_mode_are_called_correctly_in_one_scan(tmp_path
         latest={"APP-SYNC": _running_row(), "APP-ASYNC": _running_row()})
 
     assert len(started) == 1, "the async one only"
+
+
+def test_with_its_broker_running_the_daemon_gives_no_child_the_passphrase(tmp_path, monkeypatch):
+    """2.0.0: the worker's children ask the daemon's secret broker (DBABRAIN_SECRET_SOCKET) and hold
+    no passphrase - not even one the daemon was started with on its own command line."""
+    data_dir = tmp_path / "data"
+    write_app_commands(data_dir, [app_command(
+        "APP-METRICS", command_text="python -m dbabrain.metrics.cli collect --config config.json")])
+    started = []
+
+    def fake_popen(*args, **kwargs):
+        started.append(kwargs["env"])
+        return FakeProcess(returncode=None)
+
+    monkeypatch.setattr(daemon.subprocess, "Popen", fake_popen)
+    monkeypatch.setenv("DBABRAIN_SECRET_KEY", "inherited-phrase")
+    monkeypatch.setenv("DBABRAIN_SECRET_SOCKET", "/run/dbabrain/broker.sock")
+    monkeypatch.setattr(daemon, "_BROKER", [object()])
+
+    daemon.run_scheduler_scan(
+        config=FakeConfig(tmp_path / "logs"), store=FakeStore(), data_dir=data_dir, logger=None,
+        running_commands={}, forwarded_key_args=daemon.ForwardedKeyArgs("--key-base64", "c2VjcmV0LXBocmFzZQ=="),
+    )
+
+    assert "DBABRAIN_SECRET_KEY" not in started[0]
+    assert started[0]["DBABRAIN_SECRET_SOCKET"] == "/run/dbabrain/broker.sock"

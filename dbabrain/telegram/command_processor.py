@@ -1,4 +1,6 @@
 from __future__ import annotations
+
+from dbabrain.lib.secret_text import resolve_key as resolve_store_key
 from dbabrain.lib import errors
 import json
 import os
@@ -847,7 +849,7 @@ def execute_configured_cli_command(
         )
         raise
     config = dict(command.action_config or {})
-    if bool(config.get("requires_secret_key")) and not os.environ.get(SECRET_KEY_ENV_VAR, "").strip():
+    if bool(config.get("requires_secret_key")) and not resolve_store_key().strip():
         message = (
             f"Required secret key is not available ({SECRET_KEY_ENV_VAR}). "
             "Start the worker with --key/--key-base64 or set the secret key env."

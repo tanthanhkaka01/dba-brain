@@ -78,6 +78,26 @@ def test_connect_sqlserver_registers_the_datetimeoffset_converter():
     assert conn.converters[-155](_dto_bytes(2026, 7, 28, 1, 2, 3, 0, 7, 0)).year == 2026
 
 
+@pytest.mark.parametrize(("code", "raw", "value"), [
+    (-16, b"\x05\x00\x00\x00", 5), (-16, b"\xff\xff\xff\xff", -1),
+    (-25, b"\x07\x00\x00\x00\x00\x00\x00\x00", 7), (-15, b"\x02\x00", 2), (-28, b"\x03", 3),
+])
+def test_a_sql_variant_holding_an_integer_reads_as_that_integer(code, raw, value):
+    """Claude bench S11/S13 (2026-12-03): SELECT SERVERPROPERTY('EngineEdition') failed the whole
+    read with 'ODBC SQL type -16 is not yet supported'. The bytes are the ones ODBC Driver 17.11 and
+    18.6 handed pyodbc for CAST(5 AS int) ... CAST(3 AS tinyint) as sql_variant on SQL Server 2025."""
+    converters = {}
+
+    class Conn:
+        def add_output_converter(self, sql_type, func):
+            converters[sql_type] = func
+
+    sql_execution.register_output_converters(Conn())
+    assert converters[code](raw) == value
+    assert converters[code](None) is None
+    assert converters[code](b"\x01\x02\x03") == "010203"  # another width is shown, never raised on
+
+
 def test_register_output_converters_ignores_drivers_without_support():
     class PymssqlLikeConn:
         pass
@@ -273,6 +293,33 @@ def test_run_sql_wraps_driver_errors_and_still_closes(monkeypatch):
     with pytest.raises(sql_run.SqlRunError, match="SQL failed"):
         sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "SELECT 1"})
     assert conn.rolled_back is True and conn.closed is True
+
+
+class _SlowCursor(FakeCursor):
+    def execute(self, sql, *args):
+        raise RuntimeError("('HYT00', '[HYT00] [Microsoft][ODBC Driver 18 for SQL Server]Query timeout expired (0)')")
+
+
+def test_a_statement_past_its_timeout_names_the_limit_and_says_nothing_was_kept(monkeypatch):
+    """Claude bench S04 (2026-12-02): a committing batch delete answered only the driver's *Query timeout
+    expired*; the agent could not tell the limit, how to raise it, or whether anything had been deleted."""
+    conn = FakeConn(_SlowCursor([]))
+    _patch(monkeypatch, conn)
+
+    with pytest.raises(sql_run.SqlRunError) as raised:
+        sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "DELETE FROM t", "commit": True,
+                         "timeout_seconds": 30})
+    message = str(raised.value)
+    assert "timeout_seconds=30" in message and "larger timeout_seconds" in message
+    assert "rolled back, nothing was committed" in message and "Query timeout expired" in message
+    assert conn.rolled_back is True and conn.committed is False
+
+
+def test_under_autocommit_a_timeout_says_what_finished_before_it_stays(monkeypatch):
+    _patch(monkeypatch, FakeConn(_SlowCursor([])))
+
+    with pytest.raises(sql_run.SqlRunError, match="finished before it stay committed"):
+        sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "DELETE FROM t", "autocommit": True})
 
 
 class _DroppedConn(FakeConn):

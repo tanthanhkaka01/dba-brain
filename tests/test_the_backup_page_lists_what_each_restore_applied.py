@@ -43,11 +43,11 @@ def _file(name, step, **more):
                 file_path=f"/stage/APPDB/{name}", **more)
 
 
-CHAIN = (_file("APPDB_FULL.bak", "restore-full", backup_ended_at="2026-11-12 11:35:49"),
-         _file("APPDB_DIFF.bak", "restore-diff", backup_ended_at="2026-11-13 03:00:55"),
-         _file("APPDB_LOG_1.trn", "restore-log", backup_ended_at="2026-11-13 03:08:29"),
-         _file("APPDB_LOG_2.trn", "restore-log", backup_ended_at="2026-11-13 03:23:01", with_recovery=1,
-               stopat="2026-11-13 03:20:00"))
+CHAIN = (_file("APPDB_FULL.bak", "restore-full", backup_ended_at="2026-11-12T11:35:49Z"),
+         _file("APPDB_DIFF.bak", "restore-diff", backup_ended_at="2026-11-13T03:00:55Z"),
+         _file("APPDB_LOG_1.trn", "restore-log", backup_ended_at="2026-11-13T03:08:29Z"),
+         _file("APPDB_LOG_2.trn", "restore-log", backup_ended_at="2026-11-13T03:23:01Z", with_recovery=1,
+               stopat="2026-11-13T03:20:00Z"))
 LANDED = [{"database_name": "APPDB_COPY", "source_database": "APPDB", "state": "ONLINE", "by_stopat": True,
            "stop_at": "2026-11-13T03:20:00", "last_backup_finished": "2026-11-13T03:23:01",
            "verdict": "stopped at the moment asked"}]
@@ -59,14 +59,15 @@ LANDED = [{"database_name": "APPDB_COPY", "source_database": "APPDB", "state": "
 def test_the_newest_restores_come_first_each_with_its_chain_in_order(catalog):
     old = _run(catalog, "2026-11-12T01:00:00Z")
     new = _run(catalog, "2026-11-13T07:00:00Z", chain=CHAIN, landed_json=json.dumps(LANDED),
-               point_in_time="2026-11-13 03:20:00")
+               point_in_time="2026-11-13T03:20:00Z")
 
     runs = catalog.restore_history()
 
     assert [run["restore_run_id"] for run in runs] == [new, old]
     assert [row["file_name"] for row in runs[0]["chain"]] == [row["file_name"] for row in CHAIN]
     assert [row["position"] for row in runs[0]["chain"]] == [1, 2, 3, 4]
-    assert runs[1]["chain"] == [] and runs[0]["point_in_time"] == "2026-11-13 03:20:00"
+    assert runs[1]["chain"] == [] and runs[0]["point_in_time"] == "2026-11-13T03:20:00Z" and not runs[0]["latest"]
+    assert runs[1]["latest"] and runs[1]["point_in_time"] == runs[1]["started_at"], "latest: the moment it was asked"
 
 
 def test_a_copy_only_run_restored_nothing_and_is_not_listed(catalog):
@@ -99,7 +100,7 @@ def test_a_restore_is_listed_with_its_counts_its_chain_and_where_each_database_s
     assert item["results"] == {"applied": 3, "failed": 1}
     assert [row["step"] for row in item["chain"]] == ["full", "diff", "log", "log"]
     last = item["chain"][-1]
-    assert last["stopat"] == "2026-11-13 03:20:00" and last["recovers"] is True and "Msg 3201" in last["error"]
+    assert last["stopat"] == "2026-11-13T03:20:00Z" and last["recovers"] is True and "Msg 3201" in last["error"]
     assert last["restoredAs"] == "APPDB_COPY" and last["inCatalog"] is False
     assert item["landed"] == [{"database": "APPDB", "restoredAs": "APPDB_COPY", "state": "ONLINE",
                                "stopAt": "2026-11-13T03:20:00", "lastBackupFinished": "2026-11-13T03:23:01",
@@ -113,7 +114,7 @@ def test_a_run_that_recorded_neither_says_so_and_fails_nothing(catalog):
     [item] = backup_catalog_sections.build_restores(catalog.restore_history())
 
     assert item["chain"] == [] and item["landed"] == [] and item["files"] == 0
-    assert item["phase"] == "error" and item["error"] == "no full backup for APPDB" and item["moment"] == "LATEST"
+    assert item["phase"] == "error" and item["error"] == "no full backup for APPDB" and item["latest"] and item["moment"] == "2026-11-13T07:00:00Z"
 
 
 # --------------------------------------------------------------------------- #
@@ -122,7 +123,7 @@ def test_a_run_that_recorded_neither_says_so_and_fails_nothing(catalog):
 @pytest.fixture
 def section(catalog):
     done = _run(catalog, "2026-11-13T07:00:00Z", chain=CHAIN, landed_json=json.dumps(LANDED),
-                point_in_time="2026-11-13 03:20:00", ended_at="2026-11-13T07:01:00Z")
+                point_in_time="2026-11-13T03:20:00Z", ended_at="2026-11-13T07:01:00Z")
     catalog.set_chain_step(done, [1, 2, 3, 4], result="applied")
     _run(catalog, "2026-11-12T07:00:00Z", phase="error", error_text="no full backup for <APPDB>",
          ended_at="2026-11-12T07:00:05Z")
@@ -169,13 +170,13 @@ def test_a_catalog_with_no_restore_says_so(catalog):
     assert "The catalog holds no restore yet." in backup_restore_report.render_restores(catalog)
 
 
-def test_the_page_carries_the_section_under_recoverability(section):
-    html = backup_restore_report.render_page(files={"files": [], "summary": {}, "servers": []},
-                                             snapshot_date="2026-11-13", recoverability="<section>R</section>",
-                                             restores=section)
+def test_the_restore_page_carries_the_section_after_the_restore_points_and_the_drills(section):
+    """2.0.0: the restores moved with the rest of the restore half to restore.html."""
+    html = backup_restore_report.render_restore_page(snapshot_date="2026-11-13", calendars="<section>C</section>",
+                                                     drills="<section>D</section>", restores=section)
 
-    assert "__RESTORES__" not in html
-    assert html.index("<section>R</section>") < html.index("<h2>Restores</h2>") < html.index('<div id="body">')
+    assert "__RESTORES__" not in html and "__GROUPED_JS__" not in html
+    assert html.index("<section>C</section>") < html.index("<section>D</section>") < html.index("<h2>Restores</h2>")
 
 
 # --------------------------------------------------------------------------- #
@@ -230,3 +231,17 @@ def test_a_long_reason_is_cut_in_the_row_and_whole_on_hover(catalog):
     text = shown[shown.index(">") + 1:]
     assert len(text) == 163 and text.endswith("...") and "title='restore-full failed: " in shown
     assert shown.count("x") > 600, "the whole reason is in the title"
+
+
+def test_a_runs_own_times_are_in_the_pages_clock_and_a_sources_as_recorded():
+    """2.0.0 - the operator, 2026-12-03: *a report is all local or all UTC, never both*. The run's start,
+    end and each file's applied time were the one UTC clock on pages that are otherwise the configured
+    one's; a source server's moment (a STOPAT, a backup header) has no offset dbabrain knows, so it
+    stays as recorded and the section says whose clock it is."""
+    from dbabrain.lib import timezone as display_timezone
+    from dbabrain.reports import restores_table
+
+    display_timezone.bind_display_timezone("+07:00")
+    assert restores_table.when_text("2026-12-02T02:41:00Z") == "2026-12-02 09:41:00 +07"
+    assert restores_table.as_recorded("2026-12-02T09:31:45") == "2026-12-02 09:31:45"
+    assert "UTC" not in restores_table.when_text("2026-12-02T02:41:00Z")

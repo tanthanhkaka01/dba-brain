@@ -19,6 +19,8 @@ types first, so a first run prints what it always printed. An option is a JSON k
 
 from __future__ import annotations
 
+from dbabrain.lib.secret_text import resolve_key as resolve_store_key
+
 from dbabrain.lib import errors
 import json
 import os
@@ -184,9 +186,9 @@ def _node_role_hint(root: Path) -> tuple[str, list[str]]:
     if not roles or "master" in roles or "all" in roles:
         return "", []
     role = sorted(roles)[0]
-    return role, ["", f"Every scheduled command here is for node_role {sorted(roles)}, and a process "
-                      "that is", "not told otherwise is 'master' - so the daemon would start and run "
-                      "nothing. Either:", f"  export DBABRAIN_NODE_ROLE={role}",
+    return role, ["", f"Every scheduled command here is for node_role {sorted(roles)}, and a daemon "
+                      "that", "is 'master' (declared, or with no DBABRAIN_NODE_ROLE) runs none of them - it "
+                      "would start and run nothing. Declare this node's role:", f"  export DBABRAIN_NODE_ROLE={role}",
                   "or set node_role to 'all' in data/app_commands.json."]
 
 
@@ -291,7 +293,7 @@ def _encrypt_secret(request: dict[str, Any], key: str) -> tuple[str, dict[str, A
                             "or pass --key / --key-base64 after the JSON.")
     source = Path(str(request.get("source") or Path(TOOL_ROOT) / "secrets" / "secret_text.json"))
     dest = Path(str(request.get("dest") or Path(TOOL_ROOT) / "data" / "encrypted_secret_text.json"))
-    resolved = key or os.environ.get("DBABRAIN_SECRET_KEY", "").strip()
+    resolved = key or resolve_store_key().strip()
     if not resolved:
         # Refuse rather than guess. Encrypting with the wrong passphrase produces a store that
         # decrypts nowhere, and the round trip inside encrypt_secret_text_file cannot catch it,

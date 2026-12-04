@@ -23,6 +23,8 @@ that fails is said, and is not a revocation.
 
 from __future__ import annotations
 
+from dbabrain.lib.secret_text import resolve_key as resolve_store_key
+
 import json
 import os
 import socket
@@ -68,7 +70,7 @@ status_file = dk.status_file
 
 
 def _passphrase() -> str:
-    key = os.environ.get(_secret_text.SECRET_KEY_ENV_VAR) or ""
+    key = resolve_store_key() or ""
     if not key:
         raise errors.NotConfigured(
             f"the secret store's passphrase is needed ({_secret_text.SECRET_KEY_ENV_VAR}): the key is kept "

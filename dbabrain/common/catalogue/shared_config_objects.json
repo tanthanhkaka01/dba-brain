@@ -13230,7 +13230,7 @@
             "legacy_fields": {
                 "database": "database_name"
             },
-            "field_count": 10,
+            "field_count": 12,
             "required_field_count": 0,
             "fields": [
                 {
@@ -13308,7 +13308,7 @@
                     "type": "string",
                     "required": false,
                     "default": "none - optional",
-                    "range_text": "requests | blocking | waits | top_queries",
+                    "range_text": "requests | blocking | waits | top_queries | deadlocks | errorlog",
                     "constraint": {
                         "kind": "string",
                         "nullable": true,
@@ -13317,11 +13317,13 @@
                             "requests",
                             "blocking",
                             "waits",
-                            "top_queries"
+                            "top_queries",
+                            "deadlocks",
+                            "errorlog"
                         ]
                     },
                     "measured_against": "not a time value",
-                    "purpose": "db-activity: requests (default) | blocking | waits | top_queries."
+                    "purpose": "db-activity: requests (default) | blocking | waits | top_queries | deadlocks (SQL Server: the last max_rows deadlocks system_health kept, a row per process) | errorlog (SQL Server: its error log, newest line first)."
                 },
                 {
                     "field": "sql_text",
@@ -13351,6 +13353,35 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "db-activity: rows at most, 1 to 1000 (default 50)."
+                },
+                {
+                    "field": "log_number",
+                    "type": "integer",
+                    "required": false,
+                    "default": "none - optional",
+                    "range_text": "0 to 99",
+                    "constraint": {
+                        "kind": "integer",
+                        "nullable": true,
+                        "min": 0,
+                        "max": 99
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "db-activity view errorlog: which error log, 0 the current one (default), 1 the one before the last restart or cycle."
+                },
+                {
+                    "field": "search",
+                    "type": "string",
+                    "required": false,
+                    "default": "none - optional",
+                    "range_text": "text",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "db-activity view errorlog: only the lines holding this text (case-insensitive), at most 200 characters."
                 },
                 {
                     "field": "timeout_seconds",
@@ -13384,7 +13415,7 @@
             "command_lines": {
                 "table-info": "One table's columns (type, length, nullable, identity, computed, default), its indexes (keys, included columns, filter, unique, disabled), its row count and reserved MB.",
                 "object-source": "The definition of a procedure, function, view or trigger by name (on Oracle also a package or type).",
-                "db-activity": "What a server runs now: the requests running, who blocks whom, the waits now, and the top queries since their plans were cached.",
+                "db-activity": "What a server runs now: the requests running, who blocks whom, the waits now, and the top queries since their plans were cached; on SQL Server, the last deadlocks and its error log too.",
                 "query-plan": "One statement's estimated plan, compiled and never run: SQL Server SHOWPLAN_XML with its cost, top operators and missing indexes; PostgreSQL and MySQL EXPLAIN without ANALYZE."
             }
         },
@@ -18546,6 +18577,361 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "The encrypted store written."
+                }
+            ]
+        },
+        {
+            "object": "output_sealed_file",
+            "kind": "output",
+            "required": false,
+            "one_line": "What sealed-file did: the tree it made, or the file it sealed, opened or checked - paths, SHA-256 and size, never a file's content.",
+            "parsed_in": "dbabrain/common/sealed_file.py",
+            "produced_in": [
+                "dbabrain/common/sealed_file.py"
+            ],
+            "commands": [
+                "sealed-file"
+            ],
+            "kind_note": "kind 'output': what a common.cli command answers under `data`, not a config file. check-objects does not walk it; the suite holds each field to the code that produces it, and every command to exactly one of these entries.",
+            "used_in": [],
+            "legacy_fields": {},
+            "field_count": 24,
+            "required_field_count": 0,
+            "fields": [
+                {
+                    "field": "action",
+                    "type": "string",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "init | seal | seal-tree | seal-in-place | open | check",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "What was done."
+                },
+                {
+                    "field": "root",
+                    "type": "string",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "a full path",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "init: the tool root."
+                },
+                {
+                    "field": "manifest",
+                    "type": "string",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "a full path",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "init: sealed/sealed_tree.json."
+                },
+                {
+                    "field": "format",
+                    "type": "string",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "text",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "init: the tree's format, dbabrain-sealed-tree/1."
+                },
+                {
+                    "field": "identity_ref",
+                    "type": "string",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "a secret ref",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "init: the ref holding the tree's private identity (never its value)."
+                },
+                {
+                    "field": "recipient",
+                    "type": "string",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "an age1... key",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "init: the identity's public half."
+                },
+                {
+                    "field": "recovery_recipients",
+                    "type": "array",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "a list of age1... keys",
+                    "constraint": {
+                        "kind": "array",
+                        "nullable": true,
+                        "item_kind": "string"
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "init: the recovery keys' public halves."
+                },
+                {
+                    "field": "path",
+                    "type": "string",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "a path inside the root",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "The file, as named in the request."
+                },
+                {
+                    "field": "sealed_path",
+                    "type": "string",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "a full path",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "The sealed file."
+                },
+                {
+                    "field": "sha256",
+                    "type": "string",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "64 hex digits",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "The clear file's SHA-256 (never its content)."
+                },
+                {
+                    "field": "size_bytes",
+                    "type": "integer",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "0 and up",
+                    "constraint": {
+                        "kind": "integer",
+                        "min": 0,
+                        "nullable": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "The clear file's size. seal-in-place: the bytes sealed, before sealing."
+                },
+                {
+                    "field": "recipients",
+                    "type": "integer",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "1 and up",
+                    "constraint": {
+                        "kind": "integer",
+                        "min": 1,
+                        "nullable": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "seal: how many keys the file was sealed for - the tree's own and the recovery keys."
+                },
+                {
+                    "field": "out",
+                    "type": "string",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "a full path",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "open: where the clear file was written."
+                },
+                {
+                    "field": "tree",
+                    "type": "string",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "a full path",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "seal-tree: the sealed/ folder written."
+                },
+                {
+                    "field": "files",
+                    "type": "integer",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "0 and up",
+                    "constraint": {
+                        "kind": "integer",
+                        "min": 1,
+                        "nullable": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "seal-tree: how many files were sealed and opened again."
+                },
+                {
+                    "field": "kept_as_is",
+                    "type": "array",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "a list of paths inside the root",
+                    "constraint": {
+                        "kind": "array",
+                        "nullable": true,
+                        "item_kind": "string"
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "seal-tree: the files kept in the tree as they are - the secret store, sealed by the passphrase."
+                },
+                {
+                    "field": "listing_sha256",
+                    "type": "string",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "64 hex digits",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "seal-tree: one SHA-256 over every \"sha256  path\" line of the files sealed, sorted by path."
+                },
+                {
+                    "field": "identity_reused",
+                    "type": "boolean",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "true | false",
+                    "constraint": {
+                        "kind": "boolean",
+                        "nullable": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "init: true when the store already held the tree's identity and no manifest was there (a seal-worker run that stopped before its tree was complete) - that identity is used again."
+                },
+                {
+                    "field": "sealed",
+                    "type": "integer",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "0 and up",
+                    "constraint": {
+                        "kind": "integer",
+                        "min": 0,
+                        "nullable": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "seal-in-place: how many files were sealed now."
+                },
+                {
+                    "field": "already_sealed",
+                    "type": "integer",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "0 and up",
+                    "constraint": {
+                        "kind": "integer",
+                        "min": 0,
+                        "nullable": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "seal-in-place: files found sealed already - skipped."
+                },
+                {
+                    "field": "left",
+                    "type": "integer",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "0 and up",
+                    "constraint": {
+                        "kind": "integer",
+                        "min": 0,
+                        "nullable": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "seal-in-place: files not sealed this run - past max_bytes, or written to while read (run again)."
+                },
+                {
+                    "field": "proved",
+                    "type": "integer",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "0 and up",
+                    "constraint": {
+                        "kind": "integer",
+                        "min": 0,
+                        "nullable": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "seal-in-place: of the files sealed, how many were opened again and held to the SHA-256 they had (with the passphrase only)."
+                },
+                {
+                    "field": "failed",
+                    "type": "array",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "a list of \"path: reason\", at most 20",
+                    "constraint": {
+                        "kind": "array",
+                        "nullable": true,
+                        "item_kind": "string"
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "seal-in-place: files that could not be sealed."
+                },
+                {
+                    "field": "failed_count",
+                    "type": "integer",
+                    "required": false,
+                    "default": "absent when it does not apply",
+                    "range_text": "0 and up",
+                    "constraint": {
+                        "kind": "integer",
+                        "min": 0,
+                        "nullable": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "seal-in-place: how many could not be sealed."
                 }
             ]
         },
@@ -30700,6 +31086,148 @@
             ]
         },
         {
+            "object": "input_sealed_file",
+            "kind": "input",
+            "required": false,
+            "one_line": "One action on a tool root's sealed tree: make it, seal a file, open one, or check one.",
+            "parsed_in": "dbabrain/common/sealed_file.py",
+            "parsers": [
+                "dbabrain/common/cli.py",
+                "dbabrain/common/sealed_file.py"
+            ],
+            "commands": [
+                "sealed-file"
+            ],
+            "kind_note": "kind 'input': the JSON object a common.cli command takes (inline, @file or -). The suite holds every key its parsers read to these fields, and every command to exactly one input entry.",
+            "used_in": [],
+            "legacy_fields": {},
+            "field_count": 8,
+            "required_field_count": 2,
+            "fields": [
+                {
+                    "field": "action",
+                    "type": "string",
+                    "required": true,
+                    "default": "none - required",
+                    "range_text": "init | seal | seal-tree | seal-in-place | open | check",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": false,
+                        "allow_empty": false,
+                        "case_insensitive": true,
+                        "enum": [
+                            "init",
+                            "seal",
+                            "seal-tree",
+                            "seal-in-place",
+                            "open",
+                            "check"
+                        ]
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "init: a new tree (an identity into the store, the manifest); seal: one file for every recipient; seal-tree: every clear file of the root the tree keeps, each opened again and held to its SHA-256; seal-in-place: every report page and archived log under the root sealed where it is (needs only the manifest; resumable); open: one file back, written to out; check: open without writing."
+                },
+                {
+                    "field": "root",
+                    "type": "string",
+                    "required": true,
+                    "default": "none - required",
+                    "range_text": "a full path",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": false,
+                        "allow_empty": false
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "The tool root's FULL path - this command reads no configuration (rules R09)."
+                },
+                {
+                    "field": "path",
+                    "type": "string",
+                    "required": false,
+                    "default": "none - optional",
+                    "range_text": "a path inside the root, with /",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "seal / open / check: the file, e.g. data/sql_commands.json; config.json, data/, assets/, runtime/instance_bundles/ and runtime/evidence/ are sealed, data/encrypted_secret_text.json never."
+                },
+                {
+                    "field": "source",
+                    "type": "string",
+                    "required": false,
+                    "default": "root/path",
+                    "range_text": "a full path",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "seal: the clear file to seal, when it is not at root/path."
+                },
+                {
+                    "field": "out",
+                    "type": "string",
+                    "required": false,
+                    "default": "root/path",
+                    "range_text": "a full path",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "open: where the clear file is written, with the mode it was sealed with."
+                },
+                {
+                    "field": "identity_ref",
+                    "type": "string",
+                    "required": false,
+                    "default": "WORKER_DATA_AGE_IDENTITY",
+                    "range_text": "a secret ref",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "init: the store ref the tree's new private age identity is kept under; a ref holding another value is refused."
+                },
+                {
+                    "field": "recovery_recipients",
+                    "type": "array",
+                    "required": false,
+                    "default": "none - optional",
+                    "range_text": "a list of age1... keys",
+                    "constraint": {
+                        "kind": "array",
+                        "nullable": true,
+                        "item_kind": "string"
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "init: required there - at least one public key whose private half the operator keeps off every machine."
+                },
+                {
+                    "field": "max_bytes",
+                    "type": "integer",
+                    "required": false,
+                    "default": "no limit",
+                    "range_text": "1 and up",
+                    "constraint": {
+                        "kind": "integer",
+                        "min": 1,
+                        "nullable": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "seal-in-place: stop after this many bytes were sealed - a migration in parts."
+                }
+            ]
+        },
+        {
             "object": "input_ai_key",
             "kind": "input",
             "required": false,
@@ -31254,7 +31782,7 @@
             "kind_note": "kind 'input': the JSON object a common.cli command takes (inline, @file or -). The suite holds every key its parsers read to these fields, and every command to exactly one input entry.",
             "used_in": [],
             "legacy_fields": {},
-            "field_count": 13,
+            "field_count": 14,
             "required_field_count": 0,
             "fields": [
                 {
@@ -31340,6 +31868,20 @@
                     },
                     "measured_against": "not a time value",
                     "purpose": "Or a script."
+                },
+                {
+                    "field": "stdin",
+                    "type": "string",
+                    "required": false,
+                    "default": "none - optional",
+                    "range_text": "text",
+                    "constraint": {
+                        "kind": "string",
+                        "nullable": true,
+                        "allow_empty": true
+                    },
+                    "measured_against": "not a time value",
+                    "purpose": "What the command or script reads on its standard input. The way a secret reaches a script: the script is a file on the host while it runs, and nothing secret is written into it (2.0.0). Not with sudo, whose stdin is the login's password; not over WinRM."
                 },
                 {
                     "field": "sudo",
@@ -31510,7 +32052,7 @@
                         "min": 0
                     },
                     "measured_against": "seconds",
-                    "purpose": "Only transactions open this long."
+                    "purpose": "Only transactions open this long - a session that blocks another is listed whatever its age."
                 },
                 {
                     "field": "key",

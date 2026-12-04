@@ -18,30 +18,30 @@ from dbabrain.db.store_base import utc_now_text
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_meta
 (
-    schema_name TEXT NOT NULL PRIMARY KEY,
+    schema_name VARCHAR(4000) NOT NULL PRIMARY KEY,
     schema_version INTEGER NOT NULL,
-    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
 CREATE TABLE IF NOT EXISTS job_runs
 (
     log_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    started_at TEXT NULL,
-    finished_at TEXT NULL,
-    job_code TEXT NOT NULL,
-    level TEXT NOT NULL CHECK (level IN ('logging', 'warning', 'error', 'critical')),
-    status TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    started_at TIMESTAMPTZ NULL,
+    finished_at TIMESTAMPTZ NULL,
+    job_code VARCHAR(4000) NOT NULL,
+    level VARCHAR(4000) NOT NULL CHECK (level IN ('logging', 'warning', 'error', 'critical')),
+    status VARCHAR(4000) NOT NULL,
     message TEXT NOT NULL,
     duration_ms INTEGER NULL CHECK (duration_ms IS NULL OR duration_ms >= 0),
     error_text TEXT NULL,
-    host_name TEXT NULL,
+    host_name VARCHAR(4000) NULL,
     -- The unit of work this row claims exclusively, or NULL for a row that claims nothing.
     -- A backup job, a restore and a `sync` app command set it to their own code; an `async` app
     -- command leaves it NULL, because the daemon is meant to call it while another copy is still
     -- running and the duplicates it must avoid are the *tasks inside it*, not itself.
-    claim_key TEXT NULL,
-    metadata_json TEXT NOT NULL DEFAULT '{}',
+    claim_key VARCHAR(4000) NULL,
+    metadata_json JSON NOT NULL DEFAULT '{}',
     CHECK (json_valid(metadata_json))
 );
 
@@ -66,8 +66,9 @@ CREATE INDEX IF NOT EXISTS ix_job_runs_status_created_at
 
 -- Rows aged out of job_runs. Same shape plus archived_at, and deliberately *without* job_runs'
 -- indexes: this table is written by the archive sweep and read by hand, so the indexes would
--- cost write time on every sweep and earn nothing. (metric_results_archive is the same trade:
--- 1.1 GB, 27 index scans in its lifetime.)
+-- cost write time on every sweep and earn nothing. (metric_results_archive was the same trade -
+-- 1.1 GB, 27 index scans in its lifetime - until 2.88.13: agents trace a past day in it, so it now
+-- has the live table's (server_id, metric_code, collected_at) index; see metric_store.py.)
 --
 -- job_runs is the busiest table in the store - the daemon appends to it on every app-command
 -- start and finish - and nothing pruned it, so it reached ~1M rows / 965 MB with the oldest row
@@ -76,18 +77,18 @@ CREATE INDEX IF NOT EXISTS ix_job_runs_status_created_at
 CREATE TABLE IF NOT EXISTS job_runs_history
 (
     log_id INTEGER PRIMARY KEY,
-    created_at TEXT,
-    started_at TEXT NULL,
-    finished_at TEXT NULL,
-    job_code TEXT,
-    level TEXT,
-    status TEXT,
+    created_at TIMESTAMPTZ,
+    started_at TIMESTAMPTZ NULL,
+    finished_at TIMESTAMPTZ NULL,
+    job_code VARCHAR(4000),
+    level VARCHAR(4000),
+    status VARCHAR(4000),
     message TEXT,
     duration_ms INTEGER NULL,
     error_text TEXT NULL,
-    host_name TEXT NULL,
-    metadata_json TEXT,
-    archived_at TEXT
+    host_name VARCHAR(4000) NULL,
+    metadata_json JSON,
+    archived_at TIMESTAMPTZ
 );
 
 CREATE INDEX IF NOT EXISTS ix_job_runs_history_created_at
@@ -96,30 +97,30 @@ CREATE INDEX IF NOT EXISTS ix_job_runs_history_created_at
 CREATE TABLE IF NOT EXISTS sql_runs
 (
     sql_run_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    run_key TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    run_key VARCHAR(4000) NOT NULL,
     sql_id INTEGER NOT NULL,
-    sql_code TEXT NOT NULL,
+    sql_code VARCHAR(4000) NOT NULL,
     target_no INTEGER NOT NULL,
-    server_id TEXT NOT NULL,
-    db_type TEXT NOT NULL,
-    service_name TEXT NOT NULL,
-    instance_name TEXT NOT NULL DEFAULT '',
-    database_name TEXT NULL,
-    credential_name TEXT NOT NULL,
-    status TEXT NOT NULL,
-    level TEXT NOT NULL CHECK (level IN ('logging', 'warning', 'error', 'critical')),
+    server_id VARCHAR(4000) NOT NULL,
+    db_type VARCHAR(4000) NOT NULL,
+    service_name VARCHAR(4000) NOT NULL,
+    instance_name VARCHAR(4000) NOT NULL DEFAULT '',
+    database_name VARCHAR(4000) NULL,
+    credential_name VARCHAR(4000) NOT NULL,
+    status VARCHAR(4000) NOT NULL,
+    level VARCHAR(4000) NOT NULL CHECK (level IN ('logging', 'warning', 'error', 'critical')),
     message TEXT NOT NULL,
-    started_at TEXT NULL,
-    finished_at TEXT NULL,
+    started_at TIMESTAMPTZ NULL,
+    finished_at TIMESTAMPTZ NULL,
     duration_ms INTEGER NULL CHECK (duration_ms IS NULL OR duration_ms >= 0),
     row_count INTEGER NULL,
-    result_json TEXT NOT NULL DEFAULT '{}',
+    result_json JSON NOT NULL DEFAULT '{}',
     error_text TEXT NULL,
     -- Which machine is running this. `job_runs` has carried it from the start; `sql_runs` did not,
     -- and a claim cannot be keyed on a value that lives inside metadata_json.
-    host_name TEXT NULL,
-    metadata_json TEXT NOT NULL DEFAULT '{}',
+    host_name VARCHAR(4000) NULL,
+    metadata_json JSON NOT NULL DEFAULT '{}',
     CHECK (json_valid(result_json)),
     CHECK (json_valid(metadata_json))
 );
@@ -153,13 +154,13 @@ CREATE TABLE IF NOT EXISTS telegram_messages
     telegram_message_id INTEGER PRIMARY KEY AUTOINCREMENT,
     update_id INTEGER NULL,
     message_id INTEGER NOT NULL,
-    message_date INTEGER NULL,
-    chat_id TEXT NOT NULL,
-    chat_type TEXT NULL,
-    user_id TEXT NULL,
+    message_date TIMESTAMPTZ NULL,
+    chat_id VARCHAR(4000) NOT NULL,
+    chat_type VARCHAR(4000) NULL,
+    user_id VARCHAR(4000) NULL,
     text TEXT NULL,
-    raw_json TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    raw_json JSON NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     CHECK (json_valid(raw_json)),
     UNIQUE (chat_id, message_id)
 );
@@ -179,20 +180,20 @@ CREATE TABLE IF NOT EXISTS telegram_command_messages
     telegram_message_id INTEGER NULL,
     update_id INTEGER NULL,
     message_id INTEGER NOT NULL,
-    message_date INTEGER NULL,
-    chat_id TEXT NOT NULL,
-    chat_type TEXT NULL,
-    user_id TEXT NULL,
+    message_date TIMESTAMPTZ NULL,
+    chat_id VARCHAR(4000) NOT NULL,
+    chat_type VARCHAR(4000) NULL,
+    user_id VARCHAR(4000) NULL,
     text TEXT NULL,
-    command_prefix TEXT NOT NULL,
-    command_payload TEXT NULL,
+    command_prefix VARCHAR(4000) NOT NULL,
+    command_payload VARCHAR(4000) NULL,
     command_id INTEGER NULL,
     command_status INTEGER NOT NULL DEFAULT 0 CHECK (command_status IN (-2, -1, 0, 1)),
     reply_message_id INTEGER NULL,
-    processed_at TEXT NULL,
-    process_note TEXT NULL,
-    raw_json TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    processed_at TIMESTAMPTZ NULL,
+    process_note VARCHAR(4000) NULL,
+    raw_json JSON NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     CHECK (json_valid(raw_json)),
     FOREIGN KEY (telegram_message_id) REFERENCES telegram_messages (telegram_message_id),
     UNIQUE (chat_id, message_id)
@@ -216,19 +217,19 @@ CREATE INDEX IF NOT EXISTS ix_telegram_command_messages_status_date
 CREATE TABLE IF NOT EXISTS telegram_conversation_states
 (
     state_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    chat_id TEXT NOT NULL,
-    user_id TEXT NOT NULL,
+    chat_id VARCHAR(4000) NOT NULL,
+    user_id VARCHAR(4000) NOT NULL,
     command_id INTEGER NOT NULL,
     command_text TEXT NOT NULL,
-    state_key TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'waiting',
+    state_key VARCHAR(4000) NOT NULL,
+    status VARCHAR(4000) NOT NULL DEFAULT 'waiting',
     wait_after_message_id INTEGER NOT NULL,
     source_telegram_command_message_id INTEGER NULL,
     consumed_telegram_message_id INTEGER NULL,
-    state_json TEXT NOT NULL DEFAULT '{}',
+    state_json JSON NOT NULL DEFAULT '{}',
     note TEXT NULL,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    updated_at TEXT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at TIMESTAMPTZ NULL,
     CHECK (json_valid(state_json))
 );
 
@@ -252,33 +253,33 @@ CREATE INDEX IF NOT EXISTS ix_telegram_conversation_states_chat_user_status
 CREATE TABLE IF NOT EXISTS telegram_workflow_steps
 (
     workflow_step_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    run_key TEXT NOT NULL,
-    chat_id TEXT NOT NULL,
-    user_id TEXT NOT NULL,
+    run_key VARCHAR(4000) NOT NULL,
+    chat_id VARCHAR(4000) NOT NULL,
+    user_id VARCHAR(4000) NOT NULL,
     command_id INTEGER NOT NULL,
     command_text TEXT NOT NULL,
     step_no INTEGER NOT NULL,
-    parameter_name TEXT NOT NULL,
+    parameter_name VARCHAR(4000) NOT NULL,
     parameter_position INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'active'
+    status VARCHAR(4000) NOT NULL DEFAULT 'active'
         CHECK (status IN ('active', 'answered', 'rejected', 'skipped', 'back', 'cancelled',
                           'abandoned')),
-    prompt_text TEXT NOT NULL DEFAULT '',
-    options_json TEXT NOT NULL DEFAULT '[]',
-    controls_json TEXT NOT NULL DEFAULT '[]',
+    prompt_text VARCHAR(4000) NOT NULL DEFAULT '',
+    options_json JSON NOT NULL DEFAULT '[]',
+    controls_json JSON NOT NULL DEFAULT '[]',
     answer_text TEXT NULL,
     -- 'option' means the answer matched one of the values offered, 'text' that it did not. With a
     -- reply keyboard a tap and the same word typed by hand arrive as the same Telegram message, so
     -- this column does NOT claim to know which one happened -- see the plan's 8a.
-    answer_kind TEXT NULL
+    answer_kind VARCHAR(4000) NULL
         CHECK (answer_kind IN ('option', 'text', 'inline', 'skip', 'back', 'cancel',
                               'auto', 'file')),
-    is_secret INTEGER NOT NULL DEFAULT 0 CHECK (is_secret IN (0, 1)),
+    is_secret BOOLEAN NOT NULL DEFAULT FALSE,
     state_id INTEGER NULL,
     prompt_send_tlgmsg_id INTEGER NULL,
     answer_telegram_message_id INTEGER NULL,
-    asked_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    answered_at TEXT NULL,
+    asked_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    answered_at TIMESTAMPTZ NULL,
     CHECK (json_valid(options_json)),
     CHECK (json_valid(controls_json)),
     FOREIGN KEY (state_id) REFERENCES telegram_conversation_states (state_id),
@@ -294,27 +295,27 @@ CREATE INDEX IF NOT EXISTS ix_telegram_workflow_steps_active
 CREATE TABLE IF NOT EXISTS telegram_send_messages
 (
     send_tlgmsg_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    row_ins_date TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    tlgchat_id TEXT NULL,
-    list_tlguser_id TEXT NULL,
+    row_ins_date TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    tlgchat_id VARCHAR(4000) NULL,
+    list_tlguser_id VARCHAR(4000) NULL,
     message_text TEXT NOT NULL,
-    entities TEXT NULL,
+    entities JSON NULL,
     note TEXT NOT NULL DEFAULT '',
-    host TEXT NOT NULL DEFAULT '',
-    os_user TEXT NOT NULL DEFAULT '',
-    ip_address TEXT NOT NULL DEFAULT '',
+    host VARCHAR(4000) NOT NULL DEFAULT '',
+    os_user VARCHAR(4000) NOT NULL DEFAULT '',
+    ip_address VARCHAR(4000) NOT NULL DEFAULT '',
     send_status INTEGER NOT NULL DEFAULT 0 CHECK (send_status IN (-1, 0, 1, 2)),
-    send_date TEXT NULL,
+    send_date TIMESTAMPTZ NULL,
     message_id INTEGER NULL,
     reply_message_id INTEGER NULL,
-    source_type TEXT NULL,
-    source_id TEXT NULL,
+    source_type VARCHAR(4000) NULL,
+    source_id VARCHAR(4000) NULL,
     -- What the producer says this message IS: started/success/failed/warning/running/critical,
     -- or 'plain' for a message that carries no status (a command reply, a listing). NULL means
     -- the producer did not say, and the send layer falls back to reading the header. See
     -- dbabrain.telegram.severity.
-    message_type TEXT NULL,
-    metadata_json TEXT NOT NULL DEFAULT '{}',
+    message_type VARCHAR(4000) NULL,
+    metadata_json JSON NOT NULL DEFAULT '{}',
     CHECK (json_valid(metadata_json))
 );
 
@@ -327,20 +328,20 @@ CREATE INDEX IF NOT EXISTS ix_telegram_send_messages_chat_created
 CREATE TABLE IF NOT EXISTS telegram_background_tasks
 (
     task_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    chat_id TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    chat_id VARCHAR(4000) NOT NULL,
     message_id INTEGER NULL,
-    user_id TEXT NOT NULL,
+    user_id VARCHAR(4000) NOT NULL,
     command_id INTEGER NOT NULL,
     command_text TEXT NOT NULL,
-    source_id TEXT NOT NULL,
+    source_id VARCHAR(4000) NOT NULL,
     pid INTEGER NOT NULL,
-    stdout_path TEXT NOT NULL,
-    stderr_path TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'running',
-    result_json TEXT NULL,
-    task_data TEXT NOT NULL DEFAULT '{}'
+    stdout_path VARCHAR(4000) NOT NULL,
+    stderr_path VARCHAR(4000) NOT NULL,
+    status VARCHAR(4000) NOT NULL DEFAULT 'running',
+    result_json JSON NULL,
+    task_data JSON NOT NULL DEFAULT '{}'
 );
 
 CREATE INDEX IF NOT EXISTS ix_telegram_background_tasks_status
@@ -348,15 +349,15 @@ CREATE INDEX IF NOT EXISTS ix_telegram_background_tasks_status
 
 CREATE TABLE IF NOT EXISTS runtime_nodes
 (
-    node_id TEXT NOT NULL PRIMARY KEY,
-    node_role TEXT NOT NULL DEFAULT 'master',
-    hostname TEXT NOT NULL DEFAULT '',
-    timezone TEXT NOT NULL DEFAULT 'UTC',
+    node_id VARCHAR(4000) NOT NULL PRIMARY KEY,
+    node_role VARCHAR(4000) NOT NULL DEFAULT 'master',
+    hostname VARCHAR(4000) NOT NULL DEFAULT '',
+    timezone VARCHAR(4000) NOT NULL DEFAULT 'UTC',
     utc_offset_minutes INTEGER NOT NULL DEFAULT 0,
-    tz_abbreviation TEXT NOT NULL DEFAULT '',
-    app_version TEXT NOT NULL DEFAULT '',
-    first_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    tz_abbreviation VARCHAR(4000) NOT NULL DEFAULT '',
+    app_version VARCHAR(4000) NOT NULL DEFAULT '',
+    first_seen_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
 CREATE INDEX IF NOT EXISTS ix_runtime_nodes_updated_at
@@ -364,13 +365,13 @@ CREATE INDEX IF NOT EXISTS ix_runtime_nodes_updated_at
 
 CREATE TABLE IF NOT EXISTS report_types
 (
-    report_type TEXT NOT NULL PRIMARY KEY,
-    report_type_name TEXT NOT NULL,
-    report_level TEXT NOT NULL CHECK (report_level IN ('logging', 'warning', 'critical')),
+    report_type VARCHAR(4000) NOT NULL PRIMARY KEY,
+    report_type_name VARCHAR(4000) NOT NULL,
+    report_level VARCHAR(4000) NOT NULL CHECK (report_level IN ('logging', 'warning', 'critical')),
     description TEXT NOT NULL DEFAULT '',
-    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    updated_at TEXT NULL
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at TIMESTAMPTZ NULL
 );
 
 CREATE INDEX IF NOT EXISTS ix_report_types_level_active
@@ -379,18 +380,18 @@ CREATE INDEX IF NOT EXISTS ix_report_types_level_active
 CREATE TABLE IF NOT EXISTS reports
 (
     report_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    report_code TEXT NOT NULL,
-    report_name TEXT NOT NULL,
-    report_type TEXT NOT NULL,
-    report_level TEXT NOT NULL CHECK (report_level IN ('logging', 'warning', 'critical')),
-    status TEXT NOT NULL DEFAULT 'created' CHECK (status IN ('created', 'pushed', 'skipped', 'failed')),
+    report_code VARCHAR(4000) NOT NULL,
+    report_name VARCHAR(4000) NOT NULL,
+    report_type VARCHAR(4000) NOT NULL,
+    report_level VARCHAR(4000) NOT NULL CHECK (report_level IN ('logging', 'warning', 'critical')),
+    status VARCHAR(4000) NOT NULL DEFAULT 'created' CHECK (status IN ('created', 'pushed', 'skipped', 'failed')),
     report_text TEXT NOT NULL,
-    source_type TEXT NULL,
-    source_id TEXT NULL,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    pushed_at TEXT NULL,
+    source_type VARCHAR(4000) NULL,
+    source_id VARCHAR(4000) NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    pushed_at TIMESTAMPTZ NULL,
     telegram_send_message_id INTEGER NULL,
-    metadata_json TEXT NOT NULL DEFAULT '{}',
+    metadata_json JSON NOT NULL DEFAULT '{}',
     CHECK (json_valid(metadata_json)),
     FOREIGN KEY (report_type) REFERENCES report_types (report_type)
 );
@@ -426,12 +427,12 @@ def prepare_run_claims(conn) -> dict[str, int]:
     closed = {"sql_runs": 0, "job_runs": 0}
     if _table_columns(conn, "sql_runs"):
         ensure_sqlite_column(conn, table_name="sql_runs", column_name="host_name",
-                             column_sql="host_name TEXT NULL")
+                             column_sql="host_name VARCHAR(4000) NULL")
         closed["sql_runs"] = _close_duplicate_running(
             conn, table="sql_runs", id_column="sql_run_id", key_column="run_key")
     if _table_columns(conn, "job_runs"):
         ensure_sqlite_column(conn, table_name="job_runs", column_name="claim_key",
-                             column_sql="claim_key TEXT NULL")
+                             column_sql="claim_key VARCHAR(4000) NULL")
         closed["job_runs"] = _close_duplicate_running(
             conn, table="job_runs", id_column="log_id", key_column="claim_key")
     return closed
@@ -497,9 +498,9 @@ def ensure_metric_results_table(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS metric_runs
         (
             run_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            started_at TEXT NOT NULL,
-            finished_at TEXT,
-            status TEXT NOT NULL,
+            started_at TIMESTAMPTZ NOT NULL,
+            finished_at TIMESTAMPTZ,
+            status VARCHAR(4000) NOT NULL,
             target_count INTEGER,
             metric_count INTEGER,
             result_count INTEGER,
@@ -513,24 +514,24 @@ def ensure_metric_results_table(conn: sqlite3.Connection) -> None:
         (
             result_id INTEGER PRIMARY KEY AUTOINCREMENT,
             run_id INTEGER NOT NULL,
-            target_id TEXT,
-            server_id TEXT,
-            ip TEXT,
-            db_type TEXT,
-            db_name TEXT,
-            metric_code TEXT NOT NULL,
-            metric_item TEXT,
-            metric_value TEXT,
-            metric_unit TEXT,
-            status TEXT,
+            target_id VARCHAR(4000),
+            server_id VARCHAR(4000),
+            ip VARCHAR(4000),
+            db_type VARCHAR(4000),
+            db_name VARCHAR(4000),
+            metric_code VARCHAR(4000) NOT NULL,
+            metric_item VARCHAR(4000),
+            metric_value VARCHAR(4000),
+            metric_unit VARCHAR(4000),
+            status VARCHAR(4000),
             importance INTEGER,
             message TEXT,
-            collected_at TEXT NOT NULL,
-            daily_report_created INTEGER NOT NULL DEFAULT 0 CHECK (daily_report_created IN (0, 1)),
-            collector_type TEXT,
-            category TEXT,
-            error_type TEXT,
-            normalized_error_signature TEXT
+            collected_at TIMESTAMPTZ NOT NULL,
+            daily_report_created BOOLEAN NOT NULL DEFAULT FALSE,
+            collector_type VARCHAR(4000),
+            category VARCHAR(4000),
+            error_type VARCHAR(4000),
+            normalized_error_signature VARCHAR(4000)
         );
 
         CREATE INDEX IF NOT EXISTS ix_metric_results_collected_at ON metric_results(collected_at);
@@ -547,16 +548,16 @@ def ensure_metric_results_table(conn: sqlite3.Connection) -> None:
         conn,
         table_name="metric_results",
         column_name="daily_report_created",
-        column_sql="daily_report_created INTEGER NOT NULL DEFAULT 0 CHECK (daily_report_created IN (0, 1))",
+        column_sql="daily_report_created BOOLEAN NOT NULL DEFAULT FALSE",
     )
-    ensure_sqlite_column(conn, table_name="metric_results", column_name="collector_type", column_sql="collector_type TEXT")
-    ensure_sqlite_column(conn, table_name="metric_results", column_name="category", column_sql="category TEXT")
-    ensure_sqlite_column(conn, table_name="metric_results", column_name="error_type", column_sql="error_type TEXT")
+    ensure_sqlite_column(conn, table_name="metric_results", column_name="collector_type", column_sql="collector_type VARCHAR(4000)")
+    ensure_sqlite_column(conn, table_name="metric_results", column_name="category", column_sql="category VARCHAR(4000)")
+    ensure_sqlite_column(conn, table_name="metric_results", column_name="error_type", column_sql="error_type VARCHAR(4000)")
     ensure_sqlite_column(
         conn,
         table_name="metric_results",
         column_name="normalized_error_signature",
-        column_sql="normalized_error_signature TEXT",
+        column_sql="normalized_error_signature VARCHAR(4000)",
     )
 
 
@@ -569,13 +570,13 @@ def migrate_report_send_state_table(conn: sqlite3.Connection) -> None:
         """
         CREATE TABLE IF NOT EXISTS report_send_state
         (
-            report_code TEXT NOT NULL,
-            channel TEXT NOT NULL,
-            last_sent_at TEXT NULL,
-            last_run_at TEXT NULL,
-            last_status TEXT NOT NULL DEFAULT '',
-            last_skipped_reason TEXT NOT NULL DEFAULT '',
-            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            report_code VARCHAR(4000) NOT NULL,
+            channel VARCHAR(4000) NOT NULL,
+            last_sent_at TIMESTAMPTZ NULL,
+            last_run_at TIMESTAMPTZ NULL,
+            last_status VARCHAR(4000) NOT NULL DEFAULT '',
+            last_skipped_reason VARCHAR(4000) NOT NULL DEFAULT '',
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
             PRIMARY KEY (report_code, channel)
         );
 
@@ -588,30 +589,30 @@ def migrate_report_send_state_table(conn: sqlite3.Connection) -> None:
         """
         CREATE TABLE IF NOT EXISTS report_types
         (
-            report_type TEXT NOT NULL PRIMARY KEY,
-            report_type_name TEXT NOT NULL,
-            report_level TEXT NOT NULL CHECK (report_level IN ('logging', 'warning', 'critical')),
+            report_type VARCHAR(4000) NOT NULL PRIMARY KEY,
+            report_type_name VARCHAR(4000) NOT NULL,
+            report_level VARCHAR(4000) NOT NULL CHECK (report_level IN ('logging', 'warning', 'critical')),
             description TEXT NOT NULL DEFAULT '',
-            active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
-            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-            updated_at TEXT NULL
+            active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            updated_at TIMESTAMPTZ NULL
         );
 
         CREATE TABLE IF NOT EXISTS reports
         (
             report_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            report_code TEXT NOT NULL,
-            report_name TEXT NOT NULL,
-            report_type TEXT NOT NULL,
-            report_level TEXT NOT NULL CHECK (report_level IN ('logging', 'warning', 'critical')),
-            status TEXT NOT NULL DEFAULT 'created' CHECK (status IN ('created', 'pushed', 'skipped', 'failed')),
+            report_code VARCHAR(4000) NOT NULL,
+            report_name VARCHAR(4000) NOT NULL,
+            report_type VARCHAR(4000) NOT NULL,
+            report_level VARCHAR(4000) NOT NULL CHECK (report_level IN ('logging', 'warning', 'critical')),
+            status VARCHAR(4000) NOT NULL DEFAULT 'created' CHECK (status IN ('created', 'pushed', 'skipped', 'failed')),
             report_text TEXT NOT NULL,
-            source_type TEXT NULL,
-            source_id TEXT NULL,
-            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-            pushed_at TEXT NULL,
+            source_type VARCHAR(4000) NULL,
+            source_id VARCHAR(4000) NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            pushed_at TIMESTAMPTZ NULL,
             telegram_send_message_id INTEGER NULL,
-            metadata_json TEXT NOT NULL DEFAULT '{}',
+            metadata_json JSON NOT NULL DEFAULT '{}',
             CHECK (json_valid(metadata_json)),
             FOREIGN KEY (report_type) REFERENCES report_types (report_type)
         );
@@ -637,13 +638,13 @@ def seed_report_types(conn: sqlite3.Connection) -> None:
         """
         CREATE TABLE IF NOT EXISTS report_types
         (
-            report_type TEXT NOT NULL PRIMARY KEY,
-            report_type_name TEXT NOT NULL,
-            report_level TEXT NOT NULL CHECK (report_level IN ('logging', 'warning', 'critical')),
+            report_type VARCHAR(4000) NOT NULL PRIMARY KEY,
+            report_type_name VARCHAR(4000) NOT NULL,
+            report_level VARCHAR(4000) NOT NULL CHECK (report_level IN ('logging', 'warning', 'critical')),
             description TEXT NOT NULL DEFAULT '',
-            active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
-            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-            updated_at TEXT NULL
+            active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            updated_at TIMESTAMPTZ NULL
         );
         """
     )
@@ -657,7 +658,7 @@ def seed_report_types(conn: sqlite3.Connection) -> None:
             description,
             active
         )
-        VALUES (?, ?, ?, ?, 1)
+        VALUES (?, ?, ?, ?, TRUE)
         ON CONFLICT(report_type) DO UPDATE SET
             report_type_name = excluded.report_type_name,
             report_level = excluded.report_level,
@@ -708,18 +709,18 @@ def rebuild_reports_table_if_needed(conn: sqlite3.Connection) -> None:
         CREATE TABLE reports_new
         (
             report_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            report_code TEXT NOT NULL,
-            report_name TEXT NOT NULL,
-            report_type TEXT NOT NULL,
-            report_level TEXT NOT NULL CHECK (report_level IN ('logging', 'warning', 'critical')),
-            status TEXT NOT NULL DEFAULT 'created' CHECK (status IN ('created', 'pushed', 'skipped', 'failed')),
+            report_code VARCHAR(4000) NOT NULL,
+            report_name VARCHAR(4000) NOT NULL,
+            report_type VARCHAR(4000) NOT NULL,
+            report_level VARCHAR(4000) NOT NULL CHECK (report_level IN ('logging', 'warning', 'critical')),
+            status VARCHAR(4000) NOT NULL DEFAULT 'created' CHECK (status IN ('created', 'pushed', 'skipped', 'failed')),
             report_text TEXT NOT NULL,
-            source_type TEXT NULL,
-            source_id TEXT NULL,
-            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-            pushed_at TEXT NULL,
+            source_type VARCHAR(4000) NULL,
+            source_id VARCHAR(4000) NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            pushed_at TIMESTAMPTZ NULL,
             telegram_send_message_id INTEGER NULL,
-            metadata_json TEXT NOT NULL DEFAULT '{}',
+            metadata_json JSON NOT NULL DEFAULT '{}',
             CHECK (json_valid(metadata_json)),
             FOREIGN KEY (report_type) REFERENCES report_types (report_type)
         );
@@ -803,22 +804,22 @@ def migrate_telegram_send_messages_table(conn: sqlite3.Connection) -> None:
         CREATE TABLE telegram_send_messages_new
         (
             send_tlgmsg_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            row_ins_date TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-            tlgchat_id TEXT NULL,
-            list_tlguser_id TEXT NULL,
+            row_ins_date TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            tlgchat_id VARCHAR(4000) NULL,
+            list_tlguser_id VARCHAR(4000) NULL,
             message_text TEXT NOT NULL,
-            entities TEXT NULL,
+            entities JSON NULL,
             note TEXT NOT NULL DEFAULT '',
-            host TEXT NOT NULL DEFAULT '',
-            os_user TEXT NOT NULL DEFAULT '',
-            ip_address TEXT NOT NULL DEFAULT '',
+            host VARCHAR(4000) NOT NULL DEFAULT '',
+            os_user VARCHAR(4000) NOT NULL DEFAULT '',
+            ip_address VARCHAR(4000) NOT NULL DEFAULT '',
             send_status INTEGER NOT NULL DEFAULT 0 CHECK (send_status IN (-1, 0, 1, 2)),
-            send_date TEXT NULL,
+            send_date TIMESTAMPTZ NULL,
             message_id INTEGER NULL,
             reply_message_id INTEGER NULL,
-            source_type TEXT NULL,
-            source_id TEXT NULL,
-            metadata_json TEXT NOT NULL DEFAULT '{}',
+            source_type VARCHAR(4000) NULL,
+            source_id VARCHAR(4000) NULL,
+            metadata_json JSON NOT NULL DEFAULT '{}',
             CHECK (json_valid(metadata_json))
         );
         """
@@ -934,20 +935,20 @@ def migrate_telegram_command_messages_table(conn: sqlite3.Connection) -> None:
             telegram_message_id INTEGER NULL,
             update_id INTEGER NULL,
             message_id INTEGER NOT NULL,
-            message_date INTEGER NULL,
-            chat_id TEXT NOT NULL,
-            chat_type TEXT NULL,
-            user_id TEXT NULL,
+            message_date TIMESTAMPTZ NULL,
+            chat_id VARCHAR(4000) NOT NULL,
+            chat_type VARCHAR(4000) NULL,
+            user_id VARCHAR(4000) NULL,
             text TEXT NULL,
-            command_prefix TEXT NOT NULL,
-            command_payload TEXT NULL,
+            command_prefix VARCHAR(4000) NOT NULL,
+            command_payload VARCHAR(4000) NULL,
             command_id INTEGER NULL,
             command_status INTEGER NOT NULL DEFAULT 0 CHECK (command_status IN (-2, -1, 0, 1)),
             reply_message_id INTEGER NULL,
-            processed_at TEXT NULL,
-            process_note TEXT NULL,
-            raw_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+            processed_at TIMESTAMPTZ NULL,
+            process_note VARCHAR(4000) NULL,
+            raw_json JSON NOT NULL DEFAULT '{}',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
             CHECK (json_valid(raw_json)),
             FOREIGN KEY (telegram_message_id) REFERENCES telegram_messages (telegram_message_id),
             UNIQUE (chat_id, message_id)

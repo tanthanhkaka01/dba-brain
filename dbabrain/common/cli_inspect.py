@@ -27,7 +27,9 @@ USAGE = {
                      '  plus "object": "dbo.usp_Orders"\n',
     "db-activity": "usage: python -m dbabrain.common.cli db-activity '<json>'|@<file>|-\n\n"
                    "What the server is doing now.\n\n" + _FIELDS +
-                   '  plus "view": requests (default) | blocking | waits | top_queries, "max_rows": 1-1000 (default 50)\n',
+                   '  plus "view": requests (default) | blocking | waits | top_queries | deadlocks | errorlog,\n'
+                   '  "max_rows": 1-1000 (default 50); errorlog (SQL Server) also takes "log_number": 0 (current) - 99\n'
+                   '  and "search": text the line must hold\n',
     "query-plan": "usage: python -m dbabrain.common.cli query-plan '<json>'|@<file>|-\n\n"
                   "The estimated plan of one statement - compiled, never run (SQL Server SHOWPLAN_XML,\n"
                   "PostgreSQL and MySQL EXPLAIN without ANALYZE; none on Oracle).\n\n" + _FIELDS +

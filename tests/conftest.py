@@ -955,6 +955,32 @@ def _the_operator_s_passphrase_is_not_in_scope(monkeypatch):
     tomorrow gets the isolation without anybody remembering to ask for it.
     """
     monkeypatch.delenv("DBABRAIN_SECRET_KEY", raising=False)
+    # Nor the worker's broker (2.0.0): a socket in the shell's environment would answer for the
+    # suite, and a passphrase one test held would be there for the next.
+    monkeypatch.delenv("DBABRAIN_SECRET_SOCKET", raising=False)
+    from dbabrain.lib import secret_text
+
+    monkeypatch.setattr(secret_text, "_HELD_KEY", [])
+    # Nor a test that runs the daemon's main on Linux (CI) turn off pytest's own core dumps and
+    # mark it undumpable: the guard is the daemon's, and its tests call it by name.
+    from dbabrain.jobs import memory_guard
+
+    monkeypatch.setattr(memory_guard, "keep_memory_off_disk", lambda **_k: {"applied": "no", "reason": "test"})
+    # And a secret file a test writes goes to its tmp folder, not this machine's /dev/shm.
+    monkeypatch.delenv("DBABRAIN_SECRET_TMPDIR", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _every_test_runs_on_a_declared_role(request, monkeypatch):
+    """A node's role is ``DBABRAIN_NODE_ROLE``, unset meaning ``master`` (``lib.node_role``).
+
+    The suite is the operator's machine: ``master``, set for every test whatever the shell had, so a
+    run does not depend on the shell either. The Telegram processor's tests (``test_telegram_*``)
+    are the worker's - APP-TELEGRAM runs there, and the processor assumed ``worker`` when nothing
+    was declared. A test of the other role sets it itself; a test of the refusal removes it.
+    """
+    worker_side = request.node.path.name.startswith("test_telegram_")
+    monkeypatch.setenv("DBABRAIN_NODE_ROLE", "worker" if worker_side else "master")
 
 
 @pytest.fixture(autouse=True)

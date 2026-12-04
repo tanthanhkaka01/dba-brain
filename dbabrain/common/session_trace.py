@@ -36,6 +36,10 @@ from typing import Any
 from dbabrain.common import sql_run
 
 
+#: The session blocks at least one request.
+_BLOCKS = "EXISTS (SELECT 1 FROM sys.dm_exec_requests br WHERE br.blocking_session_id = s.session_id)"
+
+
 class SessionTraceError(errors.OperationFailed):
     """The trace could not run — an operator message."""
 
@@ -140,7 +144,7 @@ def trace_sessions(request: Any) -> dict[str, Any]:
     ``target``            what the answer calls the server (a label; nothing is looked up)
     ``database``          which database to report transaction log usage for (default: the login's)
     ``session_id``        trace exactly one SPID instead of scanning
-    ``min_tran_seconds``  ignore transactions younger than this (default 60)
+    ``min_tran_seconds``  ignore transactions younger than this (default 60) - unless the session blocks another
     ``blocking_only``     only sessions that are blocking someone
     ``timeout_seconds`` — as ``run-sql``
     """
@@ -177,10 +181,12 @@ def trace_sessions(request: Any) -> dict[str, Any]:
             min_age = int(request.get("min_tran_seconds", DEFAULT_MIN_TRAN_SECONDS))
         except (TypeError, ValueError):
             raise SessionTraceError("min_tran_seconds must be a number.") from None
-        filters.append(f"AND DATEDIFF(second, at.transaction_begin_time, GETDATE()) >= {min_age}")
+        # A session that blocks another is listed whatever its age: the Claude bench's S09 (2026-12-03) asked who
+        # blocked whom 40 seconds after the head's UPDATE, and this answered "no open transaction older than the
+        # threshold" with the head holding two sessions - the agent went on to write the DMV queries by hand.
+        filters.append(f"AND (DATEDIFF(second, at.transaction_begin_time, GETDATE()) >= {min_age} OR {_BLOCKS})")
     if request.get("blocking_only"):
-        filters.append("AND EXISTS (SELECT 1 FROM sys.dm_exec_requests br "
-                       "WHERE br.blocking_session_id = s.session_id)")
+        filters.append(f"AND {_BLOCKS}")
 
     run_request = {
         key: value for key, value in request.items()

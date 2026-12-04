@@ -52,6 +52,7 @@ from dbabrain.lib.restore import landing as restore_landing
 from dbabrain.lib.restore import stated as restore_stated
 from dbabrain.lib.restore import windows as windows_target
 from dbabrain.lib import sqlserver_certificate
+from dbabrain.lib.secret_temp import secret_temp_dir
 
 
 class RestoreByIdError(errors.RequestError):
@@ -608,7 +609,8 @@ def _key_from_vault(job: Any, *, name: str, password: str, target: dict[str, Any
     placed: list[tuple[str, str, int, str]] = []
     failed = False
     try:
-        with tempfile.TemporaryDirectory(prefix="dbabrain_key_") as local:
+        # The pair on its way to the target is in memory here (a tmpfs on a Linux node), never on disk.
+        with tempfile.TemporaryDirectory(prefix="dbabrain_key_", dir=secret_temp_dir()) as local:
             for suffix, data in (("cer", cer), ("pvk", pvk)):
                 file_name = f"{name}.{suffix}"
                 local_path = Path(local) / file_name
@@ -947,21 +949,42 @@ def continuation(recorded: list[dict[str, Any]], *, state: Any, restored_to: Any
     """
     if not recorded or not isinstance(restored_to, dict):
         return None
+    from dbabrain.lib.restore.moment import offset_between, utc_to_source_clock
+
     last = _clock(restored_to.get("last_backup_finished"))
-    if not last:
+    # The rows hold a backup's end in UTC (2.0.0, 1.504); the target's msdb states it in the source's
+    # clock, and in UTC by the offset its backup set records. Without that UTC end nothing is matched -
+    # so nothing is continued, and the name is held as any other database that exists.
+    stated_utc = restored_to.get("last_backup_finished_utc")
+    last_utc = _utc(f"{stated_utc} +00:00") if stated_utc else ""
+    if not last or not last_utc:
         return None
-    at = next((row for row in reversed(recorded) if _clock(row.get("backup_ended_at")) == last), None)
+    at = next((row for row in reversed(recorded) if _utc(row.get("backup_ended_at")) == last_utc), None)
     if at is None:
         return None
+    offset = offset_between(last, last_utc)
     found = {"restore_run_id": at.get("restore_run_id"), "file_name": at.get("file_name"), "after": last}
     status = str(state or "").upper()
     if status == "RESTORING":
         return {**found, "complete": False}
     final = recorded[-1]
     if (status == "ONLINE" and str(final.get("result") or "") == "applied"
-            and _clock(final.get("backup_ended_at")) == last):
-        return {**found, "complete": True, "stopat": str(final.get("stopat") or "")}
+            and _utc(final.get("backup_ended_at")) == last_utc):
+        # Held against what the target says it stopped at: in the source's clock, as msdb states it.
+        stopat = (utc_to_source_clock(str(final["stopat"]), offset)
+                  if final.get("stopat") and offset is not None else "")
+        return {**found, "complete": True, "stopat": stopat}
     return None
+
+
+def _utc(text: Any) -> str:
+    """A stored or stated moment as the store's UTC text, for comparing two; ``""`` for none or unread."""
+    from dbabrain.lib.restore.moment import MomentError, stored_moment
+
+    try:
+        return stored_moment(str(text)) if str(text or "").strip() else ""
+    except MomentError:
+        return ""
 
 
 def _file_name(path: str) -> str:
@@ -1002,8 +1025,23 @@ def _chain_rows(job: Any, steps: list[dict[str, Any]]) -> tuple[list[dict[str, A
     return rows, positions
 
 
-def _record_chain(catalog: Any, run_id: int | None, job: Any,
-                  steps: list[dict[str, Any]]) -> tuple[dict[int, list[int]], str]:
+def storable_moment(asked: str) -> dict[str, str]:
+    """The run row's asked moment, where it can be stored as it is (2.0.0, 1.504): nothing asked is the
+    newest (``LATEST``), a moment with its offset is stored in UTC. A moment with none is in the SOURCE's
+    clock (SQL Server's STOPAT is read in it) and waits for :func:`_record_chain`, which knows the clock."""
+    from dbabrain.lib.restore.moment import MomentError, stored_moment
+
+    if not str(asked or "").strip():
+        return {"point_in_time": "LATEST"}
+    try:
+        stored_moment(asked)
+    except MomentError:
+        return {}
+    return {"point_in_time": asked}
+
+
+def _record_chain(catalog: Any, run_id: int | None, job: Any, steps: list[dict[str, Any]], *,
+                  clock: int | None = None, asked: str = "") -> tuple[dict[int, list[int]], str]:
     """Write the plan's chain into the catalog, each file tied to its backup file where the catalog
     knows it. ``({step index: positions}, warning)`` - the warning is said when the chain could not be
     written: the record is not the restore (:func:`copy_gate.close_restore_runs`), but a restore whose
@@ -1021,15 +1059,52 @@ def _record_chain(catalog: Any, run_id: int | None, job: Any,
         known = catalog.backup_file_facts(server_id=str(getattr(job, "server_id", "") or ""),
                                           file_names=sorted(names | {f"{name}/backup_manifest" for name in names
                                                                      if restore_integrity.is_base_directory("FULL_BASE", name)}))
+        facts = []
         for row in rows:
             fact = known.get(row["file_name"]) or known.get(f"{row['file_name']}/backup_manifest")
+            facts.append(fact)
             if fact:
                 row["file_id"] = fact["file_id"]
                 row["file_type"] = str(fact.get("file_type") or "")
+        offset = _chain_in_utc(rows, facts, clock=clock)
         catalog.plan_chain(int(run_id), rows)
+        if asked and not storable_moment(asked) and offset is not None:
+            # The moment asked in the source's clock, stored in UTC now that the chain shows that clock.
+            from dbabrain.lib.restore.moment import source_moment_to_utc
+
+            catalog.set_restore_run(int(run_id), point_in_time=source_moment_to_utc(asked, offset))
     except Exception as exc:  # noqa: BLE001 - the record is not the restore; it is said, never silent.
         return {}, f"the files this restore applied could not be recorded - {type(exc).__name__}: {exc}"[:400]
     return positions, ""
+
+
+def _chain_in_utc(rows: list[dict[str, Any]], facts: list[dict[str, Any] | None], *, clock: int | None) -> int | None:
+    """The chain's moments in UTC, as the store holds every moment (2.0.0, 1.504). A file's end is the
+    backup header's - the SOURCE's clock - and a STOPAT is in that clock too (SQL Server, Oracle) or
+    states its offset (PostgreSQL).
+
+    A row tied to a catalogued file takes that file's own end, which the catalog holds in UTC. The rest
+    take the source's offset: the one the plan read (``clock``, Oracle / PostgreSQL), else the one the
+    tied rows show (header end against the catalog's end of the same backup), else the one dbabrain's
+    file names show (:func:`source_offset_minutes`) - else ``None``, never guessed."""
+    from collections import Counter
+
+    from dbabrain.lib.restore.moment import offset_between, source_moment_to_utc, stored_moment
+
+    offset = clock
+    if offset is None:
+        seen = Counter(found for row, fact in zip(rows, facts) if fact and fact.get("backup_ended_at")
+                       for found in [offset_between(row.get("backup_ended_at"), str(fact["backup_ended_at"]))]
+                       if found is not None)
+        offset = seen.most_common(1)[0][0] if seen else source_offset_minutes(
+            [{"path": row.get("file_path"), "finished_at": row.get("backup_ended_at")} for row in rows])
+    for row, fact in zip(rows, facts):
+        if fact and fact.get("backup_ended_at"):
+            row["backup_ended_at"] = stored_moment(str(fact["backup_ended_at"]))
+        else:
+            row["backup_ended_at"] = source_moment_to_utc(row.get("backup_ended_at"), offset)
+        row["stopat"] = source_moment_to_utc(row.get("stopat"), offset) if row.get("stopat") else None
+    return offset
 
 
 def _mark_chain(catalog: Any, run_id: int | None, positions: list[int] | None, *, result: str,
@@ -1282,7 +1357,7 @@ def _start_unstaged_run(catalog: Any, job: Any, *, point_in_time: str,
             action=restore_integrity.ACTION_RESTORE, restore_id=job.restore_id, job_run_id=job_run_id,
             source_server_id=job.server_id, target_server_id=job.target_server_id or job.server_id,
             target_folder=str(getattr(job, "target_backup_dir", "") or ""),
-            point_in_time=point_in_time or "LATEST",
+            **storable_moment(point_in_time),
             # Nothing is copied here, so no copy is retried; the entry's own number is recorded as stated.
             copy_max_retry=integrity.copy_max_retry if integrity is not None else 0,
             phase="restoring", tier=getattr(job, "tier", None),
@@ -1582,7 +1657,7 @@ def open_run(prep: Prepared, *, transferred: dict[str, Any] | None, catalog: Any
     if run_id is not None:
         # Proven, or the transfer would have raised: closed done / error with the restore.
         runs.append((int(run_id), True))
-    record_run(catalog, run_id, job_run_id=job_run_id, point_in_time=prep.point_in_time or "LATEST")
+    record_run(catalog, run_id, job_run_id=job_run_id, **storable_moment(prep.point_in_time))
     if run_id is None and catalog is not None and not prep.copy_only:
         run_id = _start_unstaged_run(catalog, prep.job, point_in_time=prep.point_in_time, job_run_id=job_run_id)
         if run_id is not None:

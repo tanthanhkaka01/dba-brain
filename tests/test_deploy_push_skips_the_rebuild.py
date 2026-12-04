@@ -67,7 +67,7 @@ def test_a_push_uploads_the_named_files_and_returns_the_count(master, monkeypatc
         sent.extend((str(local), remote) for local, remote in pairs)
 
     monkeypatch.setattr(deploy_ops, "sftp_put_files", fake_put)
-    monkeypatch.setattr(deploy_ops, "ssh_connect", lambda *_a, **_k: _NoopClient())
+    monkeypatch.setattr(deploy_ops, "worker_connect", lambda *_a, **_k: _NoopClient())
     monkeypatch.setattr(deploy_ops, "reclaim_worker_files", lambda **_k: None)
 
     from dbabrain.lib.deploy_selection import select_push_files

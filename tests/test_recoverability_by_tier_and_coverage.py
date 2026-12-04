@@ -8,8 +8,9 @@
   has not succeeded; a failed check (``databases_failed``) is no success.
 * A database is *complete* with a full, log or WAL backups, a copy off the host and a drill; what is
   missing is named.
-* The backup & restore page carries both, from the catalog - plus the configured entries, read
-  through ``lib.data_sources`` (never the backup app), so a tiered drill with no run is listed.
+* The backup page carries the coverage, the restore page the drills (two pages since 2.0.0), from the
+  catalog - plus the configured entries, read through ``lib.data_sources`` (never the backup app), so a
+  tiered drill with no run is listed.
 """
 
 from __future__ import annotations
@@ -25,6 +26,12 @@ from dbabrain.reports import backup_catalog_sections as S
 from dbabrain.reports import backup_restore_report
 
 NOW = datetime(2026, 11, 2, 9, 0, tzinfo=timezone.utc)
+
+
+def _sections(catalog, *, entries=None, servers=None) -> str:
+    """The coverage (backup.html) and the drills (restore.html) - what one section held before 2.0.0."""
+    return (backup_restore_report.render_backups(catalog, servers=servers, minutes=0)
+            + backup_restore_report.render_drills(catalog, now=NOW, entries=entries, minutes=0))
 
 
 def _at(hours_ago: float) -> str:
@@ -89,7 +96,7 @@ def test_the_catalog_records_the_tier_and_the_page_shows_it(tmp_path):
     catalog.set_restore_run(run, phase="done", databases_ok=1, databases_failed=0, ended_at=_at(47))
     runs = catalog.drill_runs(since=_at(24 * 30))
     assert runs[0]["tier"] == "weekly"
-    html = backup_restore_report.render_recoverability(catalog, now=NOW)
+    html = _sections(catalog)
     assert "SALES_WEEKLY" in html and "weekly" in html and "st-OK" in html
     assert "The catalog holds no backup yet." in html
 
@@ -150,7 +157,7 @@ def test_a_monthly_drill_that_succeeded_31_days_ago_is_ok_not_never(tmp_path):
                                    target_server_id="LAB", copy_max_retry=3, tier="monthly",
                                    started_at=_at(24 * 31 + 1), phase="restoring")
     catalog.set_restore_run(ok, phase="done", databases_ok=1, databases_failed=0, ended_at=_at(24 * 31))
-    html = backup_restore_report.render_recoverability(catalog, now=NOW)
+    html = _sections(catalog)
     assert "SALES_MONTHLY" in html and "st-OK" in html and "st-NEVER" not in html
 
 
@@ -234,10 +241,13 @@ def test_retired_drills_and_unregistered_servers_are_folded_away_as_history(tmp_
                                size_bytes=10, checksum_after_backup="0" * 64, backup_ended_at=_at(30))
     entries = [{"restore_id": "SALES_DRILL", "server_id": "S1", "target_server_id": "LAB", "active": True}]
 
-    html = backup_restore_report.render_recoverability(catalog, now=NOW, entries=entries, servers={"S1"})
-    live, folds = html.split("<details class='rc-gone'>", 1)
+    backups = backup_restore_report.render_backups(catalog, servers={"S1"}, minutes=0)
+    drills = backup_restore_report.render_drills(catalog, now=NOW, entries=entries, minutes=0)
+    html = backups + drills
+    live = "".join(section.split("<details class='br-gone'>", 1)[0] for section in (backups, drills))
+    folds = "".join(section.split("<details class='br-gone'>", 1)[1] for section in (backups, drills))
 
-    assert "SALES_DRILL" in live and "SCRATCH_DRILL" not in live and "SCRATCH-1" not in live.split("Retention")[0]
+    assert "SALES_DRILL" in live and "SCRATCH_DRILL" not in live and "SCRATCH-1" not in live
     assert "<summary>1 drill(s) no longer configured - history, not counted above</summary>" in html
     assert "<summary>1 database(s) of servers no longer in the register - history" in html
     assert "SCRATCH_DRILL" in folds and "SCRATCH-1" in folds, "kept, not lost"
@@ -247,13 +257,14 @@ def test_the_tier_and_state_columns_are_drawn_once_a_drill_states_a_tier(tmp_pat
     catalog = BackupCatalogStore(tmp_path / "catalog.sqlite")
     catalog.initialize()
     _drill(catalog, "SALES_DRILL")
-    untiered = backup_restore_report.render_recoverability(catalog, now=NOW)
+    untiered = _sections(catalog)
     _drill(catalog, "SALES_WEEKLY", tier="weekly")
-    tiered = backup_restore_report.render_recoverability(catalog, now=NOW)
+    tiered = _sections(catalog)
 
-    assert "<th>Tier</th>" not in untiered and "UNTIERED" not in untiered
+    assert "<th>State</th>" not in untiered and "UNTIERED" not in untiered
     assert "no drill states a tier yet" in untiered
-    assert "<th>Tier</th><th>State</th>" in tiered and "st-UNTIERED" in tiered and "st-OK" in tiered
+    assert "<th>State</th>" in tiered and "st-UNTIERED" in tiered and "st-OK" in tiered
+    assert "<span class='br-note'>weekly</span>" in tiered, "the tier is said beside its state"
 
 
 def test_the_page_reads_each_databases_recovery_model_as_collected(tmp_path):

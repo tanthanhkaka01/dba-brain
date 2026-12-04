@@ -706,7 +706,7 @@ def _resolve_data_dir(config_path: str, override: str | None) -> str:
     if override:
         return override
     from pathlib import Path
-    path = Path(config_path).resolve()
+    path = Path(config_path).absolute()  # never resolve(): config.json is a link into memory on a sealed worker
     # sre config often resolves to data/sre_config.json -> its parent is the data dir.
     if path.parent.name == "data":
         return str(path.parent)

@@ -65,8 +65,11 @@ from dbabrain.db.store import utc_now_text
 #: what the target itself recorded of where each database stopped. 9 (0.39.0): ``skipped`` joins a chain
 #: file's results, the list CHECK by a name of ours (:data:`WIDENED_CHECKS`). 10 (0.40.0, 1.380):
 #: ``backup_runs.rman_chain_json`` - the RMAN chain an Oracle source named after the run, which a
-#: restore from the repository copies by. See :func:`_migrate`.
-CATALOG_SCHEMA_VERSION = 10
+#: restore from the repository copies by. 11 (2.0.0, 1.504): ``restore_runs.latest``; a run's
+#: ``point_in_time`` and its chain's ``backup_ended_at`` / ``stopat`` in UTC - a PostgreSQL store's rows moved by
+#: ``db migrate-types`` (:func:`restore_moments_to_utc`); an older SQLite catalog's are left as written (operator).
+#: See :func:`_migrate`.
+CATALOG_SCHEMA_VERSION = 11
 
 TABLES = ("backup_runs", "backup_files", "backup_file_checks", "restore_runs", "restore_run_files",
           "copy_attempts", "restore_chain_files")
@@ -89,12 +92,12 @@ _NOW = "(strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
 
 def _av_columns() -> str:
     return f"""
-    av_scan_status TEXT NULL CHECK (av_scan_status IS NULL OR {I.check_list('av_scan_status', I.AV_SCAN_STATUSES)}),
-    av_scanned_at TEXT NULL,
-    av_scan_tool TEXT NULL,
-    av_scan_tool_version TEXT NULL,
-    av_scan_signature_version TEXT NULL,
-    av_scan_server_id TEXT NULL,
+    av_scan_status VARCHAR(4000) NULL CHECK (av_scan_status IS NULL OR {I.check_list('av_scan_status', I.AV_SCAN_STATUSES)}),
+    av_scanned_at TIMESTAMPTZ NULL,
+    av_scan_tool VARCHAR(4000) NULL,
+    av_scan_tool_version VARCHAR(4000) NULL,
+    av_scan_signature_version VARCHAR(4000) NULL,
+    av_scan_server_id VARCHAR(4000) NULL,
     av_scan_result_text TEXT NULL,"""
 
 
@@ -111,16 +114,16 @@ def _named_check(table: str, column: str, allowed: tuple[str, ...]) -> str:
 #: created after this table.
 OFFLOAD_COLUMNS = (
     # Its list CHECK is a named one (WIDENED_CHECKS): the list grew once already (expired, schema 3).
-    ("offload_state", "TEXT NULL"),
-    ("offload_server_id", "TEXT NULL"),
-    ("offload_path", "TEXT NULL"),
+    ("offload_state", "VARCHAR(4000) NULL"),
+    ("offload_server_id", "VARCHAR(4000) NULL"),
+    ("offload_path", "VARCHAR(4000) NULL"),
     ("offload_run_id", "INTEGER NULL"),
-    ("offload_attempted_at", "TEXT NULL"),
-    ("offload_verified_at", "TEXT NULL"),
+    ("offload_attempted_at", "TIMESTAMPTZ NULL"),
+    ("offload_verified_at", "TIMESTAMPTZ NULL"),
     ("offload_error", "TEXT NOT NULL DEFAULT ''"),
-    ("source_deleted_at", "TEXT NULL"),
+    ("source_deleted_at", "TIMESTAMPTZ NULL"),
     # When the repository's retention removed the copy (offload_state expired, schema 3).
-    ("offload_expired_at", "TEXT NULL"),
+    ("offload_expired_at", "TIMESTAMPTZ NULL"),
 )
 
 #: The rules the repository copy is held to BY THE DATABASE, as table constraints: one list for the
@@ -175,36 +178,36 @@ def _checksum(column: str, *, nullable: bool) -> str:
     length = I.CHECKSUM_LENGTH[I.SHA256]
     null = "NULL" if nullable else "NOT NULL"
     guard = f"{column} IS NULL OR length({column}) = {length}" if nullable else f"length({column}) = {length}"
-    return f"{column} TEXT {null} CHECK ({guard}),"
+    return f"{column} VARCHAR(4000) {null} CHECK ({guard}),"
 
 
 SCHEMA_SQL = f"""
 CREATE TABLE IF NOT EXISTS backup_runs
 (
     backup_run_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    backup_id TEXT NOT NULL,
+    backup_id VARCHAR(4000) NOT NULL,
     job_run_id INTEGER NULL,
-    server_id TEXT NOT NULL,
-    engine TEXT NOT NULL CHECK ({I.check_list('engine', I.ENGINES)}),
+    server_id VARCHAR(4000) NOT NULL,
+    engine VARCHAR(4000) NOT NULL CHECK ({I.check_list('engine', I.ENGINES)}),
     -- NULL when the run wrote no file: no database due, no new archivelog.
-    level TEXT NULL CHECK (level IS NULL OR {I.check_list('level', I.BACKUP_LEVELS)}),
-    node_host TEXT NOT NULL DEFAULT '',
-    app_version TEXT NOT NULL DEFAULT '',
-    started_at TEXT NOT NULL,
-    ended_at TEXT NULL,
-    status TEXT NOT NULL DEFAULT 'RUNNING' CHECK ({I.check_list('status', I.BACKUP_RUN_STATUSES)}),
+    level VARCHAR(4000) NULL CHECK (level IS NULL OR {I.check_list('level', I.BACKUP_LEVELS)}),
+    node_host VARCHAR(4000) NOT NULL DEFAULT '',
+    app_version VARCHAR(4000) NOT NULL DEFAULT '',
+    started_at TIMESTAMPTZ NOT NULL,
+    ended_at TIMESTAMPTZ NULL,
+    status VARCHAR(4000) NOT NULL DEFAULT 'RUNNING' CHECK ({I.check_list('status', I.BACKUP_RUN_STATUSES)}),
     files_count INTEGER NOT NULL DEFAULT 0 CHECK (files_count >= 0),
     bytes_total INTEGER NOT NULL DEFAULT 0 CHECK (bytes_total >= 0),
-    engine_verify TEXT NULL CHECK (engine_verify IS NULL OR {I.check_list('engine_verify', I.ENGINE_VERIFY_RESULTS)}),
-    engine_verify_text TEXT NOT NULL DEFAULT '',
+    engine_verify VARCHAR(4000) NULL CHECK (engine_verify IS NULL OR {I.check_list('engine_verify', I.ENGINE_VERIFY_RESULTS)}),
+    engine_verify_text VARCHAR(4000) NOT NULL DEFAULT '',
     error_text TEXT NOT NULL DEFAULT '',
     -- The retention the run's job states (1.233), as configured, and its point-in-time reach in
     -- seconds (NULL with a retention stated: kept, no limit by age) - so a page reads it here.
-    retention_json TEXT NULL,
+    retention_json JSON NULL,
     pitr_reach_seconds INTEGER NULL,
     -- An Oracle run's RMAN chain, asked of the source after it (1.380): its piece names, or why none.
-    rman_chain_json TEXT NULL,
-    created_at TEXT NOT NULL DEFAULT {_NOW},
+    rman_chain_json JSON NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
     CONSTRAINT uq_backup_runs UNIQUE (backup_id, started_at)
 );
 
@@ -214,43 +217,43 @@ CREATE TABLE IF NOT EXISTS backup_files
 (
     file_id INTEGER PRIMARY KEY AUTOINCREMENT,
     backup_run_id INTEGER NULL,
-    backup_id TEXT NOT NULL DEFAULT '',
+    backup_id VARCHAR(4000) NOT NULL DEFAULT '',
     job_run_id INTEGER NULL,
-    server_id TEXT NOT NULL,
-    database_name TEXT NOT NULL DEFAULT '',
-    engine TEXT NOT NULL CHECK ({I.check_list('engine', I.ENGINES)}),
-    file_name TEXT NOT NULL,
-    file_type TEXT NOT NULL CHECK ({I.check_list('file_type', I.FILE_TYPES)}),
-    file_path TEXT NOT NULL,
-    file_folder TEXT NOT NULL DEFAULT '',
+    server_id VARCHAR(4000) NOT NULL,
+    database_name VARCHAR(4000) NOT NULL DEFAULT '',
+    engine VARCHAR(4000) NOT NULL CHECK ({I.check_list('engine', I.ENGINES)}),
+    file_name VARCHAR(4000) NOT NULL,
+    file_type VARCHAR(4000) NOT NULL CHECK ({I.check_list('file_type', I.FILE_TYPES)}),
+    file_path VARCHAR(4000) NOT NULL,
+    file_folder VARCHAR(4000) NOT NULL DEFAULT '',
     -- The path on the server itself. file_path is where the ENGINE wrote it - inside its container
     -- when it runs in one; host_path is the same file through the container's mount, the path a
     -- person or a copy on that server uses. Equal without a container; '' for a file in no mount.
-    host_path TEXT NOT NULL DEFAULT '',
-    container_name TEXT NOT NULL DEFAULT '',
-    backup_started_at TEXT NULL,
-    backup_ended_at TEXT NULL,
+    host_path VARCHAR(4000) NOT NULL DEFAULT '',
+    container_name VARCHAR(4000) NOT NULL DEFAULT '',
+    backup_started_at TIMESTAMPTZ NULL,
+    backup_ended_at TIMESTAMPTZ NULL,
     size_bytes INTEGER NULL CHECK (size_bytes IS NULL OR size_bytes >= 0),
-    mtime_utc TEXT NULL,
-    checksum_algo TEXT NOT NULL DEFAULT 'sha256' CHECK ({I.check_list('checksum_algo', I.ALGORITHMS)}),
+    mtime_utc TIMESTAMPTZ NULL,
+    checksum_algo VARCHAR(4000) NOT NULL DEFAULT 'sha256' CHECK ({I.check_list('checksum_algo', I.ALGORITHMS)}),
     {_checksum('checksum_after_backup', nullable=True)}
-    engine_verify TEXT NULL CHECK (engine_verify IS NULL OR {I.check_list('engine_verify', I.ENGINE_VERIFY_RESULTS)}),
-    engine_verify_text TEXT NOT NULL DEFAULT '',
+    engine_verify VARCHAR(4000) NULL CHECK (engine_verify IS NULL OR {I.check_list('engine_verify', I.ENGINE_VERIFY_RESULTS)}),
+    engine_verify_text VARCHAR(4000) NOT NULL DEFAULT '',
     chain_parent_file_id INTEGER NULL,
     chain_position INTEGER NULL CHECK (chain_position IS NULL OR chain_position >= 1),
-    engine_meta_json TEXT NOT NULL DEFAULT '{{}}',
-    encrypted INTEGER NULL CHECK (encrypted IS NULL OR encrypted IN (0, 1)),
-    cert_thumbprint TEXT NOT NULL DEFAULT '',
-    verdict TEXT NOT NULL CHECK ({I.check_list('verdict', I.BACKUP_FILE_VERDICTS)}),
-    state TEXT NOT NULL DEFAULT 'present' CHECK ({I.check_list('state', I.BACKUP_FILE_STATES)}),
+    engine_meta_json JSON NOT NULL DEFAULT '{{}}',
+    encrypted BOOLEAN NULL,
+    cert_thumbprint VARCHAR(4000) NOT NULL DEFAULT '',
+    verdict VARCHAR(4000) NOT NULL CHECK ({I.check_list('verdict', I.BACKUP_FILE_VERDICTS)}),
+    state VARCHAR(4000) NOT NULL DEFAULT 'present' CHECK ({I.check_list('state', I.BACKUP_FILE_STATES)}),
     -- The two answers a person asks of a backup: is it still there, and is it still the same bytes
     -- the backup wrote. 1 / 0 as of last_checked_at; NULL = not known (never checked, or no hash).
-    on_disk INTEGER NULL CHECK (on_disk IS NULL OR on_disk IN (0, 1)),
-    checksum_matches INTEGER NULL CHECK (checksum_matches IS NULL OR checksum_matches IN (0, 1)),
+    on_disk BOOLEAN NULL,
+    checksum_matches BOOLEAN NULL,
     {_checksum('checksum_last_check', nullable=True)}
-    last_checked_at TEXT NULL,
-    last_check_result TEXT NULL CHECK (last_check_result IS NULL OR {I.check_list('last_check_result', I.CHECK_RESULTS)}),
-    baseline TEXT NOT NULL DEFAULT 'backup' CHECK ({I.check_list('baseline', I.BASELINES)}),{_av_columns()}
+    last_checked_at TIMESTAMPTZ NULL,
+    last_check_result VARCHAR(4000) NULL CHECK (last_check_result IS NULL OR {I.check_list('last_check_result', I.CHECK_RESULTS)}),
+    baseline VARCHAR(4000) NOT NULL DEFAULT 'backup' CHECK ({I.check_list('baseline', I.BASELINES)}),{_av_columns()}
     -- The last restore or copy that USED this file (the operator, 2026-10-29: *each restore marks the
     -- file as used - when, server_id, target_id, result*). The source is this row's server_id. Set
     -- by the store whenever that run or its file row changes (_mark_used), so the result follows the
@@ -258,16 +261,16 @@ CREATE TABLE IF NOT EXISTS backup_files
     -- No FK: restore_runs is created after this table; the store writes the id from that table.
     last_restore_run_id INTEGER NULL,
     -- sha256 of this row's own fields and the entry's previous row_hash (1.224): a hash chain.
-    row_hash TEXT NULL,
+    row_hash VARCHAR(4000) NULL,
     -- What removed a pruned file (1.233): the retention window of its type, or the offload's release.
-    pruned_by TEXT NULL,
-    last_restore_at TEXT NULL,
-    last_restore_action TEXT NULL CHECK (last_restore_action IS NULL OR {I.check_list('last_restore_action', I.RESTORE_ACTIONS)}),
-    last_restore_target_server_id TEXT NULL,
-    last_restore_result TEXT NULL CHECK (last_restore_result IS NULL OR {I.check_list('last_restore_result', I.RESTORE_PHASES)}),
-    last_restore_verdict TEXT NULL CHECK (last_restore_verdict IS NULL OR {I.check_list('last_restore_verdict', I.RUN_FILE_VERDICTS)}),{_offload_columns()}
-    created_at TEXT NOT NULL DEFAULT {_NOW},
-    updated_at TEXT NOT NULL DEFAULT {_NOW},
+    pruned_by VARCHAR(4000) NULL,
+    last_restore_at TIMESTAMPTZ NULL,
+    last_restore_action VARCHAR(4000) NULL CHECK (last_restore_action IS NULL OR {I.check_list('last_restore_action', I.RESTORE_ACTIONS)}),
+    last_restore_target_server_id VARCHAR(4000) NULL,
+    last_restore_result VARCHAR(4000) NULL CHECK (last_restore_result IS NULL OR {I.check_list('last_restore_result', I.RESTORE_PHASES)}),
+    last_restore_verdict VARCHAR(4000) NULL CHECK (last_restore_verdict IS NULL OR {I.check_list('last_restore_verdict', I.RUN_FILE_VERDICTS)}),{_offload_columns()}
+    created_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
     -- A file the run could not hash is recorded as such, never with an invented checksum.
     CONSTRAINT ck_backup_files_hashed CHECK (checksum_after_backup IS NOT NULL OR verdict = 'hash_failed'),
     -- Every file states its size in bytes; one whose size could not be read says so in its verdict.
@@ -289,21 +292,21 @@ CREATE TABLE IF NOT EXISTS backup_file_checks
 (
     check_id INTEGER PRIMARY KEY AUTOINCREMENT,
     file_id INTEGER NOT NULL,
-    server_id TEXT NOT NULL,
-    database_name TEXT NOT NULL DEFAULT '',
-    file_name TEXT NOT NULL,
-    file_type TEXT NOT NULL CHECK ({I.check_list('file_type', I.FILE_TYPES)}),
-    file_path TEXT NOT NULL,
-    checked_at TEXT NOT NULL,
-    checked_by TEXT NOT NULL,
-    by_run_id TEXT NOT NULL DEFAULT '',
-    location TEXT NOT NULL DEFAULT 'source',
-    checksum_algo TEXT NOT NULL DEFAULT 'sha256' CHECK ({I.check_list('checksum_algo', I.ALGORITHMS)}),
+    server_id VARCHAR(4000) NOT NULL,
+    database_name VARCHAR(4000) NOT NULL DEFAULT '',
+    file_name VARCHAR(4000) NOT NULL,
+    file_type VARCHAR(4000) NOT NULL CHECK ({I.check_list('file_type', I.FILE_TYPES)}),
+    file_path VARCHAR(4000) NOT NULL,
+    checked_at TIMESTAMPTZ NOT NULL,
+    checked_by VARCHAR(4000) NOT NULL,
+    by_run_id VARCHAR(4000) NOT NULL DEFAULT '',
+    location VARCHAR(4000) NOT NULL DEFAULT 'source',
+    checksum_algo VARCHAR(4000) NOT NULL DEFAULT 'sha256' CHECK ({I.check_list('checksum_algo', I.ALGORITHMS)}),
     {_checksum('checksum_after_backup', nullable=True)}
     {_checksum('checksum_now', nullable=True)}
     size_now INTEGER NULL CHECK (size_now IS NULL OR size_now >= 0),
-    result TEXT NULL CHECK (result IS NULL OR {I.check_list('result', I.CHECK_RESULTS)}),{_av_columns()}
-    created_at TEXT NOT NULL DEFAULT {_NOW},
+    result VARCHAR(4000) NULL CHECK (result IS NULL OR {I.check_list('result', I.CHECK_RESULTS)}),{_av_columns()}
+    created_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
     -- A hash check has a result; only a virus scan's row may leave it empty.
     CONSTRAINT ck_backup_file_checks_result CHECK (result IS NOT NULL OR checked_by = 'av_scan'),
     {_named_check('backup_file_checks', 'checked_by', I.CHECKED_BY)}
@@ -317,19 +320,22 @@ CREATE INDEX IF NOT EXISTS ix_backup_file_checks_server ON backup_file_checks (s
 CREATE TABLE IF NOT EXISTS restore_runs
 (
     restore_run_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    action TEXT NOT NULL,
-    restore_id TEXT NOT NULL DEFAULT '',
+    action VARCHAR(4000) NOT NULL,
+    restore_id VARCHAR(4000) NOT NULL DEFAULT '',
     job_run_id INTEGER NULL,
-    source_server_id TEXT NOT NULL,
-    target_server_id TEXT NOT NULL,
-    target_folder TEXT NOT NULL DEFAULT '',
-    point_in_time TEXT NOT NULL DEFAULT 'LATEST',
-    tier TEXT NULL,
-    node_host TEXT NOT NULL DEFAULT '',
-    app_version TEXT NOT NULL DEFAULT '',
-    started_at TEXT NOT NULL,
-    ended_at TEXT NULL,
-    phase TEXT NOT NULL DEFAULT 'planning' CHECK ({I.check_list('phase', I.RESTORE_PHASES)}),
+    source_server_id VARCHAR(4000) NOT NULL,
+    target_server_id VARCHAR(4000) NOT NULL,
+    target_folder VARCHAR(4000) NOT NULL DEFAULT '',
+    -- The moment the restore was asked to reach, UTC. A restore asked for the newest its backups hold
+    -- records the moment it was asked, and latest (2.0.0, 1.504: it held the word LATEST until then).
+    point_in_time TIMESTAMPTZ NOT NULL,
+    latest BOOLEAN NOT NULL DEFAULT FALSE,
+    tier VARCHAR(4000) NULL,
+    node_host VARCHAR(4000) NOT NULL DEFAULT '',
+    app_version VARCHAR(4000) NOT NULL DEFAULT '',
+    started_at TIMESTAMPTZ NOT NULL,
+    ended_at TIMESTAMPTZ NULL,
+    phase VARCHAR(4000) NOT NULL DEFAULT 'planning' CHECK ({I.check_list('phase', I.RESTORE_PHASES)}),
     chain_files INTEGER NOT NULL DEFAULT 0 CHECK (chain_files >= 0),
     files_matched INTEGER NOT NULL DEFAULT 0 CHECK (files_matched >= 0),
     files_recopied INTEGER NOT NULL DEFAULT 0 CHECK (files_recopied >= 0),
@@ -340,8 +346,8 @@ CREATE TABLE IF NOT EXISTS restore_runs
     error_text TEXT NOT NULL DEFAULT '',
     -- What the TARGET recorded of each restored database, read back after the restore (0.39.0): the
     -- name it landed under, its state, where the restore stopped and the last backup applied.
-    landed_json TEXT NULL,
-    created_at TEXT NOT NULL DEFAULT {_NOW},
+    landed_json JSON NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
     {_named_check('restore_runs', 'action', I.RUN_ACTIONS)}
     CONSTRAINT uq_restore_runs UNIQUE (restore_id, source_server_id, target_server_id, started_at)
 );
@@ -354,42 +360,42 @@ CREATE TABLE IF NOT EXISTS restore_run_files
     run_file_id INTEGER PRIMARY KEY AUTOINCREMENT,
     restore_run_id INTEGER NOT NULL,
     file_id INTEGER NULL,
-    source_server_id TEXT NOT NULL,
-    target_server_id TEXT NOT NULL,
-    database_name TEXT NOT NULL DEFAULT '',
-    engine TEXT NOT NULL DEFAULT '' CHECK (engine = '' OR {I.check_list('engine', I.ENGINES)}),
-    file_name TEXT NOT NULL,
-    file_type TEXT NOT NULL CHECK ({I.check_list('file_type', I.FILE_TYPES)}),
-    source_path TEXT NOT NULL,
-    target_path TEXT NOT NULL,
+    source_server_id VARCHAR(4000) NOT NULL,
+    target_server_id VARCHAR(4000) NOT NULL,
+    database_name VARCHAR(4000) NOT NULL DEFAULT '',
+    engine VARCHAR(4000) NOT NULL DEFAULT '' CHECK (engine = '' OR {I.check_list('engine', I.ENGINES)}),
+    file_name VARCHAR(4000) NOT NULL,
+    file_type VARCHAR(4000) NOT NULL CHECK ({I.check_list('file_type', I.FILE_TYPES)}),
+    source_path VARCHAR(4000) NOT NULL,
+    target_path VARCHAR(4000) NOT NULL,
     -- Each side's path on that server itself (through a container's mount), as on backup_files.
-    source_host_path TEXT NOT NULL DEFAULT '',
-    target_host_path TEXT NOT NULL DEFAULT '',
-    backup_taken_at TEXT NULL,
+    source_host_path VARCHAR(4000) NOT NULL DEFAULT '',
+    target_host_path VARCHAR(4000) NOT NULL DEFAULT '',
+    backup_taken_at TIMESTAMPTZ NULL,
     chain_position INTEGER NULL CHECK (chain_position IS NULL OR chain_position >= 1),
     -- Is the file still on disk, and do its bytes still hash to the checksum dbabrain STORED -
     -- checksum_after_backup, or the source's hash at the copy when no backup recorded it - on the
     -- source server and on the target. 1 / 0 as of each side's checked_at; NULL = not known.
-    source_on_disk INTEGER NULL CHECK (source_on_disk IS NULL OR source_on_disk IN (0, 1)),
-    source_checksum_matches INTEGER NULL CHECK (source_checksum_matches IS NULL OR source_checksum_matches IN (0, 1)),
-    source_checked_at TEXT NULL,
-    target_on_disk INTEGER NULL CHECK (target_on_disk IS NULL OR target_on_disk IN (0, 1)),
-    target_checksum_matches INTEGER NULL CHECK (target_checksum_matches IS NULL OR target_checksum_matches IN (0, 1)),
-    target_checked_at TEXT NULL,
+    source_on_disk BOOLEAN NULL,
+    source_checksum_matches BOOLEAN NULL,
+    source_checked_at TIMESTAMPTZ NULL,
+    target_on_disk BOOLEAN NULL,
+    target_checksum_matches BOOLEAN NULL,
+    target_checked_at TIMESTAMPTZ NULL,
     size_source_bytes INTEGER NULL CHECK (size_source_bytes IS NULL OR size_source_bytes >= 0),
     size_target_bytes INTEGER NULL CHECK (size_target_bytes IS NULL OR size_target_bytes >= 0),
-    checksum_algo TEXT NOT NULL DEFAULT 'sha256' CHECK ({I.check_list('checksum_algo', I.ALGORITHMS)}),
+    checksum_algo VARCHAR(4000) NOT NULL DEFAULT 'sha256' CHECK ({I.check_list('checksum_algo', I.ALGORITHMS)}),
     {_checksum('checksum_after_backup', nullable=True)}
     {_checksum('checksum_source_before_copy', nullable=True)}
     {_checksum('checksum_target_before_copy', nullable=True)}
     {_checksum('checksum_target_after_copy', nullable=True)}
     copy_attempts INTEGER NOT NULL DEFAULT 0 CHECK (copy_attempts >= 0),
     copy_max_retry INTEGER NOT NULL CHECK (copy_max_retry BETWEEN 0 AND {I.MAX_COPY_MAX_RETRY}),
-    copy_started_at TEXT NULL,
-    copy_ended_at TEXT NULL,
-    verdict TEXT NOT NULL DEFAULT 'copying' CHECK ({I.check_list('verdict', I.RUN_FILE_VERDICTS)}),{_av_columns()}
-    created_at TEXT NOT NULL DEFAULT {_NOW},
-    updated_at TEXT NOT NULL DEFAULT {_NOW},
+    copy_started_at TIMESTAMPTZ NULL,
+    copy_ended_at TIMESTAMPTZ NULL,
+    verdict VARCHAR(4000) NOT NULL DEFAULT 'copying' CHECK ({I.check_list('verdict', I.RUN_FILE_VERDICTS)}),{_av_columns()}
+    created_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
     -- No copy without the source's own hash, unless the source was not there to hash - or the file
     -- was already on the target and is held to the checksum its backup recorded instead (a match
     -- proven against the catalog, the source not read again).
@@ -417,24 +423,24 @@ CREATE TABLE IF NOT EXISTS copy_attempts
     attempt_id INTEGER PRIMARY KEY AUTOINCREMENT,
     run_file_id INTEGER NOT NULL,
     attempt_no INTEGER NOT NULL CHECK (attempt_no >= 1 AND attempt_no <= {I.MAX_COPY_MAX_RETRY + 1}),
-    source_server_id TEXT NOT NULL,
-    target_server_id TEXT NOT NULL,
-    file_name TEXT NOT NULL,
-    file_type TEXT NOT NULL CHECK ({I.check_list('file_type', I.FILE_TYPES)}),
-    source_path TEXT NOT NULL,
-    target_path TEXT NOT NULL,
-    source_host_path TEXT NOT NULL DEFAULT '',
-    target_host_path TEXT NOT NULL DEFAULT '',
-    started_at TEXT NOT NULL,
-    ended_at TEXT NULL,
+    source_server_id VARCHAR(4000) NOT NULL,
+    target_server_id VARCHAR(4000) NOT NULL,
+    file_name VARCHAR(4000) NOT NULL,
+    file_type VARCHAR(4000) NOT NULL CHECK ({I.check_list('file_type', I.FILE_TYPES)}),
+    source_path VARCHAR(4000) NOT NULL,
+    target_path VARCHAR(4000) NOT NULL,
+    source_host_path VARCHAR(4000) NOT NULL DEFAULT '',
+    target_host_path VARCHAR(4000) NOT NULL DEFAULT '',
+    started_at TIMESTAMPTZ NOT NULL,
+    ended_at TIMESTAMPTZ NULL,
     bytes_copied INTEGER NULL CHECK (bytes_copied IS NULL OR bytes_copied >= 0),
-    copy_engine TEXT NOT NULL DEFAULT '',
+    copy_engine VARCHAR(4000) NOT NULL DEFAULT '',
     {_checksum('checksum_source_before_copy', nullable=False)}
     {_checksum('checksum_target_after_copy', nullable=True)}
     size_target_after_copy INTEGER NULL CHECK (size_target_after_copy IS NULL OR size_target_after_copy >= 0),
-    result TEXT NOT NULL CHECK ({I.check_list('result', I.ATTEMPT_RESULTS)}),
+    result VARCHAR(4000) NOT NULL CHECK ({I.check_list('result', I.ATTEMPT_RESULTS)}),
     error_text TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT {_NOW},
+    created_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
     CONSTRAINT ck_copy_attempts_match CHECK (
         result <> 'match' OR checksum_target_after_copy = checksum_source_before_copy),
     CONSTRAINT uq_copy_attempts UNIQUE (run_file_id, attempt_no),
@@ -447,30 +453,30 @@ CREATE TABLE IF NOT EXISTS restore_chain_files
     restore_run_id INTEGER NOT NULL,
     -- The order the restore applied its files in, across the whole run: 1, 2, 3 ...
     position INTEGER NOT NULL CHECK (position >= 1),
-    source_server_id TEXT NOT NULL,
-    target_server_id TEXT NOT NULL,
+    source_server_id VARCHAR(4000) NOT NULL,
+    target_server_id VARCHAR(4000) NOT NULL,
     -- The database the backup holds, and the name it was restored as (the same, unless the entry
     -- maps it to another). '' for an engine whose backup is the whole instance.
-    database_name TEXT NOT NULL DEFAULT '',
-    restored_as TEXT NOT NULL DEFAULT '',
-    step TEXT NOT NULL CHECK ({I.check_list('step', CHAIN_STEPS)}),
+    database_name VARCHAR(4000) NOT NULL DEFAULT '',
+    restored_as VARCHAR(4000) NOT NULL DEFAULT '',
+    step VARCHAR(4000) NOT NULL CHECK ({I.check_list('step', CHAIN_STEPS)}),
     -- The catalogued backup file, when the catalog knows it by its server and name. No file is
     -- invented for one it does not know: the name and path below are then all that is held.
     file_id INTEGER NULL,
-    file_name TEXT NOT NULL,
-    file_type TEXT NOT NULL DEFAULT '',
+    file_name VARCHAR(4000) NOT NULL,
+    file_type VARCHAR(4000) NOT NULL DEFAULT '',
     -- The path the target's engine read it at.
-    file_path TEXT NOT NULL,
+    file_path VARCHAR(4000) NOT NULL,
     -- The backup's own end as its header states it - the SOURCE's clock.
-    backup_ended_at TEXT NULL,
-    with_recovery INTEGER NOT NULL DEFAULT 0 CHECK (with_recovery IN (0, 1)),
+    backup_ended_at TIMESTAMPTZ NULL,
+    with_recovery BOOLEAN NOT NULL DEFAULT FALSE,
     -- The moment the step was told to stop at, on the file that carries it; the source's clock.
-    stopat TEXT NULL,
-    result TEXT NOT NULL DEFAULT 'planned',
+    stopat TIMESTAMPTZ NULL,
+    result VARCHAR(4000) NOT NULL DEFAULT 'planned',
     error_text TEXT NOT NULL DEFAULT '',
-    applied_at TEXT NULL,
-    created_at TEXT NOT NULL DEFAULT {_NOW},
-    updated_at TEXT NOT NULL DEFAULT {_NOW},
+    applied_at TIMESTAMPTZ NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
     {_named_check('restore_chain_files', 'result', CHAIN_RESULTS)}
     CONSTRAINT uq_restore_chain_files UNIQUE (restore_run_id, position),
     CONSTRAINT fk_restore_chain_files_run FOREIGN KEY (restore_run_id) REFERENCES restore_runs (restore_run_id),
@@ -557,18 +563,20 @@ def _install_first_checksum_guard(conn: Any, backend: str) -> None:
 
 #: Columns a later version adds to a run table (version 4, 1.248): the drill's tier, so the reports
 #: judge a drill by its own deadline without reading the backup app's configuration.
-RUN_COLUMNS = (("restore_runs", "tier", "TEXT NULL"),
+RUN_COLUMNS = (("restore_runs", "tier", "VARCHAR(4000) NULL"),
                # Version 5 (1.224): the hash chain of backup_files, per entry.
-               ("backup_files", "row_hash", "TEXT NULL"),
+               ("backup_files", "row_hash", "VARCHAR(4000) NULL"),
                # Version 6 (1.233): what removed a pruned file.
-               ("backup_files", "pruned_by", "TEXT NULL"),
+               ("backup_files", "pruned_by", "VARCHAR(4000) NULL"),
                # Version 7 (1.233): each run's retention and point-in-time reach.
-               ("backup_runs", "retention_json", "TEXT NULL"),
+               ("backup_runs", "retention_json", "JSON NULL"),
                ("backup_runs", "pitr_reach_seconds", "INTEGER NULL"),
                # Version 8 (0.39.0): what the target recorded of where each restored database stopped.
-               ("restore_runs", "landed_json", "TEXT NULL"),
+               ("restore_runs", "landed_json", "JSON NULL"),
                # Version 10 (0.40.0, 1.380): the RMAN chain an Oracle source named after the run.
-               ("backup_runs", "rman_chain_json", "TEXT NULL"))
+               ("backup_runs", "rman_chain_json", "JSON NULL"),
+               # Version 11 (2.0.0, 1.504): whether a restore was asked for the newest moment.
+               ("restore_runs", "latest", "BOOLEAN NOT NULL DEFAULT FALSE"))
 
 
 def _migrate(conn: Any, backend: str) -> None:
@@ -755,7 +763,7 @@ _COLUMNS = {
                            "checksum_after_backup", "checksum_now", "size_now", "result",
                            *I.AV_SCAN_COLUMNS),
     "restore_runs": ("action", "restore_id", "job_run_id", "source_server_id", "target_server_id",
-                     "target_folder", "point_in_time", "tier", "node_host", "app_version", "started_at",
+                     "target_folder", "point_in_time", "latest", "tier", "node_host", "app_version", "started_at",
                      "ended_at", "phase", "chain_files", "files_matched", "files_recopied",
                      "copy_max_retry", "refused_reason", "databases_ok", "databases_failed", "error_text",
                      "landed_json"),
@@ -779,6 +787,101 @@ _COLUMNS = {
                       "bytes_copied", "copy_engine", "checksum_source_before_copy",
                       "checksum_target_after_copy", "size_target_after_copy", "result", "error_text"),
 }
+
+
+def _asked_moment(asked: Any, started_at: str) -> dict[str, Any]:
+    """A restore's asked moment as the store holds it (1.504): ``{"point_in_time", "latest"}``.
+
+    Nothing asked, or ``LATEST``, is the newest its backups reach: the moment recorded is the moment it
+    was asked (the run's start), and ``latest`` says so - the operator, 2026-12-03: *when it is latest,
+    put the now() of that moment in, with a column that says it is latest*. A moment is stored in UTC
+    and must state its offset; one that does not is in some server's clock, and is refused."""
+    from dbabrain.lib.restore.moment import MomentError, stored_moment
+
+    text = str(asked or "").strip()
+    if not text or text.upper() == "LATEST":
+        return {"point_in_time": stored_moment(started_at) if started_at else None, "latest": True}
+    try:
+        return {"point_in_time": stored_moment(text), "latest": False}
+    except MomentError as exc:
+        raise BackupCatalogError(f"point_in_time: {exc}") from exc
+
+
+def _chain_moments(item: dict[str, Any]) -> dict[str, Any]:
+    """A chain file's ``backup_ended_at`` and ``stopat`` held to UTC with an offset (1.504): the writer
+    turns a source's clock into UTC (:func:`dbabrain.lib.restore.moment.source_moment_to_utc`), and a
+    moment that still states none is refused here rather than stored in an unknown clock."""
+    from dbabrain.lib.restore.moment import MomentError, stored_moment
+
+    moved = dict(item)
+    for name in ("backup_ended_at", "stopat"):
+        if moved.get(name):
+            try:
+                moved[name] = stored_moment(str(moved[name]))
+            except MomentError as exc:
+                raise BackupCatalogError(f"{name}: {exc}") from exc
+        else:
+            moved[name] = None
+    return moved
+
+
+def restore_moments_to_utc(conn: Any) -> dict[str, int]:
+    """Move the restore moments a catalog wrote before 2.0.0 into UTC (1.504) - run once per store, and
+    again it changes nothing. Plain SQL on both backends, on text columns: SQLite's, or a PostgreSQL
+    store's before ``db migrate-types`` makes them ``timestamptz``.
+
+    - ``restore_runs.point_in_time``: ``LATEST`` (or empty) becomes the run's ``started_at`` with
+      ``latest``; a moment with an offset becomes UTC.
+    - ``restore_chain_files.backup_ended_at``: the catalogued file's own end (UTC) where the row is tied
+      to one; otherwise the header's end (the SOURCE's clock) by the run's offset - read off its tied
+      rows, header end against the catalog's end of the same backup - or ``NULL`` when there is none.
+    - ``restore_chain_files.stopat``: by its stated offset, or by the run's.
+
+    Answers how many rows moved and how many were set to ``NULL`` for want of a clock."""
+    from collections import Counter
+
+    from dbabrain.lib.restore.moment import (MomentError, offset_between, source_moment_to_utc,
+                                             stored_moment)
+
+    counts = {"runs_latest": 0, "runs_moved": 0, "runs_unread": 0, "chain_moved": 0, "chain_unknown": 0}
+    utc_shape = "____-__-__T__:__:__Z"
+    for row in conn.execute("SELECT restore_run_id, point_in_time, started_at FROM restore_runs "
+                            "WHERE point_in_time IS NULL OR point_in_time NOT LIKE ?", (utc_shape,)).fetchall():
+        text = str(row["point_in_time"] or "").strip()
+        if not text or text.upper() == "LATEST":
+            conn.execute("UPDATE restore_runs SET point_in_time = ?, latest = ? WHERE restore_run_id = ?",
+                         (stored_moment(str(row["started_at"])), True, int(row["restore_run_id"])))
+            counts["runs_latest"] += 1
+            continue
+        try:
+            conn.execute("UPDATE restore_runs SET point_in_time = ?, latest = ? WHERE restore_run_id = ?",
+                         (stored_moment(text), False, int(row["restore_run_id"])))
+            counts["runs_moved"] += 1
+        except MomentError:
+            counts["runs_unread"] += 1       # said by the caller; db migrate-types refuses on it
+    rows = [dict(row) for row in conn.execute(
+        "SELECT cf.chain_file_id, cf.restore_run_id, cf.backup_ended_at, cf.stopat, bf.backup_ended_at AS catalog_end "
+        "FROM restore_chain_files cf LEFT JOIN backup_files bf ON bf.file_id = cf.file_id "
+        "WHERE (cf.backup_ended_at IS NOT NULL AND cf.backup_ended_at NOT LIKE ?) "
+        "OR (cf.stopat IS NOT NULL AND cf.stopat NOT LIKE ?) ORDER BY cf.chain_file_id",
+        (utc_shape, utc_shape)).fetchall()]
+    offsets: dict[int, Counter] = {}
+    for row in rows:
+        found = offset_between(row["backup_ended_at"], row["catalog_end"]) if row["catalog_end"] else None
+        if found is not None:
+            offsets.setdefault(int(row["restore_run_id"]), Counter())[found] += 1
+    for row in rows:
+        seen = offsets.get(int(row["restore_run_id"]))
+        offset = seen.most_common(1)[0][0] if seen else None
+        ended = (stored_moment(str(row["catalog_end"])) if row["catalog_end"] else
+                 source_moment_to_utc(row["backup_ended_at"], offset)) if row["backup_ended_at"] else None
+        stopat = source_moment_to_utc(row["stopat"], offset) if row["stopat"] else None
+        if (row["backup_ended_at"] and ended is None) or (row["stopat"] and stopat is None):
+            counts["chain_unknown"] += 1
+        conn.execute("UPDATE restore_chain_files SET backup_ended_at = ?, stopat = ? WHERE chain_file_id = ?",
+                     (ended, stopat, int(row["chain_file_id"])))
+        counts["chain_moved"] += 1
+    return counts
 
 
 def _known(table: str, values: dict[str, Any]) -> dict[str, Any]:
@@ -985,7 +1088,8 @@ class BackupCatalogStore:
                 "verdict, state, on_disk, source_deleted_at, pruned_by, offload_state, offload_server_id, "
                 f"offload_verified_at FROM backup_files WHERE server_id = ? AND file_type IN ({marks}) "
                 f"AND (? = '' OR {moment} >= ?) ORDER BY {moment}, file_id",
-                (server_id, *types, since, since)).fetchall()]
+                # The moment's own parameter is NULL when none is asked: '' is no timestamptz (1.504).
+                (server_id, *types, since, since or None)).fetchall()]
 
     def first_signal(self, *, backup_id: str) -> str | None:
         """The earliest moment a stored file of the entry was found changed or gone (1.244) - the first
@@ -1122,13 +1226,13 @@ class BackupCatalogStore:
                 "SELECT * FROM backup_files WHERE backup_id = ? AND state = 'present' AND verdict = 'ok' "
                 f"AND UPPER(file_type) NOT IN ({never}) "
                 "AND (offload_state IS NULL OR offload_state = 'pending' OR (offload_state = 'failed' "
-                "AND (? = '' OR COALESCE(offload_attempted_at, '') < ?))) "
+                "AND (? = '' OR offload_attempted_at IS NULL OR offload_attempted_at < ?))) "
                 # offload_files_since: a file the entry wrote before it stays its server's own.
                 "AND (? = '' OR COALESCE(backup_ended_at, created_at) >= ?) "
                 # A NULL parameter on both sides of an OR is one PostgreSQL cannot type: asked only when given.
                 + ("AND backup_run_id = ? " if backup_run_id is not None else "")
                 + f"ORDER BY COALESCE(backup_ended_at, created_at), CASE WHEN file_type IN ({marks}) THEN 0 ELSE 1 END, "
-                "file_id LIMIT ?", (backup_id, *I.NEVER_ON_REPOSITORY, retry_before, retry_before, since, since,
+                "file_id LIMIT ?", (backup_id, *I.NEVER_ON_REPOSITORY, retry_before, retry_before or None, since, since or None,
                                     *(() if backup_run_id is None else (int(backup_run_id),)), *full_types, int(limit)))]
 
     def backup_run(self, backup_run_id: int) -> dict[str, Any] | None:
@@ -1485,6 +1589,7 @@ class BackupCatalogStore:
     # ------------------------------------------------------------------ #
     def start_restore_run(self, **values: Any) -> int:
         values = _known("restore_runs", {"started_at": utc_now_text(), **values})
+        values.update(_asked_moment(values.get("point_in_time"), str(values["started_at"])))
         _require(values, "action", "source_server_id", "target_server_id")
         if values.get("copy_max_retry") is None:
             # Never filled in here: the entry states it (lib.integrity), and a run that does not
@@ -1498,6 +1603,10 @@ class BackupCatalogStore:
 
     def set_restore_run(self, restore_run_id: int, **values: Any) -> None:
         values = _known("restore_runs", values)
+        if "point_in_time" in values:
+            asked = _asked_moment(values.pop("point_in_time"), "")
+            # Latest keeps the moment the run recorded when it started: the moment it was asked.
+            values.update({"latest": True} if asked["latest"] else asked)
         _one_of(values, "phase", I.RESTORE_PHASES)
         self.initialize()
         with self.connect() as conn:
@@ -1620,7 +1729,7 @@ class BackupCatalogStore:
             if held is not None:
                 return 0
             for position, item in enumerate(files, start=1):
-                values = _known("restore_chain_files", {**item, "restore_run_id": int(restore_run_id),
+                values = _known("restore_chain_files", {**_chain_moments(item), "restore_run_id": int(restore_run_id),
                                                         "position": position, "result": "planned"})
                 _require(values, "source_server_id", "target_server_id", "step", "file_name", "file_path")
                 _one_of(values, "step", CHAIN_STEPS)
@@ -1639,7 +1748,7 @@ class BackupCatalogStore:
                                (int(restore_run_id),)).fetchone()
             last = int(row["last"] or 0) if row is not None else 0
             for offset, item in enumerate(files, start=1):
-                values = _known("restore_chain_files", {**item, "restore_run_id": int(restore_run_id),
+                values = _known("restore_chain_files", {**_chain_moments(item), "restore_run_id": int(restore_run_id),
                                                         "position": last + offset, "result": "planned"})
                 _require(values, "source_server_id", "target_server_id", "step", "file_name", "file_path")
                 _one_of(values, "step", CHAIN_STEPS)
@@ -1703,12 +1812,12 @@ class BackupCatalogStore:
         self.initialize()
         with self.connect() as conn:
             runs = [dict(row) for row in conn.execute(
-                "SELECT restore_run_id, restore_id, source_server_id, target_server_id, point_in_time, tier, "
+                "SELECT restore_run_id, restore_id, source_server_id, target_server_id, point_in_time, latest, tier, "
                 "phase, started_at, ended_at, databases_ok, databases_failed, error_text, refused_reason, "
                 "landed_json FROM restore_runs WHERE action = ? AND (? = '' OR started_at >= ?) "
                 "AND (? = '' OR source_server_id = ? OR target_server_id = ?) "
                 "ORDER BY started_at DESC, restore_run_id DESC LIMIT ?",
-                (I.ACTION_RESTORE, since, since, server_id, server_id, server_id, int(limit))).fetchall()]
+                (I.ACTION_RESTORE, since, since or None, server_id, server_id, server_id, int(limit))).fetchall()]
             by_run = {int(run["restore_run_id"]): run for run in runs}
             for run in runs:
                 run["chain"] = []
@@ -1746,7 +1855,7 @@ class BackupCatalogStore:
                 "FROM restore_chain_files cf JOIN restore_runs rr ON rr.restore_run_id = cf.restore_run_id "
                 "WHERE cf.source_server_id = ? AND (? = '' OR rr.started_at >= ?) "
                 "ORDER BY rr.started_at DESC, cf.restore_run_id DESC, cf.position LIMIT ?",
-                (server_id, since, since, int(limit)))]
+                (server_id, since, since or None, int(limit)))]
 
     # ------------------------------------------------------------------ #
     # Reads
@@ -1766,7 +1875,7 @@ class BackupCatalogStore:
 
     def catalogued_servers(self) -> list[str]:
         """Every server the catalog holds a backup file of, or a copy from or onto - the fleet page's
-        rows (backup-restore.html)."""
+        rows (backup.html; backup-restore.html until 2.0.0)."""
         self.initialize()
         with self.connect() as conn:
             found = {str(r["server_id"]) for r in conn.execute("SELECT DISTINCT server_id FROM backup_files")}

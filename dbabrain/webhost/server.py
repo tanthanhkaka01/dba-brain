@@ -279,7 +279,34 @@ def make_handler(*, directory: str, mount: str, latest: str, latest_glob: str, r
                 if match is not None:
                     self._served_snapshot = match.name
                     self.path = f"/{mount}/{match.name}"
-            return super().send_head()
+            opened = self._sealed_head()
+            return opened if opened is not None else super().send_head()
+
+        def _sealed_head(self):  # noqa: ANN202 - a file object, as send_head returns
+            """A page sealed in place (a sealed worker, plan S7) opened in memory and served whole; ``None``
+            for anything else - the standard handler serves a clear file, a folder, a missing name."""
+            import io
+            import os
+
+            from dbabrain.lib import sealed_tree
+
+            path = self.translate_path(self.path)
+            if os.path.isdir(path):
+                path = os.path.join(path, "index.html")
+            try:
+                if not os.path.isfile(path) or not sealed_tree.file_is_sealed(path):
+                    return None
+                data = sealed_tree.read_opened(path)
+                modified = os.stat(path).st_mtime
+            except (OSError, sealed_tree.SealedTreeError) as exc:
+                self.send_error(500, f"the page is sealed and could not be opened here: {exc}"[:200])
+                return io.BytesIO(b"")
+            self.send_response(200)
+            self.send_header("Content-type", self.guess_type(path))
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Last-Modified", self.date_time_string(modified))
+            self.end_headers()
+            return io.BytesIO(data)
 
         def end_headers(self) -> None:
             if getattr(self, "_served_snapshot", None):
