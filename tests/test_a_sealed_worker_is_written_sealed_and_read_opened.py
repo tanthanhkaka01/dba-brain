@@ -32,12 +32,12 @@ from dbabrain.control.deploy_code import switch_script  # noqa: E402
 from dbabrain.jobs import sealed_node  # noqa: E402
 from dbabrain.lib import errors  # noqa: E402
 from dbabrain.lib import sealed_tree as T  # noqa: E402
+from conftest import worker_compose  # noqa: E402
 from dbabrain.lib.remote_host import RemoteEntry  # noqa: E402
 from dbabrain.lib.secret_text import encrypt_secret_text  # noqa: E402
 from dbabrain.lib.vault_file import new_identity  # noqa: E402
 
 PASSPHRASE = "a passphrase for this test only"
-TEMPLATE = Path(__file__).resolve().parents[1] / "docker-compose.runtime.yml"
 
 
 class LocalHost:
@@ -244,7 +244,7 @@ def test_seal_tree_seals_every_file_the_tree_keeps_and_proves_each(tmp_path):
 
 
 def test_the_compose_file_is_rewritten_to_the_sealed_layout_once():
-    text = TEMPLATE.read_text(encoding="utf-8")
+    text = worker_compose()
     assert not T.compose_is_sealed(text), "a comment showing the layout is not the layout"
     sealed = T.sealed_compose(text)
     assert T.compose_is_sealed(sealed) and T.sealed_compose(sealed) == sealed

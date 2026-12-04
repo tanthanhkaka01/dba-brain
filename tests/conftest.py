@@ -712,6 +712,40 @@ def shipped_config(name: str) -> Path:
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
+#: The worker layout ``lib.sealed_tree.sealed_compose`` rewrites, as a public checkout stands it in: the operator's
+#: ``docker-compose.runtime.yml`` is kept out of the export (``distribution.py``: its bind mounts and subnet are the
+#: estate's), and 2.0.0's CI failed five tests that read it there. The binds, the unlock file and the image are the
+#: worker's; nothing else of that file is needed.
+WORKER_COMPOSE_STAND_IN = """\
+# A worker's compose, as the deploy bundle lays it out (a stand-in for the tests).
+services:
+  dbabrain:
+    image: dbabrain:latest
+    container_name: dbabrain_daemon
+    restart: unless-stopped
+    init: true
+    environment:
+      DBABRAIN_CONFIG: config.json
+      DBABRAIN_UNLOCK_FILE: /run/dbabrain/unlock
+    ports:
+      - "8080:8080"
+    volumes:
+      - /run/dbabrain:/run/dbabrain
+      - ./config.json:/app/tools/dbabrain/config.json:ro
+      - ./data:/app/tools/dbabrain/data
+      - ./assets:/app/tools/dbabrain/assets
+      - ./logs:/app/tools/dbabrain/logs
+      - ./runtime:/app/tools/dbabrain/runtime
+"""
+
+
+def worker_compose() -> str:
+    """The worker's compose file as this checkout has it: the operator's ``docker-compose.runtime.yml`` - the one a
+    deploy rewrites, so the operator's suite keeps checking it - else :data:`WORKER_COMPOSE_STAND_IN` (the
+    ``shipped_config`` rule, for a file that is never shipped)."""
+    real = _REPO_ROOT / "docker-compose.runtime.yml"
+    return real.read_text(encoding="utf-8") if real.is_file() else WORKER_COMPOSE_STAND_IN
+
 
 def present_copies(*copies):
     """Every copy of a shipped file this checkout has: the operator's ``data/<name>.json`` only where it is.

@@ -26,11 +26,11 @@ pytest.importorskip("pyrage")
 
 from dbabrain.control.deploy_code import plan_compose  # noqa: E402
 from dbabrain.lib import sealed_tree as T  # noqa: E402
+from conftest import worker_compose  # noqa: E402
 from dbabrain.lib.vault_file import new_identity  # noqa: E402
 from dbabrain.sla.models import SlaPolicy  # noqa: E402
 from dbabrain.sla.months import get_month_availability, previous_month_cache_path  # noqa: E402
 
-TEMPLATE = Path(__file__).resolve().parents[1] / "docker-compose.runtime.yml"
 
 
 def _service(text: str) -> dict:
@@ -56,7 +56,7 @@ def test_the_sla_months_are_sealed_in_place_and_the_claims_are_in_memory():
 
 
 def test_a_sealed_compose_file_caps_what_docker_keeps_and_mounts_the_claims_in_memory():
-    fresh = T.sealed_compose(TEMPLATE.read_text(encoding="utf-8"))
+    fresh = T.sealed_compose(worker_compose())
     service = _service(fresh)
     assert service["logging"] == {"driver": "json-file", "options": {"max-size": "10m", "max-file": "1"}}
     assert any(item.split(":")[0].endswith("/runtime/metric_claims") for item in service["tmpfs"])
@@ -65,7 +65,7 @@ def test_a_sealed_compose_file_caps_what_docker_keeps_and_mounts_the_claims_in_m
 
 
 def test_a_worker_sealed_before_gets_the_cap_and_the_claims_tmpfs_at_its_next_deploy():
-    fresh = T.sealed_compose(TEMPLATE.read_text(encoding="utf-8"))
+    fresh = T.sealed_compose(worker_compose())
     older = _without_s9(fresh)
     assert "logging" not in _service(older) and "metric_claims" not in older
     plan = plan_compose(older, "dbabrain:9.9.9")
@@ -76,11 +76,11 @@ def test_a_worker_sealed_before_gets_the_cap_and_the_claims_tmpfs_at_its_next_de
 
 
 def test_a_logging_key_the_operator_set_is_left_alone():
-    fresh = T.sealed_compose(TEMPLATE.read_text(encoding="utf-8"))
+    fresh = T.sealed_compose(worker_compose())
     own = fresh.replace('max-size: "10m"', 'max-size: "50m"')
     assert T.with_log_cap(own) == own
     with pytest.raises(T.SealedTreeError):
-        T.with_log_cap(TEMPLATE.read_text(encoding="utf-8"))
+        T.with_log_cap(worker_compose())
 
 
 class _Store:

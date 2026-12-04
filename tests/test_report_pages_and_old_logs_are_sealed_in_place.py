@@ -41,12 +41,12 @@ from dbabrain.control.deploy_code import plan_compose  # noqa: E402
 from dbabrain.jobs import sealed_node  # noqa: E402
 from dbabrain.lib import secret_broker  # noqa: E402
 from dbabrain.lib import sealed_tree as T  # noqa: E402
+from conftest import worker_compose  # noqa: E402
 from dbabrain.lib.secret_text import encrypt_secret_text  # noqa: E402
 from dbabrain.lib.vault_file import new_identity  # noqa: E402
 from dbabrain.webhost.server import make_handler  # noqa: E402
 
 PASSPHRASE = "a passphrase for this test only"
-TEMPLATE = Path(__file__).resolve().parents[1] / "docker-compose.runtime.yml"
 
 
 @pytest.fixture
@@ -204,7 +204,7 @@ def test_the_migration_needs_only_the_public_keys_and_is_resumable(node, capsys)
 
 
 def test_a_worker_sealed_before_gets_the_output_tmpfs_at_its_next_deploy():
-    fresh = T.sealed_compose(TEMPLATE.read_text(encoding="utf-8"))
+    fresh = T.sealed_compose(worker_compose())
     assert "runtime/output:mode=0700" in fresh
     assert T.with_every_tmpfs(fresh) == fresh
     older = "\n".join(line for line in fresh.splitlines() if "runtime/output:" not in line) + "\n"
@@ -214,7 +214,7 @@ def test_a_worker_sealed_before_gets_the_output_tmpfs_at_its_next_deploy():
     assert "runtime/output:mode=0700" in plan.text
     assert any("runtime/output" in after for _before, after in plan.changes)
     with pytest.raises(T.SealedTreeError):
-        T.with_every_tmpfs(TEMPLATE.read_text(encoding="utf-8"))
+        T.with_every_tmpfs(worker_compose())
 
 
 def test_a_busy_broker_socket_is_asked_again_not_failed():
