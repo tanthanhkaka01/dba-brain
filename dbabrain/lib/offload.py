@@ -94,6 +94,11 @@ OFFLOAD_FIELDS: dict[str, Any] = {
     "offload_copy_timeout_seconds": 86400,       # one copy-files call (a round of copies)
     "offload_hash_timeout_seconds": 21600,       # one file-checksum call
     "offload_stall_seconds": 300,                # a read or write that stops moving this long fails its file
+    # How long smbclient waits for each SMB request of a share read (its -t; 20 is smbclient's own). The
+    # operator, 2026-12-10: 50.253's 14 GB DtradeProduction FULL failed 8 copies with
+    # "parallel_read returned NT_STATUS_IO_TIMEOUT" over a ~3.6 MB/s link - one read request outwaited
+    # smbclient's 20 s, not the copy's own limits. Written 20, what every share read has used so far.
+    "offload_smb_timeout_seconds": 20,
 }
 
 #: The run fields: name -> (lowest, highest) accepted. A pause of 0 is allowed; a timeout is not.
@@ -105,6 +110,7 @@ RUN_FIELD_RANGES: dict[str, tuple[int, int | None]] = {
     "offload_copy_timeout_seconds": (60, None),
     "offload_hash_timeout_seconds": (60, None),
     "offload_stall_seconds": (10, 86400),
+    "offload_smb_timeout_seconds": (5, 3600),
 }
 
 #: The three fields offload_retention replaced (0.37.0), one per level: seconds, 0 for good.
@@ -147,6 +153,8 @@ class BackupOffload:
     copy_timeout_seconds: int = 86400
     hash_timeout_seconds: int = 21600
     stall_seconds: int = 300
+    #: smbclient's wait for each SMB request when the source is read over its share (its -t).
+    smb_timeout_seconds: int = 20
     #: Whether a copy may replace a file already at its name on the repository.
     copy_overwrite: bool = False
     #: Whether each proven copy is encrypted with age at the repository, and a key's lifetime in days.
@@ -230,7 +238,9 @@ def parse_backup_offload(entry: dict[str, Any] | None, *, label: str = "backup",
     if isinstance(retry, bool) or not isinstance(retry, int) or not 0 <= retry <= MAX_COPY_MAX_RETRY:
         raise OffloadConfigError(f"{label}: offload_copy_max_retry must be a whole number 0 to "
                                  f"{MAX_COPY_MAX_RETRY}, got {retry!r}.")
-    retention = parse_repository_retention(raw[RETENTION_FIELD], label=label, db_type=db_type)
+    method = str(raw.get("oracle_backup_method") or "").strip().lower() if str(db_type).lower() == "oracle" else ""
+    retention = parse_repository_retention(raw[RETENTION_FIELD], label=label, db_type=db_type,
+                                           method=method if method in R.ORACLE_BACKUP_METHODS else "")
     run_values: dict[str, int] = {}
     for name, (low, high) in RUN_FIELD_RANGES.items():
         value = raw[name]
@@ -268,10 +278,12 @@ def parse_backup_offload(entry: dict[str, Any] | None, *, label: str = "backup",
         if parsed.source_share and not (parsed.source_username and parsed.source_password_ref):
             raise OffloadConfigError(f"{label}: offload_source_share needs offload_source_username and "
                                      "offload_source_password_ref - the login the worker reads the share with.")
-    if parsed.delete_source and str(db_type or "").strip().lower() == "oracle":
-        # Deleting a piece behind RMAN's back leaves RMAN listing it, and the next RESTORE picks it.
-        raise OffloadConfigError(f"{label}: offload_delete_source cannot be true on Oracle - RMAN owns its "
-                                 "pieces; delete them with RMAN (DELETE OBSOLETE), never by file.")
+    if parsed.delete_source and str(db_type or "").strip().lower() == "oracle" and method not in EXPORT_METHODS:
+        # Deleting a piece behind RMAN's back leaves RMAN listing it, and the next RESTORE picks it. An
+        # export's dump (exp / expdp, 2.88.31) has no RMAN record: it is a file, released like any other -
+        # the operator, 2026-12-08: *the plain file must be deleted at the source, nobody may reach it*.
+        raise OffloadConfigError(f"{label}: offload_delete_source cannot be true on an RMAN Oracle entry - RMAN "
+                                 "owns its pieces; delete them with RMAN (DELETE OBSOLETE), never by file.")
     if parsed.encrypt and not parsed.enabled:
         raise OffloadConfigError(f"{label}: offload_encrypt is true but offload_enabled is false - a file is "
                                  "encrypted on the repository, after its copy there is proven.")
@@ -280,6 +292,9 @@ def parse_backup_offload(entry: dict[str, Any] | None, *, label: str = "backup",
                                  "source file is deleted only after its copy on the repository is proven.")
     return parsed
 
+
+#: The Oracle backup methods whose files no RMAN owns: their dumps are released at the source like any file.
+EXPORT_METHODS = ("exp", "expdp")
 
 #: The engines whose backup script can hold its age cut to the files written before a moment
 #: (``RETENTION_ONLY_BEFORE``): SQL Server's, which cuts file by file. PostgreSQL's cuts whole chains
@@ -343,7 +358,8 @@ def _moment(value: str, *, label: str) -> str:
     return value
 
 
-def parse_repository_retention(raw: Any, *, label: str = "backup", db_type: str = "") -> R.Retention:
+def parse_repository_retention(raw: Any, *, label: str = "backup", db_type: str = "",
+                               method: str = "") -> R.Retention:
     """``offload_retention``: seconds per file type on the repository (0.37.0).
 
     ``{"FULL": 4320000, "LOG": 8640000, "default": "keep"}`` - each key a file type its engine writes
@@ -363,7 +379,7 @@ def parse_repository_retention(raw: Any, *, label: str = "backup", db_type: str 
     from dbabrain.lib.integrity import LEVEL_OF_FILE_TYPE
 
     engine = R.ENGINE_ALIASES.get(str(db_type or "").strip().lower(), str(db_type or "").strip().lower())
-    written = R.ENGINE_FILE_TYPES.get(engine, R.ALL_FILE_TYPES)
+    written = R.written_types(engine, method) if engine in R.ENGINE_FILE_TYPES else R.ALL_FILE_TYPES
     allowed = [t for t in written if t in LEVEL_OF_FILE_TYPE]
     windows: dict[str, int | None] = {}
     default: int | None = None
@@ -426,7 +442,10 @@ def retention_from_levels(entry: dict[str, Any], *, db_type: str = "") -> dict[s
     if all(v is None for v in seconds.values()):
         return {}
     engine = R.ENGINE_ALIASES.get(str(db_type or "").strip().lower(), str(db_type or "").strip().lower())
-    types = [t for t in R.ENGINE_FILE_TYPES.get(engine, R.ALL_FILE_TYPES) if t in LEVEL_OF_FILE_TYPE]
+    method = str(entry.get("oracle_backup_method") or "").strip().lower()
+    written = (R.written_types(engine, method if method in R.ORACLE_BACKUP_METHODS else "")
+               if engine in R.ENGINE_FILE_TYPES else R.ALL_FILE_TYPES)
+    types = [t for t in written if t in LEVEL_OF_FILE_TYPE]
     chain = set(R.CHAIN_MEMBERS.values())
     return {t: (R.KEEP if seconds[LEVEL_OF_FILE_TYPE[t]] is None else seconds[LEVEL_OF_FILE_TYPE[t]])
             for t in types if t not in chain}

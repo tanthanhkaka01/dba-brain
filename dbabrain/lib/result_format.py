@@ -36,6 +36,7 @@ from dbabrain.lib import errors
 import datetime
 import decimal
 import json
+import re
 from pathlib import Path
 from typing import Any
 from dbabrain.lib.paths import TOOL_ROOT  # noqa: F401 - one definition, see that module
@@ -55,6 +56,7 @@ __all__ = [
     "compact_json",
     "normalize_format",
     "render_result",
+    "said_once",
     "slim_plan_envelope",
     "slim_sql_envelope",
     "write_result",
@@ -88,6 +90,27 @@ def slim_sql_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
     if not slim.get("warnings"):
         slim.pop("warnings", None)
     return {**envelope, "data": slim}
+
+
+#: A run of text this long or longer that follows itself at once is a driver saying one thing twice.
+_REPEATED = re.compile(r"(.{40,}?)\1+", re.DOTALL)
+
+
+def said_once(envelope: dict[str, Any]) -> dict[str, Any]:
+    """A failed answer that says its error once (ORD 526, 2026-12-12): ``message`` is left out when it is the
+    ``error`` word for word, and a run the driver repeated back to back is kept once - pymssql prints its DB-Lib
+    lines twice, so a SQL Server that could not be reached read as the same three lines two times over, and then
+    again in ``message``. An answer that succeeded comes back unchanged."""
+    if envelope.get("success") is not False:
+        return envelope
+    error = envelope.get("error")
+    if not isinstance(error, str):
+        return envelope
+    once = _REPEATED.sub(r"\1", error)
+    shaped = {key: value for key, value in envelope.items()
+              if not (key == "message" and isinstance(value, str) and value in (error, once))}
+    shaped["error"] = once
+    return shaped
 
 
 def slim_plan_envelope(envelope: dict[str, Any], *, keep_plan: bool = False) -> dict[str, Any]:

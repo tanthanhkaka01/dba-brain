@@ -64,6 +64,8 @@ class BackupSpec:
     env: dict[str, str] = field(default_factory=dict)
     #: Seconds the script may run; ``None`` - stated as 0 - no limit. Always stated by the request.
     timeout: int | None = None
+    #: Seconds the new files' hashing may take (1.518 phase 4) - the backup entry's hash_timeout_seconds.
+    hash_timeout: int = 0
     dry_run: bool = False
     #: Where the script came from, for the answer. Not used to run anything.
     script_source: str = ""
@@ -107,6 +109,11 @@ def parse_backup_spec(request: dict[str, Any]) -> BackupSpec:
         raise BackupSpecError(f"timeout must be a whole number of seconds; got {timeout!r}.") from exc
     if timeout_seconds < 0:
         raise BackupSpecError("timeout must be 0 (no limit) or more seconds.")
+    # The new files are hashed over the share once the script ends (1.518 phase 4): stated, never 3600 of the code's.
+    hash_timeout = request.get("hash_timeout_seconds")
+    if isinstance(hash_timeout, bool) or not isinstance(hash_timeout, int) or not 10 <= hash_timeout <= 86400:
+        raise BackupSpecError("hash_timeout_seconds is required: how long hashing the new files may take, a whole "
+                              f"number of seconds from 10 to 86400 (the entry's hash_timeout_seconds); got {hash_timeout!r}.")
 
     return BackupSpec(
         db_type=db_type,
@@ -117,6 +124,7 @@ def parse_backup_spec(request: dict[str, Any]) -> BackupSpec:
         level=level,
         env=env,
         timeout=timeout_seconds or None,
+        hash_timeout=hash_timeout,
         dry_run=bool(request.get("dry_run")),
     )
 

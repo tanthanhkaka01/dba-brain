@@ -33,6 +33,7 @@ from typing import Any
 
 from dbabrain.db import backend as backend_mod
 from dbabrain.db import envelope_generations as G
+from dbabrain.db import store_keys
 from dbabrain.db.backend import StoreTarget
 from dbabrain.db.store import utc_now_text as utc_text
 from dbabrain.lib import errors
@@ -43,7 +44,8 @@ from dbabrain.lib.integrity import SHA256_HEX as _SHA256
 #: Bumped when this table changes.
 #: 2 (1.0.0, 1.411): the retire columns; UNIQUE (server, name, thumbprint) over the active rows only -
 #: a passphrase change seals each pair into a new row and retires the old one, never rewriting it.
-CERTIFICATE_VAULT_SCHEMA_VERSION = 2
+#: 3 (2.1.0, 1.537): ``replaced_by`` holds the row that replaced it by a foreign key (``store_keys``).
+CERTIFICATE_VAULT_SCHEMA_VERSION = 3
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS backup_certificates
@@ -117,7 +119,8 @@ class CertificateVault:
             G.migrate(conn, self.target.store.backend, table="backup_certificates",
                       old_constraint="uq_backup_certificates", index="uq_backup_certificates_active",
                       unique_columns=_UNIQUE, schema_sql=SCHEMA_SQL)
-            backend_mod.record_schema_version(conn, "CertificateVault", CERTIFICATE_VAULT_SCHEMA_VERSION)
+            if self.target.is_sqlite or store_keys.hold_foreign_keys(conn, store_keys.CERTIFICATE_TABLES):
+                backend_mod.record_schema_version(conn, "CertificateVault", CERTIFICATE_VAULT_SCHEMA_VERSION)
         backend_mod.mark_schema_ready("CertificateVault", self.target)
 
     # ------------------------------------------------------------------ #

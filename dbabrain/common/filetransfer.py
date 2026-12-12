@@ -103,7 +103,9 @@ def pack(request: dict[str, Any]) -> dict[str, Any]:
         raise FileTransferError(f"format must be one of {', '.join(FORMATS)}; got {fmt!r}.")
     if bool(folder) == bool(files):
         # Both, or neither. Both is a request that says two things; neither says nothing.
-        raise FileTransferError("give exactly one of folder or files.")
+        raise FileTransferError(
+            "give exactly one of folder or files" + (" - this request gives both" if files else " - it gives neither")
+            + ": files is an array of whole paths, each file named; folder is one directory, every file under it.")
 
     command = _pack_command(host, archive=archive, folder=folder, files=files, fmt=fmt)
     result = run(host, command, timeout=int(request.get("timeout_seconds") or 3600))
@@ -185,7 +187,17 @@ def push(request: dict[str, Any]) -> dict[str, Any]:
         parent = remote[:cut] if cut > 0 else remote
         if parent and parent != remote:
             _ensure_dir(host, parent)
-        session.sftp().put(local, remote)
+        if host.is_winrm:
+            # A Windows host reached by WinRM alone (1.510): no SFTP. Streamed straight to the path over
+            # the remoting pipeline - pypsrp's own copy() lands the file in the host's %TEMP% first, and a
+            # restore's certificate pair must lie nowhere but where it is imported from.
+            with open(local, "rb") as handle:
+                written, sha = session.put_stream(remote, iter(lambda: handle.read(1 << 20), b""))
+            if written != os.path.getsize(local) or sha != expected:
+                raise FileTransferError(f"pushing to {remote}: the host wrote {written} bytes, sha256 {sha}; "
+                                        f"sent {os.path.getsize(local)} bytes, sha256 {expected}.")
+        else:
+            session.sftp().put(local, remote)
     finally:
         session.close()
 

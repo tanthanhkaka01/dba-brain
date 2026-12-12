@@ -76,12 +76,19 @@ def apply(conn: Any, *, backend: str, schema_sql: dict[str, str]) -> list[dict[s
             # A view reading the table (metric_results_all) is rewritten by a rename to read the
             # old copy, and broken when it is dropped; in the legacy mode it keeps the table's name,
             # which the rebuilt table has again.
+            # The rebuilt table takes the archive's foreign key too (1.536), and the rows it held are
+            # copied as they were - a run they name may be gone - as PostgreSQL adds a key NOT VALID.
+            # SQLite reads the pragma only outside a transaction, hence the commit.
+            conn.commit()
+            conn.execute("PRAGMA foreign_keys = OFF")
             conn.execute("PRAGMA legacy_alter_table = ON")
             conn.execute(f"ALTER TABLE {table} RENAME TO {table}_before_key")
             conn.execute(_create_statement(schema_sql[table], table))
             conn.execute(f"INSERT INTO {table} SELECT * FROM {table}_before_key")
             conn.execute(f"DROP TABLE {table}_before_key")
             conn.execute("PRAGMA legacy_alter_table = OFF")
+            conn.commit()
+            conn.execute("PRAGMA foreign_keys = ON")
         entry["state"] = "keyed-now"
     return report
 

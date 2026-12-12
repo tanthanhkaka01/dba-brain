@@ -60,11 +60,15 @@ def sql_login(job: Any, *, secrets: dict[str, str] | None = None,
               data_dir: str | Path | None = None) -> dict[str, Any] | None:
     """The SQL Server login a backup job runs under, as the ``target`` block a listing takes.
 
-    The job's script logs in as ``MSSQL_USER`` (``sa`` when unset) with the secret behind
+    The job's script logs in as its ``env.MSSQL_USER`` with the secret behind
     ``env_secrets.MSSQL_PASSWORD``; the instance's address is the inventory's. ``None`` when the
     job states no such secret - a Windows job on integrated security - or the inventory does not
-    hold the instance: the caller then says the entry cannot be listed, by name.
+    hold the instance: the caller then says the entry cannot be listed, by name. An instance that states
+    no ``port`` raises :class:`dbabrain.lib.stated_facts.FactNotStated` (R50, 1.518 phase 4): it had been
+    listed on 1433, a number of this module's own. A job that hands a password and names no user raises it
+    too (1.518, the operator 2026-12-10: *sa must not be the default*): it had been listed as ``sa``.
     """
+    from dbabrain.lib import stated_facts
     from dbabrain.lib import data_sources
 
     ref = str((getattr(job, "env_secrets", None) or {}).get("MSSQL_PASSWORD") or "").strip()
@@ -76,9 +80,15 @@ def sql_login(job: Any, *, secrets: dict[str, str] | None = None,
     address = str((instance or {}).get("ip") or "").strip()
     if not address:
         return None
+    stated_facts.require_instance_facts(instance, facts=("port",))
     env = getattr(job, "env", None) or {}
-    return {"host": address, "port": int((instance or {}).get("port") or 1433),
-            "username": str(env.get("MSSQL_USER") or "sa"), "password": str(password)}
+    username = str(env.get("MSSQL_USER") or "").strip()
+    if not username:
+        raise stated_facts.FactNotStated(
+            f"backup job {getattr(job, 'label', job.server_id)} hands its script env_secrets.MSSQL_PASSWORD "
+            "and states no env.MSSQL_USER - the login it signs in as (no default; upgrade-config writes the "
+            "sa it ran as)")
+    return {"host": address, "port": int(instance["port"]), "username": username, "password": str(password)}
 
 
 def not_listable(job: Any, *, secrets: dict[str, str] | None = None,
@@ -88,8 +98,13 @@ def not_listable(job: Any, *, secrets: dict[str, str] | None = None,
     if engine in LISTABLE:
         return ""
     if engine == "sqlserver":
-        if sql_login(job, secrets=secrets, data_dir=data_dir):
-            return ""
+        from dbabrain.lib import stated_facts
+
+        try:
+            if sql_login(job, secrets=secrets, data_dir=data_dir):
+                return ""
+        except stated_facts.FactNotStated as exc:
+            return f"sqlserver backups are listed through the instance, and {exc}"
         return ("sqlserver backups are listed through the instance, and this job states no login "
                 "for it (env_secrets.MSSQL_PASSWORD); prune it with common.cli prune-backup-files "
                 "and a target block.")
@@ -129,6 +144,9 @@ def prune_job_request(job: Any, *, target: Any, secrets: dict[str, str] | None =
         "mode": mode,
         "delete": bool(delete),
         "dry_run": bool(dry_run),
+        # How long the listing may run - the entry's (1.518 phase 4); SQL Server's is the instance's own.
+        **({"timeout_seconds": int(job.listing_timeout_seconds)}
+           if str(job.db_type or "").strip().lower() != "sqlserver" else {}),
         "host": {
             "runtime": "docker" if target.container_name else "linux",
             "host": target.host,
@@ -227,7 +245,7 @@ def run_prune(
                                         data_dir=data_dir)
             request["allow_mass_delete"] = bool(allow_mass_delete)
             result = _prune_one(request, secrets=secrets, catalog=catalog, server_id=item.server_id,
-                                force=bool(force))
+                                force=bool(force), delete_timeout=int(item.hash_timeout_seconds))
         except Exception as exc:  # noqa: BLE001 - one entry must not stop the rest.
             summary["failed"] += 1
             summary["jobs"].append({"job": item.label, "status": "error", "error": str(exc)})
@@ -301,7 +319,7 @@ def catalog_facts(catalog: Any, *, server_id: str, paths: list[str]) -> dict[str
     return facts
 
 
-def _prune_one(request: dict[str, Any], *, secrets: dict[str, str], catalog: Any = None,
+def _prune_one(request: dict[str, Any], *, secrets: dict[str, str], delete_timeout: int, catalog: Any = None,
                server_id: str = "", force: bool = False) -> dict[str, Any]:
     """List, judge, and (when the request says so) delete.
 
@@ -346,7 +364,9 @@ def _prune_one(request: dict[str, Any], *, secrets: dict[str, str], catalog: Any
     cleanup = verified_cleanup.delete_files(
         host=request["host"], paths=paths,
         facts=catalog_facts(catalog, server_id=server_id, paths=paths),
-        must_be_under=str(request["path"]), force=bool(force))
+        must_be_under=str(request["path"]), force=bool(force),
+        # Each file's delete hashes it first: the entry's hash_timeout_seconds (1.518 phase 4).
+        timeout_seconds=int(delete_timeout))
     return {**plan, "deleted": cleanup}
 
 

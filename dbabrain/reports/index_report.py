@@ -24,7 +24,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from dbabrain.lib import engine_sections, page_banner, page_kit, page_style, report_archive
+from dbabrain.lib import data_sources, engine_sections, page_banner, page_kit, page_style, report_archive
+from dbabrain.db import lockdown_store
 from dbabrain.db.metric_store import MetricStore
 from dbabrain.lib.timezone import display_now, format_display, format_display_text
 from dbabrain.db import DbaBrainStore
@@ -562,7 +563,7 @@ def write_index_report_html(entry: dict[str, Any], text: str, out_dir: Path,
         f"<title>Index Usage — {_escape(server_id)}</title>"
         "<style>" + page_style.CSS + _INDEX_PAGE_CSS + page_banner.CSS + "</style></head><body>"
         '<header class="masthead"><div class="wrap">'
-        + page_banner.render(
+        + page_banner.render(alert=lockdown_store.page_notice(), console=data_sources.console_href(),
             title="Index Usage",
             scope=server_id,
             # The moment the numbers were measured, not the moment the file was written. A page

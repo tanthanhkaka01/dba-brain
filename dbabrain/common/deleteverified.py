@@ -47,8 +47,17 @@ WinRM - and POSIX ``sh`` for ``linux`` / ``docker`` / ``k8s`` (no bash-only synt
 ``sh`` may be dash or busybox). Windows hashes through .NET, as ``file-checksum`` does, so a 2008 R2
 host with PowerShell 2.0 runs it too.
 
+**A host reached over WMI (Windows Server 2003) is worked over its drive's share** (2.88.31): it has no
+PowerShell, so the script above cannot run there. The same steps run from this node instead, through
+:mod:`dbabrain.common.smb` - the entry looked at (a folder is refused, never mistaken for a missing
+file), its size held to the stated bytes, its bytes streamed and hashed here as ``file-checksum`` hashes
+them, its size and time read again, the sha256 held to the stated one, ONE file removed and looked for
+again - and the answer is the same tokens. The operator, 2026-12-08: *the plain file must be deleted,
+nobody may reach it* - the 8i exports' dumps are released this way once their repository copy is proven.
+
 **Oracle: this removes the file, not RMAN's record of it** - the same warning as ``delete-file``; the
-offload never releases an Oracle source (``lib.offload`` refuses the flag there).
+offload never releases an RMAN Oracle source (``lib.offload`` refuses the flag there); an export's
+dump (``exp`` / ``expdp``) has no RMAN record and is released like any file.
 
 **The forced delete of one file nobody recorded** (0.38.0, 1.329 - :func:`delete_forced_file`,
 ``delete-file`` with ``"force": true``). The old ``delete-file`` / ``delete-files`` are gone: a list
@@ -71,7 +80,6 @@ import re
 import shlex
 from typing import Any
 
-from dbabrain.common.filechecksum import HASH_TIMEOUT_SECONDS
 from dbabrain.common.hostcmd import WINDOWS, Host, HostCommandError, open_session, parse_host, run
 from dbabrain.lib import errors
 from dbabrain.lib.integrity import SHA256_HEX as _SHA256
@@ -144,9 +152,13 @@ def delete_forced_file(request: dict[str, Any]) -> dict[str, Any]:
     path, root = _validated_path(request, host=host)
     dry_run = _flag(request.get("dry_run"), "dry_run")
     timeout = _timeout(request.get("timeout_seconds"))
-    script = (windows_file_script(path, size=None, sha256=None, dry_run=dry_run) if host.is_windows
-              else posix_file_script(path, size=None, sha256=None, dry_run=dry_run))
-    row = _forced_row(_run_and_read(host, script, timeout=timeout), path=path, root=root)
+    if host.is_wmi:
+        found = _file_over_share(host, path, size=None, sha256=None, dry_run=dry_run, timeout=timeout)
+    else:
+        script = (windows_file_script(path, size=None, sha256=None, dry_run=dry_run) if host.is_windows
+                  else posix_file_script(path, size=None, sha256=None, dry_run=dry_run))
+        found = _run_and_read(host, script, timeout=timeout)
+    row = _forced_row(found, path=path, root=root)
     return {"file": row, "deleted": row["status"] == DELETED, "dry_run": dry_run, "forced": True}
 
 
@@ -197,9 +209,7 @@ def delete_empty_folders(request: dict[str, Any], *, open_session: Any = None) -
     timeout = _timeout(request.get("timeout_seconds"))
 
     def one(session: Any, item: dict[str, Any]) -> dict[str, Any]:
-        script = (windows_folder_script(item["path"], dry_run=dry_run) if host.is_windows
-                  else posix_folder_script(item["path"], dry_run=dry_run))
-        return _folder_row(_run_and_read(host, script, timeout=timeout, session=session),
+        return _folder_row(_folder_found(host, item["path"], dry_run=dry_run, timeout=timeout, session=session),
                            path=item["path"], root=item["root"])
 
     def untouched(item: dict[str, Any], reason: str) -> dict[str, Any]:
@@ -213,10 +223,99 @@ def delete_empty_folders(request: dict[str, Any], *, open_session: Any = None) -
 def _delete_one_file(host: Host, facts: dict[str, Any], *, dry_run: bool, timeout: int,
                      session: Any) -> dict[str, Any]:
     path, size, sha256 = facts["path"], facts["size"], facts["sha256"]
-    script = (windows_file_script(path, size=size, sha256=sha256, dry_run=dry_run) if host.is_windows
-              else posix_file_script(path, size=size, sha256=sha256, dry_run=dry_run))
-    found = _run_and_read(host, script, timeout=timeout, session=session)
+    if host.is_wmi:
+        found = _file_over_share(host, path, size=size, sha256=sha256, dry_run=dry_run, timeout=timeout)
+    else:
+        script = (windows_file_script(path, size=size, sha256=sha256, dry_run=dry_run) if host.is_windows
+                  else posix_file_script(path, size=size, sha256=sha256, dry_run=dry_run))
+        found = _run_and_read(host, script, timeout=timeout, session=session)
     return _file_row(found, path=path, name=facts["name"], size=size, sha256=sha256, root=facts["root"])
+
+
+def _folder_found(host: Host, path: str, *, dry_run: bool, timeout: int, session: Any = None) -> dict[str, Any]:
+    if host.is_wmi:
+        return _folder_over_share(host, path, dry_run=dry_run, timeout=timeout)
+    script = (windows_folder_script(path, dry_run=dry_run) if host.is_windows
+              else posix_folder_script(path, dry_run=dry_run))
+    return _run_and_read(host, script, timeout=timeout, session=session)
+
+
+# --------------------------------------------------------------------------- #
+# A host reached over WMI: the same steps, over its drive's share (2.88.31)
+# --------------------------------------------------------------------------- #
+def _share_of(host: Host, path: str, *, timeout: int) -> tuple[dict[str, Any], str]:
+    from dbabrain.common import filechecksum
+    from dbabrain.lib import wmi_run
+
+    share, subpath = wmi_run.admin_share(path)
+    return filechecksum._share_request(host, share, timeout=timeout), subpath
+
+
+def _token(token: str, size: Any = "", sha256: str = "", reason: str = "") -> dict[str, Any]:
+    return {"token": token, "size": "" if size is None else str(size), "sha256": sha256, "reason": reason[:1000]}
+
+
+def _file_over_share(host: Host, path: str, *, size: int | None, sha256: str | None, dry_run: bool,
+                     timeout: int) -> dict[str, Any]:
+    """:func:`windows_file_script`'s steps for a host with no PowerShell, run from here over its share."""
+    from dbabrain.common import filechecksum, smb
+
+    try:
+        request, subpath = _share_of(host, path, timeout=timeout)
+        first = smb.stat_entry(request, subpath)
+        if first is None:
+            return _token("MISSING")
+        if first["directory"]:
+            return _token("DIR")
+        length = int(first["size_bytes"])
+        if size is not None and length != size:
+            return _token("SIZE", length)
+        try:
+            digest, read = filechecksum._read_share_file(request, subpath)
+        except (filechecksum.FileChecksumError, smb.SmbError, OSError) as exc:
+            return _token("UNREADABLE", length, reason=str(exc))
+        again = smb.stat_entry(request, subpath)
+        if (again is None or read != length or int(again["size_bytes"]) != length
+                or again.get("modified_epoch") != first.get("modified_epoch")):
+            return _token("CHANGED", read, digest)
+        if sha256 is not None and digest != sha256:
+            return _token("SHA", length, digest)
+        if dry_run:
+            return _token("WOULD", length, digest)
+        why = smb.remove_file(request, subpath)
+        if why:
+            return _token("FAILED", length, digest, why)
+        if smb.stat_entry(request, subpath) is not None:
+            return _token("FAILED", length, digest, "still there after the delete")
+        return _token("DELETED", length, digest)
+    except (smb.SmbError, filechecksum.FileChecksumError, ValueError) as exc:
+        return _token("FAILED", reason=str(exc))
+
+
+def _folder_over_share(host: Host, path: str, *, dry_run: bool, timeout: int) -> dict[str, Any]:
+    """:func:`windows_folder_script`'s steps over the share: only a folder holding nothing goes."""
+    from dbabrain.common import filechecksum, smb
+
+    try:
+        request, subpath = _share_of(host, path, timeout=timeout)
+        entry = smb.stat_entry(request, subpath)
+        if entry is None:
+            return _token("MISSING")
+        if not entry["directory"]:
+            return _token("FILE")
+        count = smb.count_entries(request, subpath)
+        if count:
+            return _token("NOT_EMPTY", count)
+        if dry_run:
+            return _token("WOULD")
+        why = smb.remove_empty_folder(request, subpath)
+        if why:
+            return _token("FAILED", reason=why)
+        if smb.stat_entry(request, subpath) is not None:
+            return _token("FAILED", reason="still there after the delete")
+        return _token("DELETED")
+    except (smb.SmbError, filechecksum.FileChecksumError, ValueError) as exc:
+        return _token("FAILED", reason=str(exc))
 
 
 def _each(host: Host, items: list[dict[str, Any]], one: Any, untouched: Any, *,
@@ -225,7 +324,8 @@ def _each(host: Host, items: list[dict[str, Any]], one: Any, untouched: Any, *,
     a success stops it, and every later item is answered by ``untouched`` - never sent."""
     session = None
     rows: list[dict[str, Any]] = []
-    if not host.is_local:
+    # A host reached over WMI is worked over its share, one smbclient call per step: no session to hold.
+    if not host.is_local and not host.is_wmi:
         try:
             session = (opener or open_session)(host)
         except HostCommandError as exc:
@@ -262,11 +362,7 @@ def delete_empty_folder(request: dict[str, Any]) -> dict[str, Any]:
     path, root = _validated_path(request, host=host)
     dry_run = _flag(request.get("dry_run"), "dry_run")
     timeout = _timeout(request.get("timeout_seconds"))
-
-    script = (windows_folder_script(path, dry_run=dry_run) if host.is_windows
-              else posix_folder_script(path, dry_run=dry_run))
-    found = _run_and_read(host, script, timeout=timeout)
-    row = _folder_row(found, path=path, root=root)
+    row = _folder_row(_folder_found(host, path, dry_run=dry_run, timeout=timeout), path=path, root=root)
     return {"folder": row, "deleted": row["status"] == DELETED, "dry_run": dry_run}
 
 
@@ -541,6 +637,11 @@ def _no_duplicates(paths: list[str], *, host: Host, field: str) -> None:
 
 def _host(request: dict[str, Any]) -> Host:
     host = parse_host(request.get("host"))
+    if host.is_wmi and not host.smb_min_protocol:
+        # Its files are worked over its share, at the dialect it speaks - stated, never assumed.
+        raise DeleteVerifiedError(f"{host.host} is reached over wmi and its files are deleted over its share: "
+                                  "state host.smb_min_protocol (cmd_access.smb_min_protocol on its instance - "
+                                  "NT1 for Windows Server 2003).")
     if host.is_local and not host.is_windows and os.name == "nt":
         # `run` uses this machine's shell: a POSIX script handed to cmd.exe does not do what it says.
         raise DeleteVerifiedError('host.runtime must be "windows" for a path on this Windows machine.')
@@ -579,11 +680,11 @@ def _flag(value: Any, field: str) -> bool:
 
 
 def _timeout(value: Any) -> int:
-    if value is None:
-        # A 60 GB FULL is hashed before it is deleted, so the delete's limit is the hash's.
-        return HASH_TIMEOUT_SECONDS
+    # Stated by the request (1.518 phase 4): a 60 GB FULL is hashed before it is deleted, so the caller
+    # sends its entry's hash_timeout_seconds; the hour that stood in for a missing one was this code's.
     if isinstance(value, bool) or not isinstance(value, int) or value < 10:
-        raise DeleteVerifiedError(f"timeout_seconds must be a whole number, 10 or more; got {value!r}.")
+        raise DeleteVerifiedError("timeout_seconds is required: how long one delete (its hashing included) may "
+                                  f"take on the host, a whole number of seconds, 10 or more; got {value!r}.")
     return value
 
 

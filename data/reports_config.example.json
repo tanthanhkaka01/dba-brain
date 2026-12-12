@@ -2,11 +2,24 @@
   "report_base_url": "",
   "notes": [
     "'inventory_exclude_ip_prefixes' lists server ip prefixes the inventory pages leave out. It was a constant in dbabrain/lib/inventory_render.py until 2026-08-21, which meant the rendering library itself decided which of this estate's machines nobody gets to see. Empty means show everything.",
-    "Every 'time_window' hour and day bound is read in the timezone DBA Brain runs in - the 'timezone' field in config.json - on every node, whatever clock the host or container keeps. So 'from_hour': 1 is 01:00 there, not 01:00 UTC and not 01:00 on the machine. There is no per-entry timezone: one declaration decides every window in every file. Changing it moves every schedule that names an hour, so set it before the first scheduled run."
+    "Every 'time_window' hour and day bound is read in the timezone DBA Brain runs in - the 'timezone' field in config.json - on every node, whatever clock the host or container keeps. So 'from_hour': 1 is 01:00 there, not 01:00 UTC and not 01:00 on the machine. There is no per-entry timezone: one declaration decides every window in every file. Changing it moves every schedule that names an hour, so set it before the first scheduled run.",
+    "'restart_notice_hours' is how long a host or instance restart stays news (HOST_RESTART, INSTANCE_RESTART): every report page leads with a red block naming the restarts in it, and a restart's Telegram message counts the server's restarts in it. 0 or absent is no block. The operator, 2026-12-11: by a period, 24 hours or so.",
+    "'backup_exempt_databases' names, by engine, the databases no backup is asked of: the restore page lists every database an instance reports (DATABASE_CONFIG) that has no backup in the catalog, less these. SQL Server's tempdb cannot be backed up; master, model and msdb can and normally are - list them here only when the estate decides they are not. Edit this list, never the code (2026-12-10).",
+    "'repository_capacity' sets the backup repositories' line on the backup and restore pages (2.1, 1.564): each repository (an offload_server_id and the mount its offload_folder is on) with its size as the host's OS_DISK_USAGE read it, a level (WARNING from warn_used_percent, CRITICAL from critical_used_percent of the size used), and the forecast: the growth of growth_window_days of the catalog's copies less what each entry's offload_retention deleted, whether it still fits forecast_days from now, the day it is expected full. Nothing stated, no level and no forecast."
   ],
   "inventory_exclude_ip_prefixes": [
     "192.168.18."
   ],
+  "restart_notice_hours": 24,
+  "backup_exempt_databases": {
+    "sqlserver": ["tempdb"]
+  },
+  "repository_capacity": {
+    "warn_used_percent": 80,
+    "critical_used_percent": 90,
+    "forecast_days": 90,
+    "growth_window_days": 14
+  },
   "reports": [
     {
       "report_code": "rp_metric_daily_logging",

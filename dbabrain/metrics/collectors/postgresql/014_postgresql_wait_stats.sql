@@ -23,7 +23,8 @@
 --     whatever waited. SQL Server's floor is 10% of the CPUs and never under 2; PostgreSQL cannot
 --     read its CPU count from SQL, so the floor is that minimum, 2.
 --   * WARNING when the top wait is one that is a verdict about the server - I/O, in-memory
---     contention (LWLock), a pinned buffer, a commit waiting for a synchronous standby - and holds
+--     contention (LWLock), a pinned or locked buffer (BufferPin; Buffer from 19), a commit waiting
+--     for a synchronous standby - and holds
 --     busy_share_pct (50%) of every sampled wait.
 --   * heavyweight lock waits (Lock) are ranked and reported, never graded:
 --     LOCK_BLOCKING_SESSIONS and LOCK_TRANSACTION_HOLDERS already alert on blocking with the
@@ -78,7 +79,9 @@ waits AS (
                WHEN c.wait_type = 'IO' AND c.wait_event LIKE 'WAL%' THEN 'WAL write or flush latency'
                WHEN c.wait_type = 'IO' THEN 'file I/O'
                WHEN c.wait_type = 'LWLock' THEN 'in-memory contention (buffer mapping, WAL insertion, lock manager)'
-               WHEN c.wait_type = 'BufferPin' THEN 'a buffer pinned by another session'
+               -- PostgreSQL 19 renamed the type BufferPin to Buffer (BufferCleanup, and the buffer content
+               -- locks that were LWLock:BufferContent - BufferShared, BufferShareExclusive, BufferExclusive).
+               WHEN c.wait_type IN ('BufferPin', 'Buffer') THEN 'a buffer pinned or locked by another session'
                WHEN c.wait_type = 'IPC' AND c.wait_event = 'SyncRep' THEN 'commits waiting for a synchronous standby'
            END AS pressure
     FROM counted AS c

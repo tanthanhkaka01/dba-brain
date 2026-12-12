@@ -561,8 +561,12 @@ class SqlSettingError(errors.InvalidConfig):
     """A metric's ``sql_settings`` names something its SQL file cannot take."""
 
 
-#: ``DECLARE @name <type> = <number>;`` on a line of its own - the one shape a setting may fill.
+#: ``DECLARE @name <type> = <number>;`` on a line of its own - the T-SQL shape a setting may fill.
 _SQL_SETTING_DECLARE = r"^(?P<head>[ \t]*DECLARE[ \t]+@{name}[ \t]+[A-Za-z][A-Za-z0-9(), \t]*=[ \t]*)(?P<value>-?[0-9][0-9.]*)(?P<tail>[ \t]*;)"
+#: ``<number> AS name`` on a line of its own, in a ``params`` CTE - the Oracle and PostgreSQL shape
+#: (neither reads a T-SQL ``DECLARE``): an optional ``SELECT`` before it, an optional comma and
+#: ``--`` comment after it, nothing else on the line (2.1.0, 1.552).
+_SQL_SETTING_PARAM = r"^(?P<head>[ \t]*(?:SELECT[ \t]+)?)(?P<value>-?[0-9][0-9.]*)(?P<tail>[ \t]+AS[ \t]+{name}[ \t]*,?[ \t]*(?:--[^\n]*)?)$"
 
 
 def apply_sql_settings(sql_text: str, settings: "dict[str, Any] | None") -> str:
@@ -577,7 +581,15 @@ def apply_sql_settings(sql_text: str, settings: "dict[str, Any] | None") -> str:
         DECLARE @lock_scan_skip_above bigint = 500000;
 
     The file stays runnable by hand exactly as it is - the default is in it - and a node that
-    states another number runs with that one.
+    states another number runs with that one. Oracle and PostgreSQL have no ``DECLARE``: their
+    files state the default in a ``params`` CTE, one setting a line::
+
+        WITH params AS (
+            SELECT
+                24 AS window_hours,
+                14 AS expiring_days
+            FROM dual
+        )
 
     Deliberately narrow, because this writes into SQL text:
 
@@ -598,12 +610,13 @@ def apply_sql_settings(sql_text: str, settings: "dict[str, Any] | None") -> str:
             raise SqlSettingError(
                 f"sql_settings.{key} must be a number; got {type(value).__name__} {value!r}.")
         number = repr(int(value)) if float(value).is_integer() else repr(float(value))
-        pattern = re.compile(_SQL_SETTING_DECLARE.format(name=re.escape(key)),
-                             re.IGNORECASE | re.MULTILINE)
-        found = pattern.findall(text)
-        if len(found) != 1:
+        patterns = [re.compile(shape.format(name=re.escape(key)), re.IGNORECASE | re.MULTILINE)
+                    for shape in (_SQL_SETTING_DECLARE, _SQL_SETTING_PARAM)]
+        found = sum(len(pattern.findall(text)) for pattern in patterns)
+        if found != 1:
             raise SqlSettingError(
-                f"sql_settings.{key}: the SQL file must declare it exactly once as "
-                f"'DECLARE @{key} <type> = <number>;' on its own line; found {len(found)}.")
-        text = pattern.sub(lambda match: match.group("head") + number + match.group("tail"), text)
+                f"sql_settings.{key}: the SQL file must declare it exactly once, on its own line, as "
+                f"'DECLARE @{key} <type> = <number>;' or '<number> AS {key}'; found {found}.")
+        for pattern in patterns:
+            text = pattern.sub(lambda match: match.group("head") + number + match.group("tail"), text)
     return text

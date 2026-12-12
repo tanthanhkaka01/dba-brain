@@ -102,15 +102,18 @@ class _Gate:
     def _stored(self, names: list[str]) -> dict:
         return self.catalog.stored_files(server_id=self.config.source_id, file_names=names) if self.catalog else {}
 
-    @staticmethod
-    def hash_targets(remote: RemoteHost):
-        """The Linux target, hashed on itself - one ``common.cli file-checksum`` per batch."""
+    def hash_targets(self, remote: RemoteHost):
+        """The Linux target, hashed on itself - one ``common.cli file-checksum`` per batch, as long as the entry's
+        ``hash_timeout_seconds`` says (1.518 phase 4)."""
         from dbabrain.transport import common_cli
+
+        timeout = int(self.config.hash_timeout_seconds)
 
         def batch(paths: list[str]) -> dict:
             if not paths:
                 return {}
-            answer = common_cli.run("file-checksum", {"host": remote.host_block(), "paths": list(paths)})
+            answer = common_cli.run("file-checksum", {"host": remote.host_block(), "paths": list(paths),
+                                                      "timeout_seconds": timeout}, timeout_seconds=timeout + 60)
             return {item["path"]: (item["sha256"], item.get("size_bytes")) for item in answer.get("files") or []}
         return batch
 
@@ -607,10 +610,6 @@ def copy_backup_file_with_logging(
     return result
 
 
-#: How long opening a session to the Linux restore target may take; a command itself is unbounded.
-SSH_CONNECT_TIMEOUT_SECONDS = 30
-
-
 def open_ssh_connection(config: BackupRestoreConfig) -> RemoteHost:
     """The Linux restore target, reached through ``common.cli`` - ``run-cmd``, ``push-file``.
 
@@ -626,13 +625,18 @@ def open_ssh_connection(config: BackupRestoreConfig) -> RemoteHost:
             f"Target context mismatch: restore_id={config.restore_id} target_host={config.vm_credential_target} "
             "target_os_type=windows cannot execute remote_exec_type=ssh."
         )
+    if config.remote_command_timeout_seconds < 1:
+        # It bounds opening the session; 0 fell back to 30 s written in the code (1.518: no fallback).
+        raise errors.Refused(f"restore_id={config.restore_id}: target.remote_command_timeout_seconds must be "
+                             f"1 or more - it bounds opening the SSH session; got "
+                             f"{config.remote_command_timeout_seconds}.")
     password = resolve_password_ref(config.vm_password_env) if config.vm_password_env else ""
     if config.vm_password_env and not password:
         raise errors.NotConfigured(f"password not found for vm_password_env={config.vm_password_env}")
     return RemoteHost(
         host=config.vm_credential_target, username=config.vm_username, password=password,
         auth_type="password" if config.vm_password_env else "key",
-        connect_timeout_seconds=config.remote_command_timeout_seconds or SSH_CONNECT_TIMEOUT_SECONDS,
+        connect_timeout_seconds=config.remote_command_timeout_seconds,
         call=common_cli.run_allowing_failure)
 
 

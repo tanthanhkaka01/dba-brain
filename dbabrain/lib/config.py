@@ -386,6 +386,14 @@ class DbaBrainConfig:
     # exports - often business data, and nothing removed them, so they only grew (review 0.25.0,
     # F4.3). The daemon sweeps by age; 0 keeps them for ever.
     output_retention_days: int = DEFAULT_OUTPUT_RETENTION_DAYS
+    # The NTP servers every instance's clock is judged against (2.1.0, 1.505), nearest first:
+    # ``clock.reference`` in config.json. No default - a name in code that points outside it would be
+    # a host this estate never chose - and none is "not configured", a state: the clock metric then
+    # stores each server's time against this node's and grades nothing.
+    clock_reference: tuple[str, ...] = ()
+    # Where ``sql_tasks run-sql-adhoc`` keeps each run's SQL and answer (1.560): ``sql_adhoc_archive_dir`` in
+    # config.json, relative to the file. No default - unset keeps nothing, a state, not a failure.
+    sql_adhoc_archive_dir: Path | None = None
 
     def __post_init__(self) -> None:
         """Keep ``sqlite_path`` and ``store`` from ever disagreeing.
@@ -596,7 +604,30 @@ def parse_config(raw: dict[str, Any], *, base_dir: Path) -> DbaBrainConfig:
         node_role=node_role,
         timezone=display_timezone,
         output_retention_days=_output_retention_days(raw),
+        clock_reference=_clock_reference(raw),
+        sql_adhoc_archive_dir=_sql_adhoc_archive_dir(raw, base_dir=base_dir),
     )
+
+
+def _sql_adhoc_archive_dir(raw: dict[str, Any], *, base_dir: Path) -> Path | None:
+    value = raw.get("sql_adhoc_archive_dir")
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"config.json: sql_adhoc_archive_dir must be a folder path; got {value!r}.")
+    path = Path(value.strip())
+    return path if path.is_absolute() else base_dir / path
+
+
+def _clock_reference(raw: dict[str, Any]) -> tuple[str, ...]:
+    clock = raw.get("clock")
+    if clock is None:
+        return ()
+    servers = clock.get("reference") if isinstance(clock, dict) else None
+    if not isinstance(servers, list) or not all(isinstance(one, str) and one.strip() for one in servers):
+        raise ValueError("config.json: clock.reference must be a list of NTP server names (host or host:port), "
+                         f"nearest first; got {servers!r}.")
+    return tuple(one.strip() for one in servers)
 
 
 def _output_retention_days(raw: dict[str, Any]) -> int:

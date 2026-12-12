@@ -64,7 +64,7 @@ Severity emoji: `dbabrain.telegram.api.send_message` prefixes every outgoing bod
 > `[part 2/2]` report continuations this mechanism exists to tag were still going out bare.
 > `row_value()` returns `None` for a missing column instead of raising (so an un-migrated store
 > still delivers), which is why nothing failed loudly. Regression test:
-> `tests/test_telegram_severity_emoji.py::test_a_queued_row_keeps_its_declared_message_type_when_it_is_read_back`.
+> `tests/telegram/test_telegram_severity_emoji.py::test_a_queued_row_keeps_its_declared_message_type_when_it_is_read_back`.
 
 Every app queues through **`dbabrain.db.queue_message.queue_message`**, which writes the row in the app's own process (0.25.0: it no longer starts `db.cli` for it) - one entry point, so the vocabulary cannot fork per app. It and the CLI below take **one path from a request to a row**, `dbabrain.db.telegram_queue.queue_from_request`: the store (the caller's, the request's `store` block, or `config.json`'s), the eleven fields, and the type through `queue_telegram_message` - so a script's message is stored exactly as an app's. Callers rarely hold a display type; they hold a `level` (`logging`/`warning`/`error`/`critical`) and often a `phase` (`START`/`END`/`ERROR`) or a status, and `message_type_for()` maps those once. `DbaBrainStore.insert_telegram_send_message` stays public for the store's own use and for tests; application code should not call it directly.
 
@@ -263,7 +263,7 @@ sent. A read timing out and a connection closed without a response were not even
 - **`run-workflow` / `save-updates` end as a state** (`skipped`, *Telegram not reached this pass*, exit 0) when
   the road or a rate limit stops them - an error cost the bot the daemon's retry interval each time.
 
-Held by `tests/test_a_message_outlives_telegram_being_unreachable.py`.
+Held by `tests/telegram/test_a_message_outlives_telegram_being_unreachable.py`.
 
 ## How to Run
 
@@ -315,7 +315,7 @@ Validate command JSON and run focused tests:
 
 ```powershell
 python -m json.tool data/telegram_support_commands.json
-pytest tests/test_telegram_command_permissions.py
+pytest tests/telegram/test_telegram_command_permissions.py
 ```
 
 ## Useful Manual Queries
@@ -382,7 +382,7 @@ independently, and the bot followed whichever order entries happened to be appen
 
 The order is: **`spbot_status` first, `spbot_self_status` second, everything that only *lists*
 before everything that *runs***, and within the runnable half ascending by what a command can break
-— so the last line of the menu is the one that restarts a host. `tests/test_the_command_menu_has_one_order.py`
+— so the last line of the menu is the one that restarts a host. `tests/telegram/test_the_command_menu_has_one_order.py`
 holds the document and the config to it.
 
 It is a **float** so a new command can be slotted between two that exist — `2.5` between `2` and `3`
@@ -605,7 +605,7 @@ position 2) and `task_params` (`/spbot_run_sql_task` position 3) are declared.
 > A `consume_rest` tail is now taken from the raw message text
 > (`split_with_verbatim_tail`), so quotes, line breaks and indentation arrive exactly as typed.
 > Head arguments are still read with quotes honoured, because `render_command_line` writes them
-> that way. Pinned by `tests/test_telegram_command_line_round_trip.py`.
+> that way. Pinned by `tests/lib/test_telegram_command_line_round_trip.py`.
 
 **A binary body cannot go inline at all.** `/spbot_xlsx_to_table`'s `xlsx_base64` declares
 `accept_file: true` with `file_encoding: "base64"`: a spreadsheet is a zip, and decoding it as
@@ -671,7 +671,7 @@ So the rule to design against is narrower than "one word everywhere":
 > `choice` values for everything else.
 
 What enforces it: `options[].value` must be a single token and `consume_rest` may only be the last
-parameter — both in `tests/test_telegram_commands_are_shippable.py`. The rest is the shape of the
+parameter — both in `tests/lib/test_telegram_commands_are_shippable.py`. The rest is the shape of the
 command you write, which is why it is written down here.
 
 ### Back, Skip and Cancel (2026-09-09)
@@ -763,7 +763,7 @@ server, then lists that server's databases, then lists the chosen database's sch
 | Database name? | `list-databases {"target": "<server_id>"}` |
 | Schema? | `list-schemas {"target": "<server_id>", "database_name": "<database>"}` |
 
-Two properties are deliberate and both are held by `tests/test_telegram_prompt_choices.py`:
+Two properties are deliberate and both are held by `tests/lib/test_telegram_prompt_choices.py`:
 
 * **The listing is an aid, never a gate.** Every way of failing to produce one — unreachable
   instance, wrong credential, an engine `list-schemas` does not know, a timeout, a response
@@ -980,7 +980,7 @@ dbabrain's AI, set in the config json*). `data/ai_assist.json` `assistant_name` 
 `Phanes`; one line of 1 to 40 characters, not starting with `/` or `@`) is read wherever the
 assistant speaks or is addressed, and no name is written in code - `lib/ai_assist.py` holds the
 shipped value, the one `upgrade-config` writes into a file that states none, and nothing reads it
-as a fallback (`tests/test_the_ai_assistant_answers_to_the_name_its_config_states.py` scans for a
+as a fallback (`tests/lib/test_the_ai_assistant_answers_to_the_name_its_config_states.py` scans for a
 second place):
 
 | Where | What reads the field |
@@ -1149,12 +1149,12 @@ install, the AI key added by the CLI; the assistant asked at the command line ho
 the token, the groups, the users' permissions; a Telegram user asking how to build the install, add
 an instance ...; and about backup and restore - add a backup, add a restore, run by hand, on a
 schedule, the repository; all in English - as test cases to run each time, switched on or off since
-they spend tokens*). `tests/test_the_ai_assistant_guides_a_new_install_live.py` is skipped unless
+they spend tokens*). `tests/lib/test_the_ai_assistant_guides_a_new_install_live.py` is skipped unless
 `DBABRAIN_LIVE_AI=1`, and then needs the Anthropic key in `DBABRAIN_LIVE_AI_KEY` (switched on without
 one it fails, never skips):
 
 ```bash
-DBABRAIN_LIVE_AI=1 DBABRAIN_LIVE_AI_KEY=<key> python -m pytest tests/test_the_ai_assistant_guides_a_new_install_live.py -v
+DBABRAIN_LIVE_AI=1 DBABRAIN_LIVE_AI_KEY=<key> python -m pytest tests/lib/test_the_ai_assistant_guides_a_new_install_live.py -v
 ```
 
 On a tool root `init` writes, `ai-key` stores the key (scenario 1); two questions go through
@@ -1191,7 +1191,7 @@ Five questions on the clean install were answered for about $0.15 in all.
 hand - from the CLI, from a Telegram command - thoroughly*). Everything the assistant did before
 stays: the seven tools above in their order, every rule of the prompt, every section of the guide,
 every setting at its shipped value, who is answered and who is refused
-(`tests/test_the_ai_assistant_still_does_everything_it_did.py` records them). On top, one more
+(`tests/telegram/test_the_ai_assistant_still_does_everything_it_did.py` records them). On top, one more
 read-only tool. Asked for a `backup_id`, a `restore_id` or a `server_id` (every backup entry of the
 server, every restore that reads from it or restores onto it), it answers the entry's runbook; asked
 for nothing, every entry by id, so "the store's FULL" is found, not guessed.
@@ -1232,7 +1232,7 @@ line without its warning); the model asks again for one entry. The guide
 runbook in a fixed order, to copy a line character for character, and never to write one itself.
 
 Every line is held to the parser that will read it
-(`tests/test_the_ai_assistant_says_how_to_run_a_backup_or_a_restore_by_hand.py`): `backup_restore.cli`
+(`tests/backup_restore/test_the_ai_assistant_says_how_to_run_a_backup_or_a_restore_by_hand.py`): `backup_restore.cli`
 for the command, `control.cli` for the master's `worker-run`, the bot's own parameter patterns for
 the Telegram line - for the store's FULL, a SQL Server FULL, DIFF and LOG, a Windows server read
 over SSH and over a share, and a restore from the server and from the repository.
@@ -1257,11 +1257,44 @@ the chat's - what `bot_commands` answers `asker_may_run_in_private_chat` by):
   passphrase already: every line.
 
 The level is held where the line is made - in the tool's result, which is also what `ai_tool_runs`
-keeps - not in the prompt (`tests/test_a_changing_command_is_handed_only_to_a_level_that_may_run_it.py`).
+keeps - not in the prompt (`tests/telegram/test_a_changing_command_is_handed_only_to_a_level_that_may_run_it.py`).
 
 **Reading what it did**: `telegram.cli ai-usage --days 30 --by day|user|model` and
 `telegram.cli ai-show --id <ai_request_id>`, or the console's *AI assistant* page (0.35.0, admins;
 `docs/12_webhost_app.md`), which reads the same `AiAssistStore.usage_since` and `transcript`.
+
+**The MCP server's tools that only read** (2.1, 1.569 - the operator, 2026-12-11: *give it the full set of
+tools, read-only*). After its own eight, the assistant is offered every tool this node's MCP server offers and
+marks read-only (`data/mcp_tools.json`, its `read_only` hint): `list-targets`, `list-objects`, `list-files`,
+`read-instance`, `read-object`, `read-query-plan`, `read-file`, `read-host`, `read-node`,
+`read-config-reference`, `read-guide`, `check-config`, `check-instance` - thirteen as shipped. `read-store` is
+left out: `store_query` is that read, held to `store_query_blocked_tables`. Each is decided and run by
+`lib.mcp_calls` - the same functions the MCP server runs, moved down from `mcp/server.py` so the two cannot
+differ (rules R11, R42): its refusals (no secret in a request or out of a file, a route the server must state,
+a read that writes only under its output folders) hold here too, and the command starts through
+`transport.common_cli`. A tool that changes something is never in the list, and one the model names anyway is
+refused before anything starts (`tests/telegram/test_the_assistant_takes_only_the_mcp_tools_that_read.py`).
+`mcp_read_tools_enabled` (shipped true) switches them off together.
+
+**The report pages' corner box** (2.1, 1.569 - the operator, 2026-12-11: *attach petweb's AI Q&A and feedback
+box to the report pages; keep the name; full logs like petweb*). The web console queues a signed-in reader's
+question in `ai_web_questions` (`docs/12_webhost_app.md`, `docs/01_runtime_store.md`); each run of
+`APP-TELEGRAM-AI` answers the queued ones first, oldest first, whatever Telegram's state: takes the row (once),
+asks it as `web:<console username>` - its limits, its conversation, every tool and every row kept, as a chat
+question - and writes the answer, or the refusal as the job words it, back on the row. Nothing is queued for
+the bot. The model is told the question came from the box, on which page, at which console level. The box's
+"New chat" (its talk starting again, `turn` 1) closes the reader's conversation as `/new` does. A reader is
+not in `users[]`: their month is `web_user_budget_usd_month` (shipped $5, null - no cap but the node's). A row
+taken by a run that ended is closed after `stale_running_seconds`.
+`tests/telegram/test_the_ai_assistant_answers_the_report_pages_box.py`.
+
+| Field (2.1) | Shipped | What it is |
+| --- | --- | --- |
+| `mcp_read_tools_enabled` | `true` | the MCP server's read-only tools, offered after the assistant's own |
+| `web_min_level` | `90` | the console level a reader needs to see the box on a report page; `null` - no box |
+| `web_answer_wait_seconds` | `300` | how long the console waits for the job's answer before it withdraws a question nobody took |
+| `web_user_budget_usd_month` | `5.0` | one reader's month in the box; `null` - the node's month alone |
+| `web_feedback_per_hour` | `5` | feedback messages one reader may leave in an hour (dbabrain.dev's pace) |
 
 ## The repository pass from a chat: `/spbot_offload` (0.39.0)
 
@@ -1317,7 +1350,7 @@ invented line). A line Telegram would refuse stops it by name; a file in which n
 line is refused rather than set to an empty menu. **To do on upgrade:** `upgrade-config`
 (`menu-descriptions`) gives each command that states no line the shipped catalogue's. The md
 document's block still describes the shipped commands, and
-`tests/test_the_bot_menu_is_the_nodes_own_commands.py` holds it to the json; nothing reads it to set
+`tests/telegram/test_the_bot_menu_is_the_nodes_own_commands.py` holds it to the json; nothing reads it to set
 the menu. Run it after a deploy that adds or removes a command - one bot has one menu, so it is set
 from the node that runs the commands.
 

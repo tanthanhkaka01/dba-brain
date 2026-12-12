@@ -1,5 +1,8 @@
 """Reproduce one SQL Server schema from instance A on instance B — plan first, then apply.
 
+PostgreSQL, MySQL and Oracle take the same request and answer the same way, through
+:mod:`dbabrain.common.schema_copy_engines` (ORD 516, E8).
+
 ``table_load`` covers "a spreadsheet into one table". This covers the other half of the same
 question and the one that kept being answered outside the tool: *reproduce schema ``X`` from
 instance A on instance B*. It exists because that job was done four times by hand — one deployment
@@ -954,6 +957,12 @@ def copy_schema(request: Any, *, progress: Callable[[str], None] | None = None) 
     """
     parsed = SchemaCopyRequest.from_json(request)
     say = progress or (lambda _message: None)
+    # PostgreSQL, MySQL and Oracle: the same request, plan and answer, read from their own catalogs
+    # (ORD 516, E8 - schema_copy_engines).
+    if db_connect.normalize_db_type(str(parsed.source.connection.get("db_type") or "sqlserver")) != "sqlserver":
+        from dbabrain.common import schema_copy_engines
+
+        return schema_copy_engines.copy_schema(parsed, progress=say)
     started = time.monotonic()
 
     source_connection = _connect(parsed.source, parsed)

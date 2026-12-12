@@ -23,7 +23,7 @@ import shlex
 from typing import Any
 
 from dbabrain.common.backupfiles import (
-    CONTROLFILE, DIFF, FULL, HOST_NOW, LOG, BackupListError, age_seconds, row)
+    CONTROLFILE, DIFF, FULL, HOST_NOW, LOG, BackupListError, age_seconds, listing_timeout, row)
 from dbabrain.common.hostcmd import parse_host, run
 
 _LIST = "LIST BACKUP;\nEXIT;\n"
@@ -74,7 +74,7 @@ def list_files(request: dict[str, Any]) -> list[dict[str, Any]]:
     result = run(host,
                  f"export {_NLS}; printf {shlex.quote(_LIST)} | rman target / log /dev/stdout 2>&1; "
                  f"echo \"{HOST_NOW} $(date '+%Y-%m-%d %H:%M:%S')\"",
-                 timeout=int(request.get("timeout_seconds") or 600))
+                 timeout=listing_timeout(request, what="RMAN's report"))
     text = result["stdout"]
     if "Piece Name" not in text:
         raise BackupListError(f"rman refused or reported nothing: {text.strip()[-400:]}")

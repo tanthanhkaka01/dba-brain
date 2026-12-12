@@ -12,7 +12,7 @@ from dbabrain.db import DbaBrainStore
 from dbabrain.logging_ops import log_event, log_function_call, log_function_error, setup_app_logger
 from dbabrain.logging_ops.runtime_stdout import patch_stdout
 from dbabrain.sla.compliance import validate_sla_policies
-from dbabrain.sla.policies import DEFAULT_POLICIES_PATH, load_sla_policies
+from dbabrain.sla.policies import DEFAULT_POLICIES_PATH, load_sla_policies, load_sla_tiers
 from dbabrain.sla.publish import (build_transition_message, chat_id_for_level, publish_html,
                                 summary_notify_level, transition_status)
 from dbabrain.sla.storage import SlaStore
@@ -51,6 +51,10 @@ def main(argv: list[str]) -> int:
     logger = None
     try:
         config = load_config(resolve_config_path("sla", args.config))
+        # The SLA pages lead with a lockdown while one is on, as every report page (1.509).
+        from dbabrain.db.lockdown_store import watch_for_pages
+
+        watch_for_pages(config)
         patch_stdout(config.log_dir / "sla_runtime.log", app_name="sla")
         logger = setup_app_logger(config, app_name="sla", enable_telegram_alerts=False, enable_console=False)
         log_function_call(logger, function_name=f"sla.{args.command}")
@@ -60,7 +64,9 @@ def main(argv: list[str]) -> int:
             return _run_history(args, config)
         if args.command == "validate-config":
             policies = load_sla_policies(args.policies)
-            print(f"Valid SLA configuration: {len(policies)} enabled definitions.")
+            tiers = load_sla_tiers(args.policies)
+            print(f"Valid SLA configuration: {len(policies)} enabled definitions, {len(tiers.tiers)} tiers, "
+                  f"{len(tiers.assignments)} instances assigned a tier.")
             return 0
         if args.command == "list-definitions":
             policies = load_sla_policies(args.policies)
@@ -84,6 +90,7 @@ def main(argv: list[str]) -> int:
 def _run_validate(args: argparse.Namespace, config, logger) -> int:
     started_at = _utc_now()
     policies = load_sla_policies(args.policies)
+    tiers = load_sla_tiers(args.policies)
     # data_dir is where the enabled-target inventory lives: the evaluated population comes from
     # it, not from whichever samples happen to be in the window. Passing it explicitly is what
     # keeps a synthetic store in a test from being measured against the production estate.
@@ -92,6 +99,7 @@ def _run_validate(args: argparse.Namespace, config, logger) -> int:
         policies=policies,
         window_end=args.window_end,
         data_dir=getattr(config, "data_dir", None),
+        tiers=tiers,
     )
     finished_at = _utc_now()
     sla_run_id = None
@@ -104,7 +112,8 @@ def _run_validate(args: argparse.Namespace, config, logger) -> int:
             f"failed={summary.failed_count} burning={summary.burning_count} no_data={summary.no_data_count}",
         )
     notified_id = _maybe_notify_telegram(args, config, summary, logger, sla_run_id=sla_run_id) if args.notify else None
-    web_path = _maybe_publish_web(args, config, summary, policies=policies, sla_run_id=sla_run_id) if args.publish_web else None
+    web_path = (_maybe_publish_web(args, config, summary, policies=policies, sla_run_id=sla_run_id, tiers=tiers)
+                if args.publish_web else None)
 
     payload = asdict(summary)
     payload["sla_run_id"] = sla_run_id
@@ -162,7 +171,7 @@ def _maybe_notify_telegram(args, config, summary, logger, *, sla_run_id: int | N
     current = {state_key(result.policy_id, result.target_id): result.status for result in summary.results}
     # Worst-first, and every status the evaluator can produce is named: an unranked status would
     # sort as least severe and could hide a genuine escalation.
-    diff = diff_states(previous, current, severity_order=SLA_SEVERITY_ORDER, healthy=("PASSED",))
+    diff = diff_states(previous, current, severity_order=SLA_SEVERITY_ORDER, healthy=SLA_HEALTHY_STATUSES)
     decision = decide_notification(
         diff,
         last_sent_at=last_queued_at(store=DbaBrainStore.from_config(config), source_type="sla", note="sla_validate"),
@@ -228,7 +237,10 @@ def _maybe_notify_telegram(args, config, summary, logger, *, sla_run_id: int | N
 
 #: Worst first. Used to tell an escalation (AT_RISK -> FAILED) from a de-escalation, so a finding
 #: that got worse can interrupt while one that improved does not.
-SLA_SEVERITY_ORDER = ("FAILED", "BURNING", "AT_RISK", "NO_DATA", "NOT_CONFIGURED", "PASSED")
+SLA_SEVERITY_ORDER = ("FAILED", "BURNING", "AT_RISK", "NO_DATA", "NOT_CONFIGURED", "PASSED", "REPORTED")
+#: Statuses that are not a finding. REPORTED (2.1.0) is a unit of a report-only tier: measured and
+#: shown, judged against nothing - a lab VM going there from PASSED is not news for the on-call chat.
+SLA_HEALTHY_STATUSES = ("PASSED", "REPORTED")
 
 
 def _reminder_seconds(config) -> int:
@@ -273,7 +285,8 @@ def _state_fingerprint(diff) -> str:
 WEB_HISTORY_LIMIT = 15
 
 
-def _maybe_publish_web(args: argparse.Namespace, config, summary, *, policies=None, sla_run_id: int | None = None):
+def _maybe_publish_web(args: argparse.Namespace, config, summary, *, policies=None, sla_run_id: int | None = None,
+                       tiers=None):
     out_dir = args.web_dir if args.web_dir else (config.runtime_dir / "reports")
     store = SlaStore.from_config(config)
     recent_runs = [dict(row) for row in store.fetch_recent_runs(limit=WEB_HISTORY_LIMIT)]
@@ -284,7 +297,7 @@ def _maybe_publish_web(args: argparse.Namespace, config, summary, *, policies=No
                         history_limit=WEB_HISTORY_LIMIT,
                         policies=policies, store=store,
                         runtime_dir=getattr(config, "runtime_dir", None),
-                        data_dir=getattr(config, "data_dir", None))
+                        data_dir=getattr(config, "data_dir", None), tiers=tiers)
 
 
 def _run_history(args: argparse.Namespace, config) -> int:
@@ -304,6 +317,22 @@ def _run_history(args: argparse.Namespace, config) -> int:
     return 0
 
 
+def _actual_text(result: dict) -> str:
+    """The reading in the model's own terms: a finding inventory printed "actual=0.0%" for a count of
+    objects, a current_state check "actual=100.0%" for a yes (1.525). A stored row of an older run
+    carries no model and keeps the percentage it was written with."""
+    model = str(result.get("policy_model") or "")
+    if model == "finding_inventory":
+        return f"objects={result.get('affected_objects', 0)} objective={result.get('comparison_operator', '<=')} {result.get('objective_value')}"
+    if model == "current_state":
+        verdict = "no data" if result.get("actual_value") is None else (
+            "compliant" if result.get("actual_value") else "not compliant")
+        return f"now={verdict}"
+    if model in ("backup_rpo", "restore_drill"):
+        return f"breaches={int(result.get('actual_value') or 0)} objective={result.get('comparison_operator', '<=')} {result.get('objective_value')}"
+    return f"actual={result['actual_percent']}% objective={result['objective_percent']}%"
+
+
 def _format_validate_text(payload: dict) -> str:
     lines = [
         f"SLA/SLO compliance: {payload['status']} (sla_run_id={payload.get('sla_run_id')})",
@@ -313,10 +342,10 @@ def _format_validate_text(payload: dict) -> str:
     ]
     for result in payload["results"]:
         lines.append(
-            f"- {_result_label(result)}: {result['status']} "
-            f"actual={result['actual_percent']}% objective={result['objective_percent']}% "
+            f"- {_result_label(result)}: {result['status']} {_actual_text(result)} "
             f"budget_left={result['budget_remaining_percent']}% "
             f"good={result['good_count']} bad={result['bad_count']} total={result['total_count']}"
+            + (f" {result['count_unit']}" if result.get("count_unit") else "")
         )
     return "\n".join(lines)
 
@@ -371,8 +400,7 @@ def _format_run_results_text(sla_run_id: int, results: list[dict]) -> str:
     lines = [f"SLA run #{sla_run_id} results:"]
     for result in results:
         lines.append(
-            f"- {_result_label(result)}: {result['status']} "
-            f"actual={result['actual_percent']}% objective={result['objective_percent']}% "
+            f"- {_result_label(result)}: {result['status']} {_actual_text(result)} "
             f"budget_left={result['budget_remaining_percent']}%"
         )
     return "\n".join(lines)

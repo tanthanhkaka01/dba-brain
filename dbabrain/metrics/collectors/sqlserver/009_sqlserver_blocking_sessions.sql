@@ -9,6 +9,16 @@
 -- session. Counting direct victims would have scored it 1 and ranked it below every mid-chain
 -- session - the least interesting number in the incident.
 
+-- Graded on how long the victims have waited, not on blocking existing (2.1.0, the 2026-12-11 SQL
+-- Server audit, (d) 3): any blocking was WARNING and ten victims CRITICAL with no minimum duration, so
+-- ten sessions queued for 200 ms behind an ordinary update read CRITICAL. Redgate Monitor raises
+-- blocking at 60 s. Now a head blocker whose longest victim has waited @blocking_warning_seconds is
+-- WARNING; @blocking_critical_seconds, or @blocking_critical_sessions victims once that wait has also
+-- reached @blocking_warning_seconds, is CRITICAL; shorter blocking is LOGGING - recorded, still named.
+DECLARE @blocking_warning_seconds int = 60;
+DECLARE @blocking_critical_seconds int = 300;
+DECLARE @blocking_critical_sessions int = 10;
+
 ;WITH blocked AS
 (
     SELECT
@@ -67,9 +77,11 @@ SELECT
     CAST('blocked_sessions' AS varchar(32)) AS metric_unit,
 
     CASE
-        WHEN h.blocked_sessions >= 10 THEN 'CRITICAL'
-        WHEN h.max_wait_seconds >= 300 THEN 'CRITICAL'
-        WHEN h.blocked_sessions > 0 THEN 'WARNING'
+        WHEN h.max_wait_seconds >= @blocking_critical_seconds THEN 'CRITICAL'
+        WHEN h.blocked_sessions >= @blocking_critical_sessions
+             AND h.max_wait_seconds >= @blocking_warning_seconds THEN 'CRITICAL'
+        WHEN h.max_wait_seconds >= @blocking_warning_seconds THEN 'WARNING'
+        WHEN h.blocked_sessions > 0 THEN 'LOGGING'
         ELSE 'OK'
     END AS status,
 

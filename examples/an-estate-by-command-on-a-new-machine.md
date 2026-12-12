@@ -9,7 +9,7 @@ It was run for real on 2026-09-29, on a brand-new Windows 11 PC with `pip instal
 PyPI (0.24.0). The estate was a mid-sized one, and **an AI agent did the work**. It was handed a
 plan written as one PowerShell block per item, ran each block as written, and logged every answer.
 Every command below exists in the release this file ships with. The guide guard
-(`tests/test_every_command_a_guide_shows_would_run.py`) enforces that.
+(`tests/lib/test_every_command_a_guide_shows_would_run.py`) enforces that.
 
 Values are placeholders: addresses from RFC 5737 (`192.0.2.x`, `198.51.100.x`), a bot called
 `@your_bot`, and chat ids like `-1001234567890`. Substitute your own.

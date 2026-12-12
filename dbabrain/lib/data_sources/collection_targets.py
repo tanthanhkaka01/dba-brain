@@ -91,7 +91,9 @@ def load_metric_targets(
         # monitored service/instance label, not an expected user database.
         db_name = service_name or instance_name or server_name or server_id
         resolved_target_id = str(item.get("target_id") or f"{server_id}/{item_db_type}/{db_name}")
-        if target_id and resolved_target_id != target_id:
+        # G-22 (2.1): the inventory's server_id names the target too - `--target-id ACME-192-0-2-197` matched
+        # nothing while `--target-ip 192.0.2.197` did, because only `<server_id>/<engine>/<service>` was read.
+        if target_id and not names_target(target_id, target_id=resolved_target_id, server_id=server_id):
             continue
 
         default_credential_name = str(item.get("default_credential_name") or item.get("credential_name") or "").strip()
@@ -224,6 +226,13 @@ def explain_no_targets(
             "produced a target. This is a defect in target resolution, not a configuration state.")
 
 
+def names_target(asked: str, *, target_id: str, server_id: str) -> bool:
+    """``--target-id`` as the target's own id, or as its inventory ``server_id`` (case aside, as every server_id
+    match in this tree): one machine, one id, and the id is what the operator has in hand."""
+    asked = str(asked or "").strip()
+    return bool(asked) and (asked == target_id or (bool(server_id) and asked.lower() == server_id.strip().lower()))
+
+
 def resolve_metric_target(
     *,
     target_ip: str | None = None,
@@ -243,7 +252,8 @@ def resolve_metric_target(
     matches = [
         target
         for target in targets
-        if (not normalized_target_id or target.target_id == normalized_target_id)
+        if (not normalized_target_id or names_target(normalized_target_id, target_id=target.target_id,
+                                                     server_id=str(getattr(target, "server_id", "") or "")))
         and (not normalized_target_ip or target.ip == normalized_target_ip)
     ]
     if not matches:

@@ -92,6 +92,7 @@ __all__ = [
     "resolve_stated_host",
     "open_host_session",
     "parse_json_output",
+    "over_wmi",
     "read_facts",
     "resolve_cmd_access",
     "resolve_cmd_credential",
@@ -233,7 +234,7 @@ def resolve_host(
     resolved_platform = (
         str(platform or access.get("platform") or "").strip().lower()
         or infer_platform_from_os(str(access.get("os") or ""))
-        or (PLATFORM_WINDOWS if str(access.get("method") or "") == "winrm" else PLATFORM_LINUX)
+        or (PLATFORM_WINDOWS if str(access.get("method") or "") in ("winrm", "wmi") else PLATFORM_LINUX)
     )
     block = resolve_cmd_access({"cmd_access": access}, platform=resolved_platform,
                                host=str(access.get("host") or text))
@@ -523,6 +524,130 @@ if [ -f /var/run/reboot-required ]; then printf 'reboot_reason\t%s\n' "package u
 """
 
 
+def over_wmi(session: RemoteSession) -> bool:
+    """Is this a session to a host reached over WMI (``cmd_access.method: "wmi"``)?
+
+    Such a host is Windows with no PowerShell (Windows Server 2003): every script here that is
+    written for PowerShell has to take another way there, and the way is decided by the session
+    rather than by the platform, which says ``windows`` either way.
+    """
+    return str(getattr(session.access, "method", "") or "").strip().lower() == remote_exec.METHOD_WMI
+
+
+# What WQL cannot answer: whether the login holds administrative rights (`net session` is refused
+# to anyone else) and whether a reboot is pending (four registry keys - WMI's registry provider
+# could read them, but one `reg query` script is one round trip, and reg.exe ships with 2003).
+# Raw `reg query` output is parsed on this side; markers say which query a line came from.
+_WMI_FACTS_CMD = r"""net session >nul 2>&1
+echo admin=%errorlevel%
+reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending" >nul 2>&1
+echo cbs=%errorlevel%
+reg query "HKLM\SOFTWARE\Microsoft\Windows\WindowsUpdate\Auto Update\RebootRequired" >nul 2>&1
+echo wu=%errorlevel%
+reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Updates\UpdateExeVolatile" >nul 2>&1
+echo uev=%errorlevel%
+echo ==active
+reg query "HKLM\SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName" /v ComputerName 2>nul
+echo ==configured
+reg query "HKLM\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName" /v ComputerName 2>nul
+echo ==pfro
+reg query "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager" /v PendingFileRenameOperations 2>nul"""
+
+_WMI_REBOOT_KEYS = (("cbs", "Component Based Servicing"), ("wu", "Windows Update"), ("uev", "UpdateExeVolatile"))
+
+
+def _cim_local_time(value: Any) -> datetime | None:
+    """A CIM datetime (``20261207162512.375000+420``) as the host's own local time, naive.
+
+    The PowerShell 2.0 facts print the host's local clock too (``ToString('s')``), so the two
+    Windows variants agree on what ``last_boot`` and ``remote_time`` mean.
+    """
+    text = str(value or "").strip()
+    if len(text) < 14 or not text[:14].isdigit():
+        return None
+    try:
+        return datetime.strptime(text[:14], "%Y%m%d%H%M%S")
+    except ValueError:
+        return None
+
+
+def _reg_value(lines: Sequence[str], name: str) -> str:
+    """The data of one value in ``reg query`` output (2003 separates the columns with tabs,
+    later releases with spaces), or "" when the value is not there."""
+    for line in lines:
+        parts = line.strip().split(None, 2)
+        if len(parts) == 3 and parts[0].lower() == name.lower() and parts[1].upper().startswith("REG_"):
+            return parts[2].strip()
+    return ""
+
+
+def _read_facts_over_wmi(session: RemoteSession, names: Sequence[str],
+                         timeout_seconds: int | None) -> dict[str, Any]:
+    """The facts of a host reached over WMI, as the same tab-separated records the PowerShell 2.0
+    script prints - so they go through the same parser and come out in the same shape.
+
+    Everything WQL can say is read with a query, which starts nothing on the host; the rest is one
+    ``cmd`` script (:data:`_WMI_FACTS_CMD`).
+    """
+    records: list[str] = [f"whoami\t{getattr(session.access, 'username', '') or ''}"]
+    os_rows = session.query(
+        "SELECT Caption, Version, CSName, LastBootUpTime, LocalDateTime FROM Win32_OperatingSystem")
+    os_row = os_rows[0] if os_rows else {}
+    records.append(f"hostname\t{_text(os_row.get('CSName'))}")
+    records.append(f"os\t{_text(os_row.get('Caption'))} {_text(os_row.get('Version'))}".rstrip())
+    boot = _cim_local_time(os_row.get("LastBootUpTime"))
+    now = _cim_local_time(os_row.get("LocalDateTime"))
+    if boot is not None:
+        records.append(f"last_boot\t{boot.isoformat()}")
+    if now is not None:
+        records.append(f"remote_time\t{now.isoformat()}")
+    if boot is not None and now is not None:
+        records.append(f"uptime_seconds\t{max(0, int((now - boot).total_seconds()))}")
+    for disk in session.query("SELECT DeviceID, FreeSpace, Size FROM Win32_LogicalDisk WHERE DriveType=3"):
+        # uint64 arrives as text over WMI; the records carry KiB, as both other scripts print them.
+        records.append("disk\t{}\t{}\t{}".format(
+            _text(disk.get("DeviceID")), int(_float(disk.get("FreeSpace")) // 1024),
+            int(_float(disk.get("Size")) // 1024)))
+    if names:
+        # Compared without case, as PowerShell's -contains does in the other two scripts.
+        wanted = {name.lower() for name in names}
+        for service in session.query("SELECT Name, State, StartMode FROM Win32_Service"):
+            if _text(service.get("Name")).lower() in wanted:
+                records.append("service\t{}\t{}\t{}".format(
+                    _text(service.get("Name")), _text(service.get("State")), _text(service.get("StartMode"))))
+
+    result = session.run_script(_WMI_FACTS_CMD, shell="cmd", timeout_seconds=timeout_seconds)
+    lines = (result.stdout or "").splitlines()
+    codes = {}
+    sections: dict[str, list[str]] = {"active": [], "configured": [], "pfro": []}
+    current = ""
+    for line in lines:
+        text = line.strip()
+        if "=" in text and text.split("=", 1)[0] in ("admin", "cbs", "wu", "uev"):
+            key, _, value = text.partition("=")
+            codes[key] = value.strip()
+        elif text.startswith("==") and text[2:] in sections:
+            current = text[2:]
+        elif current:
+            sections[current].append(line)
+    records.append("is_admin\t" + ("true" if codes.get("admin") == "0" else "false"))
+    for key, reason in _WMI_REBOOT_KEYS:
+        if codes.get(key) == "0":
+            records.append(f"reboot_reason\t{reason}")
+    active = _reg_value(sections["active"], "ComputerName")
+    configured = _reg_value(sections["configured"], "ComputerName")
+    if active and configured and active.lower() != configured.lower():
+        records.append("reboot_reason\tcomputer rename")
+    # reg.exe prints a REG_MULTI_SZ with a literal \0 between entries; the entries that are not
+    # empty are what the PowerShell scripts count.
+    pfro = _reg_value(sections["pfro"], "PendingFileRenameOperations")
+    pfro_count = len([part for part in pfro.split("\\0") if part.strip()])
+    records.append(f"pending_file_rename_count\t{pfro_count}")
+    if pfro_count:
+        records.append(f"reboot_reason\tPendingFileRenameOperations ({pfro_count} entries)")
+    return _parse_record_facts("\n".join(records), result.stderr, platform=PLATFORM_WINDOWS)
+
+
 def read_facts(
     session: RemoteSession,
     *,
@@ -540,6 +665,8 @@ def read_facts(
     platform = (platform or getattr(session.access, "platform", "") or "").lower()
     is_windows = platform == PLATFORM_WINDOWS or getattr(session.access, "is_powershell", False)
     names = [str(name).strip() for name in services if str(name).strip()]
+    if over_wmi(session):
+        return _read_facts_over_wmi(session, names, timeout_seconds)
     if is_windows:
         # `wmi` is the PowerShell 2.0 variant, for a host that never had WMF 3.0 — see
         # `lib.target_profile.select_powershell_dialect`, which decides it from the OS version.
@@ -734,10 +861,21 @@ def wait_for_services(
         sleep(max(1, int(poll_seconds)))
 
 
-def _service_command(action: str, name: str, *, platform: str) -> str:
-    """The command that performs ``action`` on one service, per platform."""
+def _service_command(action: str, name: str, *, platform: str, cmd: bool = False) -> str:
+    """The command that performs ``action`` on one service, per platform.
+
+    ``cmd``: the host has no PowerShell (reached over WMI) - ``net`` instead, ``/y`` answering
+    its question about dependent services the way ``-Force`` does.
+    """
     action = str(action).strip().lower()
-    if platform == PLATFORM_WINDOWS:
+    if platform == PLATFORM_WINDOWS and cmd:
+        quoted = '"' + str(name).replace('"', "") + '"'
+        verbs = {
+            "start": f"net start {quoted}",
+            "stop": f"net stop {quoted} /y",
+            "restart": f"net stop {quoted} /y && net start {quoted}",
+        }
+    elif platform == PLATFORM_WINDOWS:
         verbs = {
             "start": f"Start-Service -Name {quote_powershell(name)}",
             # -Force stops dependent services too; without it stopping SQL Server fails
@@ -763,7 +901,7 @@ def run_privileged(session: RemoteSession, command: str, *, timeout_seconds: int
     has to state it can state it wrongly, and "run this as root" is not a question about which OS
     the caller thinks it is talking to.
     """
-    platform = PLATFORM_WINDOWS if str(
+    platform = PLATFORM_WINDOWS if over_wmi(session) or str(
         getattr(session.access, "shell", "") or "").strip().lower() == "powershell" else PLATFORM_LINUX
     return _run_privileged(session, command, platform=platform, timeout_seconds=timeout_seconds)
 
@@ -777,7 +915,9 @@ def _run_privileged(session: RemoteSession, command: str, *, platform: str, time
     show it to every user on the box.
     """
     if platform == PLATFORM_WINDOWS:
-        return session.run_script(command, shell="powershell", timeout_seconds=timeout_seconds)
+        # Over WMI the login is the local administrator too, and cmd.exe is the only shell there.
+        shell = "cmd" if over_wmi(session) else "powershell"
+        return session.run_script(command, shell=shell, timeout_seconds=timeout_seconds)
     run_sudo = getattr(session, "run_sudo", None)
     username = str(getattr(session.access, "username", "") or "")
     if callable(run_sudo) and username != "root":
@@ -987,7 +1127,7 @@ def service_control(
         if changing:
             for name in services:
                 result = _run_privileged(
-                    session, _service_command(action, name, platform=target.platform),
+                    session, _service_command(action, name, platform=target.platform, cmd=over_wmi(session)),
                     platform=target.platform,
                     timeout_seconds=int(policy["facts_timeout_seconds"]),
                 )
@@ -1186,7 +1326,11 @@ def _issue_restart(session: RemoteSession, target: HostTarget, *, reason: str, r
     if target.is_windows:
         # /t 20 gives sessions a moment to close; /d p:2:4 records it as a planned OS
         # reconfiguration in the shutdown event log, so the restart is attributable later.
-        command = f'shutdown.exe /r /t 20 /c {_windows_reason(reason)} /d p:2:4'
+        reason_text = _windows_reason(reason)
+        if over_wmi(session):
+            # A cmd script expands %...%; PowerShell hands the text through as it is.
+            reason_text = reason_text.replace("%", "%%")
+        command = f'shutdown.exe /r /t 20 /c {reason_text} /d p:2:4'
     else:
         command = "shutdown -r +0"
     try:

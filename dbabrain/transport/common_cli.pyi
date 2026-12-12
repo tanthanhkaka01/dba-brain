@@ -3,7 +3,7 @@
 One overload per ``common.cli`` command the reference describes, so ``run("run-sql", ...)`` is typed
 as returning ``RunSqlAnswer`` and a key read from it that the answer does not carry is a type error.
 Rendered by ``dbabrain.lib.request_types.render_transport_stub``; held by
-``tests/test_cli_types_match_the_reference.py``; written by ``control.cli request-types --write``.
+``tests/control/test_cli_types_match_the_reference.py``; written by ``control.cli request-types --write``.
 The module itself is ``common_cli.py`` beside this file - a stub changes no behaviour.
 """
 
@@ -68,6 +68,9 @@ def run(command: Literal['check-secret'], request: t.CheckSecretRequest | dict[s
 
 @overload
 def run(command: Literal['check-secret-literals'], request: t.SecretLiteralsRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> t.IdentifierScanAnswer: ...
+
+@overload
+def run(command: Literal['compare-databases'], request: t.CompareDatabasesRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> t.CompareDatabasesAnswer: ...
 
 @overload
 def run(command: Literal['copy-backup-dir'], request: t.CopyBackupDirRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> t.RefusedCommandAnswer: ...
@@ -158,6 +161,9 @@ def run(command: Literal['host-restart'], request: t.HostOperationRequest | dict
 
 @overload
 def run(command: Literal['host-service'], request: t.HostOperationRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> t.GateReportAnswer: ...
+
+@overload
+def run(command: Literal['host-updates'], request: t.HostOperationRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> t.GateReportAnswer: ...
 
 @overload
 def run(command: Literal['import-data'], request: t.ImportDataRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> t.ImportDataAnswer: ...
@@ -421,6 +427,9 @@ def run_allowing_failure(command: Literal['check-secret'], request: t.CheckSecre
 def run_allowing_failure(command: Literal['check-secret-literals'], request: t.SecretLiteralsRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> tuple[bool, t.IdentifierScanAnswer, str]: ...
 
 @overload
+def run_allowing_failure(command: Literal['compare-databases'], request: t.CompareDatabasesRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> tuple[bool, t.CompareDatabasesAnswer, str]: ...
+
+@overload
 def run_allowing_failure(command: Literal['copy-backup-dir'], request: t.CopyBackupDirRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> tuple[bool, t.RefusedCommandAnswer, str]: ...
 
 @overload
@@ -509,6 +518,9 @@ def run_allowing_failure(command: Literal['host-restart'], request: t.HostOperat
 
 @overload
 def run_allowing_failure(command: Literal['host-service'], request: t.HostOperationRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> tuple[bool, t.GateReportAnswer, str]: ...
+
+@overload
+def run_allowing_failure(command: Literal['host-updates'], request: t.HostOperationRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> tuple[bool, t.GateReportAnswer, str]: ...
 
 @overload
 def run_allowing_failure(command: Literal['import-data'], request: t.ImportDataRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> tuple[bool, t.ImportDataAnswer, str]: ...

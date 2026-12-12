@@ -17,7 +17,8 @@
 # never reported as "every key was removed".
 #
 # Status is always OK: an inventory. What alerts is a CHANGE between two reads (the metric's
-# change_alert) - an account added to a group, a new root key, password login turned on.
+# SECURITY_HOST_ADMINS_CHANGE, a store metric) - an account added to a group, a new root key, password login
+# turned on.
 json_escape() { printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 first=1
 emit() {

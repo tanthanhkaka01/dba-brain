@@ -152,7 +152,8 @@ def open_for_restore(plan: Any, *, source_server_id: str, data_dir: Any = None, 
     try:
         if source == "server":
             host = _host_of(str(plan.server_id), secrets=secrets or {}, data_dir=data_dir)
-            _pull_folder(host, str(plan.path), into=temporary / "bundle")
+            _pull_folder(host, str(plan.path), into=temporary / "bundle",
+                         timeout=int(getattr(plan, "listing_timeout_seconds", 0) or 0))
             return OpenedBundle(temporary / "bundle", said=f"{plan.server_id}:{plan.path}", temporary=temporary)
         if source == "repository":
             if not repository_server_id:
@@ -178,8 +179,13 @@ def _host_of(server_id: str, *, secrets: dict[str, str], data_dir: Any) -> dict[
     return host_block(target, secrets=secrets, data_dir=data_dir)
 
 
-def _pull_folder(host: dict[str, Any], folder: str, *, into: Path) -> None:
-    listing = common_cli.run("list-files", {"host": host, "folder": folder, "timeout_seconds": 600})
+def _pull_folder(host: dict[str, Any], folder: str, *, into: Path, timeout: int) -> None:
+    # The entry's server_metadata.listing_timeout_seconds (1.518 phase 4); 600 was written here.
+    if timeout < 10:
+        raise BundleError(f"{folder}: server_metadata states no listing_timeout_seconds - how long listing the "
+                          "bundle folder may take (common.cli upgrade-config writes 600, the value it ran on)")
+    listing = common_cli.run("list-files", {"host": host, "folder": folder, "timeout_seconds": timeout},
+                             timeout_seconds=timeout + 60)
     files = [item for item in listing.get("files") or [] if item.get("type", "file") == "file"]
     if not files:
         raise BundleError(f"{folder}: holds no bundle file")

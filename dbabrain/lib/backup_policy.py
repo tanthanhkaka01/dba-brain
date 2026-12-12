@@ -495,3 +495,13 @@ def coverage_text(summary: dict) -> str:
     if optional:
         text += f" · {', '.join(optional)} not required"
     return text
+
+
+def rpo_limits(policy: dict, *, server_id: str, database: str, has_log: bool) -> tuple[float | None, float | None]:
+    """``(warn_hours, critical_hours)`` a restore point's age is held to on the restore page (2.1, 1.568): a
+    unit with log backups (SQL Server's log, PostgreSQL's WAL, Oracle's archivelogs) to the LOG rule - its
+    recovery point moves with every log - and one without to the data backup rule, the newest full or diff.
+    The same rules as the fleet page's, read from ``backup_policy.json``; ``None`` where the policy states none."""
+    rule = _type_rule(policy or {}, server_id=server_id, database=database, backup_type="LOG") if has_log else (
+        _data_backup_rule(policy or {}, server_id=server_id, database=database) or {})
+    return as_float(rule.get("warn_hours")), as_float(rule.get("critical_hours"))

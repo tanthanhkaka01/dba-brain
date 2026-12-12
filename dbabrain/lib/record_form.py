@@ -14,7 +14,7 @@ So the form is generated **from the record itself**, and the contract is one pro
 
     rebuild(flatten(record)) == record
 
-for every record in ``data/``, held down by ``tests/test_record_form.py``. Nothing is dropped
+for every record in ``data/``, held down by ``tests/db/test_record_form.py``. Nothing is dropped
 because every leaf becomes a field, and nothing is corrupted because each field carries the JSON
 type it came from — ``0`` stays a number, ``false`` stays a boolean, ``null`` stays null, and an
 empty string stays an empty string rather than becoming one of the others.

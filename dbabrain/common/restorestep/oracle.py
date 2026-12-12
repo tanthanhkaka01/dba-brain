@@ -40,11 +40,13 @@ import shlex
 from typing import Any
 
 from dbabrain.common.hostcmd import DOCKER, parse_host, run
-from dbabrain.common.restorestep import DIFF, FULL, LOG, RestoreStepError, moment_in_server_clock
+from dbabrain.common.restorestep import DIFF, FULL, LOG, RestoreStepError, moment_in_server_clock, stated_seconds
 
 DUPLICATE = "duplicate"
 RESTORE = "restore"
-MODES = (DUPLICATE, RESTORE)
+#: An export's dump brought back with imp (2.1, G-26) - see :mod:`.oracle_import`.
+IMPORT = "import"
+MODES = (DUPLICATE, RESTORE, IMPORT)
 
 _WORK = "/tmp/dbabrain_restore"
 
@@ -91,6 +93,8 @@ def build_steps(level: str, request: dict[str, Any], paths: list[str]) -> list[d
     mode = str(request.get("mode") or DUPLICATE).strip().lower()
     if mode not in MODES:
         raise RestoreStepError(f"mode must be one of {', '.join(MODES)}; got {mode!r}.")
+    if mode == IMPORT:
+        raise RestoreStepError("mode import runs no RMAN step: it is apply()'s, through oracle_import.")
     until = str(request.get("stopat") or "").strip()
     if until:
         # TO_DATE(..., 'YYYY-MM-DD HH24:MI:SS') refuses an offset (ORA-01830), and the moment is read
@@ -212,15 +216,20 @@ def _target_holds(host: Any, request: dict[str, Any], *, mode: str, timeout: int
 
 
 def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, Any]:
-    steps = build_steps(level, request, paths)
     mode = str(request.get("mode") or DUPLICATE).strip().lower()
+    if mode == IMPORT:
+        # Not RMAN at all: an export's dump, read by imp into a pluggable database (2.1, G-26).
+        from dbabrain.common.restorestep.oracle_import import apply_import
+
+        return apply_import(level, request, paths)
+    steps = build_steps(level, request, paths)
     if request.get("dry_run"):
         return {"db_type": "oracle", "level": level, "mode": mode, "dry_run": True,
                 "steps": [s["name"] for s in steps],
                 "scripts": {s["name"]: s["command"] for s in steps}}
 
     host = parse_host(request.get("host"))
-    timeout = int(request.get("timeout_seconds") or 7200)
+    timeout = stated_seconds(request, "timeout_seconds", what="how long RMAN may run")
     # RMAN reads the backup location INSIDE the container. A path copied to the host and served by
     # no volume there is not visible to it: "RMAN-05579: CONTROLFILE backup not found" for a folder
     # sitting on the host in plain sight (the lab drill, 2026-09-24). The old shell script staged it
@@ -243,7 +252,7 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
 
         on_host = _host_of(host)
         staged = _stage_into_container(on_host, host, [backup_location],
-                                       _container_mounts(on_host, host.container, sudo=host.sudo))
+                                       _container_mounts(on_host, host.container, sudo=host.sudo), timeout=timeout)
     ran: list[dict[str, Any]] = []
     for step in steps:
         result = run(host, step["command"], timeout=timeout)

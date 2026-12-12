@@ -1,4 +1,4 @@
-/* Site kit 1.12.0: the shared design of a family of static sites (and, from 1.2.0, of app pages: .k-app; from 1.3.0, of
+/* Site kit 1.19.2: the shared design of a family of static sites (and, from 1.2.0, of app pages: .k-app; from 1.3.0, of
    Bootstrap / Tabler app pages too: bs/, README "Bootstrap and Tabler apps").
    Fonts: Manrope, Space Grotesk, JetBrains Mono, Noto Serif (SIL OFL 1.1, fonts/), latin, latin-ext and Vietnamese. Icons: Phosphor (MIT, icons/).
    Works with no framework and under a Content-Security-Policy of 'self': no inline styles needed.
@@ -558,9 +558,12 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
 }
 @media (prefers-reduced-motion: reduce) { .k-side, .k-side__chev { transition: none !important; } }
 @media print { .k-side, .k-topbar, .k-side-backdrop { display: none !important; } .k-app { display: block; } }
+/* An app page printed keeps its own colours (1.18.0): a browser prints no backgrounds by default, and a report's
+   coloured blocks (alerts, badges, calendars) said nothing on paper. kit.js prints it light, each <details> as left (1.19.2). */
+@media print { .k-app { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
 
 /* ---------- Side menu in colour, sections that fold, the site frame (1.10.0) ----------
-   The one menu of every site of the family and of priv-linkpoint (the owner, 2026-11-30: "thanh menu này đang không đồng
+   The one menu of every site of the family and of ops (the owner, 2026-11-30: "thanh menu này đang không đồng
    nhất cho các site con khác nhau ... làm giống petweb, cho menu màu mè"; "cho priv-linkpoint dùng chung y hệt với
    dbabrain.dev"). The look is petweb's (bs/ 1.6.0-1.9.0) on the kit's own .k-side:
    - [data-k-tiles] on the .k-side: a link's first icon sits white on a rounded tile of its colour; data-k-color (orange,
@@ -570,7 +573,7 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
      kit.js remembers it open; the one holding the page shown opens by itself.
    - .k-side__sep: a line setting a part of the menu apart, without a heading.
    1.11.0: a public page has the family's header instead (the owner: "thanh menu nên để lên trên và ngang"); the side menu
-   is an app's (priv-linkpoint), under that header. */
+   is an app's (ops), under that header. */
 :root { --k-side-w: 264px; --k-side-folded: 64px; }
 .k-app { --k-side-w: 264px; }
 [data-k-color=orange] { --k-tile: #f97316; }
@@ -604,18 +607,18 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
 .k-side__section .k-side__sub { padding-left: 38px; }
 .k-side__sep { flex: none; height: 1px; margin: 10px 8px; background: var(--k-line); }
 /* 1.11.1: the menu never scrolls sideways - parts one step in made it a pixel wider than its column, and a desktop browser's
-   vertical scrollbar then added a horizontal one (priv-linkpoint, the owner's screenshot of 2026-11-30); a long name ends in an
+   vertical scrollbar then added a horizontal one (ops, the owner's screenshot of 2026-11-30); a long name ends in an
    ellipsis instead. */
 .k-side__nav { overflow-x: hidden; }
 .k-side__link, .k-side__sub, .k-side__group, .k-side__section { min-width: 0; }
 .k-side__sub { overflow: hidden; text-overflow: ellipsis; }
 
 /* ---------- The family's one header, in colour (1.11.0) ----------
-   The same header on every page of every site of the family and on priv-linkpoint (the owner, 2026-11-30: "1 trang public,
+   The same header on every page of every site of the family and on ops (the owner, 2026-11-30: "1 trang public,
    ko cần login, thì thanh menu nên để lên trên và ngang"; "giữ 3 địa chỉ, chung 1 menu"). scripts/build.py writes it from
    kit/family/family.json menu: each item on a small tile of its colour (data-k-color), a menu of pages as a dropdown of
    tiles with a line under each, a menu of groups (Guides) as a wide panel of groups; the phone menu lists the same. The item
-   holding the page shown is marked. [data-k-owner]: the owner's item (priv-linkpoint), hidden until the site's function sees
+   holding the page shown is marked. [data-k-owner]: the owner's item (ops), hidden until the site's function sees
    a browser signed in there. .k-subnav: a bar under the header with the page's own links, marked as they are read. */
 .k-nav__tile, .k-menu__tile { display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 7px; color: #fff;
     background: var(--k-tile, var(--k-accent)); background-image: linear-gradient(160deg, rgb(255 255 255 / .24), rgb(255 255 255 / 0) 55%);
@@ -633,6 +636,9 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
 .k-dropdown__icon[data-k-color] .k-icon { color: #fff; transform: none !important; }
 .k-dropdown__item b, .k-dropdown__item small { overflow-wrap: anywhere; }
 .k-dropdown__panel--wide { width: 40rem; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 8px; }
+/* 1.12.2: the header is sticky, so a panel taller than the window below it could not be scrolled to - on a 768 px high
+   screen the Guides panel's last groups were cut off. It scrolls inside itself instead. */
+.k-dropdown__panel--wide { max-height: calc(100vh - var(--k-header-h) - 24px); max-height: calc(100dvh - var(--k-header-h) - 24px); overflow-y: auto; overscroll-behavior: contain; }
 .k-dropdown__group { display: grid; gap: 2px; align-content: start; padding: 6px; }
 .k-dropdown__head { display: flex; align-items: center; gap: 10px; margin: 0 0 4px; font: 700 .9rem/1.3 var(--k-font-display); color: var(--k-ink); }
 .k-dropdown__head .k-dropdown__icon { width: 28px; height: 28px; border-radius: 8px; }
@@ -702,11 +708,266 @@ html:has(.k-subnav) { scroll-padding-top: calc(var(--k-header-h) + 60px); }
     padding: 5px 8px; border-radius: 6px; background: var(--k-ink); color: var(--k-bg); font: 600 .74rem/1.25 var(--k-font-sans);
     white-space: pre; pointer-events: none; box-shadow: var(--k-shadow);
 }
-/* The first and the last eight weeks open their text inward, so it stays inside the card. */
-.k-cal__day:nth-child(-n+56)[aria-label]:hover::after, .k-cal__day:nth-child(-n+56)[aria-label]:focus-visible::after { left: 0; transform: none; }
-.k-cal__day:nth-last-child(-n+56)[aria-label]:hover::after, .k-cal__day:nth-last-child(-n+56)[aria-label]:focus-visible::after { left: auto; right: 0; transform: none; }
+/* The first and the last eight weeks open their text inward, so it stays inside the card. A day opens to the left only
+   with twenty weeks before it (1.17.2): in a short calendar - a restore page's five weeks - every day is in both the
+   first and the last eight, and opening left sent the first columns' text off the screen. Those open to the right. */
+.k-cal__day:nth-child(-n+56)[aria-label]:hover::after, .k-cal__day:nth-child(-n+56)[aria-label]:focus-visible::after,
+.k-cal__day:nth-last-child(-n+56):nth-child(-n+140)[aria-label]:hover::after,
+.k-cal__day:nth-last-child(-n+56):nth-child(-n+140)[aria-label]:focus-visible::after { left: 0; right: auto; transform: none; }
+.k-cal__day:nth-last-child(-n+56):nth-child(n+141)[aria-label]:hover::after,
+.k-cal__day:nth-last-child(-n+56):nth-child(n+141)[aria-label]:focus-visible::after { left: auto; right: 0; transform: none; }
+/* 1.17.6: the rules above know where a day sits in its calendar, not where the calendar sits on the screen - a short
+   calendar at the right of a wide row opened its text to the right, past the window, cut and with a scroll bar along the
+   page (the owner, on dbabrain's restore page). With kit.js the day is measured when the pointer or the focus reaches it:
+   --k-cal-tip-x places the text so it stays inside the screen (and any box that clips it), --k-cal-tip-max wraps a text
+   wider than that room. The rules above stay for a page without scripts. */
+.k-js .k-cal .k-cal__day[data-k-tip][aria-label]:hover::after,
+.k-js .k-cal .k-cal__day[data-k-tip][aria-label]:focus-visible::after {
+    left: var(--k-cal-tip-x, 0px); right: auto; transform: none;
+    width: max-content; max-width: var(--k-cal-tip-max, none); white-space: pre-wrap;
+}
+.k-cal__tip-measure {
+    position: absolute; top: 0; left: -10000px; visibility: hidden; pointer-events: none;
+    padding: 5px 8px; font: 600 .74rem/1.25 var(--k-font-sans); white-space: pre;
+}
 .k-cal__foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 16px; margin-left: 30px; }
 .k-cal__keys { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .k-cal__key { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-@media (max-width: 991.98px) { .k-cal { overflow-x: auto; padding-top: 34px; margin-top: -30px; } }
+/* On a narrow screen the grid scrolls in its own box, which would cut a day's text at its edges (1.17.2): there the text
+   is a bar along the screen's foot instead - fixed, so no scrolling box clips it. !important: the placing rules above
+   carry three pseudo-classes each. */
+@media (max-width: 991.98px) {
+    .k-cal { overflow-x: auto; padding-top: 34px; margin-top: -30px; }
+    .k-cal__day[aria-label]:hover::after, .k-cal__day[aria-label]:focus-visible::after {
+        position: fixed !important; top: auto !important; bottom: calc(12px + env(safe-area-inset-bottom)) !important;
+        left: 12px !important; right: 12px !important; transform: none !important; white-space: pre-wrap;
+    }
+}
 @media print { .k-cal__day::after { display: none; } }
+
+/* ---------- A newer build on the server (1.14.0) ----------
+   kit.js adds .k-version-notice to a page the build marked <html data-k-build> once the server's site-version.json names
+   another build: a line at the bottom corner with a reload link (a hidden tab reloads by itself). */
+.k-version-notice { position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); z-index: 90; display: flex; align-items: center; gap: 12px; max-width: min(26rem, calc(100vw - 32px)); padding: 10px 16px; border-radius: 12px; background: var(--k-ink); color: var(--k-bg); font: 600 .88rem/1.4 var(--k-font-sans); box-shadow: var(--k-shadow-lg); }
+.k-version-notice a { color: inherit; text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
+@media print { .k-version-notice { display: none !important; } }
+
+/* ---------- App parts (1.16.0): forms, alerts, toasts, stat cards, a bar, an account, a segmented switch ----------
+   The owner, 2026-12-08: every page's look is the kit's, and what a page needs that the kit lacks is added here. These were
+   ops's own (pv- classes since its 1.8.0) and move here unchanged in look; petweb's Tabler pages keep bs/. */
+.k-field { display: grid; gap: 6px; margin-bottom: 16px; }
+.k-label { font: 600 .86rem/1.3 var(--k-font-sans); color: var(--k-ink); }
+.k-input, .k-select { display: block; width: 100%; min-height: 40px; padding: 8px 12px; border: 1px solid var(--k-line-strong); border-radius: var(--k-radius-sm); background: var(--k-surface); color: var(--k-ink); font: 400 .92rem/1.4 var(--k-font-sans); transition: border-color .15s, box-shadow .15s; }
+.k-input::placeholder { color: var(--k-muted); }
+.k-input:focus, .k-select:focus { outline: none; border-color: var(--k-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--k-accent) 22%, transparent); }
+.k-select { padding-right: 8px; cursor: pointer; }
+.k-select:disabled { opacity: .55; cursor: default; }
+@media (pointer: coarse) { .k-input, .k-select { min-height: 44px; } }
+
+/* An alert: a line of text in a state's colour (bad by default). */
+.k-alert { --k-alert: var(--k-bad); margin: 0 0 16px; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--k-alert) 35%, transparent); border-radius: var(--k-radius-sm); background: color-mix(in srgb, var(--k-alert) 10%, transparent); color: var(--k-alert); font-size: .9rem; }
+.k-alert--warn { --k-alert: var(--k-warn); }
+.k-alert--ok { --k-alert: var(--k-ok); }
+.k-alert[hidden] { display: none; }
+/* A quieter note over a table or a card row: a stripe in the warn colour. */
+.k-note { margin: 0 0 8px; padding: 6px 10px; border-left: 3px solid var(--k-warn); background: var(--k-surface-2); color: var(--k-muted); font-size: .85rem; }
+
+/* Toasts: a stack at the bottom corner; .k-toast--ok for a success, a failure by default. */
+.k-toasts { position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); z-index: 70; display: grid; gap: 8px; width: min(24rem, calc(100vw - 32px)); }
+.k-toast { display: flex; align-items: flex-start; gap: 6px; padding: 10px 6px 10px 14px; border: 1px solid var(--k-line); border-left: 4px solid var(--k-bad); border-radius: var(--k-radius-sm); background: var(--k-surface); color: var(--k-ink); box-shadow: var(--k-shadow-lg); font-size: .9rem; line-height: 1.45; }
+.k-toast--ok { border-left-color: var(--k-ok); }
+.k-toast__body { flex: 1 1 auto; min-width: 0; padding-top: 4px; overflow-wrap: anywhere; }
+.k-toast .k-icon-btn { width: 30px; height: 30px; border: 0; }
+@media print { .k-toasts { display: none !important; } }
+
+/* Stat cards: a label, a value, a note, on a k-card; a state's stripe on the left (k-stat--bad | warn | ok | info). */
+.k-section-title { margin: 0 0 10px; font: 600 .72rem/1.4 var(--k-font-mono); text-transform: uppercase; letter-spacing: .14em; color: var(--k-muted); }
+.k-stats + .k-section-title, .k-stats + .k-note { margin-top: 24px; }
+.k-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 12px; }
+.k-stat { overflow: hidden; padding: 16px 18px; border-radius: var(--k-radius-sm); }
+.k-stat[class*="k-stat--"]::before { content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 4px; background: var(--k-stat); }
+.k-stat--bad { --k-stat: var(--k-bad); }
+.k-stat--warn { --k-stat: var(--k-warn); }
+.k-stat--ok { --k-stat: var(--k-ok); }
+.k-stat--info { --k-stat: var(--k-line-strong); }
+.k-stat__label { font-size: .8rem; font-weight: 600; line-height: 1.35; color: var(--k-muted); }
+.k-stat__value { margin-top: 2px; font: 700 1.45rem/1.25 var(--k-font-display); letter-spacing: -.01em; color: var(--k-ink); overflow-wrap: anywhere; }
+.k-stat__note { font-size: .76rem; line-height: 1.45; color: var(--k-muted); overflow-wrap: anywhere; }
+/* A bar: <progress class="k-progress">, green; --warn amber, --bad red. */
+.k-progress { display: block; width: 100%; height: 6px; margin-top: 10px; border: 0; border-radius: 999px; background: var(--k-surface-2); color: var(--k-ok); -webkit-appearance: none; appearance: none; overflow: hidden; }
+.k-progress::-webkit-progress-bar { background: var(--k-surface-2); border-radius: 999px; }
+.k-progress::-webkit-progress-value { background: currentColor; border-radius: 999px; }
+.k-progress::-moz-progress-bar { background: currentColor; border-radius: 999px; }
+.k-progress--warn { color: var(--k-warn); }
+.k-progress--bad { color: var(--k-bad); }
+/* A value in a state's colour (a table's state column). */
+.k-state--bad { color: var(--k-bad); font-weight: 700; }
+.k-state--warn { color: var(--k-warn); font-weight: 700; }
+.k-state--ok { color: var(--k-ok); }
+
+/* The signed-in account in a header: a round initial opening a k-dropdown, and plain menu items in its panel. */
+.k-avatar { display: inline-grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; background: color-mix(in srgb, var(--k-accent) 14%, transparent); color: var(--k-accent); font: 700 .95rem/1 var(--k-font-display); text-transform: uppercase; cursor: pointer; list-style: none; }
+.k-avatar::-webkit-details-marker { display: none; }
+.k-dropdown__panel.k-account { display: grid; gap: 6px; width: 16rem; }
+.k-account__name { margin: 4px 6px; font-weight: 700; color: var(--k-ink); overflow-wrap: anywhere; }
+.k-menu-item { display: block; width: 100%; padding: 10px; border: 0; border-radius: 8px; background: transparent; color: var(--k-text); font: 600 .9rem/1.3 var(--k-font-sans); text-align: left; cursor: pointer; }
+.k-menu-item:hover { background: var(--k-surface-2); color: var(--k-ink); }
+.k-menu-item.active { color: var(--k-accent); }
+
+/* A segmented switch (a sign-in page's languages): buttons side by side, the chosen one .active. */
+.k-seg { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--k-line); border-radius: 10px; }
+.k-seg__btn { min-width: 36px; height: 30px; padding: 0 8px; border: 0; border-radius: 7px; background: transparent; color: var(--k-muted); font: 600 .76rem/1 var(--k-font-mono); cursor: pointer; }
+.k-seg__btn:hover { color: var(--k-ink); }
+.k-seg__btn.active { background: var(--k-ink); color: var(--k-bg); }
+/* The header's language button (scripts/build.py on a page in a language, ops's header part): an icon button carrying the
+   other language's short name. Was dbabrain.dev's own until 1.16.0. */
+.k-lang { font: 700 .74rem/1 var(--k-font-mono); letter-spacing: .04em; text-decoration: none; }
+
+/* A page with one thing in the middle of the window: a sign-in card (.k-solo__card) or a 404's line. */
+.k-solo { display: grid; place-items: center; min-height: 100vh; min-height: 100dvh; padding: 24px 16px; text-align: center; }
+.k-solo__card { width: 100%; max-width: 26rem; height: auto; text-align: left; }
+.k-solo__mark { display: block; width: 48px; height: 48px; margin: 0 auto 16px; border-radius: 12px; }
+.k-solo .k-actions { justify-content: center; }
+
+/* ---------- An app frame under the family's header that scrolls with the window (1.17.4) ----------
+   <!-- kit:header --> then <div class="k-app">, siblings, without body.k-app-fill: the page scrolls with the window, not inside
+   the frame (a report's charts, sticky table heads and anchors rely on it), so the side menu and the top bar stick under the
+   header instead of at the window's top, and the menu's own brand goes (the header carries it). DBA Brain's report pages on
+   dbabrain.dev (/reports/); the same page without the header (on a dbabrain node) is the plain .k-app. A phone keeps the drawer
+   over the header, as k-app-fill does. */
+body:not(.k-app-fill) > .k-header ~ .k-app .k-topbar { top: var(--k-header-h); }
+body:not(.k-app-fill) > .k-header ~ .k-app .k-side__head { display: none; }
+@media (min-width: 992px) {
+    body:not(.k-app-fill) > .k-header ~ .k-app .k-side { top: var(--k-header-h); height: calc(100vh - var(--k-header-h)); height: calc(100dvh - var(--k-header-h)); }
+    body:not(.k-app-fill) > .k-header { z-index: 65; }
+}
+html:has(body:not(.k-app-fill) > .k-header ~ .k-app .k-topbar) { scroll-padding-top: calc(var(--k-header-h) + 72px); }
+
+/* A footer with four link columns beside its about block (dbabrain.dev's, until 1.16.0 its own rule). */
+@media (min-width: 900px) { .k-footer__grid:has(> :nth-child(5)) { grid-template-columns: 1.5fr repeat(4, minmax(0, 1fr)); } }
+
+/* ---------- An app of tables (1.16.0): the app frame under the family's header, filling the window ----------
+   <body class="k-app-fill">: the family's header on top, the k-app under it filling the rest of the window; the side menu and
+   the bar no longer reach the window's top. Its body (.k-pages) shows one .k-page at a time (the app's script sets .active),
+   each scrolling inside the frame, so a table (.k-datagrid, AG Grid from kitLoad) fills its page under its .k-toolbar. Was ops's
+   own (pv- classes) until 1.16.0. */
+:root { --k-page-gutter: 16px; }
+@media (min-width: 768px) { :root { --k-page-gutter: 24px; } }
+.k-nowrap { white-space: nowrap; }
+body.k-app-fill { overflow: hidden; }
+.k-app-fill .k-app { height: calc(100vh - var(--k-header-h)); height: calc(100dvh - var(--k-header-h)); min-height: 0; grid-template-rows: minmax(0, 1fr); }
+.k-app-fill .k-app .k-topbar { --k-topbar-h: 52px; height: 52px; flex: none; }
+.k-app-fill .k-side__head { display: none; }
+.k-app-fill .k-header > .k-container { max-width: none; }
+@media (min-width: 992px) { .k-app-fill .k-side { height: 100%; } }
+/* The side menu (z-index 60, above the page for its drawer) hid the left of a header menu's panel dropping over it (ops, the
+   owner 2026-12-04: "đang mất chữ"); on a wide screen the menu is no drawer, so the header goes above it. A phone keeps the
+   drawer over the header. */
+@media (min-width: 992px) { .k-app-fill .k-header { z-index: 65; } }
+.k-app-fill .k-app__main { min-height: 0; overflow: hidden; }
+.k-topbar__title small:empty { display: none; }
+/* The group holding the page shown: its name stands out (its icon is on its tile). */
+.k-side__group.k-current > summary { color: var(--k-ink); }
+.k-pages { display: flex; flex-direction: column; min-height: 0; overflow: hidden; padding: 0; }
+.k-page { display: none; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: auto; padding: var(--k-page-gutter) max(var(--k-page-gutter), env(safe-area-inset-right)) calc(var(--k-page-gutter) + env(safe-area-inset-bottom)) max(var(--k-page-gutter), env(safe-area-inset-left)); }
+.k-page.active { display: flex; }
+/* A page that is a table: the toolbar, then the table filling the rest of the page. */
+.k-page--fill { overflow: hidden; }
+.k-fill { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+/* The filter bar over a table: fields, then a growing search box (__grow), a count, and what goes to the right (__end). */
+.k-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.k-toolbar > .k-input, .k-toolbar > .k-select { width: auto; min-width: 9rem; flex: 0 1 auto; min-height: 36px; padding-block: 6px; }
+@media (pointer: coarse) { .k-toolbar > .k-input, .k-toolbar > .k-select { min-height: 44px; } }
+.k-toolbar > .k-toolbar__grow { flex: 1 1 14rem; min-width: 10rem; max-width: 28rem; }
+.k-toolbar > .k-toolbar__end { margin-left: auto; }
+.k-count { font-size: .8125rem; color: var(--k-muted); }
+/* An AG Grid table (kitLoad('ag-grid'), kitGridTheme()): cells centred in height; numbers (.num) in the middle; a pinned row bold. */
+.k-datagrid { flex: 1 1 auto; min-height: 18rem; }
+.k-datagrid .ag-cell { display: flex; align-items: center; overflow: hidden; }
+.k-datagrid .ag-cell.num { justify-content: center; text-align: center; font-variant-numeric: tabular-nums; }
+.k-datagrid .ag-header-cell.num .ag-header-cell-label { justify-content: center; text-align: center; }
+.k-datagrid .ag-row-pinned { font-weight: 600; background: var(--k-surface-2); }
+/* Small buttons in a cell, in a row; 44 px targets on touch screens. */
+.k-cell-actions { display: flex; gap: 4px; }
+.k-cell-btn { min-height: 26px; padding: 2px 8px; border-radius: 8px; font-size: .76rem; }
+.k-cell-btn:hover { transform: none; }
+@media (pointer: coarse) { .k-datagrid .ag-cell .k-cell-btn { min-height: 44px; } }
+@media (max-width: 575.98px) {
+    /* A phone: one control per line and the page scrolls; the table keeps a usable height. */
+    .k-toolbar > * { flex: 1 1 100% !important; width: 100% !important; max-width: none !important; margin-left: 0 !important; }
+    /* A count or a source line wraps here: on one line it pushed the page sideways (ops's resources page, 390 px). */
+    .k-toolbar > .k-count { white-space: normal; }
+    .k-page--fill { overflow: auto; }
+    .k-page--fill .k-datagrid { flex: 0 0 auto; height: 70dvh; }
+}
+/* A sign-in card's parts: a bar at its top (a language switch to the right) and its title. */
+.k-solo__bar { display: flex; justify-content: flex-end; margin-bottom: 8px; }
+.k-solo__title { margin-bottom: 24px; font-size: 1.6rem; text-align: center; }
+@media print {
+    body.k-app-fill, .k-app-fill .k-app__main, .k-pages { overflow: visible; }
+    .k-app-fill .k-app { height: auto; }
+    .k-toolbar { display: none !important; }
+}
+/* A 404 inside a site's frame (header and footer around it): the same middle, half the window high (dbabrain.dev's and the
+   game's, until 1.16.0 each its own). */
+.k-solo-section { min-height: 50vh; display: grid; place-items: center; text-align: center; }
+.k-solo-section .k-actions { justify-content: center; }
+
+/* ---------- The text's face, chosen by the site (1.16.0) ----------
+   The owner, 2026-12-08: "kit nên cho dùng noto hoặc man, tùy chọn, ko nên hard code". <html data-k-font="serif">: the text
+   and the headings in Noto Serif (dbabrain.dev's Vietnamese pages: the sans headings' Vietnamese read poorly in bold, 2026-11-25);
+   "sans" or nothing: Manrope and Space Grotesk. Code stays in the mono, the header's brand in its logo face. scripts/build.py
+   writes the attribute from site.json "font" ("serif", or per language: {"vi": "serif"}). */
+html[data-k-font="serif"] { --k-font-sans: 'Noto Serif', Georgia, 'Times New Roman', serif; --k-font-display: 'Noto Serif', Georgia, 'Times New Roman', serif; }
+
+/* ---------- The corner box (1.19.0, k-assist) ----------
+   kit.js draws it on a page marked <html data-k-assist>: a round button at the bottom right, and above it a panel of four tabs
+   (ask the assistant, feedback, a bug on this page, contact). The back-to-top button moves up beside it; on a phone the panel
+   takes the width of the screen. Left out of a printed page and of a picture of the page. */
+.k-assist { position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); z-index: 60; font: 400 .92rem/1.5 var(--k-font-sans); }
+.k-has-assist .k-to-top { bottom: calc(84px + env(safe-area-inset-bottom)); }
+.k-has-assist .k-version-notice { bottom: calc(84px + env(safe-area-inset-bottom)); }
+.k-assist__launch { display: grid; place-items: center; width: 56px; height: 56px; padding: 0; border: 0; border-radius: 50%; background: var(--k-accent); color: var(--k-on-accent); box-shadow: var(--k-shadow-lg); cursor: pointer; transition: transform .15s; }
+.k-assist__launch:hover { transform: scale(1.05); }
+.k-assist__launch .k-icon { width: 28px; height: 28px; }
+.k-assist.is-open .k-assist__launch { transform: none; opacity: .9; }
+.k-assist__panel { position: absolute; right: 0; bottom: 68px; display: flex; flex-direction: column; width: min(24rem, calc(100vw - 32px)); height: min(36rem, calc(100vh - 120px)); background: var(--k-surface); border: 1px solid var(--k-line); border-radius: var(--k-radius); box-shadow: var(--k-shadow-lg); overflow: hidden; }
+.k-assist__panel[hidden] { display: none; }
+.k-assist__head { display: flex; align-items: center; gap: 10px; padding: 12px 12px 12px 16px; background: color-mix(in srgb, var(--k-accent) 10%, var(--k-surface)); border-bottom: 1px solid var(--k-line); color: var(--k-ink); }
+.k-assist__head > .k-icon { width: 26px; height: 26px; color: var(--k-accent); }
+.k-assist__head strong { margin-right: auto; font: 700 1.02rem/1.3 var(--k-font-display); }
+.k-assist__tabs { display: flex; gap: 2px; padding: 6px 8px 0; border-bottom: 1px solid var(--k-line); overflow-x: auto; }
+.k-assist__tabs button { flex: none; padding: 8px 10px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--k-muted); font: 600 .84rem/1.2 var(--k-font-sans); cursor: pointer; }
+.k-assist__tabs button[aria-selected="true"] { color: var(--k-ink); border-bottom-color: var(--k-accent); }
+.k-assist__body { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; padding: 12px 14px; overflow-y: auto; color: var(--k-text); }
+.k-assist__body[hidden] { display: none; }
+.k-assist__body > p { margin: 0; }
+.k-assist__log { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; overflow-y: auto; }
+.k-assist__msg { max-width: 88%; padding: 8px 12px; border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.k-assist__msg--bot { align-self: flex-start; background: var(--k-surface-2); color: var(--k-text); border-bottom-left-radius: 4px; }
+.k-assist__msg--me { align-self: flex-end; background: var(--k-accent); color: var(--k-on-accent); border-bottom-right-radius: 4px; }
+.k-assist__msg.is-waiting { color: var(--k-muted); font-style: italic; }
+.k-assist__msg.is-error { border: 1px solid color-mix(in srgb, var(--k-warn) 45%, transparent); }
+.k-assist__msg a { color: inherit; text-decoration: underline; }
+.k-assist__msg .k-assist__link { display: block; margin-top: 6px; }
+.k-assist__ask { display: flex; gap: 8px; align-items: flex-end; }
+.k-assist__ask textarea { flex: 1; min-height: 44px; max-height: 8rem; resize: vertical; }
+.k-assist__ask .k-btn { flex: none; width: 44px; padding: 0; }
+.k-assist__form { display: flex; flex-direction: column; gap: 10px; }
+.k-assist__label { display: flex; flex-direction: column; gap: 4px; color: var(--k-ink); font-weight: 600; font-size: .86rem; }
+.k-assist__label textarea, .k-assist__label input { font-weight: 400; }
+.k-assist__form .k-btn { align-self: flex-start; }
+.k-assist__fine { margin: 0; color: var(--k-muted); font-size: .78rem; }
+.k-assist__said { margin: 0; color: var(--k-warn); font-weight: 600; font-size: .86rem; }
+.k-assist__said:empty { display: none; }
+.k-assist__said.is-ok { color: var(--k-ok); }
+.k-assist__link { padding: 0; border: 0; background: none; color: var(--k-accent); font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+.k-assist__trap { position: absolute; left: -10000px; width: 1px; height: 1px; opacity: 0; }
+.k-assist__contacts { display: grid; gap: 8px; }
+.k-assist__contacts .k-linkcard { padding: 12px 14px; }
+@media (max-width: 575.98px) {
+    .k-assist { right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); }
+    .k-assist__launch { width: 52px; height: 52px; }
+    .k-assist__panel { position: fixed; left: 8px; right: 8px; bottom: calc(76px + env(safe-area-inset-bottom)); width: auto; height: min(34rem, calc(100vh - 100px)); }
+}
+@media print { .k-assist { display: none !important; } }

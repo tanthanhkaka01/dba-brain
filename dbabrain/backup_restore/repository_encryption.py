@@ -75,7 +75,7 @@ class Sealing:
             "host": host, "path": str(facts["encrypted_path"]),
             "size_bytes": int(facts["encrypted_size_bytes"]), "sha256": str(facts["encrypted_sha256"]).lower(),
             "plain_size_bytes": int(plain[1]), "plain_sha256": str(plain[0]).lower(), "transfer": transfer,
-            "identity": self.identity}, timeout_seconds=timeout + _MARGIN)
+            "identity": self.identity, "timeout_seconds": timeout}, timeout_seconds=timeout + _MARGIN)
         if not ok:
             facts["refused"] = error
             return None
@@ -233,10 +233,9 @@ class StillEncrypting(errors.Refused):
     """A row whose file an earlier pass is still encrypting on the repository: it waits, it has not failed."""
 
 
-#: How long apart the two listings of a partial are. Sizes are compared, not modification times: the
-#: repository's clock and this node's need not agree, and a growing file says it is being written
-#: whatever either clock reads.
-PARTIAL_SETTLE_SECONDS = 15
+# How long apart the two listings of a partial are is the entry's ``partial_settle_seconds`` (1.518).
+# Sizes are compared, not modification times: the repository's clock and this node's need not agree, and
+# a growing file says it is being written whatever either clock reads.
 _sleep = __import__("time").sleep
 
 
@@ -251,7 +250,7 @@ def _partials(row: dict[str, Any], hosts: Any, timeout: int) -> dict[str, int]:
 
 
 def _still_being_written(row: dict[str, Any], files: list[tuple[str, int, str]], *, recorded: dict[str, Any],
-                         orphans: dict[str, Any], hosts: Any, timeout: int) -> list[str]:
+                         orphans: dict[str, Any], hosts: Any, timeout: int, settle_seconds: int) -> list[str]:
     """The plain files of this row an earlier pass is still encrypting - their partial still grows.
 
     A pass killed while the repository encrypts (a deploy, a restart) does not stop the script there: it
@@ -266,7 +265,7 @@ def _still_being_written(row: dict[str, Any], files: list[tuple[str, int, str]],
              if p.split(".age.", 1)[0] in wanted}
     if not first:
         return []
-    _sleep(PARTIAL_SETTLE_SECONDS)
+    _sleep(settle_seconds)
     second = _partials(row, hosts, timeout)
     return sorted(p.split(".age.", 1)[0] for p, size in first.items() if second.get(p, -1) > size)
 
@@ -304,7 +303,7 @@ def _adopt_orphan(entry: Any, row: dict[str, Any], *, path: str, size: int, sha:
         "host": hosts.target, "path": encrypted_path,
         "size_bytes": int(found["size_bytes"]), "sha256": str(found["sha256"]).lower(),
         "plain_size_bytes": size, "plain_sha256": sha, "transfer": entry.offload.transfer,
-        "identity": identity}, timeout_seconds=timeout + _MARGIN)
+        "identity": identity, "timeout_seconds": timeout}, timeout_seconds=timeout + _MARGIN)
     if not ok:
         raise EncryptRefused(
             f"{encrypted_path} is on the repository with no record of it, and it does not decrypt with key "
@@ -329,7 +328,8 @@ def _encrypt_row(entry: Any, row: dict[str, Any], *, store: RepositoryEncryption
         raise EncryptRefused(f"{row['offload_path']}: nothing on the repository to encrypt.")
     timeout = int(entry.offload.hash_timeout_seconds)
     orphans = _orphans(files, recorded=recorded, hosts=hosts, timeout=timeout)
-    busy = _still_being_written(row, files, recorded=recorded, orphans=orphans, hosts=hosts, timeout=timeout)
+    busy = _still_being_written(row, files, recorded=recorded, orphans=orphans, hosts=hosts, timeout=timeout,
+                                settle_seconds=int(entry.partial_settle_seconds))
     if busy:
         raise StillEncrypting(f"{len(busy)} file(s) still being encrypted on the repository by an earlier pass "
                               f"({posixpath.basename(busy[0])}) - this pass waits for it")
@@ -361,14 +361,14 @@ def _encrypt_row(entry: Any, row: dict[str, Any], *, store: RepositoryEncryption
                 "host": hosts.target, "path": earlier["encrypted_path"],
                 "size_bytes": int(earlier["encrypted_size_bytes"]), "sha256": earlier["encrypted_sha256"],
                 "plain_size_bytes": size, "plain_sha256": sha, "transfer": entry.offload.transfer,
-                "identity": item_identity or store.identity(int(earlier["key_id"]), passphrase=passphrase)},
-                timeout_seconds=timeout + _MARGIN)
+                "identity": item_identity or store.identity(int(earlier["key_id"]), passphrase=passphrase),
+                "timeout_seconds": timeout}, timeout_seconds=timeout + _MARGIN)
             store.mark_proven(int(earlier["encrypted_file_id"]))
         if not earlier.get("plain_deleted_at"):
             ok, data, error = common_cli.run_allowing_failure("delete-verified-file", {
                 "host": hosts.repository_host, "path": path, "file_name": posixpath.basename(path),
-                "size_bytes": size, "sha256": sha, "must_be_under": entry.offload.folder},
-                timeout_seconds=timeout + _MARGIN)
+                "size_bytes": size, "sha256": sha, "must_be_under": entry.offload.folder,
+                "timeout_seconds": timeout}, timeout_seconds=timeout + _MARGIN)
             line = (data or {}).get("file") or {}
             if not ok or line.get("status") not in ("deleted", "not_found"):
                 raise EncryptRefused(f"{path}: encrypted and proven, but the plain file was not deleted "

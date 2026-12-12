@@ -19,8 +19,9 @@ a metric that failed says so, and a certificate is called *kept in the vault* on
 was read and holds that thumbprint.
 
 Nothing here raises an alert. The rows are OK by design; what alerts is a **change** between two
-reads, written by the collector as its own rows (``lib.change_alert``) - they are listed here as
-``changes`` while they are the newest read.
+reads, the rows of a store metric of its own since 2.1.0 (``SECURITY_DATA_ENCRYPTION_CHANGE``,
+``SECURITY_HOST_ADMINS_CHANGE``: ``metrics/collectors/store/inventory_change.py``) - they are listed here
+as ``changes`` while they are the newest read.
 """
 
 from __future__ import annotations
@@ -28,11 +29,18 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from dbabrain.lib import change_alert
+from dbabrain.lib.store_reads import CHANGE_UNIT, SUMMARY_UNIT, UNREADABLE_UNIT
 
 ENCRYPTION_CODE = "SECURITY_DATA_ENCRYPTION"
 HOST_ADMINS_CODE = "SECURITY_HOST_ADMINS"
 CODES = (ENCRYPTION_CODE, HOST_ADMINS_CODE)
+#: Each inventory's change report (2.1.0): a store metric's rows, ``metric_unit`` ``change``.
+CHANGE_CODES = {ENCRYPTION_CODE: f"{ENCRYPTION_CODE}_CHANGE", HOST_ADMINS_CODE: f"{HOST_ADMINS_CODE}_CHANGE"}
+
+#: The units the inventory collectors write beside their items are lib.store_reads' (UNREADABLE_UNIT, SUMMARY_UNIT,
+#: CHANGE_UNIT) - the words of their output contract, said once for the collectors and this page.
+CHANGE_ITEM_PREFIX = "change:"
+NOT_INVENTORY_UNITS = frozenset({UNREADABLE_UNIT, SUMMARY_UNIT, CHANGE_UNIT})
 
 #: How each engine encrypts its data files - what a finding points to. Guidance, not a reading:
 #: 0.38.0 detects and reports, and turning it on is a decision per server (D-38.4).
@@ -74,11 +82,11 @@ def _failure(rows: list[tuple[Any, dict]]) -> str:
 
 def _changes(rows: list[tuple[Any, dict]], code: str) -> list[dict]:
     return [{"metric": code,
-             "item": str(item or "")[len(change_alert.CHANGE_ITEM_PREFIX):],
+             "item": str(item or "")[len(CHANGE_ITEM_PREFIX):],
              "status": str(row.get("status") or "").upper(),
              "message": str(row.get("message") or ""),
              "at": str(row.get("collected_at") or "")}
-            for item, row in rows if change_alert.is_change_row(row)]
+            for item, row in rows if str(row.get("metric_unit") or "").lower() == CHANGE_UNIT]
 
 
 def build_encryption(code_map: dict, *, vault: set[str] | None = None) -> dict:
@@ -95,7 +103,7 @@ def build_encryption(code_map: dict, *, vault: set[str] | None = None) -> dict:
     engine = ""
     for item, row in rows:
         unit = str(row.get("metric_unit") or "").lower()
-        if item is None or unit in change_alert.NOT_COMPARED_UNITS:
+        if item is None or unit in NOT_INVENTORY_UNITS:
             continue
         fields = _fields(row.get("message"))
         engine = engine or fields.get("engine", "")
@@ -165,15 +173,15 @@ def build_admins(code_map: dict) -> dict:
     read_as, root_access = "", ""
     for item, row in rows:
         unit = str(row.get("metric_unit") or "").lower()
-        if item is None or unit == change_alert.CHANGE_UNIT:
+        if item is None or unit == CHANGE_UNIT:
             continue
         name = str(item)
         value = str(row.get("metric_value") or "").strip()
         message = str(row.get("message") or "")
         fields = _fields(message)
-        if unit == change_alert.UNREADABLE_UNIT:
+        if unit == UNREADABLE_UNIT:
             unreadable.append({"section": name, "why": message})
-        elif unit == change_alert.SUMMARY_UNIT:
+        elif unit == SUMMARY_UNIT:
             read_as, root_access = value, fields.get("root_access", "")
         elif name.startswith("group:"):
             group, _, account = name[len("group:"):].rpartition(":")
@@ -256,8 +264,8 @@ def build_protection(code_map: dict, *, environment: str = "", edition: str = ""
                     f"Oracle {store['name']} is an auto-login keystore ({store['walletType']}) at "
                     f"{store['location'] or 'its default location'}: it opens with no password on the "
                     "database host, so the files and what opens them can be copied together")
-    changes = (_changes(_rows(code_map, ENCRYPTION_CODE), ENCRYPTION_CODE)
-               + _changes(_rows(code_map, HOST_ADMINS_CODE), HOST_ADMINS_CODE))
+    changes = (_changes(_rows(code_map, CHANGE_CODES[ENCRYPTION_CODE]), ENCRYPTION_CODE)
+               + _changes(_rows(code_map, CHANGE_CODES[HOST_ADMINS_CODE]), HOST_ADMINS_CODE))
     if not (encryption.get("collected") or admins.get("collected") or findings):
         return {}
     return {

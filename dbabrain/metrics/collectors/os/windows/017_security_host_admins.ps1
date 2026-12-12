@@ -20,7 +20,7 @@
 # domain account), which is exactly the host an access review most needs to read.
 #
 # Status is always OK: an inventory. What alerts is a CHANGE between two reads (the metric's
-# change_alert) - an account added to Administrators, Remote Desktop turned on.
+# SECURITY_HOST_ADMINS_CHANGE, a store metric) - an account added to Administrators, Remote Desktop turned on.
 $ErrorActionPreference = 'Stop'
 function New-MetricRow($Item, $Value, $Unit, $Message) {
     [ordered]@{ metric_item = [string]$Item; metric_value = [string]$Value; metric_unit = [string]$Unit; status = 'OK'; message = [string]$Message }

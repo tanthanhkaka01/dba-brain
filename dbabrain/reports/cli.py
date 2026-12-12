@@ -280,7 +280,7 @@ def _use_base_url_command(*, config: DbaBrainConfig, url: str = "", this_node: b
     ``missing 1 required keyword-only argument``. Found running the release run sheet, and only
     there, because the tests called the function underneath this and never came through the CLI —
     the same gap then let ``--this-node`` reach its address by importing ``common``. Both are
-    covered at this level now, in ``tests/test_pointing_a_node_at_its_own_report_url.py``.
+    covered at this level now, in ``tests/reports/test_pointing_a_node_at_its_own_report_url.py``.
     """
     from dbabrain.lib import webhost_endpoints
     from dbabrain.lib.paths import DEFAULT_DATA_DIR
@@ -355,6 +355,10 @@ def main(argv: list[str]) -> int:
 
         config_path = str(resolve_config_path("reports", args.config))
         config = load_config(config_path)
+        # Every page this run writes leads with a lockdown while one is on (1.509).
+        from dbabrain.db.lockdown_store import watch_for_pages
+
+        watch_for_pages(config)
         patch_stdout(config.log_dir / "reports_runtime.log", app_name="reports")
         logger = setup_app_logger(config, app_name="reports", enable_telegram_alerts=False, enable_console=False)
         log_function_call(logger, function_name=f"reports.{args.command}")

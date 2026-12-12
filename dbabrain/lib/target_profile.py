@@ -99,9 +99,9 @@ ORACLE_THIN_MIN_MAJOR = 12
 POWERSHELL_CIM_MIN_NT = (6, 2)
 
 #: Windows Server 2003 is NT 5.2. It ships no WinRM at all (WS-Management 1.1 is an add-on that
-#: still cannot host PowerShell remoting) and cannot run the OpenSSH server, so *neither* of the
-#: two transports ``lib.cmd_access`` supports can exist there. Knowing this from the profile is
-#: what turns a connect timeout into a sentence.
+#: still cannot host PowerShell remoting) and cannot run the OpenSSH server, so neither SSH nor
+#: WinRM can exist there; since 2026-12-07 such a host is reached over WMI (``cmd_access.method:
+#: "wmi"``) instead. Knowing this from the profile is what turns a connect timeout into a sentence.
 WINDOWS_NO_MANAGEMENT_TRANSPORT_MAX_NT = (5, 99)
 
 #: Product name -> NT version, for the captions that carry no dotted number ("Windows Server
@@ -484,13 +484,13 @@ def select_powershell_dialect(profile: TargetProfile) -> ToolChoice:
 
 
 def windows_management_transport_available(profile: TargetProfile) -> bool:
-    """Can *any* transport ``lib.cmd_access`` supports exist on this Windows?
+    """Can SSH or WinRM exist on this Windows?
 
     False only for NT 5.x — Windows Server 2003 and older, where WinRM is not in the base install
     and the OpenSSH server cannot run at all. ``192.0.2.235`` and ``192.0.2.236`` are the two
-    here: both answer on RDP 3389 and refuse 5985/5986, and both carry ``cmd_access: null`` plus
-    nine hand-listed ``OS_*`` codes in ``report_policy.disabled_metric_codes``. That deny-list is
-    what this predicate exists to replace.
+    here: both answer on RDP 3389 and refuse 5985/5986. Until 2026-12-07 that meant no way in at
+    all; since then such a host is reached over WMI (``cmd_access.method: "wmi"``), so
+    ``host_probe`` asks this only when DCOM's 135 does not answer either.
     """
     if not profile.is_windows:
         return True

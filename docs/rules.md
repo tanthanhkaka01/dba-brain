@@ -12,7 +12,7 @@ to do. Each rule then has its own section - the rule in full, its guards, and wh
 The page carries **counts**; the names behind a count (which commands, which files) live in the
 guard test, which is the only place they cannot go stale.
 
-`tests/test_every_rule_names_a_guard_that_exists.py` holds this page to itself: every rule is in the
+`tests/tree/test_every_rule_names_a_guard_that_exists.py` holds this page to itself: every rule is in the
 index once and has a section, every guard a section names must exist, and a rule with no guard must
 be on that file's list of rules still owed one - which may only shrink.
 
@@ -30,7 +30,7 @@ be on that file's list of rules still owed one - which may only shrink.
 
 **Sixteen components, of two kinds.** Every rule that says *app* or *shared layer* means exactly
 these, and the guards hold the same lists (`APPS` and `SHARED_LAYERS` in
-`tests/test_import_boundaries.py`).
+`tests/tree/test_import_boundaries.py`).
 
 - An **app** does one job and has its own `cli.py`. It imports `lib` (and `db`, `logging_ops`),
   reaches `common.cli` and `db.cli` only through `transport`, and never imports or runs another app.
@@ -111,6 +111,8 @@ R38-R45 keep their numbers and stand with the other layer rules; R43 is R11's si
 | R46 | [Group and join on `server_id`, never on an ip](#r46) | review | - |
 | R22 | [Every store table has its keys; config rows are switched off, never deleted](#r22) | absolute (code) | a store made before 0.24.0: `db.cli archive-keys` |
 | R55 | [Every store column has its type and limit; every stored moment is UTC](#r55) | absolute | a PostgreSQL store made before 2.0.0: `db.cli migrate-types` |
+| R56 | [No password, key or token is ever an argument of another program](#r56) | absolute | - |
+| R57 | [A plain backup never stays at its source: it is released once its encrypted copy is proven](#r57) | absolute | an RMAN Oracle entry: RMAN deletes its own pieces |
 | R23 | ["Not configured" is a state, not a failure](#r23) | absolute | - |
 
 ### 4. Behaviour every engine and app keeps
@@ -129,6 +131,7 @@ R38-R45 keep their numbers and stand with the other layer rules; R43 is R11's si
 | R52 | [No secret enters through MCP, and none leaves](#r52) | absolute | - |
 | R53 | [On a worker the passphrase is in no environment, argv or file; it is read through `secret_text` only](#r53) | absolute | - |
 | R54 | [A sealed worker keeps no clear file on a disk; every write goes back sealed](#r54) | absolute | - |
+| R58 | [The metrics engine names no metric and grades no row; a metric's logic is its own file](#r58) | absolute (code) | a node's `report_policy.clock` and `metrics.expected_replica_count`: `upgrade-config` (`metric-inputs`) |
 
 ### 5. Code, tests and documentation
 
@@ -159,7 +162,7 @@ An app never imports another app. What two apps share is a rule (`lib`) or an op
 
 **Guard:**
 
-- `tests/test_import_boundaries.py::test_an_app_never_imports_another_app`
+- `tests/tree/test_import_boundaries.py::test_an_app_never_imports_another_app`
 
 **Mark:** absolute.
 
@@ -169,7 +172,7 @@ A shared layer (`common`, `lib`, `db`, `logging_ops`, `transport`) never imports
 
 **Guard:**
 
-- `tests/test_import_boundaries.py::test_a_shared_layer_never_imports_an_app`
+- `tests/tree/test_import_boundaries.py::test_a_shared_layer_never_imports_an_app`
 
 **Mark:** absolute.
 
@@ -179,7 +182,7 @@ A shared layer (`common`, `lib`, `db`, `logging_ops`, `transport`) never imports
 
 **Guard:**
 
-- `tests/test_app_common_imports.py::test_an_app_imports_no_common_module_outside_the_baseline`
+- `tests/tree/test_app_common_imports.py::test_an_app_imports_no_common_module_outside_the_baseline`
 
 **Mark:** absolute since 0.24.0 - the guard's `REMAINING` is empty, and any import of `common` from an app fails it.
 
@@ -194,8 +197,8 @@ A shared layer (`common`, `lib`, `db`, `logging_ops`, `transport`) never imports
 
 **Guard:**
 
-- `tests/test_import_boundaries.py::test_common_imports_only_common_and_lib`
-- `tests/test_import_boundaries.py::test_the_shared_layers_do_not_import_each_other_both_ways`
+- `tests/tree/test_import_boundaries.py::test_common_imports_only_common_and_lib`
+- `tests/tree/test_import_boundaries.py::test_the_shared_layers_do_not_import_each_other_both_ways`
 
 **Mark:** absolute. Absolute since 0.24.0: `common/cli.py` imported `dbabrain.config` and the root package's `__version__`; both are `lib`'s now (`lib/config.py`, `lib/version.py`).
 
@@ -205,8 +208,8 @@ A shared layer (`common`, `lib`, `db`, `logging_ops`, `transport`) never imports
 
 **Guard:**
 
-- `tests/test_import_boundaries.py::test_common_never_launches_a_dbabrain_cli`
-- `tests/test_import_boundaries.py::test_common_launches_no_python_module_by_any_spelling`
+- `tests/tree/test_import_boundaries.py::test_common_never_launches_a_dbabrain_cli`
+- `tests/tree/test_import_boundaries.py::test_common_launches_no_python_module_by_any_spelling`
 
 **Mark:** absolute.
 
@@ -216,7 +219,7 @@ A shared layer (`common`, `lib`, `db`, `logging_ops`, `transport`) never imports
 
 **Guard:**
 
-- `tests/test_lib_is_pure.py::test_a_lib_module_imports_nothing_from_dbabrain`
+- `tests/lib/test_lib_is_pure.py::test_a_lib_module_imports_nothing_from_dbabrain`
 
 **Mark:** absolute. Absolute since 0.24.0: `notify.py` and `telegram_route.py` read `dbabrain.config` until the parser moved into `lib/config.py`.
 
@@ -226,8 +229,8 @@ A shared layer (`common`, `lib`, `db`, `logging_ops`, `transport`) never imports
 
 **Guard:**
 
-- `tests/test_lib_is_pure.py::test_a_lib_module_does_not_run_a_cli`
-- `tests/test_lib_is_pure.py::test_no_new_module_starts_launching_a_cli`
+- `tests/lib/test_lib_is_pure.py::test_a_lib_module_does_not_run_a_cli`
+- `tests/lib/test_lib_is_pure.py::test_no_new_module_starts_launching_a_cli`
 
 **Mark:** absolute. Absolute since 0.24.0: `common_cli.py` builds and reads, `transport` starts; `telegram_route.py` reads the configuration in-process.
 
@@ -237,7 +240,7 @@ The four row shapes in `db` (`job_runs`, `metric_results`, `metric_definitions`,
 
 **Guard:**
 
-- `tests/test_import_boundaries.py::test_a_shape_module_imports_nothing_at_all`
+- `tests/tree/test_import_boundaries.py::test_a_shape_module_imports_nothing_at_all`
 
 **Mark:** absolute.
 
@@ -250,14 +253,14 @@ The four row shapes in `db` (`job_runs`, `metric_results`, `metric_definitions`,
 
 **Guard:**
 
-- `tests/test_a_common_command_works_from_its_request_alone.py::test_an_operation_runs_from_a_complete_request_on_a_broken_configuration`
-- `tests/test_a_common_command_works_from_its_request_alone.py::test_an_operation_refuses_an_empty_request_without_opening_the_configuration`
-- `tests/test_a_common_command_works_from_its_request_alone.py::test_a_command_that_edits_the_configuration_runs_on_an_empty_one`
-- `tests/test_a_common_command_works_from_its_request_alone.py::test_an_empty_configuration_is_said_in_words_not_as_a_raw_error`
-- `tests/test_a_common_command_works_from_its_request_alone.py::test_the_commands_still_looking_up_only_shrink`
-- `tests/test_common_layers.py::test_the_resolver_tier_only_shrinks`
-- `tests/test_common_layers.py::test_a_common_module_reads_no_local_state_unless_it_is_listed`
-- `tests/test_common_layers.py::test_a_backup_restore_or_docker_module_reads_no_config_at_all`
+- `tests/common/test_a_common_command_works_from_its_request_alone.py::test_an_operation_runs_from_a_complete_request_on_a_broken_configuration`
+- `tests/common/test_a_common_command_works_from_its_request_alone.py::test_an_operation_refuses_an_empty_request_without_opening_the_configuration`
+- `tests/common/test_a_common_command_works_from_its_request_alone.py::test_a_command_that_edits_the_configuration_runs_on_an_empty_one`
+- `tests/common/test_a_common_command_works_from_its_request_alone.py::test_an_empty_configuration_is_said_in_words_not_as_a_raw_error`
+- `tests/common/test_a_common_command_works_from_its_request_alone.py::test_the_commands_still_looking_up_only_shrink`
+- `tests/tree/test_common_layers.py::test_the_resolver_tier_only_shrinks`
+- `tests/tree/test_common_layers.py::test_a_common_module_reads_no_local_state_unless_it_is_listed`
+- `tests/tree/test_common_layers.py::test_a_backup_restore_or_docker_module_reads_no_config_at_all`
 
 **Mark:** absolute since 0.24.0.
 
@@ -274,9 +277,9 @@ An app does not reach a host itself - no app-owned `ssh`, `scp`, `smbclient`, `s
 
 **Guard:**
 
-- `tests/test_no_app_reaches_a_host_itself.py::test_an_app_starts_no_process_this_file_does_not_account_for`
-- `tests/test_no_app_reaches_a_host_itself.py::test_an_app_imports_no_library_that_opens_a_session_to_a_host`
-- `tests/test_no_app_reaches_a_host_itself.py::test_the_host_reaches_left_only_shrink`
+- `tests/tree/test_no_app_reaches_a_host_itself.py::test_an_app_starts_no_process_this_file_does_not_account_for`
+- `tests/tree/test_no_app_reaches_a_host_itself.py::test_an_app_imports_no_library_that_opens_a_session_to_a_host`
+- `tests/tree/test_no_app_reaches_a_host_itself.py::test_the_host_reaches_left_only_shrink`
 
 **Mark:** absolute since 0.24.0 - `HOST_REACH_LEFT` is empty (23 starts measured when the guard was written).
 
@@ -291,8 +294,8 @@ One function name, and one function body, exists in exactly one place. No two ap
 
 **Guard:**
 
-- `tests/test_no_duplicate_definitions.py::test_no_new_definition_is_duplicated`
-- `tests/test_no_duplicate_definitions.py::test_no_new_function_body_is_duplicated_under_another_name`
+- `tests/tree/test_no_duplicate_definitions.py::test_no_new_definition_is_duplicated`
+- `tests/tree/test_no_duplicate_definitions.py::test_no_new_function_body_is_duplicated_under_another_name`
 
 **Mark:** absolute.
 
@@ -312,8 +315,8 @@ Where a thing goes: a value or a rule -> `lib`; an operation -> a `common.cli` c
 
 **Guard:**
 
-- `tests/test_transport_is_the_only_client_of_common_and_db.py::test_nothing_outside_transport_starts_common_or_db_cli`
-- `tests/test_the_root_package_only_dispatches.py::test_the_dispatcher_imports_by_name_only_a_components_entry_point`
+- `tests/transport/test_transport_is_the_only_client_of_common_and_db.py::test_nothing_outside_transport_starts_common_or_db_cli`
+- `tests/lib/test_the_root_package_only_dispatches.py::test_the_dispatcher_imports_by_name_only_a_components_entry_point`
 
 **Mark:** absolute.
 
@@ -323,8 +326,8 @@ Where a thing goes: a value or a rule -> `lib`; an operation -> a `common.cli` c
 
 **Guard:**
 
-- `tests/test_transport_is_the_only_client_of_common_and_db.py::test_transport_imports_only_lib`
-- `tests/test_transport_is_the_only_client_of_common_and_db.py::test_no_shared_layer_imports_transport`
+- `tests/transport/test_transport_is_the_only_client_of_common_and_db.py::test_transport_imports_only_lib`
+- `tests/transport/test_transport_is_the_only_client_of_common_and_db.py::test_no_shared_layer_imports_transport`
 
 **Mark:** absolute. Widened to `db` and `logging_ops` on 2026-09-28 (the operator: *db has no reason to import transport*): `db/queue_message.py` started `db.cli queue-telegram-message` through `transport` to reach the insert it called in-process whenever the process failed. It writes the row in-process now; `db.cli queue-telegram-message` stays for a person at a shell.
 
@@ -334,7 +337,7 @@ Inside `transport`, one function starts a process: `transport/process.py::execut
 
 **Guard:**
 
-- `tests/test_transport_is_the_only_client_of_common_and_db.py::test_one_function_in_transport_starts_a_process`
+- `tests/transport/test_transport_is_the_only_client_of_common_and_db.py::test_one_function_in_transport_starts_a_process`
 
 **Mark:** absolute.
 
@@ -344,12 +347,12 @@ Inside `transport`, one function starts a process: `transport/process.py::execut
 
 **Guard:**
 
-- `tests/test_the_root_package_only_dispatches.py::test_the_root_cli_answers_no_command_of_its_own`
-- `tests/test_the_root_package_only_dispatches.py::test_the_root_cli_imports_only_lib`
-- `tests/test_the_root_package_only_dispatches.py::test_the_root_holds_only_its_entry_point`
+- `tests/lib/test_the_root_package_only_dispatches.py::test_the_root_cli_answers_no_command_of_its_own`
+- `tests/lib/test_the_root_package_only_dispatches.py::test_the_root_cli_imports_only_lib`
+- `tests/lib/test_the_root_package_only_dispatches.py::test_the_root_holds_only_its_entry_point`
 
-- `tests/test_the_root_package_only_dispatches.py::test_the_dispatcher_imports_by_name_only_a_components_entry_point`
-- `tests/test_the_root_package_only_dispatches.py::test_every_table_entry_is_a_components_entry_point`
+- `tests/lib/test_the_root_package_only_dispatches.py::test_the_dispatcher_imports_by_name_only_a_components_entry_point`
+- `tests/lib/test_the_root_package_only_dispatches.py::test_every_table_entry_is_a_components_entry_point`
 
 **Mark:** absolute. The dispatcher imports a component's entry point **by name, at dispatch** - `importlib.import_module` on what `APPS` lists and nothing else; a static-import guard could not see that, so the second guard reads the calls. **The `dbabrain.config` module is gone** (2026-09-28): an alias that replaced itself with `dbabrain.lib.config` in `sys.modules`, kept for 33 importers, which moved to `dbabrain.lib.config` the same day; the root holds `__init__.py` and `cli.py` and nothing else. Absolute since 0.24.0 otherwise. Moved out of the root: the five tool-root commands to `common/cli_tool_root.py`, `check-credentials` to `common/cli_check_credentials.py` (its loaders to `lib.data_sources`), `scaffold.py` and `agents_guide.md` to `common`, `levels.py` to `lib`.
 
@@ -359,8 +362,8 @@ Inside `transport`, one function starts a process: `transport/process.py::execut
 
 **Guard:**
 
-- `tests/test_no_app_runs_another_apps_cli.py::test_an_app_does_not_start_another_apps_cli`
-- `tests/test_no_app_runs_another_apps_cli.py::test_the_calls_left_only_shrink`
+- `tests/tree/test_no_app_runs_another_apps_cli.py::test_an_app_does_not_start_another_apps_cli`
+- `tests/tree/test_no_app_runs_another_apps_cli.py::test_the_calls_left_only_shrink`
 
 **Mark:** absolute. Absolute since 0.24.0 - the four calls measured on 2026-09-25 are gone: `telegram`'s alias of `reports.cli`; the bot's SQL task listing (now `lib.sql_task_catalog`); `reports` collecting through `metrics.cli collect` (*a report does not run metrics*); `control worker-create-db-docker` running `sre.cli` in the worker (it builds through `common`, registers with `lib.docker_db_registry`).
 
@@ -370,10 +373,10 @@ Inside `transport`, one function starts a process: `transport/process.py::execut
 
 **Guard:**
 
-- `tests/test_no_two_commands_do_the_same_job.py::test_a_command_name_in_two_clis_is_a_front_door_two_jobs_or_a_listed_duplicate`
-- `tests/test_no_two_commands_do_the_same_job.py::test_a_front_door_hands_its_request_to_the_common_command_of_its_name`
-- `tests/test_no_two_commands_do_the_same_job.py::test_the_duplicates_only_shrink`
-- `tests/test_no_two_commands_do_the_same_job.py::test_every_listed_duplicate_still_exists`
+- `tests/tree/test_no_two_commands_do_the_same_job.py::test_a_command_name_in_two_clis_is_a_front_door_two_jobs_or_a_listed_duplicate`
+- `tests/tree/test_no_two_commands_do_the_same_job.py::test_a_front_door_hands_its_request_to_the_common_command_of_its_name`
+- `tests/tree/test_no_two_commands_do_the_same_job.py::test_the_duplicates_only_shrink`
+- `tests/tree/test_no_two_commands_do_the_same_job.py::test_every_listed_duplicate_still_exists`
 
 **Mark:** absolute since 0.24.0 - the guard's `DUPLICATES` is empty.
 
@@ -388,15 +391,15 @@ Inside `transport`, one function starts a process: `transport/process.py::execut
 
 **Guard:**
 
-- `tests/test_one_executor_runs_everything_on_a_host.py::test_nothing_but_remote_exec_runs_anything_on_a_host`
-- `tests/test_one_executor_runs_everything_on_a_host.py::test_the_guard_sees_what_it_is_for`
-- `tests/test_one_executor_runs_everything_on_a_host.py::test_the_executor_is_where_the_primitives_are`
+- `tests/common/test_one_executor_runs_everything_on_a_host.py::test_nothing_but_remote_exec_runs_anything_on_a_host`
+- `tests/common/test_one_executor_runs_everything_on_a_host.py::test_the_guard_sees_what_it_is_for`
+- `tests/common/test_one_executor_runs_everything_on_a_host.py::test_the_executor_is_where_the_primitives_are`
 
 **Mark:** absolute since 0.25.0.
 
 - **Five executors measured 2026-09-28, one left the same day:** `hostcmd` (its own paramiko client, a stdin-fed `bash -s`, a local `subprocess`, its own Windows file upload), `sqlcmd_run` (a local `Popen`, its own SSH channel, a local PowerShell `Invoke-Command`), `backup_copy` / `cli_backup_copy` (paramiko clients of their own), `ssh_relay` (a session's client reached through). `hostcmd` now names the host and steps into its runtime (`parse_host`, `wrap`); `sqlcmd_run` builds the `sqlcmd`; the copy and the relay pipe their bytes through `open_stream`.
 - **What the one executor learned from them:** a script travels as a **file** - private to the login, run with stdin closed, removed - never the shell's stdin, where a `docker compose exec` in it swallowed the rest of the script (1.65); output can be handed on line by line (`run(on_output=...)`, a restore's `NN percent processed`); a command cut off at its deadline is `RemoteCommandTimeoutError`, not a connect that never happened; WinRM with no login runs as the node's own identity.
-- **The file copy had grown an executor of its own again (found 2026-11-11, 1.338):** `common/filecopy.py` opened its `cat` channels, ran its `stat` and raised the re-key limit through paramiko itself (seven calls, from 0.37.0), and `common/repoencrypt.py` opened an SFTP client the same way - the guard was not among the files run when that code landed. The calls are `remote_exec`'s now (`stream_on`, `channel_on`, `sftp_on`, `raise_rekey_limits`, each given the session's own connection); held by `tests/test_a_copy_moves_its_bytes_through_the_executor.py`.
+- **The file copy had grown an executor of its own again (found 2026-11-11, 1.338):** `common/filecopy.py` opened its `cat` channels, ran its `stat` and raised the re-key limit through paramiko itself (seven calls, from 0.37.0), and `common/repoencrypt.py` opened an SFTP client the same way - the guard was not among the files run when that code landed. The calls are `remote_exec`'s now (`stream_on`, `channel_on`, `sftp_on`, `raise_rekey_limits`, each given the session's own connection); held by `tests/common/test_a_copy_moves_its_bytes_through_the_executor.py`.
 - A **local tool** is not a host reach and not this rule's: `smbclient` / `cmdkey` (`common/smb.py`), a metric's own script (`metric_batch`), the 8i bridge (`oracle_bridge`).
 
 ### R45
@@ -405,9 +408,9 @@ Inside `transport`, one function starts a process: `transport/process.py::execut
 
 **Guard:**
 
-- `tests/test_import_boundaries.py::test_common_imports_only_common_and_lib`
-- `tests/test_common_layers.py::test_a_common_module_reads_no_local_state_unless_it_is_listed`
-- `tests/test_a_common_command_works_from_its_request_alone.py::test_an_operation_runs_from_a_complete_request_on_a_broken_configuration`
+- `tests/tree/test_import_boundaries.py::test_common_imports_only_common_and_lib`
+- `tests/tree/test_common_layers.py::test_a_common_module_reads_no_local_state_unless_it_is_listed`
+- `tests/common/test_a_common_command_works_from_its_request_alone.py::test_an_operation_runs_from_a_complete_request_on_a_broken_configuration`
 
 **Mark:** absolute. The first stops an import of `db`; the second lists every module that reads local state, the store's configuration included; the third runs every operation on a root whose `store_config.json` is present and unreadable. Carried here on 2026-09-28 from the old standing conformance report, whose rule 11 it was, when that file was retired.
 
@@ -419,8 +422,8 @@ Every `common.cli` command takes one JSON object - inline, `@file` or `-` for st
 
 **Guard:**
 
-- `tests/test_common_cli_json_contract.py::test_a_json_array_is_refused_by_every_command`
-- `tests/test_common_cli_json_contract.py::test_the_command_list_matches_the_dispatcher`
+- `tests/common/test_common_cli_json_contract.py::test_a_json_array_is_refused_by_every_command`
+- `tests/common/test_common_cli_json_contract.py::test_the_command_list_matches_the_dispatcher`
 
 **Mark:** absolute.
 
@@ -430,8 +433,8 @@ A request that carries a password is taken on stdin only, never argv.
 
 **Guard:**
 
-- `tests/test_common_cli_json_contract.py::test_a_stdin_only_command_refuses_the_other_forms_and_says_why`
-- `tests/test_the_agent_guide_names_only_real_commands.py::test_the_guide_never_teaches_a_secret_on_the_command_line`
+- `tests/common/test_common_cli_json_contract.py::test_a_stdin_only_command_refuses_the_other_forms_and_says_why`
+- `tests/common/test_the_agent_guide_names_only_real_commands.py::test_the_guide_never_teaches_a_secret_on_the_command_line`
 
 **Mark:** absolute.
 
@@ -441,10 +444,10 @@ Every `common` and `db` command answers in one envelope - `success`, `operation`
 
 **Guard:**
 
-- `tests/test_common_cli_response_shape.py::test_a_command_answers_in_the_response_envelope`
-- `tests/test_common_cli_response_shape.py::test_nothing_is_printed_in_front_of_the_json`
-- `tests/test_every_json_the_tool_reads_or_writes_is_described.py::test_the_envelope_is_exactly_what_the_response_builder_writes`
-- `tests/test_a_common_command_works_from_its_request_alone.py::test_a_broken_configuration_is_answered_in_the_envelope_never_a_traceback`
+- `tests/common/test_common_cli_response_shape.py::test_a_command_answers_in_the_response_envelope`
+- `tests/common/test_common_cli_response_shape.py::test_nothing_is_printed_in_front_of_the_json`
+- `tests/lib/test_every_json_the_tool_reads_or_writes_is_described.py::test_the_envelope_is_exactly_what_the_response_builder_writes`
+- `tests/common/test_a_common_command_works_from_its_request_alone.py::test_a_broken_configuration_is_answered_in_the_envelope_never_a_traceback`
 
 **Mark:** absolute. An unexpected error is answered in the envelope too (`common/cli.py::main`).
 
@@ -454,18 +457,18 @@ Every `common` and `db` command answers in one envelope - `success`, `operation`
 
 **Guard:**
 
-- `tests/test_every_json_the_tool_reads_or_writes_is_described.py::test_every_command_is_described_by_exactly_one_entry_of_each_kind`
-- `tests/test_every_json_the_tool_reads_or_writes_is_described.py::test_every_key_a_request_parser_reads_is_a_described_field`
-- `tests/test_every_json_the_tool_reads_or_writes_is_described.py::test_every_described_field_is_a_key_its_module_names`
-- `tests/test_a_common_command_works_from_its_request_alone.py::test_every_key_a_successful_answer_carries_is_described`
-- `tests/test_an_answer_that_needs_a_server_is_checked_against_a_fake_one.py::test_every_command_named_answered_is_answered_by_a_test_here`
-- `tests/test_cli_types_match_the_reference.py::test_the_request_and_answer_types_are_the_reference_rendered`
-- `tests/test_answers_are_read_by_the_keys_they_carry.py::test_no_answer_is_read_under_a_key_it_does_not_carry`
+- `tests/lib/test_every_json_the_tool_reads_or_writes_is_described.py::test_every_command_is_described_by_exactly_one_entry_of_each_kind`
+- `tests/lib/test_every_json_the_tool_reads_or_writes_is_described.py::test_every_key_a_request_parser_reads_is_a_described_field`
+- `tests/lib/test_every_json_the_tool_reads_or_writes_is_described.py::test_every_described_field_is_a_key_its_module_names`
+- `tests/common/test_a_common_command_works_from_its_request_alone.py::test_every_key_a_successful_answer_carries_is_described`
+- `tests/common/test_an_answer_that_needs_a_server_is_checked_against_a_fake_one.py::test_every_command_named_answered_is_answered_by_a_test_here`
+- `tests/control/test_cli_types_match_the_reference.py::test_the_request_and_answer_types_are_the_reference_rendered`
+- `tests/transport/test_answers_are_read_by_the_keys_they_carry.py::test_no_answer_is_read_under_a_key_it_does_not_carry`
 
 **Mark:** absolute since 0.25.0 - the guard's `ANSWER_NOT_YET_SEEN` is empty (60 when 0.24.0 shipped).
 
 - **Requests.** Every key a parser reads is a described field, and every described field is a key its module names.
-- **Answers: every command.** Every key a real successful answer carries must be a described field. Only a real answer shows such a key, so the check runs on real answers: the R09 guard's - with nothing configured, on a root `init` wrote (each on a copy of its own, after the steps that give it something to edit), or run here and as a dry run - and, for a command that needs a server, `tests/test_an_answer_that_needs_a_server_is_checked_against_a_fake_one.py`'s: in-process, every line of the command's own code, with only the driver's connection and the host session's transport faked (0.25.0). Every command answers through one or the other, so a new command comes with its run; the guard's `ANSWER_NOT_YET_SEEN` is empty and held equal to what the runs show, so a run that stops succeeding fails it.
+- **Answers: every command.** Every key a real successful answer carries must be a described field. Only a real answer shows such a key, so the check runs on real answers: the R09 guard's - with nothing configured, on a root `init` wrote (each on a copy of its own, after the steps that give it something to edit), or run here and as a dry run - and, for a command that needs a server, `tests/common/test_an_answer_that_needs_a_server_is_checked_against_a_fake_one.py`'s: in-process, every line of the command's own code, with only the driver's connection and the host session's transport faked (0.25.0). Every command answers through one or the other, so a new command comes with its run; the guard's `ANSWER_NOT_YET_SEEN` is empty and held equal to what the runs show, so a run that stops succeeding fails it.
 - A command whose job is the store (R09's first kind) is answered from a store of the test's own: `rotate-password` reads an inventory, `users.json` and an encrypted store written on the test's root, never the checkout's `data/`. A share (`smb-*`) is reached by this node's own `smbclient` / `cmdkey`, faked where `common.smb` starts them.
 - Found by the answer check in 0.24.0, and described: `check-references` answering `data_dir`, `list-backup-files` answering `unreadable`, `timezone` answering `config_error`.
 - Found by it in 0.25.0: 16 answer keys the reference did not describe (the ten of `backup-database`'s plan, three of `check-secret-literals`, `inventory-summary`'s `file`, `move-db-docker`'s `ok` and `copy-schema`'s `mode`), and three bugs a successful answer had never been run far enough to show.
@@ -476,10 +479,10 @@ Every `common` and `db` command answers in one envelope - `success`, `operation`
 
 **Guard:**
 
-- `tests/test_error_kinds.py::test_every_exception_class_has_a_kind`
-- `tests/test_error_kinds.py::test_no_bare_runtime_error_is_raised`
-- `tests/test_error_kinds.py::test_a_module_error_keeps_the_built_in_it_was`
-- `tests/test_error_kinds.py::test_common_cli_answers_an_exception_with_its_kind`
+- `tests/lib/test_error_kinds.py::test_every_exception_class_has_a_kind`
+- `tests/lib/test_error_kinds.py::test_no_bare_runtime_error_is_raised`
+- `tests/lib/test_error_kinds.py::test_a_module_error_keeps_the_built_in_it_was`
+- `tests/lib/test_error_kinds.py::test_common_cli_answers_an_exception_with_its_kind`
 
 **Mark:** absolute since 2026-10-02 (`audits/20261002_audit_typed_requests_and_errors.md`): 123 classes given a kind and 191 bare `RuntimeError` raises converted in one pass; the two deliberate exceptions - the console's HTTP refusal (control flow with a status) and the daemon's stop signal (a `BaseException`) - are named in the guard.
 
@@ -490,10 +493,10 @@ Every `common` and `db` command answers in one envelope - `success`, `operation`
 
 **Guard:**
 
-- `tests/test_a_request_is_checked_against_the_reference.py::test_a_value_of_the_wrong_kind_is_refused_naming_the_field`
-- `tests/test_a_request_is_checked_against_the_reference.py::test_a_required_field_left_out_is_refused_as_missing`
-- `tests/test_a_request_is_checked_against_the_reference.py::test_an_unknown_key_is_measured_and_not_refused`
-- `tests/test_a_request_is_checked_against_the_reference.py::test_the_reference_is_the_packaged_copy_never_a_node_s_data`
+- `tests/lib/test_a_request_is_checked_against_the_reference.py::test_a_value_of_the_wrong_kind_is_refused_naming_the_field`
+- `tests/lib/test_a_request_is_checked_against_the_reference.py::test_a_required_field_left_out_is_refused_as_missing`
+- `tests/lib/test_a_request_is_checked_against_the_reference.py::test_an_unknown_key_is_measured_and_not_refused`
+- `tests/lib/test_a_request_is_checked_against_the_reference.py::test_the_reference_is_the_packaged_copy_never_a_node_s_data`
 
 **Mark:** absolute since 0.27.0 (`lib.request_check.REFUSING` on, the operator's word of 2026-10-05; the 0.26.0 soak node's 24 hours of real requests held no `value` or `missing` finding). It shipped refusing on 2026-10-03 and the first node to run it refused every SQL task within a minute: the reference called `run-sql`'s `capture` a boolean, the runner sends `"all"` - the reference was wrong, and the suite could not see it, since most app tests fake the transport. So every finding was measured into `DBABRAIN_REQUEST_CHECK_LOG` until a node's log of real requests held no `value` or `missing` finding. Unknown keys and deprecated spellings are still measured, not refused - refusing them follows when their log is empty too. The measuring mode is kept and tested with the switch off.
 
@@ -505,9 +508,9 @@ Every configuration file, and every record a person edits, is described in the r
 
 **Guard:**
 
-- `tests/test_every_json_the_tool_reads_or_writes_is_described.py::test_every_config_file_the_catalogue_names_is_described`
-- `tests/test_every_json_the_tool_reads_or_writes_is_described.py::test_no_two_objects_describe_exactly_the_same_fields`
-- `tests/test_the_reference_describes_every_record_a_person_edits.py::test_a_misspelled_key_on_a_whole_record_is_reported`
+- `tests/lib/test_every_json_the_tool_reads_or_writes_is_described.py::test_every_config_file_the_catalogue_names_is_described`
+- `tests/lib/test_every_json_the_tool_reads_or_writes_is_described.py::test_no_two_objects_describe_exactly_the_same_fields`
+- `tests/lib/test_the_reference_describes_every_record_a_person_edits.py::test_a_misspelled_key_on_a_whole_record_is_reported`
 
 **Mark:** absolute.
 
@@ -517,7 +520,7 @@ The reference's three copies (`dbabrain/common/catalogue/`, `data/` and `data/*.
 
 **Guard:**
 
-- `tests/test_shared_config_objects_reference.py::test_all_three_copies_are_the_same_bytes`
+- `tests/lib/test_shared_config_objects_reference.py::test_all_three_copies_are_the_same_bytes`
 
 **Mark:** absolute. The copies that exist are compared (a public tree has two).
 
@@ -535,9 +538,9 @@ A shared config object (`time_window`, `notify`, `cleanup_retention`) is parsed 
 
 **Guard:**
 
-- `tests/test_no_duplicate_definitions.py::test_no_new_definition_is_duplicated`
-- `tests/test_a_shared_config_object_is_read_only_through_lib.py::test_no_module_outside_lib_reads_a_time_window_field_it_did_not_already`
-- `tests/test_a_shared_config_object_is_read_only_through_lib.py::test_the_reads_left_only_shrink`
+- `tests/tree/test_no_duplicate_definitions.py::test_no_new_definition_is_duplicated`
+- `tests/tree/test_a_shared_config_object_is_read_only_through_lib.py::test_no_module_outside_lib_reads_a_time_window_field_it_did_not_already`
+- `tests/tree/test_a_shared_config_object_is_read_only_through_lib.py::test_the_reads_left_only_shrink`
 
 **Mark:** absolute since 2026-09-28. The duplicate-name guard could not see a parse that is not a function; the field-read guard, written that day, measured **24 reads of a `time_window` field in 7 files outside `lib`** - displays and status reports (`self_status`, `webhost`, the bot's task listing, `ops_status`, `server_report`) and the two registrars' answers - plus two in the 0.22.0 inventory migration once `timeout` was counted. All go through `lib.time_window.window_of` now, and the registrars' own validator of the same rules (`config_admin.normalize_time_window`) asks `parse_time_window_config` instead of re-checking integers and the manual `-1` itself. A read on a window is counted; a dict a module built under the same key name, and a write, are not.
 
@@ -547,9 +550,9 @@ A shared config object (`time_window`, `notify`, `cleanup_retention`) is parsed 
 
 **Guard:**
 
-- `tests/test_a_machine_has_one_server_id.py::test_every_record_has_a_server_id_and_none_is_used_twice`
-- `tests/test_instance_add.py::test_a_duplicate_server_id_is_refused_rather_than_overwritten`
-- `tests/test_metric_collection_parallelism.py::test_two_metrics_of_one_server_and_one_category_are_never_in_flight_at_the_same_time`
+- `tests/tree/test_a_machine_has_one_server_id.py::test_every_record_has_a_server_id_and_none_is_used_twice`
+- `tests/common/test_instance_add.py::test_a_duplicate_server_id_is_refused_rather_than_overwritten`
+- `tests/metrics/test_metric_collection_parallelism.py::test_two_metrics_of_one_server_and_one_category_are_never_in_flight_at_the_same_time`
 
 **Mark:** absolute - for the inventory and the registrar (guarded since 0.24.0). *Never joining on an ip* is R46's, read in review.
 
@@ -567,14 +570,14 @@ Every runtime-store table has its keys - primary, foreign, unique. A configurati
 
 **Guard:**
 
-- `tests/test_store_tables_have_their_keys.py::test_every_store_table_has_a_primary_key`
-- `tests/test_store_tables_have_their_keys.py::test_no_code_deletes_a_configuration_row`
-- `tests/test_archive_tables_take_their_keys.py::test_a_new_store_declares_both_keys`
-- `tests/test_every_store_column_has_its_type.py::test_an_id_held_twice_by_the_same_row_is_kept_once_and_one_that_differs_stops_the_table`
+- `tests/db/test_store_tables_have_their_keys.py::test_every_store_table_has_a_primary_key`
+- `tests/db/test_store_tables_have_their_keys.py::test_no_code_deletes_a_configuration_row`
+- `tests/db/test_archive_tables_take_their_keys.py::test_a_new_store_declares_both_keys`
+- `tests/db/test_every_store_column_has_its_type.py::test_an_id_held_twice_by_the_same_row_is_kept_once_and_one_that_differs_stops_the_table`
 
 **Mark:** absolute (code) - for what the code creates and deletes. The guard's first run (0.24.0) found `job_runs_history` and `metric_results_archive` keyless; a store made since declares both, keyed by the id each row kept (`log_id`, `result_id`). 2.0.0: the operator, 2026-12-03 - *every table has a primary key, SQLite and PostgreSQL*: the guard builds every store (it built four, and missed `app_command_requests_history`, keyless by design until then and keyed by `request_id` since).
 
-- **2.0.0:** a SQLite store keys its archives when it is initialized, a PostgreSQL one by `db migrate-types` (which every 2.0.0 store needs first) - `tests/test_archive_tables_take_their_keys.py::test_a_sqlite_store_made_before_is_keyed_when_it_is_initialized`. Before 2.0.0, on a store made before 0.24.0 (the requests' archive: before 2.0.0): the archives stayed keyless until `python -m dbabrain.db.cli archive-keys --apply` runs on it. `CREATE TABLE IF NOT EXISTS` changes nothing that exists, and no app does it on starting: a long-running store's archive is millions of rows, adding the key reads every one, and one duplicated id would fail it. The command reports first - rows, missing ids, duplicate ids - and keys only a table it found clean. See [`01_runtime_store.md`](./01_runtime_store.md).
+- **2.0.0:** a SQLite store keys its archives when it is initialized, a PostgreSQL one by `db migrate-types` (which every 2.0.0 store needs first) - `tests/db/test_archive_tables_take_their_keys.py::test_a_sqlite_store_made_before_is_keyed_when_it_is_initialized`. Before 2.0.0, on a store made before 0.24.0 (the requests' archive: before 2.0.0): the archives stayed keyless until `python -m dbabrain.db.cli archive-keys --apply` runs on it. `CREATE TABLE IF NOT EXISTS` changes nothing that exists, and no app does it on starting: a long-running store's archive is millions of rows, adding the key reads every one, and one duplicated id would fail it. The command reports first - rows, missing ids, duplicate ids - and keys only a table it found clean. See [`01_runtime_store.md`](./01_runtime_store.md).
 
 ### R23
 
@@ -582,7 +585,7 @@ Every runtime-store table has its keys - primary, foreign, unique. A configurati
 
 **Guard:**
 
-- `tests/test_every_app_command_runs_on_an_unconfigured_install.py::test_each_job_exits_cleanly_with_nothing_configured`
+- `tests/jobs/test_every_app_command_runs_on_an_unconfigured_install.py::test_each_job_exits_cleanly_with_nothing_configured`
 
 **Mark:** absolute.
 
@@ -594,8 +597,8 @@ SQL Server is reached in `master` unless a database is named; a target's `db_nam
 
 **Guard:**
 
-- `tests/test_common_db_connect.py::test_sqlserver_connects_to_master_even_if_the_inventory_names_something_else`
-- `tests/test_a_sql_task_connects_first_and_asks_the_server_on_failure.py::test_no_database_on_sql_server_is_master`
+- `tests/metrics/test_common_db_connect.py::test_sqlserver_connects_to_master_even_if_the_inventory_names_something_else`
+- `tests/sql_tasks/test_a_sql_task_connects_first_and_asks_the_server_on_failure.py::test_no_database_on_sql_server_is_master`
 
 **Mark:** absolute.
 
@@ -605,7 +608,7 @@ SQL Server is reached in `master` unless a database is named; a target's `db_nam
 
 **Guard:**
 
-- `tests/test_local_method_guard.py::test_local_pointed_at_another_machine_is_refused`
+- `tests/common/test_local_method_guard.py::test_local_pointed_at_another_machine_is_refused`
 
 **Mark:** absolute.
 
@@ -615,7 +618,7 @@ One bad target never aborts a scan: it is recorded on that target and the rest r
 
 **Guard:**
 
-- `tests/test_metric_targets.py::test_a_broken_cmd_access_does_not_take_the_other_targets_down`
+- `tests/metrics/test_metric_targets.py::test_a_broken_cmd_access_does_not_take_the_other_targets_down`
 
 **Mark:** absolute.
 
@@ -625,9 +628,9 @@ A value from a chat or a config file is bound, never pasted into SQL; where it m
 
 **Guard:**
 
-- `tests/test_sql_task_parameters.py::test_the_value_is_bound_and_never_written_into_the_sql`
-- `tests/test_an_oracle_or_postgresql_task_binds_its_parameters_by_name.py::test_a_colon_name_is_bound_and_an_ampersand_name_is_substituted_on_a_direct_oracle`
-- `tests/test_legacy_oracle.py::test_a_parameter_value_that_could_change_the_statement_is_refused`
+- `tests/common/test_sql_task_parameters.py::test_the_value_is_bound_and_never_written_into_the_sql`
+- `tests/lib/test_an_oracle_or_postgresql_task_binds_its_parameters_by_name.py::test_a_colon_name_is_bound_and_an_ampersand_name_is_substituted_on_a_direct_oracle`
+- `tests/telegram/test_legacy_oracle.py::test_a_parameter_value_that_could_change_the_statement_is_refused`
 
 **Mark:** absolute.
 
@@ -637,8 +640,8 @@ Telegram severity marks are applied once, centrally, from the header line; produ
 
 **Guard:**
 
-- `tests/test_telegram_severity_emoji.py::test_severity_is_read_from_the_header_not_the_body`
-- `tests/test_telegram_severity_emoji.py::test_an_over_long_message_is_split_and_the_tag_leads_the_first_part`
+- `tests/telegram/test_telegram_severity_emoji.py::test_severity_is_read_from_the_header_not_the_body`
+- `tests/telegram/test_telegram_severity_emoji.py::test_an_over_long_message_is_split_and_the_tag_leads_the_first_part`
 
 **Mark:** absolute.
 
@@ -648,7 +651,7 @@ The Telegram queue marks, acts on and updates one row per call - never a batch.
 
 **Guard:**
 
-- `tests/test_the_telegram_queue_moves_one_row_at_a_time.py::test_each_message_is_marked_sent_before_the_next_one_is_touched`
+- `tests/telegram/test_the_telegram_queue_moves_one_row_at_a_time.py::test_each_message_is_marked_sent_before_the_next_one_is_touched`
 
 **Mark:** absolute. Guarded since 0.24.0: the store is read at the moment each message goes out.
 
@@ -658,8 +661,8 @@ A scheduled `async` run never repeats a job another run has started or finished;
 
 **Guard:**
 
-- `tests/test_an_async_run_never_repeats_a_job_another_run_finished.py::test_a_scheduled_backup_does_not_repeat_a_job_another_run_finished`
-- `tests/test_an_async_run_never_repeats_a_job_another_run_finished.py::test_a_scheduled_sql_scan_does_not_repeat_a_task_another_scan_finished`
+- `tests/backup_restore/test_an_async_run_never_repeats_a_job_another_run_finished.py::test_a_scheduled_backup_does_not_repeat_a_job_another_run_finished`
+- `tests/backup_restore/test_an_async_run_never_repeats_a_job_another_run_finished.py::test_a_scheduled_sql_scan_does_not_repeat_a_task_another_scan_finished`
 
 **Mark:** absolute.
 
@@ -669,31 +672,34 @@ A restore names its target - `target_server_id`, and for an in-place restore `ta
 
 **Guard:**
 
-- `tests/test_a_restore_never_takes_the_source_as_its_target.py::test_the_source_container_is_refused_as_the_target`
-- `tests/test_a_restore_never_takes_the_source_as_its_target.py::test_the_guard_runs_before_any_step`
-- `tests/test_a_restore_never_takes_the_source_as_its_target.py::test_no_port_is_guessed`
-- `tests/test_a_restore_never_takes_the_source_as_its_target.py::test_the_host_block_never_falls_back_to_the_source`
+- `tests/backup_restore/test_a_restore_never_takes_the_source_as_its_target.py::test_the_source_container_is_refused_as_the_target`
+- `tests/backup_restore/test_a_restore_never_takes_the_source_as_its_target.py::test_the_guard_runs_before_any_step`
+- `tests/backup_restore/test_a_restore_never_takes_the_source_as_its_target.py::test_no_port_is_guessed`
+- `tests/backup_restore/test_a_restore_never_takes_the_source_as_its_target.py::test_the_host_block_never_falls_back_to_the_source`
 
 **Mark:** absolute - the owner's decision of 2026-10-01 (review 0.25.0, B4.5 / G2). Before it, an entry with only `target_container` meant "a container on the source host", and the SQL Server plan connected to the source host's own port and ran `RESTORE ... REPLACE` on the source instance.
 
 ### R50
 
-**A record states every fact that says which thing is acted on; one that leaves a fact to a default is refused where it is used**, naming the field - and alone: the rest of a scan runs (R26). The facts (`lib.stated_facts`): an instance reaching its host states `platform`, and over SSH `cmd_access.auth_type`; an instance with an engine states `port`, a PostgreSQL / MySQL one `database_name`, an Oracle one `service_name`; a script SQL Server restore states `env.MSSQL_USER`; an SMB (SQL Server) restore states its databases - `database_mappings`, or `restore_all_databases: true` for every one on the share under its backup's name - and into a container `target.sqlcmd_path`, and with a certificate API its `certificate_api_token_ref`. PostgreSQL and Oracle restores are script-driven and restore the instance. Where each is held: a connection (`request_fill.connection_from` / `sql_connection` - SQL tasks, the apps' `run-sql`), reaching a host (`request_fill.host_access`, `sre.remote`), a metric target (its SQL or host metrics fail, the scan runs), the two restore loaders (an active entry refuses the file, an inactive one is kept out with its reason), the restore plan; `instance-add` and `remote-credential-add` write no such active record, and `check-objects` counts each as a violation. Since 0.39.0 (1.366) a backup or restore record also states every field that decides what its run does (`lib.restore.stated`: the switch, the window's three intervals, the notify rules, a restore's checks and copy, a share-driven target's instance and timeouts, a backup's scrub): one that leaves a field out still loads, is refused inside its own run naming the field and what it decides, and `upgrade-config` writes the value it had been running on.
+**A record states every fact that says which thing is acted on; one that leaves a fact to a default is refused where it is used**, naming the field - and alone: the rest of a scan runs (R26). The facts (`lib.stated_facts`): an instance reaching its host states `platform`, and over SSH `cmd_access.auth_type`; an instance with an engine states `port`, a PostgreSQL / MySQL one `database_name`, an Oracle one `service_name`; a script SQL Server restore states `env.MSSQL_USER`; an SMB (SQL Server) restore states its databases - `database_mappings`, or `restore_all_databases: true` for every one on the share under its backup's name - and into a container `target.sqlcmd_path`, and with a certificate API its `certificate_api_token_ref`. PostgreSQL and Oracle restores are script-driven and restore the instance. Where each is held: a connection (`request_fill.connection_from` / `sql_connection` - SQL tasks, the apps' `run-sql`), reaching a host (`request_fill.host_access`, `sre.remote`), a metric target (its SQL or host metrics fail, the scan runs), the two restore loaders (an active entry refuses the file, an inactive one is kept out with its reason), the restore plan; `instance-add` and `remote-credential-add` write no such active record, and `check-objects` counts each as a violation. Since 0.39.0 (1.366) a backup or restore record also states every field that decides what its run does (`lib.restore.stated`: the switch, the window's three intervals, the notify rules, a restore's checks and copy, a share-driven target's instance and timeouts, a backup's scrub): one that leaves a field out still loads, is refused inside its own run naming the field and what it decides, and `upgrade-config` writes the value it had been running on; the code reads no such value through a literal default of its own (1.518, the guard lists each remaining site and why it is not configuration). **A backup field is stated in one place** (1.518): an entry's on the entry, a job's on the job, read there only - one on the wrong record is refused inside that job's run, naming where it goes.
 
 **Guard:**
 
-- `tests/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_check_objects_counts_them_as_violations`
-- `tests/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_a_connection_is_never_built_on_a_default_port`
-- `tests/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_a_host_is_never_reached_on_a_guess`
-- `tests/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_one_metric_target_with_a_gap_fails_alone`
-- `tests/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_the_parser_s_own_sqlcmd_default_does_not_answer_for_the_entry`
-- `tests/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_instance_add_refuses_an_oracle_target_with_no_service`
-- `tests/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_the_shipped_examples_state_every_fact`
-- `tests/test_every_backup_and_restore_field_is_stated.py::test_the_workflow_refuses_it_inside_that_entrys_run_naming_what_each_decides`
-- `tests/test_every_backup_and_restore_field_is_stated.py::test_the_backup_run_refuses_that_job_before_anything_reaches_the_host_and_runs_the_rest`
-- `tests/test_every_backup_and_restore_field_is_stated.py::test_after_the_upgrade_every_record_states_every_field_and_a_second_run_writes_nothing`
+- `tests/lib/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_check_objects_counts_them_as_violations`
+- `tests/lib/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_a_connection_is_never_built_on_a_default_port`
+- `tests/lib/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_a_host_is_never_reached_on_a_guess`
+- `tests/lib/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_one_metric_target_with_a_gap_fails_alone`
+- `tests/lib/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_the_parser_s_own_sqlcmd_default_does_not_answer_for_the_entry`
+- `tests/lib/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_instance_add_refuses_an_oracle_target_with_no_service`
+- `tests/lib/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_the_shipped_examples_state_every_fact`
+- `tests/backup_restore/test_every_backup_and_restore_field_is_stated.py::test_the_workflow_refuses_it_inside_that_entrys_run_naming_what_each_decides`
+- `tests/backup_restore/test_every_backup_and_restore_field_is_stated.py::test_the_backup_run_refuses_that_job_before_anything_reaches_the_host_and_runs_the_rest`
+- `tests/backup_restore/test_every_backup_and_restore_field_is_stated.py::test_after_the_upgrade_every_record_states_every_field_and_a_second_run_writes_nothing`
+- `tests/backup_restore/test_each_backup_field_is_stated_in_one_place.py::test_a_job_never_reads_its_entrys_folder_through_its_own_copy`
+- `tests/backup_restore/test_each_backup_field_is_stated_in_one_place.py::test_a_misplaced_field_is_refused_in_the_jobs_own_run_saying_where_it_goes`
+- `tests/backup_restore/test_no_backup_or_restore_value_is_left_to_a_literal_default.py::test_no_backup_or_restore_value_is_read_through_a_new_literal_default`
 
-**Mark:** absolute since 0.27.0 - the owner's decision of 2026-10-01 (review 0.25.0, G3 phase 2) and the operator's word of 2026-10-06 (*add the full configuration - code that guesses for itself gets it wrong easily*). 0.26.0 reported these records as `fallback` notices so a node could be completed first; the worker's and the master's `check-objects` read 0 of them before this was switched on. What this rule does not cover yet: a `common.cli` request built by hand, whose own defaults (an SSH block's `auth_type`, `sqlcmd`'s path in a container, a default port) are the request contract's (R49) - the apps no longer reach them with a record that states nothing.
+**Mark:** absolute since 0.27.0 - the owner's decision of 2026-10-01 (review 0.25.0, G3 phase 2) and the operator's word of 2026-10-06 (*add the full configuration - code that guesses for itself gets it wrong easily*). 0.26.0 reported these records as `fallback` notices so a node could be completed first; the worker's and the master's `check-objects` read 0 of them before this was switched on. What this rule does not cover yet: a `common.cli` request built by hand, whose own defaults (an SSH block's `auth_type`, `sqlcmd`'s path in a container, a default port) are the request contract's (R49) - the apps no longer reach them with a record that states nothing. The backup and restore commands left that list in 1.518: `list-backup-files` (Oracle, PostgreSQL), `restore-full` / `-diff` / `-log`, the Oracle import and `verify-restore` refuse a request without its limits, which `restore-by-id` and `prune` hand from the entry.
 
 ### R52
 
@@ -708,10 +714,10 @@ completes from its own store is not such a secret. Going out, every answer is re
 
 **Guard:**
 
-- `tests/test_no_secret_enters_through_mcp.py::test_a_request_carrying_a_password_is_refused_before_it_runs_and_says_where_to_type_it`
-- `tests/test_no_secret_enters_through_mcp.py::test_a_command_that_could_only_be_refused_is_not_a_tool`
-- `tests/test_no_secret_enters_through_mcp.py::test_every_request_field_that_looks_like_a_secret_is_judged`
-- `tests/test_claude_reaches_dbabrain_through_mcp.py::test_no_secret_value_and_never_the_filled_request_reaches_the_model`
+- `tests/mcp/test_no_secret_enters_through_mcp.py::test_a_request_carrying_a_password_is_refused_before_it_runs_and_says_where_to_type_it`
+- `tests/mcp/test_no_secret_enters_through_mcp.py::test_a_command_that_could_only_be_refused_is_not_a_tool`
+- `tests/mcp/test_no_secret_enters_through_mcp.py::test_every_request_field_that_looks_like_a_secret_is_judged`
+- `tests/mcp/test_claude_reaches_dbabrain_through_mcp.py::test_no_secret_value_and_never_the_filled_request_reaches_the_model`
 
 **Mark:** absolute since 0.39.0.
 
@@ -732,15 +738,15 @@ that must be a file for a moment goes to a tmpfs (`lib.secret_temp`).
 
 **Guard:**
 
-- `tests/test_the_passphrase_is_held_by_the_daemon_alone.py::test_only_secret_text_reads_the_passphrase_out_of_the_environment`
-- `tests/test_the_passphrase_is_held_by_the_daemon_alone.py::test_the_store_opens_and_is_written_through_the_broker`
-- `tests/test_jobs_daemon.py::test_with_its_broker_running_the_daemon_gives_no_child_the_passphrase`
-- `tests/test_a_script_is_a_file_never_the_shells_stdin.py::test_a_secret_handed_as_stdin_reaches_the_channel_and_never_the_placed_file`
-- `tests/test_a_script_is_a_file_never_the_shells_stdin.py::test_an_ssh_script_names_its_env_and_carries_the_values_on_stdin`
-- `tests/test_deploy_code_ships_the_code_only.py::test_the_passphrase_is_in_no_script_on_no_argv_and_not_on_the_echoed_line`
-- `tests/test_a_stopped_worker_leaves_no_secret_behind.py::test_the_daemon_sweeps_the_unlock_file_on_its_way_out`
-- `tests/test_a_stopped_worker_leaves_no_secret_behind.py::test_the_daemon_guards_its_memory_before_it_holds_the_passphrase`
-- `tests/test_a_stopped_worker_leaves_no_secret_behind.py::test_an_smb_login_file_is_written_into_the_secret_folder`
+- `tests/lib/test_the_passphrase_is_held_by_the_daemon_alone.py::test_only_secret_text_reads_the_passphrase_out_of_the_environment`
+- `tests/lib/test_the_passphrase_is_held_by_the_daemon_alone.py::test_the_store_opens_and_is_written_through_the_broker`
+- `tests/lib/test_jobs_daemon.py::test_with_its_broker_running_the_daemon_gives_no_child_the_passphrase`
+- `tests/common/test_a_script_is_a_file_never_the_shells_stdin.py::test_a_secret_handed_as_stdin_reaches_the_channel_and_never_the_placed_file`
+- `tests/common/test_a_script_is_a_file_never_the_shells_stdin.py::test_an_ssh_script_names_its_env_and_carries_the_values_on_stdin`
+- `tests/control/test_deploy_code_ships_the_code_only.py::test_the_passphrase_is_in_no_script_on_no_argv_and_not_on_the_echoed_line`
+- `tests/jobs/test_a_stopped_worker_leaves_no_secret_behind.py::test_the_daemon_sweeps_the_unlock_file_on_its_way_out`
+- `tests/jobs/test_a_stopped_worker_leaves_no_secret_behind.py::test_the_daemon_guards_its_memory_before_it_holds_the_passphrase`
+- `tests/jobs/test_a_stopped_worker_leaves_no_secret_behind.py::test_an_smb_login_file_is_written_into_the_secret_folder`
 
 **Mark:** absolute since 2.0.0 - the operator, 2026-12-02: *the environment too - no key, no
 password, no config exposed on the worker*; and *the key in RAM so the worker can run is fine, but
@@ -760,14 +766,14 @@ the wire to it ([03](./03_app_command_daemon.md#a-sealed-worker-its-files-in-mem
 
 **Guard:**
 
-- `tests/test_a_sealed_worker_keeps_its_files_in_memory.py::test_a_clear_folder_on_a_disk_is_refused_before_anything_opens`
-- `tests/test_a_sealed_worker_keeps_its_files_in_memory.py::test_a_sealed_daemon_opens_its_tree_before_it_reads_its_configuration`
-- `tests/test_a_sealed_worker_keeps_its_files_in_memory.py::test_config_json_is_a_link_into_memory_and_a_clear_one_on_disk_is_refused`
-- `tests/test_a_sealed_worker_keeps_its_files_in_memory.py::test_a_write_through_the_shared_writer_is_sealed_in_the_same_call`
-- `tests/test_a_sealed_worker_keeps_its_files_in_memory.py::test_a_write_around_the_writer_is_sealed_by_the_pass_and_said`
-- `tests/test_a_sealed_worker_is_written_sealed_and_read_opened.py::test_a_pushed_file_lands_sealed_and_no_clear_copy_reaches_the_worker`
-- `tests/test_a_sealed_worker_is_written_sealed_and_read_opened.py::test_a_sealed_folder_without_a_manifest_is_refused`
-- `tests/test_a_sealed_worker_is_written_sealed_and_read_opened.py::test_deploy_code_runs_its_one_off_containers_through_the_runner_on_a_sealed_worker`
+- `tests/lib/test_a_sealed_worker_keeps_its_files_in_memory.py::test_a_clear_folder_on_a_disk_is_refused_before_anything_opens`
+- `tests/lib/test_a_sealed_worker_keeps_its_files_in_memory.py::test_a_sealed_daemon_opens_its_tree_before_it_reads_its_configuration`
+- `tests/lib/test_a_sealed_worker_keeps_its_files_in_memory.py::test_config_json_is_a_link_into_memory_and_a_clear_one_on_disk_is_refused`
+- `tests/lib/test_a_sealed_worker_keeps_its_files_in_memory.py::test_a_write_through_the_shared_writer_is_sealed_in_the_same_call`
+- `tests/lib/test_a_sealed_worker_keeps_its_files_in_memory.py::test_a_write_around_the_writer_is_sealed_by_the_pass_and_said`
+- `tests/lib/test_a_sealed_worker_is_written_sealed_and_read_opened.py::test_a_pushed_file_lands_sealed_and_no_clear_copy_reaches_the_worker`
+- `tests/lib/test_a_sealed_worker_is_written_sealed_and_read_opened.py::test_a_sealed_folder_without_a_manifest_is_refused`
+- `tests/lib/test_a_sealed_worker_is_written_sealed_and_read_opened.py::test_deploy_code_runs_its_one_off_containers_through_the_runner_on_a_sealed_worker`
 
 **Mark:** absolute since 2.0.0 - the operator, 2026-12-02: *on the worker the json files, the
 data, the secrets, even the sql, py, metric sql files must all be encrypted*.
@@ -786,15 +792,67 @@ store until `db.cli migrate-types` has moved it ([01](./01_runtime_store.md#type
 
 **Guard:**
 
-- `tests/test_every_store_column_has_its_type.py::test_no_column_is_declared_as_bare_text_unless_it_is_free_text`
-- `tests/test_every_store_column_has_its_type.py::test_every_moment_column_is_a_timestamptz`
-- `tests/test_every_store_column_has_its_type.py::test_the_flags_the_backend_sends_as_booleans_are_exactly_the_boolean_columns`
-- `tests/test_every_store_column_has_its_type.py::test_a_postgresql_store_made_before_is_known_by_its_schema_meta`
-- `tests/test_a_restore_records_its_moments_in_utc.py::test_a_moment_that_states_no_offset_is_refused_not_taken_for_utc`
-- `tests/test_a_restore_records_its_moments_in_utc.py::test_a_latest_restore_records_the_moment_it_was_asked_and_says_latest`
+- `tests/db/test_every_store_column_has_its_type.py::test_no_column_is_declared_as_bare_text_unless_it_is_free_text`
+- `tests/db/test_every_store_column_has_its_type.py::test_every_moment_column_is_a_timestamptz`
+- `tests/db/test_every_store_column_has_its_type.py::test_the_flags_the_backend_sends_as_booleans_are_exactly_the_boolean_columns`
+- `tests/db/test_every_store_column_has_its_type.py::test_a_postgresql_store_made_before_is_known_by_its_schema_meta`
+- `tests/backup_restore/test_a_restore_records_its_moments_in_utc.py::test_a_moment_that_states_no_offset_is_refused_not_taken_for_utc`
+- `tests/backup_restore/test_a_restore_records_its_moments_in_utc.py::test_a_latest_restore_records_the_moment_it_was_asked_and_says_latest`
 
 **Mark:** absolute since 2.0.0 - the operator, 2026-12-03: *PostgreSQL must store a proper timestamptz for
 every datetime column* and *every column with its type and a clear limit, done in the DB backend*.
+
+### R56
+
+**No password, key or token is ever an argument of another program.** A command line is readable by
+every user of the machine (`ps`, Task Manager, `/proc/<pid>/cmdline`) and stays in shell history and
+audit logs. A secret handed to another program goes on its stdin, in a file only its owner reads and that
+is removed when the call returns (`smbclient -A`), or through an API in this process: a Windows login for
+a share is written by `CredWriteW`, never by `cmdkey /pass:` ([13](./13_common.md)).
+
+**Guard:**
+
+- `tests/common/test_no_secret_reaches_a_command_line.py::test_no_program_is_started_with_a_secret_in_its_arguments`
+- `tests/common/test_no_secret_reaches_a_command_line.py::test_smbclient_reads_the_password_from_its_own_file_never_an_argument`
+- `tests/common/test_no_secret_reaches_a_command_line.py::test_a_windows_login_is_registered_without_starting_a_program`
+
+**Mark:** absolute since 2.88.31 - the operator, 2026-12-08: *never expose the pass key - and a test must
+catch it, any case that breaks the principle is known at once.*
+
+### R57
+
+**A plain backup never stays at its source.** A backup goes to the repository, is encrypted there, and its
+plain file is released at the database server once the encrypted copy is proven (`offload_delete_source`,
+by `delete-verified-file` with every fact held); how long a backup is kept is the repository's
+retention, never the database server's disk. The release reaches every host dbabrain reaches - a Windows
+Server 2003 host (`wmi`, no PowerShell) has its file deleted over its drive's share. The exception is
+RMAN: it owns its pieces and deletes them itself, so an RMAN Oracle entry never releases one by file; an
+export's dump (`exp` / `expdp`) is released like any file ([08](./08_backup_restore_app.md)).
+
+**Guard:**
+
+- `tests/common/test_a_plain_backup_never_stays_at_its_source.py::test_every_active_backup_entry_offloads_its_files_to_the_repository`
+- `tests/common/test_a_plain_backup_never_stays_at_its_source.py::test_every_active_backup_entry_encrypts_its_repository_copies`
+- `tests/common/test_a_plain_backup_never_stays_at_its_source.py::test_every_active_backup_entry_releases_its_catalogued_files_at_the_source`
+- `tests/common/test_a_plain_backup_never_stays_at_its_source.py::test_every_way_dbabrain_reaches_a_host_has_its_way_to_delete_there`
+- `tests/common/test_a_plain_backup_never_stays_at_its_source.py::test_a_file_whose_every_fact_matches_is_deleted_over_the_share_and_looked_for_again`
+- `tests/common/test_a_plain_backup_never_stays_at_its_source.py::test_an_export_entry_releases_its_dump_at_the_source`
+- `tests/common/test_a_plain_backup_never_stays_at_its_source.py::test_an_rman_entry_never_releases_a_piece_by_file`
+
+**Mark:** absolute since 2.88.31 - the operator, 2026-12-08: *the plain file must be deleted, nobody may
+reach it; keep it on the repository - that is how dbabrain backs up.*
+
+### R58
+
+**The metrics engine names no metric and grades no row.** What one metric means - how its rows are graded, what it compares with an earlier read, what it reports once - is in that metric's own file: a SQL statement, a script, a `store` metric that is handed earlier results of the store (`store_reads`), or a `grader` file run on the node with what the node measured around the item (the clocks: the window `metric-batch` timed and the node's offset from the reference). What a metric's file needs is declared in the catalog (`collector_env`, `sql_settings` - a target's own over both - `target_env`, `store_reads`, `grader.node_reads`) and the engine only hands it over. Where a metric sits in its batch is a catalog flag (`gates_the_batch`), never a code in the engine. Telling an event once is the reports' job, not the collector's ([04](./04_metrics_engine.md#store-reads-a-metric-that-reads-earlier-results-210)).
+
+**Guard:**
+
+- `tests/metrics/test_the_metrics_engine_names_no_metric_and_grades_no_row.py::test_the_engine_names_no_metric_of_the_catalog_but_the_listed_ones`
+- `tests/metrics/test_the_metrics_engine_names_no_metric_and_grades_no_row.py::test_the_engine_sets_no_row_status_outside_the_listed_functions`
+- `tests/metrics/test_the_metrics_engine_names_no_metric_and_grades_no_row.py::test_every_exception_listed_is_still_there_so_the_list_only_shrinks`
+
+**Mark:** absolute (code) since 2026-12-11 - baseline when it was written the same day (the operator: *after standardizing this, fix the metrics that need the previous result*), with the clocks and POSTGRES_REPLICATION's replica count named in the guard; both moved the same day (the clocks to `metrics/collectors/graders/clock.py`, an 8i reading's zone through `store_reads`; the replica count into `050_postgresql_replication.sql` as `sql_settings`), and the guard's lists are empty. A node catalog or inventory written before carries `report_policy.clock` / `metrics.expected_replica_count`, read by nothing: `upgrade-config` (`metric-inputs`) moves them.
 
 ## 5. Code, tests and documentation
 
@@ -804,7 +862,7 @@ A file Linux executes has LF line endings.
 
 **Guard:**
 
-- `tests/test_what_linux_runs_has_lf_line_endings.py::test_a_file_linux_runs_has_no_crlf`
+- `tests/tree/test_what_linux_runs_has_lf_line_endings.py::test_a_file_linux_runs_has_no_crlf`
 
 **Mark:** absolute.
 
@@ -814,7 +872,7 @@ The test suite is offline: no database, no Telegram, no driver imported at modul
 
 **Guard:**
 
-- `tests/test_suite_needs_no_database_driver.py::test_no_test_module_imports_a_database_driver_at_module_scope`
+- `tests/tree/test_suite_needs_no_database_driver.py::test_no_test_module_imports_a_database_driver_at_module_scope`
 
 **Mark:** absolute.
 
@@ -824,8 +882,8 @@ Every component has a doc, and every doc has a component.
 
 **Guard:**
 
-- `tests/test_docs_cover_every_component.py::test_every_component_has_a_doc`
-- `tests/test_docs_cover_every_component.py::test_every_doc_belongs_to_a_component`
+- `tests/tree/test_docs_cover_every_component.py::test_every_component_has_a_doc`
+- `tests/tree/test_docs_cover_every_component.py::test_every_doc_belongs_to_a_component`
 
 **Mark:** absolute.
 
@@ -843,9 +901,9 @@ The agent guide (`AGENTS.md`) names only commands that exist, and never teaches 
 
 **Guard:**
 
-- `tests/test_the_agent_guide_names_only_real_commands.py::test_every_subcommand_the_guide_names_exists`
-- `tests/test_every_command_a_guide_shows_would_run.py::test_every_command_a_guide_shows_exists`
-- `tests/test_every_command_a_guide_shows_would_run.py::test_a_request_that_needs_a_login_carries_one`
+- `tests/common/test_the_agent_guide_names_only_real_commands.py::test_every_subcommand_the_guide_names_exists`
+- `tests/lib/test_every_command_a_guide_shows_would_run.py::test_every_command_a_guide_shows_exists`
+- `tests/lib/test_every_command_a_guide_shows_would_run.py::test_a_request_that_needs_a_login_carries_one`
 
 **Mark:** absolute.
 
@@ -855,9 +913,9 @@ Everything written in the tree is English - code, docs, tests, and the `note` / 
 
 **Guard:**
 
-- `tests/test_everything_written_is_english.py::test_python_comments_and_docstrings_are_english`
-- `tests/test_everything_written_is_english.py::test_markdown_is_english`
-- `tests/test_everything_written_is_english.py::test_the_notes_in_json_are_english`
+- `tests/tree/test_everything_written_is_english.py::test_python_comments_and_docstrings_are_english`
+- `tests/tree/test_everything_written_is_english.py::test_markdown_is_english`
+- `tests/tree/test_everything_written_is_english.py::test_the_notes_in_json_are_english`
 
 **Mark:** absolute. Absolute for prose (guarded since 0.24.0): comments, docstrings, Markdown, the notes in JSON. String data a test feeds through an encoding is data; an operator's words are quoted translated; `audits/` is out of scope - an old audit is never edited.
 
@@ -905,11 +963,11 @@ refused by name (the no-fallback rule, R50).
 
 **Guard:**
 
-- `tests/test_the_tree_carries_one_name.py::test_the_old_name_appears_only_where_a_value_lives_outside_the_code`
-- `tests/test_the_tree_carries_one_name.py::test_every_kept_value_says_where_it_lives`
-- `tests/test_upgrade_config_renames_the_package.py::test_the_rewrite_moves_the_code_and_leaves_the_store_alone`
-- `tests/test_upgrade_config_states_the_default_a_record_ran_on.py::test_a_sqlserver_backup_job_that_names_no_certificate_is_told_the_one_it_ran_on`
-- `tests/test_upgrade_config_states_the_default_a_record_ran_on.py::test_no_default_of_the_package_is_the_earlier_name_again`
+- `tests/tree/test_the_tree_carries_one_name.py::test_the_old_name_appears_only_where_a_value_lives_outside_the_code`
+- `tests/tree/test_the_tree_carries_one_name.py::test_every_kept_value_says_where_it_lives`
+- `tests/sre/test_upgrade_config_renames_the_package.py::test_the_rewrite_moves_the_code_and_leaves_the_store_alone`
+- `tests/lib/test_upgrade_config_states_the_default_a_record_ran_on.py::test_a_sqlserver_backup_job_that_names_no_certificate_is_told_the_one_it_ran_on`
+- `tests/lib/test_upgrade_config_states_the_default_a_record_ran_on.py::test_no_default_of_the_package_is_the_earlier_name_again`
 
 **Mark:** absolute since 0.29.0 - the operator, 2026-10-12: *cut it completely, nothing kept; the
 database and schema the store uses stay - that is configuration, not code.*

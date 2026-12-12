@@ -523,7 +523,9 @@ def ensure_metric_results_table(conn: sqlite3.Connection) -> None:
             metric_item VARCHAR(4000),
             metric_value VARCHAR(4000),
             metric_unit VARCHAR(4000),
-            status VARCHAR(4000),
+            -- One vocabulary, dbabrain.lib.metric_status.RESULT_STATUSES (2.1.0).
+            status VARCHAR(4000) NOT NULL CONSTRAINT ck_metric_results_status
+                CHECK (status IS NOT NULL AND status IN ('OK', 'LOGGING', 'WARNING', 'CRITICAL', 'ERROR', 'NO_DATA')),
             importance INTEGER,
             message TEXT,
             collected_at TIMESTAMPTZ NOT NULL,
@@ -539,6 +541,10 @@ def ensure_metric_results_table(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS ix_metric_results_metric_code ON metric_results(metric_code);
         CREATE INDEX IF NOT EXISTS ix_metric_results_server_metric_time
             ON metric_results(server_id, metric_code, collected_at);
+        -- The newest row of each (target, metric): without it a metric that has no row yet costs
+        -- a scan of the whole table on PostgreSQL (see metric_store.py, 2026-12-05).
+        CREATE INDEX IF NOT EXISTS ix_metric_results_target_metric_time
+            ON metric_results(target_id, metric_code, collected_at);
         CREATE INDEX IF NOT EXISTS ix_metric_results_status ON metric_results(status);
         CREATE INDEX IF NOT EXISTS ix_metric_results_importance ON metric_results(importance);
         CREATE INDEX IF NOT EXISTS ix_metric_results_daily_report_created ON metric_results(daily_report_created);

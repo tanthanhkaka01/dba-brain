@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from dbabrain.lib import errors
+from dbabrain.lib import chain_coordinates, errors
 
 SHA256 = "sha256"
 ALGORITHMS = (SHA256,)
@@ -54,7 +54,10 @@ BACKUP_LEVELS = ("full", "diff", "log")
 FILE_TYPES = (
     "FULL", "DIFF", "LOG",                                  # SQL Server: .bak, differential .bak, .trn
     "FULL_BASE", "INCR_BASE", "MANIFEST", "WAL",            # PostgreSQL
-    "RMAN_L0", "RMAN_L1", "ARCHIVELOG", "CONTROLFILE", "SPFILE",  # Oracle
+    "RMAN_L0", "RMAN_L1", "ARCHIVELOG", "CONTROLFILE", "SPFILE",  # Oracle, RMAN
+    # Oracle, logical (2.88.28): an `exp` dump (8i on, read by imp) and a Data Pump `expdp` dump (10g
+    # on, read by impdp) - neither is a FULL, a DIFF or a LOG, and neither reads the other's file.
+    "EXP_DUMP", "EXPDP_DUMP",
     "CERT",                                                 # a backup certificate a restore stages
 )
 
@@ -107,8 +110,10 @@ RESTORE_PHASES = ("planning", "copying", "verified", "restoring", "verifying_db"
                   "copied", "done", "refused", "error")
 #: One file of a restore or a copy-only run. `copying` while it is in flight; the three that end
 #: with the copy proven are `match` (already on the target, not copied), `copied`, `recopied`.
+#: ``interrupted`` (2.1.0, 1.506): the file was in flight when its run's process ended - a container a
+#: deploy replaced, a child killed - and the sweep that closed the run closed it too.
 RUN_FILE_VERDICTS = ("copying", "match", "copied", "recopied", "source_mismatch", "source_missing",
-                     "uncatalogued_refused", "copy_failed_after_retries")
+                     "uncatalogued_refused", "copy_failed_after_retries", "interrupted")
 PROVEN_VERDICTS = ("match", "copied", "recopied")
 ATTEMPT_RESULTS = ("match", "mismatch", "copy_error")
 
@@ -141,21 +146,72 @@ RANSOM_MARKERS = ("read-me*.txt", "*.L0CK3D", "*README*", "*DECRYPT*", "*RESTORE
 
 #: A new file this many times bigger or smaller than its own history's median is reported (1.219,
 #: BACKUP_SIZE_ANOMALY): encrypted data does not compress, so a FULL that suddenly triples is a sign,
-#: and one that shrinks to a third is a backup that lost most of what it should hold.
+#: and one that shrinks to a third is a backup that lost most of what it should hold. Each backup entry
+#: states its own since 1.518 (``size_anomaly_factor``); this is the value ``upgrade-config`` writes.
 SIZE_ANOMALY_FACTOR = 3.0
-#: Fewer earlier files than this is no history to judge by.
+#: Fewer earlier files than this is no history to judge by (``size_history_min``, the same).
 SIZE_HISTORY_MIN = 5
+#: A file written this recently is left by ``catalog-backfill`` - a backup running now
+#: (``backfill_settle_seconds``, the same).
+BACKFILL_SETTLE_SECONDS = 600
+#: How long apart the repository encryption's two listings of a partial ``.age`` are - a partial still
+#: growing is an earlier pass still encrypting (``partial_settle_seconds``, the same).
+PARTIAL_SETTLE_SECONDS = 15
+#: The whole-command limit of one round of a script-driven restore's staging copy: a day
+#: (``staging_copy_timeout_seconds``, the same).
+STAGING_COPY_TIMEOUT_SECONDS = 24 * 3600
+#: How long one hashing of files where they lie may take - a fresh FULL hashed at disk speed, the scrub, a
+#: restore's staged files (``hash_timeout_seconds``, 1.518 phase 4: ``common.cli file-checksum``'s and
+#: ``backup-database``'s own default until then).
+HASH_TIMEOUT_SECONDS = 3600
+#: How long one listing of a restore's staging folder may take before its prune (``staging_listing_timeout_seconds``,
+#: 1.518 phase 4: ``common.cli list-files``' own default until then).
+STAGING_LISTING_TIMEOUT_SECONDS = 600
+#: How long one read or write of a restore's staging copy may stop moving before its file fails
+#: (``staging_stall_seconds``, 1.518 phase 4: ``common.cli copy-files``' own ``STALL_SECONDS`` until then).
+STAGING_STALL_SECONDS = 300
+#: How long one listing of a server's metadata-bundle folder may take (``server_metadata.listing_timeout_seconds``,
+#: 1.518 phase 4: a literal in ``instance_bundle_store`` until then).
+BUNDLE_LISTING_TIMEOUT_SECONDS = 600
+#: How long stopping one running backup may take - its process tree, then its sessions (``stop_timeout_seconds``,
+#: 1.518 phase 4: ``common.cli backup-stop``'s own default until then).
+STOP_TIMEOUT_SECONDS = 120
+#: How long one listing of a backup directory may run (``list-backup-files`` through a shell), by engine:
+#: what an entry that stated no ``listing_timeout_seconds`` ran on (1.518 phase 4 - it was the listing's
+#: own default). SQL Server is listed through the instance and has no such limit.
+LISTING_TIMEOUT_SECONDS = {"oracle": 600, "postgresql": 300}
 
 
-def size_anomaly(size: int | None, history: list[int]) -> str:
-    """Why ``size`` is far from ``history`` (the same database and type, newest first); empty when not."""
+def listed_through_a_shell(db_type: Any) -> str:
+    """``oracle`` / ``postgresql`` for an engine whose backups are listed through a shell (and so state
+    how long that may take), ``""`` for any other."""
+    engine = str(db_type or "").strip().lower()
+    engine = "postgresql" if engine == "postgres" else engine
+    return engine if engine in LISTING_TIMEOUT_SECONDS else ""
+
+
+def size_anomaly(size: int | None, history: list[int], *, factor: float, history_min: int) -> str:
+    """Why ``size`` is far from ``history`` (the same database and type, newest first); empty when not.
+    ``factor`` and ``history_min`` are the entry's own (1.518) - no value of the code's decides."""
     sizes = sorted(int(s) for s in history if s)
-    if size is None or len(sizes) < SIZE_HISTORY_MIN:
+    if size is None or len(sizes) < history_min:
         return ""
     median = sizes[len(sizes) // 2]
-    if median and (size > SIZE_ANOMALY_FACTOR * median or size * SIZE_ANOMALY_FACTOR < median):
+    if median and (size > factor * median or size * factor < median):
         return f"{size:,} bytes against a median of {median:,} over its last {len(sizes)} backups"
     return ""
+
+
+def tuning_value(record: dict[str, Any] | None, name: str, *, ran_on: Any, low: float, high: float,
+                 label: str, whole: bool = True) -> Any:
+    """One tuning field of a backup / restore record (1.518), refused when malformed. Left out, the record
+    loads on ``ran_on`` - what it had run on - and its run is refused by name (lib.restore.stated)."""
+    value = (record or {}).get(name, ran_on)
+    kinds = (int,) if whole else (int, float)
+    if isinstance(value, bool) or not isinstance(value, kinds) or not low <= value <= high:
+        kind = "a whole number" if whole else "a number"
+        raise IntegrityConfigError(f"{label}: {name} must be {kind} from {low:g} to {high:g}; got {value!r}.")
+    return value
 
 
 def scrub_files_per_run(entry: dict[str, Any] | None, *, label: str = "backup") -> int:
@@ -385,12 +441,16 @@ def state_restore_integrity(document: dict[str, Any]) -> list[dict[str, str]]:
 #: ``start`` (0.35.0, 1.254) is when that file's backup began, UTC ``YYYY-MM-DDTHH:MM:SSZ``: the run's
 #: start is the first database's, and a run of twenty databases put hours between the two. Absent
 #: (an older script, a WAL segment the server archived itself) is unknown.
+#: Its place in the engine's log sequence (2.1.0, 1.570; :func:`dbabrain.lib.chain_coordinates.from_receipt`):
+#: ``chain=`` - six comma-separated numbers, empty where unknown - and a PostgreSQL base backup's ``wal_ranges=`` /
+#: ``parent_wal_ranges=`` (its manifest's WAL-Ranges and its parent's); a WAL segment's is its name and size.
 FILE_LINE_PREFIX = "FILE\t"
 _UTC_STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
-#: What level a file's type belongs to - a run's level is its files'.
+#: What level a file's type belongs to - a run's level is its files'. An Oracle export's dump
+#: (2.88.28) is a type of its own and a whole backup: it restores alone, so its level is full.
 LEVEL_OF_FILE_TYPE = {
-    "FULL": "full", "FULL_BASE": "full", "RMAN_L0": "full",
+    "FULL": "full", "FULL_BASE": "full", "RMAN_L0": "full", "EXP_DUMP": "full", "EXPDP_DUMP": "full",
     "DIFF": "diff", "INCR_BASE": "diff", "RMAN_L1": "diff",
     "LOG": "log", "WAL": "log", "ARCHIVELOG": "log",
 }
@@ -418,6 +478,7 @@ def parse_file_lines(text: str) -> list[dict[str, Any]]:
         verify = str(fields.get("verify") or "not_run").strip().lower()
         encrypted = str(fields.get("encrypted") or "").strip().lower()
         started = str(fields.get("start") or "").strip()
+        file_type = str(fields.get("type") or "").strip().upper()
         files.append({
             "path": path,
             "file_name": catalog_name(path),
@@ -434,6 +495,9 @@ def parse_file_lines(text: str) -> list[dict[str, Any]]:
             "encrypted": {"yes": 1, "no": 0}.get(encrypted),
             # Anything but a UTC stamp is unknown, never a guess: the catalog falls back to the run's.
             "backup_started_at": started if _UTC_STAMP.match(started) else None,
+            # Where the file sits in its engine's log sequence (2.1.0, 1.570): absent when unknown.
+            **chain_coordinates.from_receipt(fields, file_type=file_type, file_name=path,
+                                             size_bytes=int(size) if size.isdigit() else None),
         })
     return files
 
@@ -627,21 +691,22 @@ def sqlserver_chain_break(full: dict[str, Any], diff: dict[str, Any] | None,
     return ""
 
 
-DEFAULT_WAL_SEGMENT_BYTES = 16 * 1024 * 1024
-
-
-def postgresql_start_wal_from_manifest(wal_ranges: str, *, segment_bytes: int = DEFAULT_WAL_SEGMENT_BYTES) -> str:
+def postgresql_start_wal_from_manifest(wal_ranges: str, *, segment_bytes: int) -> str:
     """The WAL segment a base backup starts from, read off its ``backup_manifest`` (0.37.0).
 
     A TAR backup's ``backup_label`` is inside ``base.tar``; its manifest beside it carries
     ``"WAL-Ranges": [{"Timeline": 1, "Start-LSN": "0/2000028", "End-LSN": ...}]``. The segment is
     ``TTTTTTTT`` + the LSN's high word + its low word divided by the segment size, each eight
     hexadecimal digits - the name PostgreSQL itself gives it. The earliest range's start when there
-    are several (a timeline switch during the backup). ``""`` when nothing can be read."""
+    are several (a timeline switch during the backup). ``""`` when nothing can be read.
+
+    ``segment_bytes`` is the cluster's own ``wal_segment_size`` - the size of the segments the backup
+    carries (1.518, the operator 2026-12-10). It was 16 MiB of this module's own, which named the wrong
+    segment on a cluster initdb gave another size; no size, no name."""
     import json as _json
 
     text = str(wal_ranges or "").strip()
-    if not text:
+    if not text or not isinstance(segment_bytes, int) or segment_bytes <= 0:
         return ""
     if text.startswith('"WAL-Ranges"'):
         text = "{" + text + "}"

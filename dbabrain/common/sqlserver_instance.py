@@ -32,6 +32,10 @@ Three entry points, each taking one JSON object (:mod:`dbabrain.common.cli` fron
 
 What is portable between two instances is a per-estate decision, so it lives in
 ``data/sqlserver_instance_policy.json``, not here.
+
+**PostgreSQL, Oracle and MySQL** (ORD 516, E6): each entry point hands a request for one of them to
+:mod:`dbabrain.common.instance_principals` - their logins, roles and grants, for a logical copy or a check; the
+same report, the same bundle layout.
 """
 
 from __future__ import annotations
@@ -43,7 +47,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from dbabrain.common import db_catalog, host_ops, sql_run
+from dbabrain.common import db_catalog, host_ops, instance_principals, sql_run
 
 from dbabrain.common.evidence import FAIL, OK, SKIP, WARN, GateReport
 from dbabrain.lib.json_io import load_json_file
@@ -104,9 +108,8 @@ def _connect(request: dict[str, Any], *, timeout_seconds: int = 30,
         raise SqlServerInstanceError(str(exc)) from exc
     if str(resolved.get("db_type")) != "sqlserver":
         raise SqlServerInstanceError(
-            f"{request.get('target')} is db_type={resolved.get('db_type')}; instance-metadata "
-            "export applies to SQL Server only. Oracle and PostgreSQL carry this state inside "
-            "their physical backups already."
+            f"{request.get('target')} is db_type={resolved.get('db_type')}; instance metadata is read "
+            "on SQL Server, PostgreSQL, Oracle and MySQL."
         )
     return sql_run.connect_target(resolved, timeout_seconds=timeout_seconds,
                                  autocommit=autocommit), resolved
@@ -1010,6 +1013,11 @@ def export_instance(
          "include": ["logins", "agent_jobs"],      # default: everything the policy declares
          "secret_prefix": "MSSQL_2_115"}
     """
+    if isinstance(request, dict) and instance_principals.engine_of(request) != "sqlserver":
+        try:
+            return instance_principals.export_principals(request, echo=echo)
+        except instance_principals.InstancePrincipalsError as exc:
+            raise SqlServerInstanceError(str(exc)) from exc
     policy = load_policy(request)
     report = GateReport("sqlserver-export-instance", target=str(request.get("target") or ""), echo=echo)
 
@@ -1187,6 +1195,11 @@ def replay_instance(
     their users are never orphaned; ``post-database`` must run **after**, because Agent job steps
     name databases that have to exist.
     """
+    if isinstance(request, dict) and instance_principals.engine_of(request) != "sqlserver":
+        try:
+            return instance_principals.replay_principals(request, echo=echo)
+        except instance_principals.InstancePrincipalsError as exc:
+            raise SqlServerInstanceError(str(exc)) from exc
     policy = load_policy(request)
     root, manifest = read_bundle(request.get("bundle_dir") or "")
     phase = str(request.get("phase") or "all").strip().lower()
@@ -1742,6 +1755,11 @@ def verify_instance(
     the single most useful signal this capability produces — a login that exists by name and not
     by SID looks fine in every listing and still cannot connect.
     """
+    if isinstance(request, dict) and instance_principals.engine_of(request) != "sqlserver":
+        try:
+            return instance_principals.verify_principals(request, echo=echo)
+        except instance_principals.InstancePrincipalsError as exc:
+            raise SqlServerInstanceError(str(exc)) from exc
     root, manifest = read_bundle(request.get("bundle_dir") or "")
     report = GateReport("sqlserver-verify-instance", target=str(request.get("target") or ""), echo=echo)
     report.note("bundle_dir", str(root))

@@ -14,8 +14,15 @@ listed, which is the layout the restore stages into.
 
 **Every value is in the request** (R09): the host, the share, the login and its password. The
 password never reaches a command line - ``smbclient`` reads it from an auth file this module writes
-0600 and deletes, and every request arrives on stdin (R14). ``cmdkey`` is the exception Windows
-leaves no way around: ``/pass:`` is its only form, as it was when the app ran it.
+0600 and deletes, and every request arrives on stdin (R14). On Windows the login is written to the
+credential manager by ``CredWriteW`` itself (2.88.31): ``cmdkey /pass:`` put it on a command line, where
+any process list showed it - the operator, 2026-12-08: *never expose a password*. Held by
+``tests/common/test_no_secret_reaches_a_command_line.py``.
+
+**A file dbabrain recorded on a host reached over WMI is deleted over its share** (2.88.31,
+:func:`stat_entry`, :func:`remove_file`, :func:`count_entries`, :func:`remove_empty_folder`) - by
+``delete-verified-file``, which hashes it over the same share and holds it to its stored facts first.
+These four do no check of their own: they are that command's hands, never a CLI command.
 """
 
 from __future__ import annotations
@@ -40,6 +47,12 @@ LIST_TIMEOUT_SECONDS = 600
 GET_TIMEOUT_SECONDS = 3600
 
 BACKENDS = ("smbclient", "unc")
+
+#: ``min_protocol`` (2026-12-07): the oldest SMB dialect ``smbclient`` may speak to this share. A
+#: Windows Server 2003 host speaks SMB1 (``NT1``) only, and Samba 4.x's client starts at SMB2: it
+#: waited 20 s on 192.0.2.36 and gave up ("Protocol negotiation timed out"). Absent keeps
+#: smbclient's own minimum. The caller states it, from the instance's ``cmd_access.smb_min_protocol``.
+MIN_PROTOCOLS = ("NT1", "SMB2", "SMB2_02", "SMB2_10", "SMB3", "SMB3_00", "SMB3_02", "SMB3_11")
 
 
 class SmbError(errors.RequestError):
@@ -84,6 +97,31 @@ def _timeout(request: dict[str, Any], default: int) -> int:
         raise SmbError(f'"timeout_seconds" must be a number; got {request.get("timeout_seconds")!r}.') from exc
 
 
+#: ``io_timeout_seconds`` (2.1.0, 1.532): the bounds of smbclient's wait for each SMB request (its ``-t``).
+IO_TIMEOUT_RANGE = (5, 3600)
+
+
+def smbclient_options(request: dict[str, Any]) -> list[str]:
+    """The ``smbclient`` arguments the request's ``min_protocol`` and ``io_timeout_seconds`` ask for -
+    none when it states neither."""
+    options: list[str] = []
+    value = str(request.get("min_protocol") or "").strip().upper()
+    if value:
+        if value not in MIN_PROTOCOLS:
+            raise SmbError(f'"min_protocol" must be one of {", ".join(MIN_PROTOCOLS)}; got {value!r}.')
+        options.append(f"--option=client min protocol={value}")
+    # smbclient gives each SMB request 20 s and then fails the whole transfer with
+    # NT_STATUS_IO_TIMEOUT: over a slow link (50.253, ~3.6 MB/s) a 14 GB file's parallel reads
+    # outwaited it eight times. The caller states it, from the backup entry's offload_smb_timeout_seconds.
+    raw = request.get("io_timeout_seconds")
+    if raw is not None and raw != "":
+        low, high = IO_TIMEOUT_RANGE
+        if isinstance(raw, bool) or not isinstance(raw, int) or not low <= raw <= high:
+            raise SmbError(f'"io_timeout_seconds" must be a whole number of seconds, {low} to {high}; got {raw!r}.')
+        options += ["-t", str(raw)]
+    return options
+
+
 def _subpath(value: Any) -> str:
     """A path under the share, backslash-separated, no leading or trailing separator.
 
@@ -122,8 +160,9 @@ def _smbclient(request: dict[str, Any], commands: list[str], *, timeout_seconds:
     then waited on them for ever after the timeout had fired.
     """
     host, share = _share(request)
+    options = smbclient_options(request)  # refused before the password is written anywhere
     auth = _auth_file(request)
-    args = ["smbclient", f"//{host}/{share}", "-A", str(auth), "-c", "; ".join(commands)]
+    args = ["smbclient", f"//{host}/{share}", "-A", str(auth), *options, "-c", "; ".join(commands)]
     new_session = os.name != "nt"
     try:
         try:
@@ -307,7 +346,8 @@ def register_credential(request: dict[str, Any]) -> dict[str, Any]:
     """Store a login in the Windows credential manager, so the UNC paths to ``target`` open.
 
     Windows only: a Linux node reaches a share through ``smbclient``, which takes the login with
-    every call, so there is nothing to register there - said, not treated as a failure.
+    every call, so there is nothing to register there - said, not treated as a failure. Written by
+    ``CredWriteW`` in this process: the password is never an argument of another program.
     """
     target = str(request.get("target") or "").strip()
     domain, username, password = _login(request)
@@ -317,12 +357,43 @@ def register_credential(request: dict[str, Any]) -> dict[str, Any]:
         return {"registered": False, "target": target,
                 "reason": "not Windows - smbclient takes the login with each call"}
     user = f"{domain}\\{username}" if domain else username
-    done = subprocess.run(["cmdkey", f"/add:{target}", f"/user:{user}", f"/pass:{password}"],
-                          capture_output=True, text=True, check=False)
-    if done.returncode != 0:
-        raise SmbError(f"cmdkey could not store the login for {target}: "
-                       f"{(done.stderr or done.stdout).strip() or f'exit code {done.returncode}'}")
+    _credential_write(target, user, password)
     return {"registered": True, "target": target, "reason": ""}
+
+
+#: ``CRED_TYPE_DOMAIN_PASSWORD`` - the login Windows' SMB client offers a server; what ``cmdkey /add`` wrote.
+_CRED_TYPE_DOMAIN_PASSWORD = 2
+#: ``CRED_PERSIST_LOCAL_MACHINE`` - kept for this user on this machine, as ``cmdkey /add`` kept it.
+_CRED_PERSIST_LOCAL_MACHINE = 2
+
+
+def _credential_write(target: str, user: str, password: str) -> None:
+    """``CredWriteW`` - the credential manager written from this process, the password in its memory only."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _Credential(ctypes.Structure):
+        _fields_ = [("Flags", wintypes.DWORD), ("Type", wintypes.DWORD), ("TargetName", wintypes.LPWSTR),
+                    ("Comment", wintypes.LPWSTR), ("LastWritten", wintypes.FILETIME),
+                    ("CredentialBlobSize", wintypes.DWORD), ("CredentialBlob", ctypes.c_void_p),
+                    ("Persist", wintypes.DWORD), ("AttributeCount", wintypes.DWORD),
+                    ("Attributes", ctypes.c_void_p), ("TargetAlias", wintypes.LPWSTR),
+                    ("UserName", wintypes.LPWSTR)]
+
+    blob = password.encode("utf-16-le")
+    buffer = ctypes.create_string_buffer(blob, len(blob))
+    credential = _Credential(Type=_CRED_TYPE_DOMAIN_PASSWORD, TargetName=target, CredentialBlobSize=len(blob),
+                             CredentialBlob=ctypes.cast(buffer, ctypes.c_void_p), Persist=_CRED_PERSIST_LOCAL_MACHINE,
+                             UserName=user)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi32.CredWriteW.argtypes = [ctypes.POINTER(_Credential), wintypes.DWORD]
+    advapi32.CredWriteW.restype = wintypes.BOOL
+    try:
+        if not advapi32.CredWriteW(ctypes.byref(credential), 0):
+            raise SmbError(f"the credential manager could not store the login for {target}: "
+                           f"{ctypes.FormatError(ctypes.get_last_error())}")
+    finally:
+        ctypes.memset(buffer, 0, len(blob))
 
 
 def _register_if_given(request: dict[str, Any], host: str) -> None:
@@ -330,3 +401,101 @@ def _register_if_given(request: dict[str, Any], host: str) -> None:
     _domain, username, password = _login(request)
     if username and password:
         register_credential({**request, "target": host})
+
+
+# --------------------------------------------------------------------------- #
+# One entry, by delete-verified-file only (2.88.31)
+# --------------------------------------------------------------------------- #
+#: What smbclient says for a name that is not there.
+NOT_FOUND_MARKERS = ("NT_STATUS_OBJECT_NAME_NOT_FOUND", "NT_STATUS_OBJECT_PATH_NOT_FOUND", "NT_STATUS_NO_SUCH_FILE")
+
+
+def stat_entry(request: dict[str, Any], path: str) -> dict[str, Any] | None:
+    """``{"name", "size_bytes", "modified_epoch", "directory"}`` of one name on the share, or ``None``
+    when nothing is there. A folder is said to be one - never mistaken for a missing file."""
+    host, share = _share(request)
+    subpath = _subpath(path)
+    if not subpath:
+        raise SmbError("a share's root is not an entry to look at.")
+    if _backend(request) == "smbclient":
+        done = _smbclient(request, [f'ls "{subpath}"'], timeout_seconds=_timeout(request, LIST_TIMEOUT_SECONDS))
+        said = done.stdout + done.stderr
+        if any(marker in said for marker in NOT_FOUND_MARKERS):
+            return None
+        if done.returncode != 0:
+            raise SmbError(f"smbclient could not look at //{host}/{share}/{subpath}: "
+                           f"{said.strip() or f'exit code {done.returncode}'}")
+        name = subpath.rsplit("\\", 1)[-1]
+        for line in done.stdout.splitlines():
+            match = _ENTRY.match(line)
+            if match and match.group(1).lower() == name.lower():
+                try:
+                    modified = time.mktime(time.strptime(" ".join(match.group(4).split()), "%a %b %d %H:%M:%S %Y"))
+                except (ValueError, OverflowError):
+                    modified = None
+                return {"name": match.group(1), "size_bytes": int(match.group(3)), "modified_epoch": modified,
+                        "directory": "D" in match.group(2)}
+        raise SmbError(f"smbclient listed //{host}/{share}/{subpath} without it: {done.stdout.strip()[:300]!r}")
+    _register_if_given(request, host)
+    full = _unc(host, share, subpath)
+    try:
+        stats = full.stat()
+    except FileNotFoundError:
+        return None
+    return {"name": full.name, "size_bytes": int(stats.st_size), "modified_epoch": float(stats.st_mtime),
+            "directory": full.is_dir()}
+
+
+def remove_file(request: dict[str, Any], path: str) -> str:
+    """Remove one file on the share - never a folder, never a pattern. ``""`` when it went, else why not.
+    Only after :mod:`dbabrain.common.deleteverified` held it to its facts."""
+    host, share = _share(request)
+    subpath = _subpath(path)
+    if not subpath or any(char in subpath for char in "*?["):
+        raise SmbError(f"one file is removed, named in full: {path!r}.")
+    if _backend(request) == "smbclient":
+        done = _smbclient(request, [f'del "{subpath}"'], timeout_seconds=_timeout(request, LIST_TIMEOUT_SECONDS))
+        said = (done.stdout + done.stderr).strip()
+        return "" if done.returncode == 0 and "NT_STATUS" not in said else (said or f"exit code {done.returncode}")[:500]
+    _register_if_given(request, host)
+    try:
+        os.remove(_unc(host, share, subpath))
+    except OSError as exc:
+        return str(exc)[:500]
+    return ""
+
+
+def count_entries(request: dict[str, Any], path: str) -> int:
+    """How many entries one folder on the share holds - files and folders, hidden ones included."""
+    host, share = _share(request)
+    subpath = _subpath(path)
+    if _backend(request) == "smbclient":
+        mask = f"{subpath}\\*" if subpath else "*"
+        done = _smbclient(request, [f'ls "{mask}"'], timeout_seconds=_timeout(request, LIST_TIMEOUT_SECONDS))
+        said = done.stdout + done.stderr
+        if "NT_STATUS_NO_SUCH_FILE" in said:
+            return 0
+        if done.returncode != 0:
+            raise SmbError(f"smbclient could not list //{host}/{share}/{subpath}: {said.strip()[:300]}")
+        return sum(1 for line in done.stdout.splitlines()
+                   if (match := _ENTRY.match(line)) and match.group(1) not in (".", ".."))
+    _register_if_given(request, host)
+    return len(os.listdir(_unc(host, share, subpath)))
+
+
+def remove_empty_folder(request: dict[str, Any], path: str) -> str:
+    """Remove one folder on the share - the non-recursive call, which refuses a folder holding anything."""
+    host, share = _share(request)
+    subpath = _subpath(path)
+    if not subpath:
+        raise SmbError("a share's root is never removed.")
+    if _backend(request) == "smbclient":
+        done = _smbclient(request, [f'rmdir "{subpath}"'], timeout_seconds=_timeout(request, LIST_TIMEOUT_SECONDS))
+        said = (done.stdout + done.stderr).strip()
+        return "" if done.returncode == 0 and "NT_STATUS" not in said else (said or f"exit code {done.returncode}")[:500]
+    _register_if_given(request, host)
+    try:
+        os.rmdir(_unc(host, share, subpath))
+    except OSError as exc:
+        return str(exc)[:500]
+    return ""

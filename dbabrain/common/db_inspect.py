@@ -10,8 +10,9 @@ through :mod:`dbabrain.common.sql_run` like every catalog command (:mod:`dbabrai
 * ``db-activity`` - ``requests`` running now, ``blocking``, ``waits`` now, ``top_queries`` since the
   plans were cached;
 * ``query-plan`` - the estimated plan of one statement: **compiled, never run** (SQL Server
-  ``SHOWPLAN_XML``, PostgreSQL and MySQL ``EXPLAIN`` without ``ANALYZE``). Oracle has none here:
-  ``EXPLAIN PLAN`` writes to a table.
+  ``SHOWPLAN_XML``, PostgreSQL and MySQL ``EXPLAIN`` without ``ANALYZE``, Oracle ``EXPLAIN PLAN``). Oracle's
+  writes its rows to ``PLAN_TABLE`` - a global temporary table, private to the session - and the run is rolled
+  back, so nothing of it stays (ORD 516, E3: the reason it was left out, re-examined and proven on a lab).
 
 Each runs with the rights of the login the request states (rules R09) - the one the node stores for
 the server. A name the request gives is checked to be a name and written in as a literal; nothing
@@ -22,11 +23,13 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 import xml.etree.ElementTree as ET
 from typing import Any
 
 from dbabrain.common import db_catalog, sql_run
 from dbabrain.lib import errors
+from dbabrain.lib import sql_access as sql_access_rules
 from dbabrain.lib.sql_text import split_postgresql_statements
 
 
@@ -41,7 +44,11 @@ VIEWS = ("requests", "blocking", "waits", "top_queries", "deadlocks", "errorlog"
 #: Views only SQL Server answers: its system_health session keeps the deadlocks; PostgreSQL and Oracle write theirs
 #: to the server log and the alert log, which this command does not read. The error log is read through
 #: sp_readerrorlog, which a read-only run-sql refuses (it is an EXEC) - so an agent had no way to it at all.
-SQLSERVER_ONLY_VIEWS = ("deadlocks", "errorlog")
+#: MySQL answers deadlocks too (ORD 516, E2): InnoDB keeps the latest one in its status. Every engine reads its
+#: error log since E3 (PostgreSQL's log files, Oracle's alert log, MySQL's performance_schema.error_log).
+SQLSERVER_ONLY_VIEWS = ("deadlocks",)
+#: The tail of a PostgreSQL log file read: a file of the day can be hundreds of MB, and the lines asked for are its last.
+PG_LOG_TAIL_BYTES = 1_048_576
 #: SQL Server keeps the current error log and, by default, six before it (up to 99 when the DBA raises it).
 MAX_LOG_NUMBER = 99
 MAX_SEARCH_CHARS = 200
@@ -93,6 +100,8 @@ def _run(parsed: dict[str, Any], sql: str, *, database: str = "", max_rows: int 
     """Every result set of ``sql`` (its statements separated by GO lines), as lists of dicts, lower-case keys."""
     request: dict[str, Any] = {"target": parsed["target"], "connection": parsed["connection"], "sql": sql,
                                "sql_access": parsed["sql_access"], "capture": "all", "max_result_sets": 0}
+    if parsed.get("secrets"):
+        request["secrets"] = parsed["secrets"]
     if database:
         request["database"] = database
     if max_rows:
@@ -456,11 +465,66 @@ SELECT * FROM (SELECT executions AS execution_count, ROUND(cpu_time / 1000) AS t
        sql_id, SUBSTR(sql_text, 1, 1000) AS sql_text
 FROM v$sql ORDER BY cpu_time DESC) WHERE ROWNUM <= {n}
 """,
+    # ORD 516, E3 (proven on PostgreSQL 16, Oracle 23ai Free and MySQL 8.4 labs, 2026-12-08). PostgreSQL: the
+    # newest log file but `log_number` in the log directory, its last PG_LOG_TAIL_BYTES split into lines, newest
+    # first; the first line of a cut tail is partial and left out. Needs logging_collector on (checked first) and
+    # pg_monitor + pg_read_server_files, or a superuser.
+    ("postgresql", "errorlog"): """
+WITH f AS (
+    SELECT name, size FROM pg_ls_logdir() WHERE name ~ '\\.(log|csv|json)$' ORDER BY modification DESC
+    OFFSET {log_number} LIMIT 1),
+l AS (
+    SELECT f.name, f.size, x.line, x.nr FROM f, regexp_split_to_table(
+        pg_read_file(current_setting('log_directory') || '/' || f.name, greatest(f.size - {tail}, 0),
+                     least(f.size, {tail})), E'\\n') WITH ORDINALITY AS x(line, nr))
+SELECT name AS log_file,
+       substring(line FROM '^\\d{{4}}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)?(?: [A-Za-z0-9+:-]+)?') AS log_time,
+       left(line, 2000) AS text
+FROM l WHERE line <> '' AND NOT (size > {tail} AND nr = 1)
+  AND ({search} IS NULL OR strpos(lower(line), lower({search})) > 0)
+ORDER BY nr DESC LIMIT {n}
+""",
+    # Oracle 12.2+: the alert log as rows. One alert log - log_number is 0 only.
+    ("oracle", "errorlog"): """
+SELECT TO_CHAR(originating_timestamp, 'YYYY-MM-DD"T"HH24:MI:SS.FF3TZH:TZM') AS log_time,
+       message_level, component_id AS process_info, SUBSTR(message_text, 1, 2000) AS text
+FROM v$diag_alert_ext WHERE ({search} IS NULL OR INSTR(UPPER(message_text), UPPER({search})) > 0)
+ORDER BY originating_timestamp DESC FETCH FIRST {n} ROWS ONLY
+""",
+    # MySQL 8.0.22+: the error log as rows (what the server keeps in memory of it). log_number is 0 only.
+    ("mysql", "errorlog"): """
+SELECT DATE_FORMAT(logged, '%Y-%m-%dT%H:%i:%s') AS log_time, prio AS process_info, error_code, subsystem,
+       LEFT(data, 2000) AS text
+FROM performance_schema.error_log WHERE ({search} IS NULL OR LOCATE(LOWER({search}), LOWER(data)) > 0)
+ORDER BY logged DESC LIMIT {n}
+""",
     ("mysql", "requests"): """
 SELECT id AS session_id, user AS login_name, host AS host_name, db AS database_name, command, state AS status,
        time AS elapsed_seconds, LEFT(info, 2000) AS sql_text
 FROM information_schema.processlist WHERE command <> 'Sleep' AND id <> CONNECTION_ID() ORDER BY time DESC LIMIT {n}
 """,
+    # ORD 516, E2 (proven on a MySQL 8.4.13 lab, 2026-12-08): InnoDB's row-lock waits, each with the session that
+    # holds the lock. sys.innodb_lock_waits is MySQL 5.7+ and MariaDB 10.6+; a metadata lock is not in it - it shows
+    # in `waits` as the session's state ("Waiting for table metadata lock").
+    ("mysql", "blocking"): """
+SELECT waiting_pid AS waiting_session_id, blocking_pid AS blocking_session_id, wait_age_secs AS wait_seconds,
+       locked_table, locked_index, locked_type, waiting_lock_mode, blocking_lock_mode,
+       LEFT(waiting_query, 1000) AS waiting_sql, LEFT(blocking_query, 1000) AS blocker_sql
+FROM sys.innodb_lock_waits ORDER BY wait_age_secs DESC LIMIT {n}
+""",
+    # What each running session waits on, as MySQL says it - its process-list state, and InnoDB's LOCK WAIT named as
+    # such (its state alone reads "updating"). Not performance_schema.events_waits_current: its consumer ships OFF
+    # (measured on the lab), so on a default server it answers nothing.
+    ("mysql", "waits"): """
+SELECT CASE WHEN t.trx_state = 'LOCK WAIT' THEN 'innodb row lock wait' ELSE p.state END AS wait_type,
+       COUNT(*) AS waiting_tasks, MAX(p.time) AS max_wait_seconds
+FROM information_schema.processlist p LEFT JOIN information_schema.innodb_trx t ON t.trx_mysql_thread_id = p.id
+WHERE p.command NOT IN ('Sleep', 'Daemon') AND p.id <> CONNECTION_ID() AND COALESCE(p.state, '') <> ''
+GROUP BY 1 ORDER BY 2 DESC LIMIT {n}
+""",
+    # InnoDB keeps the latest deadlock only, as text (all of them go to the error log with
+    # innodb_print_all_deadlocks); `_mysql_deadlocks` reads it into a row per transaction. Needs PROCESS.
+    ("mysql", "deadlocks"): "SHOW ENGINE INNODB STATUS",
     ("mysql", "top_queries"): """
 SELECT count_star AS execution_count, ROUND(sum_timer_wait / 1000000000) AS total_elapsed_ms,
        ROUND(avg_timer_wait / 1000000000) AS avg_elapsed_ms, sum_rows_examined AS rows_examined, schema_name,
@@ -470,13 +534,74 @@ FROM performance_schema.events_statements_summary_by_digest ORDER BY sum_timer_w
 }
 
 
+#: Oracle 8.1.7 behind the legacy bridge (2026-12-09, each read on the estate's 8i target): no WAIT_CLASS, no
+#: BLOCKING_SESSION, no SQL_ID, no CPU_TIME or ELAPSED_TIME on V$SQL, no ANSI joins, no FETCH FIRST - the views above
+#: fail there. The wait is V$SESSION_WAIT's, a blocker is read off V$LOCK, a statement is named by its hash value and
+#: ranked by logical reads; idle waits are named, as 8i has no class for them.
+_ACTIVITY_ORACLE8I = {
+    "requests": """
+SELECT s.sid AS session_id, s.username AS login_name, s.machine AS host_name, s.program AS program_name, s.status,
+       w.event AS wait_type, w.seconds_in_wait, s.last_call_et AS elapsed_seconds, SUBSTR(q.sql_text, 1, 1000) AS sql_text
+FROM v$session s, v$session_wait w, v$sql q
+WHERE w.sid = s.sid AND q.address(+) = s.sql_address AND q.hash_value(+) = s.sql_hash_value AND q.child_number(+) = 0
+  AND s.type = 'USER' AND s.status = 'ACTIVE' AND s.audsid <> USERENV('SESSIONID') AND ROWNUM <= {n}
+""",
+    "blocking": """
+SELECT w.sid AS waiting_session_id, b.sid AS blocking_session_id, ww.event AS wait_type, ww.seconds_in_wait,
+       ws.username AS login_name, bs.username AS blocker_login, bs.machine AS blocker_host, bs.status AS blocker_status
+FROM v$lock w, v$lock b, v$session ws, v$session bs, v$session_wait ww
+WHERE b.block = 1 AND w.request > 0 AND w.id1 = b.id1 AND w.id2 = b.id2 AND w.type = b.type
+  AND ws.sid = w.sid AND bs.sid = b.sid AND ww.sid = w.sid AND ROWNUM <= {n}
+""",
+    "waits": """
+SELECT * FROM (SELECT event AS wait_type, COUNT(*) AS waiting_tasks, MAX(seconds_in_wait) AS max_wait_seconds
+FROM v$session_wait WHERE state = 'WAITING' AND event NOT LIKE 'SQL*Net message from %'
+  AND event NOT IN ('rdbms ipc message', 'pmon timer', 'smon timer', 'pipe get', 'null event', 'Null event',
+                    'client message', 'wakeup time manager', 'dispatcher timer', 'virtual circuit status',
+                    'lock manager wait for remote message', 'jobq slave wait', 'queue messages', 'PX Idle Wait',
+                    'slave wait')
+GROUP BY event ORDER BY COUNT(*) DESC) WHERE ROWNUM <= {n}
+""",
+    "top_queries": """
+SELECT * FROM (SELECT q.executions AS execution_count, q.buffer_gets AS total_logical_reads,
+       q.disk_reads AS total_physical_reads, ROUND(q.buffer_gets / DECODE(q.executions, 0, NULL, q.executions))
+       AS avg_logical_reads, u.username AS schema_name, q.hash_value AS sql_hash_value,
+       SUBSTR(q.sql_text, 1, 1000) AS sql_text
+FROM v$sql q, all_users u WHERE u.user_id(+) = q.parsing_schema_id ORDER BY q.buffer_gets DESC) WHERE ROWNUM <= {n}
+""",
+}
+_ORACLE8I_ALERT_DEST = """
+SELECT p.value AS background_dump_dest, i.instance_name, i.version FROM v$parameter p, v$instance i
+WHERE p.name = 'background_dump_dest'
+"""
+
+
+def _oracle8i_alert_log(parsed: dict[str, Any]) -> None:
+    """An 8i instance keeps its alert log as a file only - said, with where it is, rather than a view that fails."""
+    try:
+        row = ((_run(parsed, _ORACLE8I_ALERT_DEST, max_rows=1) or [[]])[0] or [{}])[0]
+    except DbInspectError as exc:
+        row = {"error": str(exc)}
+    sid = str(row.get("instance_name") or "<SID>")
+    where = (f"in {row['background_dump_dest']} - {sid}ALRT.LOG on Windows, alert_{sid}.log on Unix"
+             if row.get("background_dump_dest") else f"in its background_dump_dest (not read: {row.get('error', '')})")
+    raise DbInspectError(f"errorlog: Oracle {row.get('version') or '8i'} has no view of its alert log (V$DIAG_ALERT_EXT "
+                         f"is 11g and later); it is a file {where}. Read it on the host with read-file or fetch-file.")
+
+
 def db_activity(request: Any) -> dict[str, Any]:
     """What the server is doing now - one ``view`` of it."""
     parsed, resolved, db_type = _setup(request, "db-activity")
     view = str(request.get("view") or "requests").strip().lower()
     if view not in VIEWS:
         raise DbInspectError(f"view must be one of {', '.join(VIEWS)}; got {view!r}.")
-    sql = _ACTIVITY.get((db_type, view))
+    oracle8i = db_type == "oracle" and sql_access_rules.is_legacy(resolved.get("sql_access") or parsed.get("sql_access"))
+    if oracle8i and view == "errorlog":
+        _oracle8i_alert_log(parsed)
+    sql = _ACTIVITY_ORACLE8I.get(view) if oracle8i else _ACTIVITY.get((db_type, view))
+    if sql is None and oracle8i:
+        raise DbInspectError(f"db-activity has no {view!r} view for Oracle 8i; it has: "
+                             f"{', '.join([*_ACTIVITY_ORACLE8I, 'errorlog (where the file is)'])}.")
     if sql is None:
         raise DbInspectError(f"db-activity has no {view!r} view for {db_type}; it has: "
                              f"{', '.join(v for e, v in _ACTIVITY if e == db_type) or 'none'}.")
@@ -484,8 +609,11 @@ def db_activity(request: Any) -> dict[str, Any]:
     # deadlocks: max_rows counts deadlocks, and each is a row per process - two or more.
     rows_cap = limit * 8 if view == "deadlocks" else limit
     log_number, search = _errorlog_fields(request, view)
-    text = sql.format(n=limit, log_number=log_number,
-                      search="NULL" if not search else "N'" + _literal(search) + "'")
+    if view == "errorlog" and db_type in ("oracle", "mysql") and log_number:
+        raise DbInspectError(f"{db_type} keeps one error log here; log_number is 0 only, got {log_number}.")
+    if (db_type, view) == ("postgresql", "errorlog"):
+        _postgresql_log_collected(parsed)
+    text = sql.format(n=limit, log_number=log_number, tail=PG_LOG_TAIL_BYTES, search=_search_literal(search, db_type))
     try:
         rows = (_run(parsed, text, database=parsed["database"], max_rows=rows_cap) or [[]])[0]
     except DbInspectError as exc:
@@ -493,15 +621,117 @@ def db_activity(request: Any) -> dict[str, Any]:
             raise DbInspectError("this login may not read the error log: SQL Server 2022 and later need VIEW ANY "
                                  "ERROR LOG (GRANT VIEW ANY ERROR LOG TO <login>), earlier versions securityadmin - "
                                  "a grant the DBA makes. The server said: " + str(exc)) from exc
+        if view == "errorlog" and db_type != "sqlserver":
+            _errorlog_refused(db_type, exc)
+        if db_type == "mysql" and "PROCESS" in str(exc):
+            raise DbInspectError(f"{view} on MySQL needs the PROCESS privilege (GRANT PROCESS ON *.* TO <login>) - a "
+                                 "grant the DBA makes. The server said: " + str(exc)) from exc
         if "pg_stat_statements" in str(exc):
             raise DbInspectError("top_queries on PostgreSQL reads pg_stat_statements, which this database does not "
                                  "have: it needs shared_preload_libraries = 'pg_stat_statements' and CREATE EXTENSION "
                                  "pg_stat_statements - a change the DBA makes.") from exc
         raise
+    if (db_type, view) == ("mysql", "deadlocks"):
+        rows = _mysql_deadlocks(rows)
     answer = {**_head(resolved, db_type, parsed["database"]), "view": view, "rows": rows, "count": len(rows)}
+    if (db_type, view) == ("mysql", "deadlocks"):
+        answer["note"] = ("InnoDB keeps the latest deadlock only; innodb_print_all_deadlocks = ON writes every one "
+                          "to the error log.")
     if view == "errorlog":
         answer.update(log_number=log_number, search=search)
     return answer
+
+
+_DEADLOCK_PARTS = re.compile(r"^\*\*\* \((\d+)\) (TRANSACTION|HOLDS THE LOCK\(S\)|WAITING FOR THIS LOCK TO BE GRANTED):",
+                             re.MULTILINE)
+_THREAD = re.compile(r"MySQL thread id (\d+), OS thread handle \d+, query id \d+ (\S+) (\S+)")
+_LOCK = re.compile(r"^(RECORD LOCKS .*? index (\S+) of table (\S+) .*?(lock(?:_mode| mode) .*)|TABLE LOCK table (\S+) "
+                   r".*?(lock mode .*))$", re.MULTILINE)
+
+
+def _lock_said(text: str) -> str:
+    """``RECORD `db`.`t` PRIMARY lock_mode X locks rec but not gap`` - the lock lines of one part, the bytes left out."""
+    said = []
+    for match in _LOCK.finditer(text):
+        if match.group(2):
+            said.append(f"RECORD {match.group(3)} {match.group(2)} {match.group(4).removesuffix(' waiting')}")
+        else:
+            said.append(f"TABLE {match.group(5)} {match.group(6).removesuffix(' waiting')}")
+    return "; ".join(said)
+
+
+def _mysql_deadlocks(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The latest deadlock of ``SHOW ENGINE INNODB STATUS``, a row per transaction - in SQL Server's ``deadlocks``
+    shape where it has the same facts (session, login, host, statement, what it held and waited for, the victim).
+
+    MySQL 5.7 prints no HOLDS part for the first transaction; its ``holds`` is then empty, never guessed."""
+    status = str(next(iter(rows[0].values()), "")) if rows else ""
+    if rows and "status" in rows[0]:
+        status = str(rows[0]["status"] or "")
+    section = status.partition("LATEST DETECTED DEADLOCK")[2].partition("\nTRANSACTIONS\n")[0]
+    if not section.strip():
+        return []
+    lines = section.strip("-\n").split("\n")
+    when = lines[0].strip()[:19] if lines else ""
+    victim = re.search(r"\*\*\* WE ROLL BACK TRANSACTION \((\d+)\)", section)
+    parts = list(_DEADLOCK_PARTS.finditer(section))
+    found: dict[str, dict[str, Any]] = {}
+    for index, match in enumerate(parts):
+        end = parts[index + 1].start() if index + 1 < len(parts) else section.find("*** WE ROLL BACK")
+        body = section[match.end():end if end > 0 else len(section)]
+        row = found.setdefault(match.group(1), {
+            "deadlock_time": when, "transaction": int(match.group(1)),
+            "victim": 1 if victim and victim.group(1) == match.group(1) else 0,
+            "session_id": None, "host_name": "", "login_name": "", "statement": "", "holds": "", "waits_for": ""})
+        if match.group(2) == "TRANSACTION":
+            thread = _THREAD.search(body)
+            if thread:
+                row.update(session_id=int(thread.group(1)), host_name=thread.group(2), login_name=thread.group(3))
+                row["statement"] = body[thread.end():].split("\n", 1)[-1].strip()[:2000]
+        elif match.group(2).startswith("HOLDS"):
+            row["holds"] = _lock_said(body)
+        else:
+            row["waits_for"] = _lock_said(body)
+    return sorted(found.values(), key=lambda row: (-row["victim"], row["transaction"]))
+
+
+def _search_literal(search: str, db_type: str) -> str:
+    """A search as the engine's string literal, or NULL. MySQL reads a backslash in a literal as an escape - one
+    left single would let the quote after it end the string - so it is doubled there too."""
+    if not search:
+        return "NULL"
+    text = _literal(search)
+    if db_type == "mysql":
+        text = text.replace("\\", "\\\\")
+    return ("N'" if db_type == "sqlserver" else "'") + text + "'"
+
+
+def _postgresql_log_collected(parsed: dict[str, Any]) -> None:
+    """With logging_collector off the server writes its log to stderr - a container's or a service's log, never a
+    file this command can read. Said, rather than answering an empty or a stale directory."""
+    rows = (_run(parsed, "SELECT current_setting('logging_collector') AS collector, "
+                         "current_setting('log_destination') AS destination", database=parsed["database"]) or [[]])[0]
+    if rows and str(rows[0].get("collector") or "").lower() != "on":
+        raise DbInspectError("errorlog on PostgreSQL reads the files logging_collector writes, and it is off here: "
+                             f"the log goes to {rows[0].get('destination') or 'stderr'} (a container's or a service's "
+                             "own log). Turning it on (ALTER SYSTEM SET logging_collector = on) takes a restart - "
+                             "the DBA's call.")
+
+
+def _errorlog_refused(db_type: str, exc: Exception) -> None:
+    said = str(exc)
+    if db_type == "postgresql" and "permission denied" in said:
+        raise DbInspectError("errorlog on PostgreSQL lists the log directory (pg_ls_logdir: pg_monitor) and reads a "
+                             "file (pg_read_file: pg_read_server_files) - grants the DBA makes. The server said: "
+                             + said) from exc
+    if db_type == "oracle" and ("ORA-00942" in said or "ORA-01031" in said):
+        raise DbInspectError("errorlog on Oracle reads V$DIAG_ALERT_EXT (12.2 and later), which this login may not "
+                             "see: GRANT SELECT ON V_$DIAG_ALERT_EXT, or SELECT_CATALOG_ROLE - the DBA's grant. The "
+                             "server said: " + said) from exc
+    if db_type == "mysql" and ("error_log" in said or "denied" in said):
+        raise DbInspectError("errorlog on MySQL reads performance_schema.error_log - MySQL 8.0.22 and later, not "
+                             "MariaDB - with SELECT on it (GRANT SELECT ON performance_schema.error_log TO <login>). "
+                             "The server said: " + said) from exc
 
 
 def _errorlog_fields(request: dict[str, Any], view: str) -> tuple[int, str]:
@@ -544,8 +774,9 @@ def _statement(request: dict[str, Any], db_type: str) -> str:
         if _GO_LINE.search(text) or re.search(r"(?i)\b(SHOWPLAN\w*|NOEXEC|PARSEONLY|FMTONLY)\b", text):
             raise DbInspectError("the statement is compiled with SHOWPLAN on: a GO line or a SHOWPLAN, NOEXEC, "
                                  "PARSEONLY or FMTONLY setting in it is refused.")
-    elif db_type in ("postgresql", "mysql"):
-        if len(split_postgresql_statements(text)) != 1:
+    elif db_type in ("postgresql", "mysql", "oracle"):
+        # Oracle: a GO line is a batch of its own to sql_run, so it would run whatever follows it.
+        if (db_type == "oracle" and _GO_LINE.search(text)) or len(split_postgresql_statements(text)) != 1:
             raise DbInspectError("one statement only: EXPLAIN compiles one, and a second would run.")
     return text
 
@@ -576,6 +807,26 @@ def _sqlserver_plan_summary(plan: str) -> dict[str, Any]:
     return {"estimated_cost": round(cost, 4), "top_operators": operators[:10], "missing_indexes": missing}
 
 
+def _oracle_plan(parsed: dict[str, Any], text: str, database: str) -> tuple[str, dict[str, Any]]:
+    """``EXPLAIN PLAN`` under a statement id of its own, the plan as DBMS_XPLAN prints it, and its rows for the
+    summary - three batches of one run, which sql_run rolls back."""
+    statement_id = "dbabrain_" + uuid.uuid4().hex[:12]
+    sets = _run(parsed, f"EXPLAIN PLAN SET STATEMENT_ID = '{statement_id}' FOR {text}\nGO\n"
+                        f"SELECT plan_table_output FROM TABLE(DBMS_XPLAN.DISPLAY('PLAN_TABLE', '{statement_id}', "
+                        "'TYPICAL'))\nGO\n"
+                        "SELECT id, operation, options, object_name, cost, cardinality FROM plan_table "
+                        f"WHERE statement_id = '{statement_id}' ORDER BY id", database=database)
+    lines = [str(row.get("plan_table_output") or "") for rows in sets[:-1] for row in rows]
+    steps = sets[-1] if sets else []
+    top = next((row for row in steps if row.get("id") == 0), {})
+    operators = sorted(({"operator": " ".join(str(row.get(k) or "") for k in ("operation", "options")).strip(),
+                         "object": row.get("object_name") or "", "estimated_rows": row.get("cardinality"),
+                         "subtree_cost": row.get("cost")} for row in steps if row.get("id") != 0),
+                       key=lambda item: -(item["subtree_cost"] or 0))
+    return "\n".join(lines), {"estimated_cost": top.get("cost"), "estimated_rows": top.get("cardinality"),
+                              "top_operators": operators[:10], "missing_indexes": []}
+
+
 def query_plan(request: Any) -> dict[str, Any]:
     """The estimated plan of one statement, which is compiled and never run."""
     parsed, resolved, db_type = _setup(request, "query-plan")
@@ -604,9 +855,11 @@ def query_plan(request: Any) -> dict[str, Any]:
         plan = str(next(iter(rows[0].values()), "")) if rows else ""
         summary = {}
         form = "explain_json"
+    elif db_type == "oracle":
+        plan, summary = _oracle_plan(parsed, text, database)
+        form = "dbms_xplan"
     else:
-        raise DbInspectError(f"query-plan has no plan for {db_type}: Oracle's EXPLAIN PLAN writes to a table, and "
-                             "this command changes nothing.")
+        raise DbInspectError(f"query-plan has no plan for {db_type}.")
     cut = len(plan) > MAX_PLAN_CHARS
     return {**_head(resolved, db_type, database), "format": form, "plan": plan[:MAX_PLAN_CHARS],
             "plan_truncated": cut, **summary}

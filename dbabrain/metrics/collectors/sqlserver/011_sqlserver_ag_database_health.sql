@@ -39,19 +39,35 @@
 -- when unreadable, a single LOGGING row 'log_shipping' is emitted explaining the condition without failing
 -- the metric or dropping visible AG / mirroring status.
 --
+-- The SLA's numbers and failover readiness (2.1.0, the 2026-12-11 SQL Server audit, gap 6). The
+-- estimates this message always printed are now graded on a HEALTHY database replica: est_data_loss_seconds
+-- (a secondary's last commit behind the primary's - the RPO) >= @rpo_warning_seconds WARNING, and
+-- est_redo_seconds (redo queue over redo rate - the RTO) >= @rto_warning_seconds WARNING: Microsoft's
+-- sample policies for an AG are RPO above 1 hour and RTO above 10 minutes ("Monitor performance for
+-- Always On availability groups"). A synchronous-commit, automatic-failover secondary that is not
+-- is_failover_ready (sys.dm_hadr_database_replica_cluster_states) is WARNING: automatic failover would
+-- not happen (Redgate: "not ready for automatic failover", Medium). Two more kinds of row, only where an
+-- AG exists:
+--   * '<group> :: <replica> :: replica' - the replica's connected_state: DISCONNECTED is CRITICAL;
+--   * 'wsfc_quorum' - sys.dm_hadr_cluster's quorum state: anything but NORMAL_QUORUM WARNING, and any
+--     member of sys.dm_hadr_cluster_members not UP WARNING. An AG without a cluster (CLUSTER_TYPE NONE)
+--     has no row there and gets none here; a read that fails is a LOGGING row saying why.
+--
 -- The NOT_CONFIGURED row is emitted as item 'availability' with status OK only when none of Availability
 -- Groups, database mirroring, or log shipping is configured on the instance.
 
 SET NOCOUNT ON;
 
 DECLARE @queue_warning_kb bigint = 102400;
+DECLARE @rpo_warning_seconds int = 3600;
+DECLARE @rto_warning_seconds int = 600;
 
 DECLARE @results TABLE (
     metric_item varchar(256) NOT NULL,
     metric_value varchar(64) NULL,
     metric_unit varchar(32) NULL,
     status varchar(16) NOT NULL,
-    message varchar(1000) NOT NULL
+    message varchar(4000) NOT NULL
 );
 
 -- 1. Always On Availability Groups (2012+)
@@ -63,6 +79,19 @@ SELECT
     CASE
         WHEN drs.synchronization_health_desc = 'HEALTHY'
              AND (ISNULL(drs.log_send_queue_size, 0) + ISNULL(drs.redo_queue_size, 0)) >= @queue_warning_kb
+        THEN 'WARNING'
+        WHEN drs.synchronization_health_desc = 'HEALTHY'
+             AND ars.role_desc = 'SECONDARY'
+             AND DATEDIFF(second, drs.last_commit_time, pri.last_commit_time) >= @rpo_warning_seconds
+        THEN 'WARNING'
+        WHEN drs.synchronization_health_desc = 'HEALTHY'
+             AND drs.redo_queue_size / NULLIF(drs.redo_rate, 0) >= @rto_warning_seconds
+        THEN 'WARNING'
+        WHEN drs.synchronization_health_desc = 'HEALTHY'
+             AND ars.role_desc = 'SECONDARY'
+             AND ar.availability_mode = 1
+             AND ar.failover_mode = 0
+             AND drcs.is_failover_ready = 0
         THEN 'WARNING'
         WHEN drs.synchronization_health_desc = 'HEALTHY' THEN 'OK'
         WHEN drs.synchronization_health_desc = 'PARTIALLY_HEALTHY' THEN 'WARNING'
@@ -81,11 +110,19 @@ SELECT
         ', redo_rate_kb_s=', COALESCE(CAST(drs.redo_rate AS varchar(32)), 'n/a'),
         ', est_redo_seconds=', COALESCE(CAST(drs.redo_queue_size / NULLIF(drs.redo_rate, 0) AS varchar(32)), 'n/a'),
         ', est_data_loss_seconds=', COALESCE(CAST(CASE WHEN ars.role_desc = 'SECONDARY' AND drs.last_commit_time IS NOT NULL AND pri.last_commit_time IS NOT NULL THEN DATEDIFF(second, drs.last_commit_time, pri.last_commit_time) ELSE NULL END AS varchar(32)), 'n/a'),
-        ', last_commit_time=', COALESCE(CONVERT(varchar(19), drs.last_commit_time, 120), 'n/a')
+        ', last_commit_time=', COALESCE(CONVERT(varchar(19), drs.last_commit_time, 120), 'n/a'),
+        ', availability_mode=', COALESCE(ar.availability_mode_desc, 'n/a') COLLATE DATABASE_DEFAULT,
+        ', failover_mode=', COALESCE(ar.failover_mode_desc, 'n/a') COLLATE DATABASE_DEFAULT,
+        ', failover_ready=', COALESCE(CAST(drcs.is_failover_ready AS varchar(5)), 'n/a'),
+        ', rpo_warning_seconds=', @rpo_warning_seconds,
+        ', rto_warning_seconds=', @rto_warning_seconds
     ) AS message
 FROM sys.dm_hadr_database_replica_states AS drs
 LEFT JOIN sys.availability_replicas AS ar
     ON drs.replica_id = ar.replica_id
+LEFT JOIN sys.dm_hadr_database_replica_cluster_states AS drcs
+    ON drcs.replica_id = drs.replica_id
+   AND drcs.group_database_id = drs.group_database_id
 LEFT JOIN sys.dm_hadr_availability_replica_states AS ars
     ON drs.replica_id = ars.replica_id
 LEFT JOIN (
@@ -100,6 +137,64 @@ LEFT JOIN (
 ) AS pri
     ON drs.database_id = pri.database_id
    AND drs.group_id = pri.group_id;
+
+-- 1b. Each availability replica's connection, and the cluster's quorum (only where an AG exists)
+IF EXISTS (SELECT 1 FROM sys.availability_groups)
+BEGIN
+    INSERT INTO @results (metric_item, metric_value, metric_unit, status, message)
+    SELECT
+        CAST(CONCAT(ag.name COLLATE DATABASE_DEFAULT, ' :: ', COALESCE(ar.replica_server_name, 'unknown') COLLATE DATABASE_DEFAULT, ' :: replica') AS varchar(256)),
+        CAST(COALESCE(ars.connected_state_desc, 'UNKNOWN') COLLATE DATABASE_DEFAULT AS varchar(64)),
+        CAST(NULL AS varchar(32)),
+        CASE WHEN ars.connected_state_desc = 'DISCONNECTED' THEN 'CRITICAL' ELSE 'OK' END,
+        CONCAT(
+            'availability_group=', ag.name COLLATE DATABASE_DEFAULT,
+            ', replica_server_name=', COALESCE(ar.replica_server_name, 'unknown') COLLATE DATABASE_DEFAULT,
+            ', role=', COALESCE(ars.role_desc, 'UNKNOWN') COLLATE DATABASE_DEFAULT,
+            ', connected_state=', COALESCE(ars.connected_state_desc, 'UNKNOWN') COLLATE DATABASE_DEFAULT,
+            ', operational_state=', COALESCE(ars.operational_state_desc, 'n/a') COLLATE DATABASE_DEFAULT,
+            ', synchronization_health=', COALESCE(ars.synchronization_health_desc, 'UNKNOWN') COLLATE DATABASE_DEFAULT,
+            ', availability_mode=', COALESCE(ar.availability_mode_desc, 'n/a') COLLATE DATABASE_DEFAULT,
+            ', failover_mode=', COALESCE(ar.failover_mode_desc, 'n/a') COLLATE DATABASE_DEFAULT
+        )
+    FROM sys.dm_hadr_availability_replica_states AS ars
+    INNER JOIN sys.availability_replicas AS ar
+        ON ar.replica_id = ars.replica_id
+    INNER JOIN sys.availability_groups AS ag
+        ON ag.group_id = ars.group_id;
+
+    BEGIN TRY
+        INSERT INTO @results (metric_item, metric_value, metric_unit, status, message)
+        SELECT
+            'wsfc_quorum',
+            CAST(COALESCE(c.quorum_state_desc, 'UNKNOWN') COLLATE DATABASE_DEFAULT AS varchar(64)),
+            CAST(NULL AS varchar(32)),
+            CASE
+                WHEN COALESCE(c.quorum_state_desc, '') <> 'NORMAL_QUORUM' THEN 'WARNING'
+                WHEN m.members_not_up > 0 THEN 'WARNING'
+                ELSE 'OK'
+            END,
+            CONCAT(
+                'cluster_name=', COALESCE(c.cluster_name, 'unknown') COLLATE DATABASE_DEFAULT,
+                ', quorum_type=', COALESCE(c.quorum_type_desc, 'n/a') COLLATE DATABASE_DEFAULT,
+                ', quorum_state=', COALESCE(c.quorum_state_desc, 'n/a') COLLATE DATABASE_DEFAULT,
+                ', members=', m.members,
+                ', members_not_up=', m.members_not_up
+            )
+        FROM sys.dm_hadr_cluster AS c
+        CROSS JOIN (
+            SELECT
+                COUNT(*) AS members,
+                SUM(CASE WHEN member_state_desc = 'UP' THEN 0 ELSE 1 END) AS members_not_up
+            FROM sys.dm_hadr_cluster_members
+        ) AS m;
+    END TRY
+    BEGIN CATCH
+        INSERT INTO @results (metric_item, metric_value, metric_unit, status, message)
+        VALUES ('wsfc_quorum', 'UNREADABLE', NULL, 'LOGGING',
+                CONCAT('The cluster quorum could not be read: ', ERROR_MESSAGE()));
+    END CATCH
+END
 
 -- 2. Database Mirroring (2005+)
 INSERT INTO @results (metric_item, metric_value, metric_unit, status, message)

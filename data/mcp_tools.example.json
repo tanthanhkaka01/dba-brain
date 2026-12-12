@@ -10,5 +10,6 @@
     "web_sessions",
     "web_login_attempts"
   ],
-  "disabled_tools": []
+  "disabled_tools": [],
+  "tool_set": "by-object"
 }

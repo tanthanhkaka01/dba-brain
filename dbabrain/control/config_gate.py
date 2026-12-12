@@ -29,17 +29,33 @@ the prompt without reading it, which is the failure mode the prompt exists to av
 Unattended runs declare their answer with ``--on-config-drift``; with no terminal and no
 declaration the deploy **aborts**, because guessing which side is right is the one thing this gate
 must not do.
+
+**Whose edit is it.** Most drift on a master is its own: a file edited here and not yet shipped,
+which the store has never seen. Telling that apart from a console edit took a hand-written script
+twice in two days (2026-12-10 and 12-11: export the store into a scratch copy and compare it with
+``git show HEAD``). So the gate does it: each drifted file is compared with the file as committed.
+Equal means the store holds exactly what was committed and the difference is this master's own
+edit since - ``keep`` drops nothing. Unequal means a change made elsewhere is in the store.
+``--on-config-drift keep-own`` keeps only in the first case and stops in the second, so an
+unattended push of a master-side edit needs no one to read the comparison by hand.
 """
 
 from __future__ import annotations
 
 from dbabrain.lib import errors
+import json
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 #: What may be decided about drift. ``ask`` is the interactive default.
-DRIFT_CHOICES = ("ask", "adopt", "keep", "abort")
+DRIFT_CHOICES = ("ask", "adopt", "keep", "keep-own", "abort")
+
+#: Whose edit a drifted file holds, as :func:`attribute` reads it.
+OWN_EDIT = "this-master"
+EDIT_ELSEWHERE = "elsewhere"
+NOT_CHECKED = "not-checked"
 
 _RULE = "-" * 78
 
@@ -62,6 +78,8 @@ def describe(drifted: list[dict[str, Any]]) -> str:
     for item in drifted:
         lines.append(f"    {item['file']}")
         lines.append(f"        {item.get('detail', 'content differs')}")
+        if item.get("source_detail"):
+            lines.append(f"        {item['source_detail']}")
     lines.extend([
         "",
         "  adopt : rebuild this master's data/ from the store, then deploy that",
@@ -87,6 +105,57 @@ def check(store: Any, *, data_dir: str | Path | None = None,
     return config_sync.content_drift(store, data_dir=data_dir, files=files)
 
 
+def committed_text(file: str, data_dir: str | Path | None = None) -> str | None:
+    """``data/<file>`` as git HEAD holds it, or ``None`` when git cannot say (no repo, new file)."""
+    from dbabrain.db import config_sync
+
+    root = config_sync._data_dir(data_dir)
+    try:
+        done = subprocess.run(["git", "-C", str(root), "show", f"HEAD:./{file}"],
+                              capture_output=True, timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    return done.stdout.decode("utf-8-sig", errors="replace")
+
+
+def attribute(store: Any, drifted: list[dict[str, Any]], *, data_dir: str | Path | None = None,
+              committed: Any = None) -> list[dict[str, Any]]:
+    """Mark each drifted file with whose edit it holds: this master's, or one made elsewhere.
+
+    The store is compared with the file as committed (``committed(file, data_dir)``, git HEAD by
+    default), in meaning, not bytes. A file git cannot show is ``not-checked`` and said so - not
+    being able to tell is never read as "it is ours".
+    """
+    from dbabrain.db import config_sync
+
+    read = committed or committed_text
+    for item in drifted:
+        verdict, said = NOT_CHECKED, "whose edit: not checked - git HEAD has no copy of this file to compare"
+        text = read(item["file"], data_dir)
+        if text is not None:
+            try:
+                as_committed = json.loads(text)
+                in_store = config_sync.store_payload(
+                    store, config_sync.spec_for(item["file"], data_dir=data_dir))
+            except (ValueError, config_sync.ConfigSyncError) as exc:
+                said = f"whose edit: not checked - {exc}"
+            else:
+                if in_store == as_committed:
+                    verdict = OWN_EDIT
+                    said = ("whose edit: this master's - the store equals this file as committed "
+                            "(git HEAD), so keep drops no edit made elsewhere")
+                else:
+                    verdict = EDIT_ELSEWHERE
+                    said = ("whose edit: ELSEWHERE - the store differs from the committed file too: "
+                            "a change made in the console, by the bot or from another master is in "
+                            "the store; adopt it, or read it before keep")
+        item["source"] = verdict
+        item["source_detail"] = said
+    return drifted
+
+
 def resolve(
     store: Any,
     *,
@@ -97,6 +166,7 @@ def resolve(
     interactive: bool | None = None,
     ask: Any = None,
     out: Any = None,
+    committed: Any = None,
 ) -> dict[str, Any]:
     """Run the gate. Returns what was found and what was done; raises to stop the deploy.
 
@@ -115,6 +185,7 @@ def resolve(
     drifted = check(store, data_dir=data_dir, files=files)
     if not drifted:
         return {"drifted": [], "decision": "none", "applied": False}
+    attribute(store, drifted, data_dir=data_dir, committed=committed)
 
     print(describe(drifted), file=stream, flush=True)
     chosen = decision
@@ -129,6 +200,14 @@ def resolve(
 
     if chosen == "abort":
         raise ConfigDriftAbort("Deploy stopped: config drift was not resolved.")
+    if chosen == "keep-own":
+        others = [item["file"] for item in drifted if item.get("source") != OWN_EDIT]
+        if others:
+            raise ConfigDriftAbort(
+                "Deploy stopped: keep-own keeps only this master's own edits, and the store holds "
+                "a change that is not in the committed file for: " + ", ".join(others)
+                + ". Read it, then answer adopt or keep.")
+        chosen = "keep"
 
     if chosen == "adopt":
         result = config_sync.export(store, data_dir=data_dir, files=files)

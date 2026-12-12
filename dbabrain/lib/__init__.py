@@ -13,7 +13,7 @@ cannot apply to these, and not for reasons of taste:
 
 So the layer split by what a thing *is*, not by who calls it: an operation goes through the CLI,
 a value or a rule about values is imported. Everything here is a pure function of its arguments
-and imports nothing from ``dbabrain`` — ``tests/test_lib_is_pure.py`` holds that, because the
+and imports nothing from ``dbabrain`` — ``tests/lib/test_lib_is_pure.py`` holds that, because the
 property is the whole reason this package exists and it would erode one convenient import at a
 time.
 

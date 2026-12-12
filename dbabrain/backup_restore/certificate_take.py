@@ -94,7 +94,9 @@ def take_certificate(*, app_config: Any, config_path: str | Path, backup_id: str
 
     # 2. Hashed where it is, and read; the two must agree.
     hashed = {f["path"]: (f["sha256"], f.get("size_bytes"))
-              for f in common_cli.run("file-checksum", {"host": host, "paths": [cer_path, pvk_path]}).get("files") or []}
+              for f in common_cli.run("file-checksum", {"host": host, "paths": [cer_path, pvk_path],
+                                                         "timeout_seconds": int(job.hash_timeout_seconds)},
+                                      timeout_seconds=int(job.hash_timeout_seconds) + 60).get("files") or []}
     missing = [p for p in (cer_path, pvk_path) if p not in hashed]
     if missing:
         raise TakeRefused(f"{backup_id}: not on {job.server_id}: {', '.join(missing)} - nothing to take "
@@ -156,7 +158,9 @@ def take_certificate(*, app_config: Any, config_path: str | Path, backup_id: str
                             (pvk_path, row["pvk_size_bytes"], row["pvk_sha256"])):
         ok, data, error = common_cli.run_allowing_failure("delete-verified-file", {
             "host": host, "path": path, "file_name": path.replace("\\", "/").rsplit("/", 1)[-1],
-            "size_bytes": int(size), "sha256": str(sha), "must_be_under": str(job.backup_dir)})
+            "size_bytes": int(size), "sha256": str(sha), "must_be_under": str(job.backup_dir),
+            "timeout_seconds": int(job.hash_timeout_seconds)},
+            timeout_seconds=int(job.hash_timeout_seconds) + 60)
         line = (data or {}).get("file") or {}
         if not ok or line.get("status") not in ("deleted", "not_found"):
             raise TakeRefused(f"{path}: not deleted ({line.get('status') or 'refused'}: {line.get('reason') or error}) "
@@ -166,7 +170,8 @@ def take_certificate(*, app_config: Any, config_path: str | Path, backup_id: str
         answer["steps"].append(f"deleted on the server: {path} ({line.get('status')})")
     vault.mark_source_deleted(int(row["certificate_id"]))
     ok, data, error = common_cli.run_allowing_failure("delete-empty-folder", {
-        "host": host, "path": folder, "must_be_under": str(job.backup_dir)})
+        "host": host, "path": folder, "must_be_under": str(job.backup_dir),
+        "timeout_seconds": int(job.hash_timeout_seconds)}, timeout_seconds=int(job.hash_timeout_seconds) + 60)
     folder_line = (data or {}).get("folder") or {}
     answer["steps"].append(f"folder {folder}: {folder_line.get('status') or 'refused'}"
                            + (f" - {folder_line.get('reason')}" if folder_line.get("reason") else (f" - {error}" if not ok else "")))

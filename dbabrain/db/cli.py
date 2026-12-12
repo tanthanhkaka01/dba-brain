@@ -91,6 +91,16 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--counts", action="store_true", help="Also count rows per table.")
     check.set_defaults(handler=_handle_check)
 
+    build_index = subparsers.add_parser(
+        "build-index",
+        help="Build one index the code declares, on a live store, without holding its table's writes "
+             "(CONCURRENTLY on PostgreSQL). Reports first; --apply builds it and reads its validity back.")
+    _add_secret_args(build_index)
+    build_index.add_argument("--name", required=True, help="The index, as `check` names it.")
+    build_index.add_argument("--apply", action="store_true",
+                             help="Build it (an INVALID one is dropped and rebuilt). Without it this only reads.")
+    build_index.set_defaults(handler=_handle_build_index)
+
     keys = subparsers.add_parser(
         "archive-keys",
         help="Give job_runs_history and metric_results_archive their primary keys on a store made "
@@ -208,6 +218,17 @@ def build_parser() -> argparse.ArgumentParser:
     aidx.add_argument("--apply", action="store_true", help="Build them. Without it this only reads.")
     aidx.set_defaults(handler=_handle_archive_index)
 
+    vcons = subparsers.add_parser(
+        "validate-constraints",
+        help="Prove the rows already in a table against the foreign keys and CHECKs the upgrade added NOT VALID "
+             "(2.1, 1.534) - one at a time, reads and writes go on; it reads the whole table, so in a quiet hour. "
+             "Lists first; --apply validates.")
+    _add_secret_args(vcons)
+    vcons.add_argument("--name", default="",
+                       help="Only this constraint - also one added NOT VALID on purpose, which is otherwise left alone.")
+    vcons.add_argument("--apply", action="store_true", help="Validate them. Without it this only reads.")
+    vcons.set_defaults(handler=_handle_validate_constraints)
+
     # The two reads of the runtime store MCP has had since 0.38 (store-schema, store-query), on the command
     # line too: the Claude bench's round 2 (2026-12-03) gave a CLI agent history questions, and the CLI had no
     # way to the store's rows but the ready-made reports. Same module, same limits (data/mcp_tools.json).
@@ -224,6 +245,27 @@ def build_parser() -> argparse.ArgumentParser:
     squery.add_argument("request", nargs="?", default="",
                         help='JSON object, @file or -: {"sql": "SELECT ...", "max_rows": 200}.')
     squery.set_defaults(handler=_handle_store_query)
+
+    ssessions = subparsers.add_parser(
+        "store-sessions",
+        help="The store's client sessions, each named by the dbabrain app and process behind it, beside the running "
+             "job_runs (PostgreSQL store). Reads only.")
+    _add_secret_args(ssessions)
+    ssessions.add_argument("--app", default="", help="Only this app's sessions (metrics, reports, ...).")
+    ssessions.add_argument("--all", dest="all_sessions", action="store_true",
+                           help="Also the sessions that are not dbabrain's (other applications on the same database).")
+    ssessions.set_defaults(handler=_handle_store_sessions)
+
+    scancel = subparsers.add_parser(
+        "cancel-session",
+        help="Cancel one of dbabrain's own store sessions by its backend pid (store-sessions names it): its "
+             "statement stops, the process sees an error. --terminate closes the connection instead.")
+    _add_secret_args(scancel)
+    scancel.add_argument("--backend-pid", dest="backend_pid", type=int, required=True)
+    scancel.add_argument("--terminate", action="store_true",
+                         help="pg_terminate_backend: for a session a cancel does not stop (idle in transaction).")
+    scancel.add_argument("--confirm", default="", help="yes - without it the session is only named.")
+    scancel.set_defaults(handler=_handle_cancel_session)
 
     # 1.0.0: this node's app commands, their last runs and its metric freshness - what the
     # master's `control worker-status` runs in the worker's container (was `jobs.status`, rules R42).
@@ -379,6 +421,119 @@ def _handle_use_store(args) -> int:
     return 0
 
 
+def _handle_build_index(args) -> int:
+    """``build-index`` - one declared index built on a live store (G-10, 2.1).
+
+    On 2026-12-08 the index whose absence stopped every metric for 15 minutes was built with a Python
+    one-liner opening the store with its own login: ``store-query`` is read-only, rightly, and there was
+    no tool path for maintenance DDL. Only an index the code declares is built, with the code's own
+    statement - never a hand-written one - so the next upgrade's ``IF NOT EXISTS`` finds it and agrees.
+    """
+    from dbabrain.db import index_check
+
+    _config, target = _active_target(args)
+    try:
+        table, statement = index_check.declared_statement(args.name)
+    except index_check.IndexNotDeclared as exc:
+        from dbabrain.db import metric_store
+
+        # The archive's history index is built by its own command, which also puts the view over it.
+        also = (" - the archive's history index is built by archive-index"
+                if args.name.lower() == metric_store.ARCHIVE_HISTORY_INDEX else "")
+        print(f"ERROR: {exc}{also}")
+        return 2
+    name = args.name.lower()
+    with target.connect() as conn:
+        state = index_check.index_state(conn, name, sqlite=target.is_sqlite)
+        size = ""
+        if not target.is_sqlite:
+            row = conn.execute("SELECT pg_size_pretty(pg_total_relation_size(to_regclass(?))) AS size",
+                               (table,)).fetchone()
+            size = str(row["size"] or "") if row else ""
+        conn.rollback()
+    print(f"index {name} on {table}: {state.upper() if state == 'invalid' else state}")
+    print(f"statement: {statement}")
+    if size:
+        # Disk room: an index needs up to about its columns' share of the table, and PostgreSQL cannot say
+        # the host's free space - read it there (df) before --apply; a build that fills the disk stops the store.
+        print(f"table {table}: {size} with its indexes - check the store host's free disk (df) before --apply")
+    if state == "present":
+        return 0
+    if not args.apply:
+        print("Run again with --apply to build it" + ("" if target.is_sqlite else " (CONCURRENTLY: writes go on)."))
+        return 0
+    with target.connect() as conn:
+        if not target.is_sqlite:
+            # CONCURRENTLY cannot run inside a transaction block.
+            conn.raw.autocommit = True
+        if state == "invalid":
+            conn.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
+        conn.execute(statement if target.is_sqlite else index_check.concurrently(statement))
+        if target.is_sqlite:
+            conn.commit()
+        after = index_check.index_state(conn, name, sqlite=target.is_sqlite)
+    print(f"index {name}: {after if after != 'invalid' else 'INVALID after the build - see the store log'}")
+    return 0 if after == "present" else 1
+
+
+def validated_later() -> set[str]:
+    """The constraints the upgrade adds NOT VALID to be proven later: every key of ``store_keys`` and the metric
+    status CHECK. A rule added NOT VALID on purpose - held for new rows, never over the rows before it (the
+    copy size rule, the run durations) - is not among them: validating it would read a whole table to fail."""
+    from dbabrain.db import metric_store, store_keys
+
+    return {key.name for key in store_keys.FOREIGN_KEYS} | {metric_store.STATUS_CHECK}
+
+
+def _handle_validate_constraints(args) -> int:
+    """``validate-constraints`` - prove the rows a key or CHECK added ``NOT VALID`` found (2.1, 1.534).
+
+    The operator, 2026-12-10: *add the FK / CHECK to the big tables without holding them long - NOT VALID,
+    then VALIDATE later.* The upgrade adds them NOT VALID (``store_keys.hold_foreign_keys``, the status
+    CHECK): new rows are held at once, the 27 million already in ``metric_results`` are not read - that read
+    would hold the upgrade, and every daemon process behind its schema lock, for minutes. This reads them,
+    one constraint at a time and each in its own transaction: ``VALIDATE CONSTRAINT`` takes a lock that lets
+    reads and writes go on, but it reads the whole child table, so in a quiet hour. One whose rows do not all
+    pass stays NOT VALID, named with the database's answer, and the others are still tried.
+    """
+    from dbabrain.db import store_keys
+
+    _config, target = _active_target(args)
+    if target.is_sqlite:
+        print("SQLite holds a constraint whole from its CREATE TABLE: nothing is NOT VALID.")
+        return 0
+    with target.connect() as conn:
+        pending = store_keys.not_valid(conn)
+        conn.rollback()
+    wanted = (args.name or "").strip().lower()
+    later = validated_later()
+    chosen = [row for row in pending if (row["name"] == wanted if wanted else row["name"] in later)]
+    for row in chosen:
+        print(f"NOT VALID  {row['name']} on {row['table']} ({row['size']}): {row['definition']}")
+    left = [row["name"] for row in pending if row not in chosen and not wanted]
+    if left:
+        print(f"also NOT VALID, on purpose - left alone unless named with --name: {', '.join(left)}")
+    if not chosen:
+        print(f"{wanted}: not a NOT VALID constraint here" if wanted else "every constraint the upgrade added is valid")
+        return 0
+    if not args.apply:
+        print("Run again with --apply to validate them, one at a time (reads and writes go on; each reads its "
+              "whole table - a quiet hour).")
+        return 0
+    failed = 0
+    for row in chosen:
+        with target.connect() as conn:
+            try:
+                conn.execute(f"ALTER TABLE {row['table']} VALIDATE CONSTRAINT {row['name']}")
+                conn.commit()
+                print(f"VALID      {row['name']}")
+            except Exception as exc:  # noqa: BLE001 - one whose rows fail leaves the rest to be tried
+                conn.rollback()
+                failed += 1
+                print(f"FAILED     {row['name']}: {str(exc).splitlines()[0]}")
+    return 1 if failed else 0
+
+
 def _handle_archive_index(args) -> int:
     """The archive index a history read needs, built without holding the table (2.88.13).
 
@@ -471,6 +626,75 @@ def _handle_store_schema(args) -> int:
     return _store_read(args, "store-schema")
 
 
+def _session_base(target: "StoreTarget") -> str:  # noqa: F821 - typed by name only
+    return str(getattr(target.store.postgresql, "application_name", "") or "dbabrain")
+
+
+def _handle_store_sessions(args) -> int:
+    """``store-sessions`` - which backend is which dbabrain process (G-11, 2.1)."""
+    from dbabrain.db import store_sessions as S
+    from dbabrain.lib import response
+
+    _config, target = _active_target(args)
+    if target.is_sqlite:
+        return response.emit(response.fail("store-sessions", "a SQLite store has no sessions to list"))
+    with target.connect() as conn:
+        jobs = S.running_jobs(conn)
+        sessions = S.store_sessions(conn, base=_session_base(target), running_jobs=jobs)
+        conn.rollback()
+    # The estate's store database is shared (other projects connect to it too): theirs are counted, listed with --all.
+    others = sum(1 for item in sessions if not item["ours"])
+    if not args.all_sessions:
+        sessions = [item for item in sessions if item["ours"]]
+    if args.app:
+        sessions = [item for item in sessions if item["app"] == args.app]
+    longest = max((int(item["query_seconds"] or 0) for item in sessions if item["state"] == "active"), default=0)
+    return response.emit(response.ok(
+        "store-sessions",
+        message=(f"{len(sessions)} session(s), {sum(1 for item in sessions if item['state'] == 'active')} active "
+                 f"(longest statement {longest}s); {len(jobs)} job(s) running"
+                 + (f"; {others} other application session(s) not shown (--all)" if others and not args.all_sessions
+                    else "")),
+        data={"sessions": sessions, "running_jobs": jobs}))
+
+
+def _handle_cancel_session(args) -> int:
+    """``cancel-session`` - stop one of dbabrain's own store sessions, with a typed yes (G-11, 2.1)."""
+    from dbabrain.db import store_sessions as S
+    from dbabrain.lib import response
+
+    _config, target = _active_target(args)
+    if target.is_sqlite:
+        return response.emit(response.fail("cancel-session", "a SQLite store has no sessions to cancel"))
+    base = _session_base(target)
+    with target.connect() as conn:
+        row = conn.execute("SELECT application_name, state, left(coalesce(query, ''), 300) AS query "
+                           "FROM pg_stat_activity WHERE pid = ? AND datname = current_database()",
+                           (int(args.backend_pid),)).fetchone()
+        conn.rollback()
+    if row is None:
+        return response.emit(response.fail("cancel-session", f"no session with backend pid {args.backend_pid}"))
+    if str(args.confirm).strip().lower() != "yes":
+        return response.emit(response.fail(
+            "cancel-session",
+            f"backend {args.backend_pid} is {row['application_name']} ({row['state']}): {row['query'][:120]} - "
+            "run again with --confirm yes to " + ("terminate" if args.terminate else "cancel") + " it"))
+    conn = target.connect()
+    try:
+        if hasattr(conn, "raw"):
+            conn.raw.autocommit = True
+        result = S.stop_session(conn, args.backend_pid, base=base, terminate=bool(args.terminate))
+    except S.SessionRefused as exc:
+        return response.emit(response.fail("cancel-session", str(exc)))
+    finally:
+        conn.close()
+    return response.emit(response.ok(
+        "cancel-session",
+        message=(f"{result['action']}({result['backend_pid']}) on {result['application_name']}: "
+                 + ("signalled" if result["signalled"] else "not signalled - the session had already gone")),
+        data=result))
+
+
 def _handle_store_query(args) -> int:
     return _store_read(args, "store-query")
 
@@ -514,7 +738,7 @@ STORE_CLASSES = ("DbaBrainStore", "MetricStore", "SlaStore", "BackupRestoreHisto
 def _store_classes():
     # All four live below this layer now. Until 2026-08-11 two of them were inside their apps, so
     # composing the schema here meant importing *up* into `sla` and `backup_restore` — the standing
-    # exception in tests/test_import_boundaries.py. Moving the two stores into `common` retired it,
+    # exception in tests/tree/test_import_boundaries.py. Moving the two stores into `common` retired it,
     # rather than documenting the inversion a third time.
     from dbabrain.db.backup_catalog import BackupCatalogStore
     from dbabrain.db.backup_restore_history import BackupRestoreHistory
@@ -527,6 +751,30 @@ def _store_classes():
 
     return (DbaBrainStore, MetricStore, SlaStore, BackupRestoreHistory, ConfigStore, WebAuthStore,
             RunRequestStore, BackupCatalogStore)
+
+
+def _code_schema_versions() -> dict[str, int]:
+    """``{owner: version}`` this code writes to ``schema_meta`` - every ``record_schema_version`` owner
+    (held to the source by tests/db/test_db_check_says_a_schema_marker_ahead_of_the_code.py)."""
+    from dbabrain.db import (ai_assist_store, backup_catalog, backup_restore_history, certificate_vault,
+                             config_store, lockdown_store, metric_store, repository_encryption_store,
+                             run_requests, sla_store, store, web_auth_store)
+
+    return {
+        "AiAssistStore": ai_assist_store.AI_SCHEMA_VERSION,
+        "BackupCatalogStore": backup_catalog.CATALOG_SCHEMA_VERSION,
+        "BackupRestoreHistory": backup_restore_history.HISTORY_SCHEMA_VERSION,
+        "CertificateVault": certificate_vault.CERTIFICATE_VAULT_SCHEMA_VERSION,
+        "ConfigStore": config_store.CONFIG_SCHEMA_VERSION,
+        "LockdownStore": lockdown_store.LOCKDOWN_SCHEMA_VERSION,
+        "MetricStore": metric_store.METRIC_SCHEMA_VERSION,
+        "RepositoryEncryptionStore": repository_encryption_store.REPOSITORY_ENCRYPTION_SCHEMA_VERSION,
+        "RunRequestStore": run_requests.RUN_REQUEST_SCHEMA_VERSION,
+        "SlaStore": sla_store.SLA_SCHEMA_VERSION,
+        "WebAuthStore": web_auth_store.WEB_AUTH_SCHEMA_VERSION,
+        store.SCHEMA_OWNER: store.SCHEMA_VERSION,
+        store.SCHEMA_ROW: store.SCHEMA_VERSION,
+    }
 
 
 def _every_store_class():
@@ -589,12 +837,35 @@ def _handle_check(args) -> int:
             "SELECT schema_version FROM schema_meta WHERE schema_name = ?", (SCHEMA_ROW,)
         ).fetchone()
         print(f"schema_version: {row['schema_version'] if row else '(unset)'}")
+        # G-09 (2.1): every owner's marker beside this code's version - one ahead of the code was taken as
+        # "not current" in silence, and its date named the row's first insert, not the version.
+        from dbabrain.db import backend as backend_mod
+
+        stored = {str(item["schema_name"]): int(item["schema_version"])
+                  for item in conn.execute("SELECT schema_name, schema_version FROM schema_meta").fetchall()}
+        for entry in backend_mod.schema_versions_against_code(stored, _code_schema_versions()):
+            if entry["state"] != "current":
+                print(f"  schema {entry['owner']}: store {entry['stored']}, this code {entry['code']} - "
+                      f"{entry['state']}")
         if args.counts:
             for table in tables:
                 # Table names come from the catalog, not from user input.
                 count = conn.execute(f"SELECT count(*) AS n FROM {table}").fetchone()["n"]
                 print(f"  {table:34} {count:>12}")
-    return 0
+        # G-08 (2.1): the indexes the code declares, against the live ones - a missing or INVALID one was
+        # found on 2026-12-08 only by the 15 minutes every metric stopped for.
+        from dbabrain.db import index_check
+
+        live, live_tables = index_check.live_indexes(conn, sqlite=target.is_sqlite)
+        report = index_check.compare(index_check.declared_indexes(), live, live_tables)
+        conn.rollback()
+    print(f"indexes: {report['present']} present, {len(report['missing'])} missing, "
+          f"{len(report['invalid'])} invalid, {len(report['table_not_made'])} on tables not made yet")
+    for entry in report["missing"]:
+        print(f"  MISSING  {entry['index']} on {entry['table']}")
+    for entry in report["invalid"]:
+        print(f"  INVALID  {entry['index']} on {entry['table']} (a stopped CONCURRENTLY build: never used)")
+    return 1 if report["missing"] or report["invalid"] else 0
 
 
 def _handle_archive_keys(args) -> int:
@@ -1236,10 +1507,14 @@ OPS_STATUS_USAGE = (
     "  telegram_chat notify level to route to (resolved through data/telegram_groups.json)\n"
     "  chat_id       explicit chat id; wins over telegram_chat\n"
     "  window_hours  how far back the run counts are taken (default 24)\n"
+    "  metrics_silent_after_seconds  no metric row for this long is a CRITICAL alert, repeated every\n"
+    "                metrics_silent_alert_interval_seconds (default 600 / 1800) at any hour\n"
     "  summary_from_hour / summary_to_hour\n"
     "                LOCAL hours the periodic summary may be sent in (default 8..20, inclusive).\n"
     "                The failure alert ignores them entirely - a broken app at 03:00 is news then.\n"
     "  summary_interval_seconds  minimum gap between summaries (default 3600)\n"
+    "  lockdown_alert_interval_seconds  while a lockdown is on, the gap between its CRITICAL\n"
+    "                alerts, at any hour (default 1800); the summary also heads with it\n"
     "\n"
     "Prints the snapshot and what was queued, as JSON.\n"
 )
@@ -1313,7 +1588,7 @@ def _ops_status_command(argv: list[str]) -> int:
         config = load_config(config_path)
         store = DbaBrainStore.from_config(config)
         # The composition root resolves the folder; ops_status itself takes it as a
-        # parameter so the module stays in the library tier (tests/test_common_layers.py).
+        # parameter so the module stays in the library tier (tests/tree/test_common_layers.py).
         data_dir = data_sources.DEFAULT_DATA_DIR
         chat_id = str(request.get("chat_id") or "").strip()
         if not chat_id:
@@ -1349,6 +1624,7 @@ def _ops_status_command(argv: list[str]) -> int:
             # See ops_status: the previous "compare the two newest runs" test never once fired.
             alerted_since=ops.last_failure_alert_at(store=store, chat_id=chat_id) if chat_id else None,
             alert_lookback_seconds=int(request.get("alert_lookback_seconds") or 3600),
+            metrics_silent_after_seconds=int(request.get("metrics_silent_after_seconds") or 600),
         )
         queued: list[dict] = []
 
@@ -1360,6 +1636,33 @@ def _ops_status_command(argv: list[str]) -> int:
                     level="error", note=ops.FAILURE_NOTE, source_type=ops.SOURCE_TYPE,
                 ),
                 "apps": [item["app"] for item in status["just_failed"]],
+            })
+
+        # A lockdown is said on its own, at any hour, until it is turned off (1.509).
+        if (chat_id and mode in {"auto", "failures"} and status.get("lockdown")
+                and ops.lockdown_alert_is_due(
+                    last_sent=ops.last_lockdown_alert_at(store=store, chat_id=chat_id),
+                    interval_seconds=int(request.get("lockdown_alert_interval_seconds") or 1800))):
+            queued.append({
+                "kind": "lockdown_alert",
+                "send_tlgmsg_id": queue_telegram_message(
+                    store=store, chat_id=chat_id, text=ops.format_lockdown_alert(status),
+                    level="critical", note=ops.LOCKDOWN_NOTE, source_type=ops.SOURCE_TYPE,
+                ),
+            })
+
+        # No metric for ten minutes is said on its own, at any hour, while it lasts (G-12) - repeated as the
+        # lockdown is: a stop at 03:00 is the stop nobody reads the store for.
+        if (chat_id and mode in {"auto", "failures"} and status.get("metrics_silent")
+                and ops.lockdown_alert_is_due(
+                    last_sent=ops.last_metrics_silent_alert_at(store=store, chat_id=chat_id),
+                    interval_seconds=int(request.get("metrics_silent_alert_interval_seconds") or 1800))):
+            queued.append({
+                "kind": "metrics_silent_alert",
+                "send_tlgmsg_id": queue_telegram_message(
+                    store=store, chat_id=chat_id, text=ops.format_metrics_silent_alert(status),
+                    level="critical", note=ops.METRICS_SILENT_NOTE, source_type=ops.SOURCE_TYPE,
+                ),
             })
 
         if chat_id and mode in {"auto", "summary"}:
@@ -1377,7 +1680,8 @@ def _ops_status_command(argv: list[str]) -> int:
                     "kind": "summary",
                     "send_tlgmsg_id": queue_telegram_message(
                         store=store, chat_id=chat_id, text=ops.format_summary(status),
-                        level="error" if status["failing"] else "logging",
+                        level=("critical" if status.get("lockdown") or status.get("metrics_silent") else
+                               "error" if status["failing"] else "logging"),
                         note=ops.SUMMARY_NOTE, source_type=ops.SOURCE_TYPE,
                     ),
                 })
@@ -1394,6 +1698,8 @@ def _ops_status_command(argv: list[str]) -> int:
     # "dbabrain could not look" the same answer — for the one command whose whole job is the
     # difference.
     trouble = ", ".join(filter(None, [
+        f"LOCKDOWN ON since {status['lockdown']['started_at']}" if status.get("lockdown") else "",
+        (f"NO METRIC since {status['metrics_silent']['newest']}" if status.get("metrics_silent") else ""),
         f"{len(failing)} failing" if failing else "",
         f"{len(overdue)} overdue" if overdue else "",
         f"{len(waiting)} waiting for a dbabrain key ({', '.join(waiting_said)})" if waiting else "",
@@ -1408,6 +1714,7 @@ def _ops_status_command(argv: list[str]) -> int:
                  if nowhere and "carries notify_level" in nowhere else {}),
               "summary_skipped": summary_skipped,
               "failing": failing, "overdue": overdue, "waiting_for_key": waiting,
+              "lockdown": status.get("lockdown"),
               "generated_at": status["generated_at"],
               "apps": status["apps"] if mode == "report" else len(status["apps"])},
         metrics={"failing": len(failing), "overdue": len(overdue), "queued": len(queued)},

@@ -37,6 +37,17 @@ class BackupListError(errors.RequestError):
     """The listing could not be produced."""
 
 
+def listing_timeout(request: dict[str, Any], *, what: str) -> int:
+    """The request's ``timeout_seconds`` for a listing run through a shell - stated, never this module's
+    (1.518 phase 4: it was 600 s for RMAN, 300 s for a directory walk)."""
+    value = request.get("timeout_seconds")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 10:
+        raise BackupListError(
+            f"timeout_seconds is required, a whole number of seconds of 10 or more: how long {what} may run "
+            f"(got {value!r}). A configured entry states it as listing_timeout_seconds.")
+    return value
+
+
 #: Marks the line a host listing ends with: that machine's own clock, printed by the same shell
 #: that listed the files. One spelling for the engines that list through a shell.
 HOST_NOW = "__HOST_NOW__"

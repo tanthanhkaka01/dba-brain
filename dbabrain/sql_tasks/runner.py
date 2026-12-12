@@ -274,7 +274,7 @@ def authorize_forced_run(
         request["authorized_by"] = {"channel": channel}
 
     # Asked over the CLI, not imported: `common` is the API layer and an app calls it (ORD 13,
-    # tests/test_app_common_imports.py). No deadline — there may be a human reading the prompt.
+    # tests/tree/test_app_common_imports.py). No deadline — there may be a human reading the prompt.
     # What the operation costs is this node's ladder, read here and sent as `rules`: common.cli
     # reads no configuration (rules R09).
     from dbabrain.lib.data_sources import request_fill
@@ -320,13 +320,15 @@ def main(argv: list[str]) -> int:
     if getattr(args, "command", None) == "run-sql-adhoc":
         # The key and this node's data/, and nothing of the runtime store: an operator reading a
         # server's state must not be blocked by the store being down. Logged to the app's file.
+        config = None
         try:
             config = load_config(resolve_config_path("sql_tasks", args.config))
             logger = setup_app_logger(config, app_name="sql_tasks", enable_telegram_alerts=False)
         except Exception as exc:  # noqa: BLE001 - the run does not depend on its log line.
             print(f"WARNING: no log for this run: {exc}", file=sys.stderr)
         return adhoc.main(args.request, data_dir=Path(args.data_dir).resolve(),
-                          dry_run=bool(args.dry_run), logger=logger, log=log_event)
+                          dry_run=bool(args.dry_run), logger=logger, log=log_event,
+                          archive_dir=config.sql_adhoc_archive_dir if config is not None else None)
     try:
         config = load_config(resolve_config_path("sql_tasks", args.config))
         patch_stdout(config.log_dir / "sql_tasks_runtime.log", app_name="sql_tasks")

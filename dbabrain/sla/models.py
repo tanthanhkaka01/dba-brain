@@ -67,6 +67,16 @@ class SlaPolicy:
     rto_target_seconds: int | None = None
     burn_rate_alerts: tuple[dict[str, Any], ...] = ()
     calendar_month_report: bool = False
+    #: Which databases a counting policy counts (``dbabrain.lib.sla_scope``): ``"user"`` leaves the
+    #: engine's system databases out of the count and reports them on a line of their own, ``"all"``
+    #: counts every item. Stated in the file on every current_state / finding_inventory policy.
+    database_scope: str = "all"
+    #: 2.1.0 (``dbabrain.lib.sla_tiers``): grade each unit against its tier's objective rather than
+    #: ``objective_percent`` / ``rto_target_seconds``. Stated on every minutes and restore_drill policy.
+    objective_from_tier: bool = False
+    #: 2.1.0: a minute in which the instance refused every connection while the collector reached
+    #: another target the same way counts as down, not as unobserved. Stated on every minutes policy.
+    unreachable_is_down: bool = False
 
 
 # SlaPolicyResult, SlaValidationSummary and state_key moved to dbabrain/common/sla_results.py when

@@ -30,6 +30,7 @@ import re
 import stat
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -388,6 +389,28 @@ def known_metric_codes(data_dir: str | Path | None = None) -> set[str]:
     }
 
 
+def _note_switch(metrics_cfg: dict[str, Any], scope: str, *, enabled: bool, was_on: bool, reason: str, at: str,
+                 changes: list[str]) -> None:
+    """``metrics.off_notes[scope]``: why and since when a target's metrics, or one collector class, are off."""
+    notes = metrics_cfg.get("off_notes")
+    notes = dict(notes) if isinstance(notes, dict) else {}
+    if enabled:
+        if notes.pop(scope, None) is not None:
+            changes.append(f"cleared metrics.off_notes.{scope}")
+    else:
+        note = dict(notes.get(scope) or {}) if not was_on else {}
+        note.setdefault("at", at)
+        if reason:
+            note["reason"] = reason
+        if notes.get(scope) != note:
+            notes[scope] = note
+            changes.append(f"metrics.off_notes.{scope} set")
+    if notes:
+        metrics_cfg["off_notes"] = notes
+    else:
+        metrics_cfg.pop("off_notes", None)
+
+
 def set_metric_toggle(
     *,
     server_id: str,
@@ -422,14 +445,14 @@ def set_metric_toggle(
     scope_text = str(scope or "").strip()
     if not scope_text:
         raise ConfigAdminError("scope is required: all, collector:<type>, or a metric_code.")
-    # `disabled_reason` sits on one metric's override and says why it is off; switching it on
-    # clears it. Until 0.34.0 no command wrote it, and the three Oracle 8i records' RMAN metrics
-    # were off for a stated reason only in an audit (0.31.0 sheet 1.189).
+    # Why and since when a switch is off (G-15, 2.1): one metric's in its override (`disabled_reason`,
+    # `disabled_at`), a whole collector class's or all of a target's in `metrics.off_notes`. 100.197 sat with
+    # `metrics.enabled: false` and no reason or date, and `--reason` was taken only with a metric code.
+    # Switching it on clears the note: left behind, it states a fact that no longer holds.
     reason_text = str(reason or "").strip()
-    if reason_text and (enabled or scope_text.lower() == "all"
-                        or scope_text.lower().startswith("collector:")):
-        raise ConfigAdminError(
-            "reason says why one metric is off: it goes with state off and a METRIC_CODE scope.")
+    if reason_text and enabled:
+        raise ConfigAdminError("reason says why a switch is off: it goes with state off.")
+    switched_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     data_root = Path(data_dir).resolve() if data_dir else DEFAULT_DATA_DIR
     instances_path = data_root / "db_instances.json"
@@ -459,6 +482,8 @@ def set_metric_toggle(
         previous = bool(metrics_cfg.get("enabled", True))
         metrics_cfg["enabled"] = bool(enabled)
         changes.append(f"metrics.enabled: {previous} -> {bool(enabled)}")
+        _note_switch(metrics_cfg, "all", enabled=enabled, was_on=previous, reason=reason_text,
+                     at=switched_at, changes=changes)
         scope_label = "all"
     elif scope_text.lower().startswith("collector:"):
         collector = scope_text.split(":", 1)[1].strip().lower()
@@ -482,6 +507,8 @@ def set_metric_toggle(
             else:
                 metrics_cfg["disabled_collector_types"] = normalized + [collector]
                 changes.append(f"added {collector!r} to metrics.disabled_collector_types")
+        _note_switch(metrics_cfg, f"collector:{collector}", enabled=enabled, was_on=collector not in normalized,
+                     reason=reason_text, at=switched_at, changes=changes)
         scope_label = f"collector:{collector}"
     else:
         metric_code = scope_text.upper()
@@ -501,6 +528,9 @@ def set_metric_toggle(
         if not already_in_state:
             override["enabled"] = bool(enabled)
             changes.append(f"metric_overrides.{metric_code}.enabled: {previous} -> {bool(enabled)}")
+            if not enabled:
+                override["disabled_at"] = switched_at
+                changes.append(f"metric_overrides.{metric_code}.disabled_at set")
         if reason_text and override.get("disabled_reason") != reason_text:
             override["disabled_reason"] = reason_text
             changes.append(f"metric_overrides.{metric_code}.disabled_reason set")
@@ -512,6 +542,8 @@ def set_metric_toggle(
             # `enabled: false`; it goes with it.
             if override.pop("disabled_reason", None) is not None:
                 changes.append(f"cleared metric_overrides.{metric_code}.disabled_reason")
+            if override.pop("disabled_at", None) is not None:
+                changes.append(f"cleared metric_overrides.{metric_code}.disabled_at")
             # An override that says only "enabled: true" is the default written out longhand.
             # Dropping it keeps the file readable and keeps the deploy merge from carrying a
             # record that means nothing. Anything else in there (severity_map,
@@ -1037,7 +1069,7 @@ def _build_parser() -> argparse.ArgumentParser:
     toggle.add_argument("--scope", required=True,
                         help="all | collector:<sql|cmd|docker|k8s> | <METRIC_CODE>")
     toggle.add_argument("--reason", default=None,
-                        help="With state off and a METRIC_CODE: why it is off (disabled_reason).")
+                        help="With state off, at any scope: why it is off (kept with the date it went off).")
     toggle.add_argument("--data-dir", default=str(DEFAULT_DATA_DIR))
     return parser
 

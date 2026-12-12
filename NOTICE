@@ -10,6 +10,9 @@ License: dbabrain/lib/vendor/tabler/LICENSE and dbabrain/lib/vendor/tabler/LICEN
 This product bundles the fonts Manrope, Space Grotesk and JetBrains Mono, under the
 SIL Open Font License 1.1: dbabrain/lib/vendor/site_kit/fonts/<family>/LICENSE.
 
+The container image includes Impacket, unmodified: this product includes software developed by
+SecureAuth Corporation (https://www.secureauth.com/) and Fortra (https://www.fortra.com).
+
 The licenses of the libraries DBA Brain uses, and of the software in its container image
 (ghcr.io/tanthanhkaka01/dbabrain) - among it Microsoft ODBC Driver 17 and 18 for SQL Server,
 under Microsoft's license terms - are in THIRD_PARTY_NOTICES.md.

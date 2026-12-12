@@ -40,6 +40,13 @@ Installed from PyPI by pip; in the image, in `/opt/venv`. The extra that brings 
 | pypsrp, pyspnego [winrm] | MIT |
 | requests, urllib3, idna, charset-normalizer [winrm] | Apache-2.0, MIT, BSD-3-Clause, MIT |
 | certifi [winrm] | **MPL-2.0** - unmodified; its source is the PyPI distribution |
+| impacket [wmi] (Linux only) | **Apache-1.1 as modified by Fortra** - see below |
+| ldap3 [wmi] | **LGPL-3.0** - see below |
+| Flask, Werkzeug, Jinja2, MarkupSafe, itsdangerous [wmi] | BSD-3-Clause |
+| ldapdomaindump, blinker [wmi] | MIT |
+| pyasn1, pyasn1-modules, pycryptodomex (parts Public Domain) [wmi] | BSD-2-Clause |
+| pyOpenSSL [wmi] | Apache-2.0 |
+| dnspython [wmi] | ISC |
 | anthropic, jiter, docstring-parser, sniffio [ai] | Apache-2.0, MIT, MIT, MIT OR Apache-2.0 |
 | mcp, mcp-types, pydantic, pydantic-core, annotated-types, typing-inspection, anyio, h11, jsonschema, jsonschema-specifications, referencing, rpds-py, attrs, PyJWT, truststore [mcp] | MIT |
 | starlette, uvicorn, sse-starlette, httpx2, httpcore2, click, websockets, pycparser [mcp] | BSD-3-Clause |
@@ -54,11 +61,21 @@ is not explained on this page.
 
 ### The LGPL libraries
 
-`paramiko` (pure Python) and `pymssql` are used as unmodified libraries, imported at run time and replaceable by any
-other version pip installs. Their source is the matching release on PyPI (`pip download --no-binary :all:
-paramiko==<version>` / `pymssql==<version>`). `pymssql`'s Linux wheel contains FreeTDS (LGPL), and OpenSSL, krb5 and
+`paramiko` and `ldap3` (both pure Python) and `pymssql` are used as unmodified libraries, imported at run time and
+replaceable by any other version pip installs. `ldap3` (LGPL-3.0) is there because `impacket` requires it; DBA Brain
+does not import it. Their source is the matching release on PyPI (`pip download --no-binary :all:
+paramiko==<version>` / `ldap3==<version>` / `pymssql==<version>`). `pymssql`'s Linux wheel contains FreeTDS (LGPL), and OpenSSL, krb5 and
 keyutils libraries it was built with, in `pymssql.libs/`; their sources are named by the pymssql release of that
 version (https://github.com/pymssql/pymssql).
+
+### Impacket
+
+`impacket` reaches a Windows host over DCOM/WMI from a Linux node (`cmd_access.method: "wmi"`), unmodified. It is
+under the Apache Software License 1.1 with "Apache" replaced by "Impacket" and "Apache Software Foundation" by
+"Fortra"; the text is in its own `*.dist-info` folder. That license asks for this acknowledgment:
+
+> This product includes software developed by SecureAuth Corporation (https://www.secureauth.com/) and Fortra
+> (https://www.fortra.com).
 
 ## Machine-readable inventory (SBOM)
 

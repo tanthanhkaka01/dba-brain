@@ -1,9 +1,15 @@
 {
   "report_base_url": "",
   "notes": [
-    "'inventory_exclude_ip_prefixes' lists server ip prefixes the inventory pages leave out. It was a constant in dbabrain/lib/inventory_render.py until 2026-08-21, which meant the rendering library itself decided which of this estate's machines nobody gets to see. Empty means show everything."
+    "'inventory_exclude_ip_prefixes' lists server ip prefixes the inventory pages leave out. It was a constant in dbabrain/lib/inventory_render.py until 2026-08-21, which meant the rendering library itself decided which of this estate's machines nobody gets to see. Empty means show everything.",
+    "'restart_notice_hours' is how long a host or instance restart stays news (HOST_RESTART, INSTANCE_RESTART): every report page leads with a red block naming the restarts in it, and a restart's Telegram message counts the server's restarts in it. 0 or absent is no block. The operator, 2026-12-11: by a period, 24 hours or so.",
+    "'backup_exempt_databases' names, by engine, the databases no backup is asked of: the restore page lists every database an instance reports (DATABASE_CONFIG) that has no backup in the catalog, less these. SQL Server's tempdb cannot be backed up; master, model and msdb can and normally are - list them here only when the estate decides they are not. Edit this list, never the code (2026-12-10)."
   ],
   "inventory_exclude_ip_prefixes": [],
+  "restart_notice_hours": 24,
+  "backup_exempt_databases": {
+    "sqlserver": ["tempdb"]
+  },
   "reports": [
     {
       "report_code": "rp_metric_daily_logging",

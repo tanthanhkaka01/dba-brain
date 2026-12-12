@@ -21,6 +21,11 @@ class MetricVariant:
     platform: str = ""
     supported: bool = True
     file: str = ""
+    #: A cmd variant for one way into the host: ``wmi`` is a Windows host reached over WMI (Windows
+    #: Server 2003, no PowerShell), whose scripts are VBScript run by cscript (2026-12-07). Empty is
+    #: every other way in. A target reached over WMI runs only ``wmi`` variants, any other target
+    #: never runs them - the two scripts answer the same metric in two languages.
+    method: str = ""
     min_major_version: int | None = None
     max_major_version: int | None = None
     unsupported_reason: str = ""
@@ -56,6 +61,27 @@ class MetricVariant:
 
 
 MetricSqlVariant = MetricVariant
+
+
+@dataclass(frozen=True)
+class MetricGrader:
+    """A metric's grading file, run on this node once its collector has answered (2.1.0, R58).
+
+    A clock cannot be graded where it is read: the window ``metric-batch`` measures around the statement or
+    the script, and this node's offset from the reference, exist only after the item has run. So the metric
+    names a Python file under ``collectors/`` that is handed the collector's rows and what this node measured
+    (``node_reads``), and prints the metric's five columns - the engine runs it and grades nothing itself
+    (definitions._parse_grader, docs/04 *Graders*).
+    """
+
+    file: str
+    path: Path
+    #: What of this node's own reading the file is handed: ``window`` (when the item was sent and answered,
+    #: and around what), ``reference`` (this node's offset from config.json ``clock.reference``),
+    #: ``display_zone`` (the zone dbabrain shows).
+    node_reads: tuple[str, ...]
+    #: How long the reference servers are given to answer, stated when ``reference`` is read.
+    reference_timeout_seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -95,6 +121,9 @@ class MetricDefinition:
     # (lib.sql_text.apply_sql_settings): the file declares each with its default, and a node
     # that states another runs with that one.
     sql_settings: dict[str, Any] = field(default_factory=dict)
+    # The same for a cmd metric: the environment its scripts read their thresholds from, stated
+    # metric-wide (definitions._parse_collector_env); a target's own collector_env wins.
+    collector_env: dict[str, str] = field(default_factory=dict)
     # Which facts about the *database* a cmd collector is handed beside DBABRAIN_TARGET_HOST
     # (``DBABRAIN_DB_TYPE``, ``DBABRAIN_DB_PORT``, ``DBABRAIN_DB_CONTAINER``). Declared per
     # metric rather than given to every script: OS_CPU_COUNTERS has to find the engine's process
@@ -105,10 +134,20 @@ class MetricDefinition:
     # a container and the ``log_directory`` files for an install on the host - one metric, the
     # source per target - and a host install is exactly the target a docker metric skipped.
     host_fallback: bool = False
-    # Which kinds of change between two reads of this (inventory) metric are reported, and at what
-    # status: {"added": "ERROR", "changed": "ERROR", "removed": "WARNING"} (lib.change_alert). The
-    # rows themselves stay OK; the first read is the baseline. Empty: nothing is compared.
-    change_alert: dict[str, str] = field(default_factory=dict)
+    # Earlier results from dbabrain's own store that this metric's collector is handed, as one JSON value
+    # in DBABRAIN_STORE_READS (2.1.0, plan 20261211_plan_metrics_read_from_the_store.md): every key stated
+    # (definitions._parse_store_reads) - whose results, of which target, which items and fields, how many
+    # reads, how old, which statuses. None: the metric reads nothing from the store. The collector file
+    # compares and grades; the engine only fetches what is declared and hands it over.
+    store_reads: dict[str, Any] | None = None
+    # Runs first in its target's batch, and a connect it is refused stops the target's later SQL metrics in
+    # that batch (1.457): availability's INSTANCE_STATUS. Batch order, never grading - a flag on the metric
+    # instead of its code in the engine.
+    gates_the_batch: bool = False
+    # The file that grades this metric's rows on this node after its collector answered, with what the node
+    # measured around the item (a clock's send / receive window and reference offset). None: the collector's
+    # own file grades its rows, as almost every metric does.
+    grader: MetricGrader | None = None
     report_policy: dict[str, Any] = field(default_factory=dict)
     path: Path | None = None
     # Optional allowed collection window (from_hour/to_hour etc.). When set, the collector only

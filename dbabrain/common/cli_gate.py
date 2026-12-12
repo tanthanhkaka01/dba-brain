@@ -66,7 +66,7 @@ def _gate_command(argv: list[str], usage: str, runner_name: str) -> int:
     # so a command line written before 0.24.0 keeps parsing.
     _ = config_path
 
-    from dbabrain.common import (confirm as confirm_gate, host_ops, job_control,
+    from dbabrain.common import (confirm as confirm_gate, host_ops, host_updates, job_control,
                                sqlserver_emergency, sqlserver_instance, sqlserver_patch)
 
     runners = {
@@ -74,6 +74,7 @@ def _gate_command(argv: list[str], usage: str, runner_name: str) -> int:
         "host-facts": host_ops.host_facts,
         "host-service": host_ops.service_control,
         "host-restart": host_ops.restart_host,
+        "host-updates": host_updates.host_updates,
         "shrink-log": sqlserver_emergency.shrink_log,
         "kill-spid": sqlserver_emergency.kill_spid,
         "start-job": sqlserver_emergency.start_job,

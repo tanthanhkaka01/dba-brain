@@ -28,7 +28,8 @@ import datetime
 import json
 from pathlib import Path
 from typing import Any
-from dbabrain.lib.data_sources import inventory_exclude_ip_prefixes
+from dbabrain.lib.data_sources import inventory_exclude_ip_prefixes, load_inventory
+from dbabrain.lib.inventory_render import on_the_report, reportable_servers
 from dbabrain.lib import sealed_tree as _sealed
 from dbabrain.lib.timezone import display_zone, format_stored
 
@@ -60,7 +61,11 @@ def backfill_dated_reports(*, sqlite_path, dates: list[str], config=None, days: 
     out_dir = Path(output_dir) if output_dir else (
         (Path(config.runtime_dir) / "reports") if config else Path("."))
     inv_path = Path(inventory) if inventory else (out_dir / "database-inventory.json")
-    data = json.loads(_sealed.read_opened(inv_path).decode("utf-8-sig"))
+    # The servers the live pages show, and no others: a past day rebuilt for a server the register
+    # no longer reports would be a page nothing links to.
+    data = on_the_report(json.loads(_sealed.read_opened(inv_path).decode("utf-8-sig")),
+                         {str(server.get("server_id") or "").strip()
+                          for server in reportable_servers(load_inventory())})
     _scope, models = build_models(data, exclude_ip_prefixes=inventory_exclude_ip_prefixes())
 
     results: list[dict[str, Any]] = []

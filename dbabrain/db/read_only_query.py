@@ -9,6 +9,7 @@ listed nor readable.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from dbabrain.lib import errors
@@ -56,6 +57,38 @@ def store_query(store_target: Any, sql: str, *, max_rows: int, timeout_seconds: 
     """``{columns, rows, row_count, truncated}`` of one read-only SELECT; :class:`ReadOnlyRefusal` else."""
     text = read_only_sql(str(sql or ""), blocked_tables=blocked_tables)
     limit = max(1, int(max_rows))
+    try:
+        return _run_query(store_target, text, limit=limit, timeout_seconds=timeout_seconds)
+    except Exception as exc:  # noqa: BLE001 - re-raised as it came unless a column was guessed
+        if not _names_an_unknown_column(exc):
+            raise
+        raise StoreReadRefused(f"{exc}".strip() + _columns_hint(store_target, text, blocked_tables)) from exc
+
+
+#: What PostgreSQL (42703, undefined_column) and SQLite say for a column a table does not have.
+_UNKNOWN_COLUMN = re.compile(r"42703|column .{1,200} does not exist|no such column", re.IGNORECASE)
+_TABLES_NAMED = re.compile(r'\b(?:from|join)\s+"?(?:[A-Za-z_][A-Za-z0-9_]*"?\.)?"?([A-Za-z_][A-Za-z0-9_]*)',
+                           re.IGNORECASE)
+
+
+def _names_an_unknown_column(exc: Exception) -> bool:
+    return bool(_UNKNOWN_COLUMN.search(str(exc)))
+
+
+def _columns_hint(store_target: Any, text: str, blocked_tables: list[str] | tuple[str, ...]) -> str:
+    """The columns of each table the statement names - G-23 (2.1): an agent guessed ``backup_type`` and ``id`` on
+    ``backup_files`` twice (they are ``file_type``, ``file_id``) and had to ask for the schema before a third try."""
+    said = []
+    for table in dict.fromkeys(_TABLES_NAMED.findall(text)):
+        try:
+            columns = store_schema(store_target, table=table, blocked_tables=blocked_tables)["columns"]
+        except Exception:  # noqa: BLE001 - a hint, never a second failure
+            continue
+        said.append(f"{table}: {', '.join(column['name'] for column in columns)}")
+    return (" - the columns there are " + "; ".join(said) + ".") if said else ""
+
+
+def _run_query(store_target: Any, text: str, *, limit: int, timeout_seconds: int) -> dict[str, Any]:
     with store_target.connect() as conn:
         try:
             if store_target.is_sqlite:

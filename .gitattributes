@@ -33,6 +33,10 @@ docker/**       text eol=lf
 # pwsh on Linux reads either.
 *.ps1           text eol=crlf
 
+# cmd.exe scripts run on Windows only (the Oracle 8i export on Server 2003): a label or a goto in
+# a file of bare LF lines is not found reliably by cmd.exe.
+*.cmd           text eol=crlf
+
 # The shared-object reference ships as three copies that a test compares BYTE FOR BYTE, because a
 # difference between them is drift rather than configuration. Left to `text=auto` they diverge for
 # a reason nobody would guess: `git checkout` of one of them rewrites it to CRLF under the client's

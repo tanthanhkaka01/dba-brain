@@ -45,9 +45,15 @@ python -m venv .venv
 Run the tests:
 
 ```bash
-.venv/bin/python -m pytest tests -q          # full suite
-.venv/bin/python -m pytest tests/test_<area>.py -q   # while developing
+.venv/bin/python -m pytest tests -q                         # full suite
+.venv/bin/python -m pytest tests/<component> -q             # one component: tests/metrics, tests/mcp ...
+.venv/bin/python -m pytest tests -q -m guard                # the guards of docs/rules.md
 ```
+
+Each file sits in the folder of the `dbabrain` package it tests (`tests/<package>/`), the guards of the tree as a whole
+in `tests/tree/`. Each test also carries its file's kind as a marker - `guard` (named in `docs/rules.md`), `contract`
+(a shape others rely on), `case` (written for one ORD, incident or bench case) or `unit` - read by `tests/kinds.py`
+from what the tree already says, never written on a test by hand.
 
 **The test suite is offline and stays offline.** No database, no network, no message delivery. It
 is the reason CI can run on every push, and the reason you can refactor confidently. A test that
@@ -141,7 +147,7 @@ is deciding whether to upgrade. Every pull request that changes behaviour adds i
 `CHANGELOG.md` is read by somebody deciding whether to upgrade; `docs/releases/vX.Y.Z.md` by somebody
 deciding whether the release is sound. The changelog says what changed for them and what they must
 do about it; the reasons, the history and the evidence go in the release notes. From 0.40.0 every
-version is written in this short form (held by `tests/test_the_changelog_records_every_released_version.py`):
+version is written in this short form (held by `tests/tree/test_the_changelog_records_every_released_version.py`):
 
 - **`### Upgrading` comes first**, and only when there is something to do: each step a bullet naming
   the command to run or the field to set, e.g. *Run `dbabrain common upgrade-config`: it writes

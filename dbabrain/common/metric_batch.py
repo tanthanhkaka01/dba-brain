@@ -125,10 +125,13 @@ def _sql(item: dict[str, Any], target: dict[str, Any], secrets: dict[str, str]) 
     timeout = max(1, int(item.get("timeout_seconds") or 5))
     max_rows = int(item.get("max_rows") or 0)
     legacy = target.get("sql_access") or {}
+    clock = item.get("clock") if isinstance(item.get("clock"), dict) else None
     if sql_access_rules.is_legacy(legacy):
         # No connect/execute split to carry here: the bridge connects and runs in one call and
-        # reports a single error, classified by the caller from its message.
-        return {"rows": oracle_bridge.run_bridge_query(
+        # reports a single error, classified by the caller from its message. A clock item is timed
+        # around that whole call - login and all - and the metric's grader grades beyond that (1.505).
+        sent_at = time.time()
+        answer = {"rows": oracle_bridge.run_bridge_query(
             sql=sql_text, sql_access=legacy, secrets=secrets,
             # The connect string is built from this target's own credential.
             credential=target.get("credential"),
@@ -138,11 +141,40 @@ def _sql(item: dict[str, Any], target: dict[str, Any], secrets: dict[str, str]) 
             limit=max_rows,
             timeout_seconds=int(legacy.get("timeout_seconds") or oracle_bridge.DEFAULT_BRIDGE_TIMEOUT_SECONDS),
         )}
+        if clock is not None:
+            answer["clock"] = _clock_reading(clock, {"sent_at": sent_at, "received_at": time.time()}, around=CALL)
+        return answer
     if item.get("per_database"):
         return _per_database(item, target, sql_text=sql_text, timeout=timeout, max_rows=max_rows)
+    timing: dict[str, float] | None = {} if clock is not None else None
     rows, truncated = _execute(target, str(target.get("database") or ""), sql_text,
-                               timeout=timeout, max_rows=max_rows)
-    return {"rows": rows, "truncated": truncated}
+                               timeout=timeout, max_rows=max_rows, timing=timing)
+    answer: dict[str, Any] = {"rows": rows, "truncated": truncated}
+    if clock is not None:
+        answer["clock"] = _clock_reading(clock, timing or {}, around=STATEMENT)
+    return answer
+
+
+#: What a clock reading's two instants are around (``around``, 2.1.0): a direct SQL statement alone, the
+#: connection already open - or a whole call, the 8i bridge's login and statement or a script's remote session.
+STATEMENT, CALL = "statement", "call"
+
+
+def _clock_reading(clock: dict[str, Any], timing: dict[str, float], *, around: str) -> dict[str, Any]:
+    """An item that reads a server's clock (2.1.0, 1.505): when this node sent the item and had its
+    answer, what those two instants are around (:data:`STATEMENT` or :data:`CALL` - said, so the metric's
+    grader never infers how wide the reading is), and this node's offset from the reference servers the item
+    names, asked right after. The metric's grader compares the server's time with the midpoint, corrected by
+    that offset: the node's clock is measured, never trusted."""
+    from dbabrain.common import ntp_client
+
+    servers = [str(one) for one in clock.get("reference") or [] if str(one or "").strip()]
+    reading: dict[str, Any] = {"sent_at": timing.get("sent_at"), "received_at": timing.get("received_at"),
+                               "around": around}
+    if servers:
+        reading["reference"] = ntp_client.first_answer(
+            servers, timeout=float(clock.get("timeout_seconds") or ntp_client.DEFAULT_TIMEOUT_SECONDS))
+    return reading
 
 
 def _connect(target: dict[str, Any], database: str, *, timeout: int) -> Any:
@@ -177,7 +209,7 @@ def _connect(target: dict[str, Any], database: str, *, timeout: int) -> Any:
 
 
 def _execute(target: dict[str, Any], database: str, sql_text: str, *, timeout: int,
-             max_rows: int) -> tuple[list[dict[str, Any]], bool]:
+             max_rows: int, timing: dict[str, float] | None = None) -> tuple[list[dict[str, Any]], bool]:
     """Connect, run the SQL, return the first result set as dict rows and whether it was cut.
 
     Read by ``sql_run.execute_capture``, the reader ``run-sql`` runs on (rules R11) - the batches
@@ -185,6 +217,8 @@ def _execute(target: dict[str, Any], database: str, sql_text: str, *, timeout: i
     went through a second one, ``sql_execution.execute_cursor_batches``.
     """
     connection = _connect(target, database, timeout=timeout)
+    if timing is not None:
+        timing["sent_at"] = time.time()
     try:
         result_sets, _affected, _ = sql_run.execute_capture(
             connection.cursor(), sql_text,
@@ -192,6 +226,8 @@ def _execute(target: dict[str, Any], database: str, sql_text: str, *, timeout: i
             max_rows=int(max_rows) or MAX_RESULT_ROWS,
             db_type=str(target.get("db_type") or ""),
         )
+        if timing is not None:
+            timing["received_at"] = time.time()
     except Exception as exc:  # noqa: BLE001 - report post-connect SQL failures accurately.
         raise ItemFailure(f"SQL execution failed: {exc}", phase=PHASE_EXECUTE, kind="execute") from exc
     finally:
@@ -249,6 +285,9 @@ def _script(item: dict[str, Any], secrets: dict[str, str]) -> dict[str, Any]:
     """A metric script shipped to the target over SSH or WinRM, with its environment prepended."""
     timeout = int(item.get("timeout_seconds") or 5)
     started = time.monotonic()
+    # A clock script (OS_CLOCK, 1.505) is timed around its whole run - the session, the upload and the
+    # script: the host's reading lies somewhere inside, and the metric's grader grades beyond that.
+    sent_at = time.time()
     try:
         result = remote_exec.run_script(
             dict(item.get("access") or {}), str(item.get("script") or ""),
@@ -262,8 +301,12 @@ def _script(item: dict[str, Any], secrets: dict[str, str]) -> dict[str, Any]:
             stderr=exc.stderr,
             duration_seconds=exc.duration_seconds or round(time.monotonic() - started, 3),
         ) from exc
-    return {"exit_code": result.exit_code, "stdout": as_text(result.stdout),
-            "stderr": as_text(result.stderr), "duration_seconds": result.duration_seconds}
+    answer = {"exit_code": result.exit_code, "stdout": as_text(result.stdout),
+              "stderr": as_text(result.stderr), "duration_seconds": result.duration_seconds}
+    if isinstance(item.get("clock"), dict):
+        answer["clock"] = _clock_reading(item["clock"], {"sent_at": sent_at, "received_at": time.time()},
+                                         around=CALL)
+    return answer
 
 
 def _remote_failure_phase(exc: remote_exec.RemoteExecError) -> str:

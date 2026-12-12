@@ -6,6 +6,57 @@
 
 The Backup Restore App copies backup files, restores SQL Server FULL (and optionally DIFF + LOG) backups into a DR database, verifies restore health, and records restore history. Point-in-time restore (PITR) is supported wherever the logs cover the moment: SQL Server transaction log backups, PostgreSQL WAL and Oracle archived logs. See *Point in time, drilled on every engine*.
 
+## The model: Proven Backup
+
+dbabrain's backup and restore model is called **Proven Backup** (the operator, 2026-12-07): a backup
+counts only once it has been proven - its bytes measured where it was written, copied off the database
+host and measured again, sealed, re-read while it is kept, and restored and checked by the engine. It is
+five stages, each a part of this app, each with its own fields and its own record in the runtime store:
+
+| Stage | What it does | How it is proven | Where |
+| --- | --- | --- | --- |
+| **1. Backup** | the entry's job writes FULL / DIFF / LOG (or the engine's own kinds) on its server, by schedule | each file catalogued with its bytes and SHA-256 measured on the source; the first checksum and size can never be changed (an `UPDATE` trigger, `trg_backup_files_first_checksum`); every catalog row chained to the one before (`row_hash`, `catalog-verify-chain`) | [Every backup run in the catalog](#every-backup-run-in-the-catalog-0340) |
+| **2. Offload** | `offload_enabled`: every file copied off the database host to the repository (`offload_server_id`, `offload_folder`); `offload_delete_source` then releases the source | the copy hashed on the repository and held to the source's bytes and SHA-256, copied again up to `offload_copy_max_retry`; the source deleted only after the repository copy is hashed **again**, never the newest chain, never an RMAN piece (an export's dump is released); a certificate or key never goes there (the vault) | [the offload](#where-a-backup-goes-after-it-is-written-the-offload_-fields-0340) |
+| **3. Seal** | `offload_encrypt`: each file lands as `<file>.age` (age, X25519) for the PUBLIC half of its server's key only, so the repository cannot read what it holds | `verify-encrypted-file` streams the `.age` back and decrypts it: the plaintext must be the backup's bytes and SHA-256; only then is the plain file deleted, one file per command. Keys: one ring per server_id, each key's private half sealed for dbabrain and the recovery key, a key never encrypts after its end and is never deleted | [Encrypted on the way](#the-repository-copy-1240-1246-1247---dbabrainbackup_restoreoffloadpy) |
+| **4. Scrub** | after every successful run: older files re-hashed (`scrub_files_per_run`), ransomware markers looked for (`lib.integrity.RANSOM_MARKERS`), sizes held to their history; `verify-backup-files` on demand | a file changed after it was written or gone is CRITICAL; three or more, or one marker, engage the **lockdown**: no prune, delete or overwrite anywhere until a person ends it (`control.cli lockdown off`); `restore-candidates` picks a chain from before the first signal | [Is the file still there](#is-the-file-still-there-and-still-the-same-verify-backup-files) |
+| **5. Restore drill** | a restore entry restores the chain - latest or a point in time - onto a target named by server_id (`restore_from`: the server or the repository's proven copies) | every file held to its catalogued bytes and SHA-256 before the restore; the databases must open and answer; the engine checks them (`DBCC CHECKDB`, `pg_amcheck --heapallindexed`, RMAN `VALIDATE CHECK LOGICAL`); the run is recorded and its staging cleaned | [A restore is not done until the databases open](#a-restore-is-not-done-until-the-databases-open) |
+
+Stage 1 and 5 are on for every entry; 2, 3 and 4 are each stated on the entry (R50: no default
+decides a run), so an install says which of them it runs.
+
+### Against the published standards
+
+Written so a reader can hold dbabrain to a yardstick it did not choose - and see what is not there yet.
+
+**CIS Critical Security Controls v8, Control 11 (Data Recovery):**
+
+| Safeguard | dbabrain |
+| --- | --- |
+| 11.1 Establish and maintain a data recovery process | met: every backup and restore is an entry whose deciding fields are stated (R50), its runs and their proof in the store |
+| 11.2 Perform automated backups | met: the daemon runs each entry on its schedule |
+| 11.3 Protect recovery data | met with Seal (`offload_encrypt`): the repository holds only `.age`; SQL Server's own backup encryption keeps its certificate in the vault, never on the repository |
+| 11.4 Establish and maintain an isolated instance of recovery data | **partly**: the repository is another machine and cannot decrypt what it holds, but dbabrain writes to it over SSH with a login that may delete there (the Seal's plain files, retention), nothing on it is immutable, and it is not off-site |
+| 11.5 Test data recovery | met: the restore drill, on a schedule, checked by the engine |
+
+**The 3-2-1-1-0 rule** (3 copies, 2 media, 1 off-site, 1 offline or immutable, 0 errors after a
+verified recovery):
+
+| Part | dbabrain |
+| --- | --- |
+| 3 copies | **not met**: the source and the repository - two; one once `offload_delete_source` releases the source |
+| 2 media | met with Offload: the database server's disks and the repository's |
+| 1 off-site | **not built**: the repository is a machine of the same estate |
+| 1 offline or immutable | **not built** |
+| 0 errors | met: the Scrub and the restore drill, each file held to the hash written at backup time |
+
+**Not built yet** (each named where it is planned): the repository pulling its copies, so that neither
+the database hosts nor dbabrain hold a login that can delete there, with a retention the storage itself
+enforces (immutable / object lock); a virus scan of each copy (`offload_scan: clamav` is accepted but
+nothing scans yet); a canary file with a known hash in each backup folder; a copy of each catalog
+chain's head off the estate (`catalog-verify-chain`'s "Not yet"). Until they are, dbabrain's copies
+are **off-host and sealed**, not **isolated** - a page or an answer that calls them isolated, air-gapped
+or immutable is wrong.
+
 ## Before a restore copies anything: does it fit?
 
 The restore preflight now asks one question first, on every platform, before a share is prepared or
@@ -176,7 +227,7 @@ stages the FULL the restore applies (on the share copy too, since the same day -
 alone). A SQL Server database with no FULL, or a layout with no `FULL` / `DIFF` / `LOG` folders, is
 copied whole to another machine, by its window from a share. `copy_recent_hours: 0` with `window`
 is the whole directory. Each cell is a test that names the files:
-`tests/test_every_engine_copies_its_chain_or_its_window.py`.
+`tests/backup_restore/test_every_engine_copies_its_chain_or_its_window.py`.
 
 **The free space is read where the staged files will land, even before that folder exists.** The
 copy makes the staging folder, and it runs after this check - so on a target never restored to,
@@ -313,7 +364,10 @@ prefer `@file`: a single-quoted JSON argument does not survive the shell.
   the copy, the offload and the encryption read the directory and its manifest as before. What read
   a file INSIDE the data directory now reads the manifest or unpacks: the start WAL (the WAL sweep's
   cut line, a restore's WAL-hole check) comes from the manifest's `WAL-Ranges`
-  (`lib.integrity.postgresql_start_wal_from_manifest`); `pg_verifybackup` checks a tar backup from
+  (`lib.integrity.postgresql_start_wal_from_manifest`), named by the cluster's own segment size - the
+  listing measures a segment in the backup's `pg_wal.tar`, the WAL sweep asks the cluster's
+  `wal_segment_size` (1.518, 2.89.19: 16 MB was assumed; no segment to measure names no start, and an
+  answer the sweep cannot read stops it); `pg_verifybackup` checks a tar backup from
   PostgreSQL 18 with `-n` (the WAL inside `pg_wal.tar` is not parsed - said in the verdict's note;
   older ones say "not verified here"); a restore unpacks a tar member - `base` into the data
   directory, `pg_wal` into `pg_wal/`, its manifest beside it for `pg_combinebackup`, which reads plain
@@ -561,6 +615,16 @@ When the killed script's call returns, the runner finds that mark (`_stopped_by_
 the row and the alert as the stop wrote them. A run started before 0.34.0 has no pid file: its
 sessions are still ended, and the answer says `pid_file: missing`.
 
+**A run cut off at its timeout is stopped the same way (2026-12-10).** A timeout only stops the
+*waiting*: the script goes on where it runs. 50.253's first LOG backup was cut at 1800 s and its
+script backed up eight more databases beside the next run, so the server held files no catalog did.
+`backup-database` now answers `timed_out: true` for a script cut off at its deadline (not for a host
+it never reached), and the runner then asks `common.cli backup-stop` for that run, with the run's tag
+and login (`_stop_on_host`, shared with the operator's stop). The run's error says what was ended and
+that the files written before the stop are not catalogued - `catalog-backfill --backup-id <id>`
+records them; its metadata `timeout_stop` holds the pids and sessions. A run that could not be
+stopped is **CRITICAL**: the next run would start beside it.
+
 ## CLI as the cross-app boundary
 
 The backup restore app owns `restore_config.json` and exposes everything other
@@ -768,7 +832,9 @@ A SQL Server container that cannot create CHECKDB's snapshot (Msg 1823 / 7928) i
 **How long, and on how many connections** (0.37.0): `checkdb_timeout_seconds` (60-86400; `3600`
 written by `upgrade-config`) and `checkdb_jobs` (1-16; `1` written, PostgreSQL's `pg_amcheck --jobs`), stated on the entry since 1.366, read by
 `lib.consistency_check` for both entry kinds and passed by `restore-by-id` to `verify-restore` as
-`consistency_timeout_seconds` / `consistency_jobs`. The limit used to be a fixed hour: the runtime
+`consistency_timeout_seconds` / `consistency_jobs` - **required by `verify-restore` with `consistency`
+since 1.518** (`consistency_jobs` on PostgreSQL only, where it is read): an hour and one connection were
+its default when a request said nothing. The limit used to be a fixed hour: the runtime
 store's 60 GB drill (2026-11-10, restored from the encrypted repository copy onto NFS) ran a
 single-job `pg_amcheck` past it and was reported failed with clean data; on four jobs the same check
 took 47 minutes and passed. PostgreSQL's limit is kept **on the host** (`timeout`), the call waits a
@@ -853,7 +919,7 @@ values that keep today's flow - and the rules are `dbabrain/lib/offload.py`.
 | `offload_server_id`, `offload_folder` | `""` | the repository by `server_id`, and its folder - required when enabled |
 | `offload_copy_max_retry` | `3` | copies again on a checksum or size difference, 0 - 10 |
 | `offload_scan` | `"none"` | `none` / `clamav` on the repository |
-| `offload_delete_source` | `false` | delete on the server only after the copy is proven (and clean); refused on Oracle and without `offload_enabled` |
+| `offload_delete_source` | `false` | delete on the server only after the copy is proven (and clean); refused on an RMAN Oracle entry (an `exp` / `expdp` entry releases its dumps) and without `offload_enabled`. Rule R57: every active entry states `true` - a plain backup never stays at its source |
 | `offload_copy_overwrite` | `false` | 0.37.0: whether a copy may replace a file already at its name on the repository (`copy-files` `overwrite`); `false` leaves it as it is |
 | `offload_source_share`, `_username`, `_password_ref` | `""` | a Windows source read over SMB; the three together |
 | `offload_retention` | `{}` | how long the repository keeps a copy, in seconds, by its own file type: `{"FULL": 4320000, "LOG": 8640000, "default": "keep"}`. A type not named takes `default`; without one it is kept for good, so `{}` deletes nothing. Replaced `offload_retention_full` / `_diff` / `_log` in 0.37.0 (upgrade-config moves them) |
@@ -864,6 +930,7 @@ values that keep today's flow - and the rules are `dbabrain/lib/offload.py`.
 | `offload_copy_timeout_seconds` | `86400` | one `copy-files` call - one round of copies - 60 and up |
 | `offload_hash_timeout_seconds` | `21600` | one `file-checksum` call on the source or the repository, 60 and up |
 | `offload_stall_seconds` | `300` | a read or write of one file that stops moving this long fails that file, 10 - 86400 |
+| `offload_smb_timeout_seconds` | `20` | how long `smbclient` waits for **each SMB request** when the source is read over `offload_source_share` (its `-t`), 5 - 3600. 20 is smbclient's own; a slow link fails a large file with `NT_STATUS_IO_TIMEOUT` when one read outwaits it - 50.253's 14 GB FULL failed eight copies so over ~3.6 MB/s, and its three entries state 120 (1.532). Not the copy's whole time nor a stalled stream |
 
 The seven run fields came on 2026-10-31 (the operator: *every config complete and usable, dynamic,
 nothing hard-coded*): the pass has no number of its own left. A value out of its range is refused by
@@ -935,7 +1002,7 @@ the catalog's file is never adopted and never deleted: the row stops with it nam
 **A file still being encrypted waits** (1.331 c). Killing the pass does not stop the script on the
 repository, and a pass started meanwhile found no `.age` yet and encrypted the same file a second time.
 So a row's folder is listed (`list-files`, no hashing) for a `<file>.age.<pid>.partial`; one found is
-listed again `PARTIAL_SETTLE_SECONDS` (15) later, and a partial that grew makes the row wait - `waiting`,
+listed again the entry's `partial_settle_seconds` (15 written) later, and a partial that grew makes the row wait - `waiting`,
 not `failed`; its message reads `⏳ 3. Encrypt: waiting`. Sizes are compared, not times: the two hosts'
 clocks need not agree. A partial that stopped growing is a dead one: the pass encrypts, and the
 leftover is never deleted here - the repository check names it, and an unknown file on the
@@ -1223,6 +1290,11 @@ a fact not recorded - is its own; the others go on. The row turns `expired` with
 repository no longer uses it, and the repository check no longer expects its files. The server's
 own copy is not the repository's to touch.
 
+**How full the repository is, and whether it will still fit** (2.1, 1.564) is read from these same rows: the
+backup and restore pages lead with one line per repository - its size as its host's `OS_DISK_USAGE` read it, and a
+forecast where each entry's file type settles at its rate times its `offload_retention` (an `expired` copy counted
+as what went out, never as room used). `docs/06_reports_app.md`, *Backup repositories*.
+
 **Refused by name, not half-done** (the run fails and says why):
 - `offload_scan: clamav` - the scanner is 1.242 / V-3, so no copy can be called scanned;
 - a repository that is the backup's own server, or that is not an SSH (Linux) host;
@@ -1284,7 +1356,7 @@ whose chain could not be asked **stands** while a restore that finds no recorded
   the change and continued after it is the one still refused, by name: take a level 0 and restore from it.
 - The restore's dry run says which (`transfer_plan.chain_said`) and names a missing piece among what
   it `would_refuse`.
-- Held by `tests/test_an_oracle_restore_from_the_repository_copies_the_chain_recorded_at_backup.py`.
+- Held by `tests/backup_restore/test_an_oracle_restore_from_the_repository_copies_the_chain_recorded_at_backup.py`.
 
 #### A PostgreSQL base backup is catalogued file by file (0.40.0, 1.386)
 
@@ -1310,7 +1382,7 @@ every file in it: a restore read from the server found `base.tar.zst` in no row,
   (`<stamp>_<level>`) is copied, released, expired and scrubbed as before, by its offload's member
   proofs and its manifest, until its retention removes it. The backfill leaves such a backup in that
   shape - one backup, one shape.
-- Held by `tests/test_a_base_backup_is_catalogued_file_by_file.py`.
+- Held by `tests/backup_restore/test_a_base_backup_is_catalogued_file_by_file.py`.
 
 #### The SID an Oracle entry backs up: `oracle_sid` (0.40.0, 1.387)
 
@@ -1322,6 +1394,103 @@ Both RMAN scripts refuse to run without it, and hold it to the instance that ans
 the login RMAN uses) before a piece is written; the receipt names each piece's database by it, where it
 used to say `database`. Before 0.40.0 no entry stated one, and a run backed up whatever the container's
 profile exported.
+
+#### How an Oracle entry backs up: `oracle_backup_method` (2.88.28)
+
+The operator, 2026-12-07, after the first 8i exports were catalogued as `FULL`: *the config tells an RMAN
+backup from an export, dbabrain reads it and runs the right one, and the result file is another type -
+not FULL, DIFF or LOG*. Every Oracle backup entry states `oracle_backup_method`:
+
+| Method | What runs | Its files' types (catalog and retention) |
+| --- | --- | --- |
+| `rman` | `oracle_rman_database.sh` / `oracle_rman_archivelog.sh` | `RMAN_L0`, `RMAN_L1`, `ARCHIVELOG`, `CONTROLFILE`, `SPFILE` |
+| `exp` | `oracle_exp_windows.cmd` (8i on, read back by `imp`) | `EXP_DUMP` |
+| `expdp` | a Data Pump export (10g on, read by `impdp`) - no script ships yet | `EXPDP_DUMP` |
+
+The loader hands it to each job's script as `ORACLE_BACKUP_METHOD` (a job whose own `env` names another
+is refused), and **each script refuses a method it does not carry out**: an entry that says `exp` is never
+backed up by RMAN because a job named the wrong script. `record_chain` `true` needs `rman` - an export has
+no RMAN chain. `cleanup_retention` and `offload_retention` in the per-type form name the method's types
+only (`EXP_DUMP` on an `exp` entry, never `RMAN_L0`). An export's dump is a whole backup, level `full`
+(`lib.integrity.LEVEL_OF_FILE_TYPE`): it restores alone. `upgrade-config` writes `rman` on an entry that
+leaves it out - every Oracle entry before the field ran RMAN. The catalog's `file_type` CHECKs took the two
+dump types in catalog version 13. Held by
+`tests/tree/test_an_oracle_entry_states_rman_or_export_and_its_files_carry_that_type.py`.
+
+#### How an Oracle entry restores: `oracle_restore_method` (2.1, G-26)
+
+The operator, 2026-12-09: *restore Oracle from the dump files*. An export's dump has no RMAN piece and no
+controlfile - nothing a `DUPLICATE` reads - so every Oracle restore entry states how it restores, and
+`upgrade-config` writes `rman` on one that leaves it out (every Oracle entry before the field ran RMAN):
+
+| Method | What the restore copies | What runs on the target |
+| --- | --- | --- |
+| `rman` | the chain RMAN named at backup time (above) | `DUPLICATE ... BACKUP LOCATION`, then the open check |
+| `imp` | the newest `EXP_DUMP` the catalog holds - with a point in time, the newest that had ended by then - decrypted from the repository | `restore-full` `mode: import`: `imp` of the named schemas into a pluggable database, every table counted after |
+
+An `imp` entry states `restore_from: repository` (the dump is released at its source once its encrypted copy
+is proven - rules R57) and in its `env`: `IMP_PDB` (the PDB imported into), `IMP_SCHEMAS` (the dump's owners -
+`fromuser`; never `full=y`, which would recreate the source's tablespaces, users and roles in a database that
+is not its copy), `NLS_LANG` (the character set the dump was exported in - the backup job's - or `imp`
+converts from the wrong one); optionally `IMP_INTO` (the target schema for each), `IMP_PARAMS` (further
+`key=value` options; `userid`, `file`, `log`, `fromuser`, `touser`, `full`, `show` are the step's and
+refused). An entry missing any of those is refused when it loads. **Since 1.518 it also states**
+`IMP_DEFAULT_TABLESPACE` (each created schema's default tablespace), `IMP_LENGTH_SEMANTICS` (`BYTE` or `CHAR`)
+and `IMP_TIMEOUT_SECONDS` (how long `imp` may run) - `USERS`, `BYTE` and two hours were the step's own when
+its request said nothing. Left out, the entry's runs are refused by name (`lib.restore.stated`);
+`upgrade-config` writes those three values; the step refuses a request without them.
+
+What the step does (`common/restorestep/oracle_import.py`):
+
+1. **Check** the PDB is open READ WRITE, that its temp files open (`dba_temp_files` read - one that fails
+   Oracle's verification, ORA-01187, is refused here, before the dump is copied), and whether each target
+   schema exists - one that does is refused unless `overwrite_existing` is true, which drops it first. A
+   schema that is there but holds no object (a run that stopped after making it) is taken as it is - nothing
+   in it to keep or to drop.
+2. **Prepare** each schema `NO AUTHENTICATION` (an owner nobody logs in as), quota on its tablespace.
+3. **Import.** `imp` connects `/ as sysdba` with `ORACLE_PDB_SID` naming the PDB - the `DBMS_SET_PDB`
+   logon trigger moves the session there - so no password is made or handed on (rules R56). Its verdict
+   is its own words: `Import terminated unsuccessfully` fails; any `IMP-00019` (a row rejected - most often
+   ORA-12899, a value grown past its column when WE8ISO8859P1 is converted to AL32UTF8) fails, because rows of
+   the backup did not arrive; `with warnings` is done, each code counted in the answer. A failure says every
+   error code with its count, and keeps imp's whole log inside the target at `/tmp/dbabrain_import.log` (the
+   next import writes over it); a done import removes it.
+   **`IMP_LENGTH_SEMANTICS: CHAR`** (2.88.75): a dump from before Oracle 9i states no BYTE or CHAR in its
+   `CREATE TABLE`, and imp makes every column BYTE-length whatever `NLS_LENGTH_SEMANTICS` says (tried on the
+   lab with the variable set: the columns still `B`). Into AL32UTF8 a Vietnamese value of 30 characters is more
+   than 30 bytes, ORA-12899. With CHAR the import runs twice: the objects without rows or constraints
+   (`rows=n constraints=n indexes=n`, replacing the entry's own value of those keys - imp refuses a key
+   given twice, IMP-00022); every `VARCHAR2` / `CHAR`
+   column of the schemas' tables made `(n CHAR)` and each enabled trigger disabled, named; the rows with
+   `ignore=y` and the constraints after them; the named triggers enabled again whatever happened. Nothing is
+   deleted between the passes. The answer says how many columns were changed and triggers held.
+4. **Verify.** `COUNT(*)` of every table imp reported, against its rows (partitions summed); one that
+   differs fails. The schemas are compiled (`UTL_RECOMP`) before INVALID is counted - imp leaves views
+   and triggers uncompiled. Each schema must have been created by this run (`dba_users.created`), or a leftover
+   could pass for it. Objects and INVALID objects are counted and said.
+
+The dump is copied into the container when no volume serves it, and that copy is removed when the step
+ends, whatever its outcome; the host's staging is cleared by the workflow's step 10. Steps 6 and 7 are
+said as not applying (an export is one whole dump, one point in time), step 8 as done by the import's own
+count. Read on the restore lab before it was built (2026-12-09): `imp` 23.26.3 is there
+(`/opt/oracle/product/26ai/dbhomeFree/bin/imp`), `DBMS_SET_PDB` is enabled, FREEPDB1 is open READ WRITE in
+AL32UTF8.
+
+**The first live drill, 2026-12-09** (the 8i host's import entry onto the restore lab, run from the master):
+the newest export of LBR (3.5 GiB, 2026-12-07) chosen, decrypted from the repository, staged and imported
+- schema LTR, `indexes=n` (the operator: *without the indexes is enough*; a primary or unique key still
+builds its own). It failed on the target, not on the dump: FREEPDB1's `temp01.dbf`, left by an earlier
+DUPLICATE, fails Oracle's verification (ORA-01187), so 72 rows were rejected; 173 tables and their code
+arrived. The temp-file check in step 1, the kept log and the dry run's import steps came from it. The rerun,
+on a clean PDB, read the kept log: the 72 rows were ORA-12899 all along - 4 columns of 2 tables
+(`SUPPLIERCUSTORMER.ADDRESS1` 49, `.NAME` 14, `.ADDRESS2` 3, `PP_STYLE_COMBO.COMBO_DESC` 6), Vietnamese text
+one byte past its BYTE column - so the 8i entry states `IMP_LENGTH_SEMANTICS: CHAR`. **Done on the fourth
+run** (restore run 16627, 2.88.76): two passes, 173 tables with every row imp reported counted back, all
+914 character columns CHAR-length (`SUPPLIERCUSTORMER` 644 rows, an `ADDRESS1` of 50 characters in 91
+bytes), 87 primary and 87 foreign keys enabled, no other index, 11 triggers back on; compiled, 2 objects
+INVALID, both in the source (`TESTVIEW` names a missing table, `PP_PROCESS_DATE` a missing column); the
+plain dump deleted on the target by its hash. Held by
+`tests/tree/test_an_oracle_export_dump_is_restored_with_imp.py`.
 
 #### A point in time in the source's clock (0.40.0, 1.385)
 
@@ -1340,7 +1509,7 @@ and said it was done. The operator, 2026-11-16: *build it in 0.40.0*.
   TIME` is turned back into the source's clock (`_plan_oracle`).
 - **Refused before a file is copied**: a moment without an offset whose source clock could not be had,
   and any Oracle point in time without the clock - each with why. Never assumed UTC.
-- Held by `tests/test_a_point_in_time_is_read_in_the_sources_clock.py`; the suite never asks a real
+- Held by `tests/backup_restore/test_a_point_in_time_is_read_in_the_sources_clock.py`; the suite never asks a real
   database (`conftest`'s `_no_source_database_is_asked_its_clock`, marker `real_source_clock`).
 
 **Catalog schema 2** adds the columns above to `backup_files`, the `offload` run action, the
@@ -1372,7 +1541,8 @@ is copied, each by name (`dbabrain/lib/restore/windows.py`):
 | --- | --- |
 | a PostgreSQL or Oracle entry | they lay down a data directory (`pg_combinebackup`) or run an RMAN `DUPLICATE` through bash; neither is built for Windows |
 | a `target_container` | SQL Server runs natively there; a container on a Windows host is not built |
-| a target reached by WinRM only | the staging is written over SFTP and cleaned through PowerShell over SSH - WinRM has no SFTP |
+| a target reached by WinRM, restoring from the server (`restore_from: server`) | a copy from the server reads both hosts over SFTP, which WinRM does not have - from the repository it is taken (below) |
+| a target reached by anything but `ssh` or `winrm` (`wmi`) | the staging is written and cleaned through Windows OpenSSH or PowerShell remoting |
 | a `target_backup_dir` / `target_visible_dir` that is not a drive path | the staging is a folder on the Windows host |
 | a drive path on a target whose record does not say `platform: windows` | it would be made as a folder called `C:` in the login's home |
 
@@ -1392,7 +1562,7 @@ staged.
  "env_secrets": {"MSSQL_PASSWORD": "<the target instance's sa password ref>"},
  "action": "restore", "restore_from": "repository", "overwrite_existing": true,
  "database_mappings": [{"source_database": "APP", "target_database": "APP"},
-                       {"source_database": "Tpro_Stag", "target_database": "Tpro_Stag"}],
+                       {"source_database": "SALESDB_STG", "target_database": "SALESDB_STG"}],
  "copy_mode": "auto", "copy_selection": "chain", "staging_marker": ".dbops-staging",
  "space_check": {"enabled": true, "factor": 2.0, "on_unknown": "refuse"}, "cleanup_retention": 86400,
  ... every other field a run decides, stated (1.366) }
@@ -1448,10 +1618,89 @@ commands ran end to end against it: the dry run, `prepare-staging`, `fetch-decry
 `file-checksum`, `finish-staging`, `list-files`, `push-file`, `delete-verified-file(s)`,
 `delete-empty-folder(s)`. The RESTORE itself waits for the instance (being installed that day).
 
+**A Windows target reached by WinRM alone (1.510, 2026-12-08).** Every Windows SQL Server of this estate
+answers WinRM (5985) and not SSH - a production staging database was restored by hand for that reason (ORD 504).
+The target's `cmd_access.method: winrm` is taken for a restore **from the repository**: the host block
+says `access: winrm` (its password from the credential), and every login handed to `common` says
+`"method": "winrm"`, `"platform": "windows"`. Then, each step over PowerShell remoting:
+
+| Step | Over WinRM |
+| --- | --- |
+| `prepare-staging` (`incoming`) / its dry run | the folder listed, made, marked and probed by `remote_exec.WinrmFiles` (one PowerShell command per SFTP call the staging makes); the free space read by the same script as over SSH |
+| `fetch-decrypted-file` | the plaintext streamed from the decryption over the remoting pipeline into the partial name (`WinrmSession.put_stream`), the host's own count while writing and a read-back both held to the plain facts, then `Move-Item` - nothing written on this machine or in the host's %TEMP% |
+| `finish-staging` | each file given its backup's time (`LastWriteTimeUtc`) |
+| `restore-key` | the vault's pair streamed to `<staging>/__dbabrain_cert` the same way (`push-file`), never through %TEMP%; removed by `delete-verified-file` |
+| `file-checksum`, `delete-verified-file(s)`, `delete-empty-folder(s)`, `list-files` | PowerShell over WinRM, as for a backup on that host |
+| `list-backup-files`, `restore-key`, `restore-full` / `-diff` / `-log`, `verify-restore` | as the entry's `sql_runs_as` says (below): over TCP as its SQL Server login, or on the host as its OS account |
+
+A WinRM login is a target's only: `copy-files` and a `prepare-staging` that reads a source still need SFTP.
+
+**Who the SQL runs as - `sql_runs_as` (1.510, 2026-12-08).** The operator: *the config must say whether a
+restore's SQL runs as an OS user or a SQL Server user, and as which user.* The server of ORD 504 has no SQL Server login
+with the rights to restore, only its Windows administrator. Every script-driven SQL Server restore entry states
+it, and it covers every statement of the restore - the listing and `RESTORE HEADERONLY`, the certificate, each
+`RESTORE`, the check of what landed, `DBCC CHECKDB`:
+
+```jsonc
+"sql_runs_as": {"login": "sql", "username": "sa", "password_ref": "MSSQL_..._SA"}
+"sql_runs_as": {"login": "os",  "username": "Administrator", "credential_name": "remote_winos_..."}
+```
+
+| `login` | Runs as | Fields, all required, no other |
+| --- | --- | --- |
+| `sql` | the SQL Server login, over TCP from the node to the instance's port | `username`, `password_ref` - held to `env.MSSQL_USER` / `env_secrets.MSSQL_PASSWORD` where the entry states them: two different answers are refused, not reconciled |
+| `os` | the target host's OS account, by Windows authentication: each statement run on the host by .NET `SqlClient` to `localhost,<port>` with Integrated Security, through a WinRM session (`common.hostsql`) | `username`, `credential_name` - the remote credential the session logs in with; its user must be `username` (a domain prefix aside), and it must state a `password_ref` |
+
+`os` is taken only on a Windows target whose `cmd_access.method` is `winrm`: over SSH a statement - a
+certificate's password in `CREATE CERTIFICATE` among them - would reach PowerShell on the host's command
+line (rules R56). An `os` entry states no `env.MSSQL_USER` (G2.11 is not asked of it). `upgrade-config`
+writes `{"login": "sql", ...}` from `env.MSSQL_USER` / `env_secrets.MSSQL_PASSWORD`, the login the entry
+ran as; an entry that names neither is left unstated and refused in its own run - never given `sa`.
+**Not run against a real host yet** - the first is a dry run of an inactive entry, then a live run onto a
+scratch name at the operator's word (plan `audits/20261205_plan_restore_onto_winrm_windows.md`).
+
 **Not built:** a PostgreSQL or Oracle target on Windows; a container on a Windows host; a Windows
-target reached only by WinRM. A copy straight from a Windows source server's own folder over SSH
+target reached by WinRM restoring from the server. A copy straight from a Windows source server's own folder over SSH
 (`restore_from: server`) is not tried - the repository is a Linux host. The share-driven SQL Server
 restore is a separate flow with its own Windows transport (below).
+
+## Onto its source instance, under new names - `restore_onto_source` (1.510)
+
+ORD 504 (2026-12-05): a production server needed its staging database as it was at 09:25, beside the live one on the same instance
+under another name - restored by hand, because every restore whose target is its source instance was refused
+(`assert_target_is_not_source`: *would overwrite production*). The operator, 2026-12-08: **only when the entry
+states it, with guards; and an incident restore is an entry of its own** - `restore-by-id` takes no databases or
+names in its request.
+
+```jsonc
+"server_id": "ACME-192-0-2-197", "target_server_id": "ACME-192-0-2-197",
+"restore_onto_source": true, "overwrite_existing": false, "allow_production_target": true,
+"database_mappings": [{"source_database": "SALESDB_STG", "target_database": "SALESDB_STG_20261204_0925"}]
+```
+
+Every script-driven entry states `restore_onto_source` (`upgrade-config` writes `false`, what every entry ran
+on). With `true` (`lib.restore.onto_source`), all of it before a file is copied:
+
+| Held | Why |
+| --- | --- |
+| SQL Server only | it lands database by database; PostgreSQL and Oracle lay the whole instance down - production replaced |
+| `overwrite_existing: false` | nothing on the source instance is ever replaced by this restore |
+| every database named in `database_mappings`, no `restore_all_databases` | that lands each under its source name - the live one |
+| no landing name is a name it restores from (case aside) | that name is the live database |
+| no landing name is on the instance now, in any state | read from the instance by `verify-restore` (no check) before the copy; a name it does not answer for is refused (`assert_landing_names_are_free`); the restore step's own guard holds it again |
+
+The loader takes such an entry with no `target_container` or `MSSQL_PORT` - there is one instance - and
+asks it for `target_backup_dir`, as onto another machine. The files land under the instance's default folders as `<landing name>_<file>` (`relocate`, as on every
+SQL Server full), so none is the live database's. The chain is copied into the entry's own staging
+(`is_remote` is true for such an entry), and from the repository like any other. `allow_production_target`
+still has to say `true` for a production instance. `restore_onto_source: true` on an entry whose target is
+another instance is refused - it says something untrue. Without it the source instance stays refused, and the
+refusal names the field.
+
+**The request names the entry, nothing more** (G-02): `restore-by-id` reads `restore_id`, `point_in_time`,
+`dry_run`, `copy_only`, `skip_transfer`, `config` (`REQUEST_KEYS`) and refuses any other key by name. Until
+2.88.35 an unread key was ignored: `"databases"` there restored every database the entry names while its writer
+believed otherwise.
 
 ## Where a restore lands, and what it may replace (0.39.0)
 
@@ -1570,6 +1819,8 @@ and `backup-add` write every one into a new record (a new staging folder gets th
 | backup entry (SQL Server), restore entry (every engine; PostgreSQL / Oracle only `false`) | `server_metadata.enabled` | `false` |
 | restore entry replaying metadata | `server_metadata.source` (`node` / `server` / `repository`); `server_id` for `server`; `path` for `server` and `repository` | `node` (what it ran on); none for `server_id` / `path` |
 | backup entry exporting metadata | `server_metadata.repository_path` - where the offload carries the bundle (`""`: not carried) | `""` |
+| restore entry reading its bundle from a `server` | `server_metadata.listing_timeout_seconds` - how long listing that folder may take (1.518 phase 4; a literal in `instance_bundle_store` until then) | `600` |
+| backup or restore entry with metadata on | `server_metadata.on_unsupported` - an artifact the instance cannot carry: `skip` it or `fail` the run (1.518 phase 4) | `skip` |
 | restore entry | `space_check.enabled`; `factor`, `on_unknown` while it is on | `true`; `2.0`, `refuse` |
 | restore entry | `checkdb_timeout_seconds`, `checkdb_jobs` | `3600`, `1` |
 | restore entry | `tier` | `null` - stated null is a drill nobody tiered |
@@ -1597,31 +1848,135 @@ closed the run, a restore script's SSH run had no limit, a backup's spec bounded
 3600 s - and `0` means exactly those three. The one reader that tells them apart is the due verdict
 on a run still RUNNING (with `0` it turns due after `retry_interval` instead of 300 s); there the
 store's claim on that row refuses a second start either way. The master's and the worker's records
-all state a timeout, so the upgrade writes none. The ten bounds and `weekdays` stay optional: one
-left out is the field's own meaning, no restriction on that dimension.
+all state a timeout, so the upgrade writes none. **Since 1.518 the ten bounds and `weekdays` are
+stated too** (the operator 2026-12-09, *state it explicitly*): each bound a value or `null` (no
+restriction on that dimension), `weekdays` a list - all seven, `[1, 2, 3, 4, 5, 6, 7]`, for every day.
+Left out, a bound read as `null`, and a reader could not tell *no restriction* from an omission.
+`upgrade-config` writes `null` and all seven days where a window left them out - what it ran on, in
+a form every version reads (a word such as `"all"` would stop an older node's loader the moment the
+file reached it before the code). On the master's data (2026-12-09): 72 records.
+
+**Each field in one place** (1.518, the operator 2026-12-09). A backup field has one home, and it
+is read there only: `backup_dir`, `cleanup_retention`, `env_secrets`, `server_metadata`,
+`scrub_files_per_run`, `record_chain`, `oracle_sid` and `oracle_backup_method` on the **entry**;
+`notify`, `env`, `time_window`, `script`, `databases` and `all_databases` on the **job**. Until then a
+job fell back to its entry's folder, retention, secrets, server metadata and notify rules, and
+preferred its own where it stated one. Two places for one value were two answers for one run: the
+1.247 entries stated `cleanup_retention` on both, and the 2.88.85 deploy stopped on it with the
+worker's container already removed (1.517). Now:
+
+- a field on the wrong kind of record loads and is refused inside that job's run, naming where it goes
+  (`lib.restore.stated.HOME`, `misplaced`, `require_in_place`); `check-objects` names a job's copy;
+- a retention stated on the jobs and not on the entry stops the load, naming it;
+- `upgrade-config` step `one-place`, before `stated-integrity`, puts each value in its home: a job's
+  copy equal to its entry's is removed, a value every job states alike moves to an entry that states
+  none (the retention through its own fold when the jobs differ), and an entry's `notify` is written
+  into each job, rule by rule, as the job ran on it. Two different values for one field are a
+  conflict, named, and the file is not written;
+- `backup-add` writes the record in that form and refuses two values for one field;
+- a share-driven restore entry states its own copy settings: the `backup_restore` block above it, which
+  the loader merged under every entry, no longer states anything for it - `one-place` writes the
+  block's keys (`copy_file_patterns`, `copy_recent_hours`, ...) onto each share-driven entry at the
+  value it ran on, and off the block, which keeps only its lists and its `_` notes;
+- every backup entry states `server_metadata.enabled`, `false` on PostgreSQL and Oracle, as a restore
+  entry has since 0.40.0;
+- a job's `notify` is parsed alone - no entry's rules under it. `BACKUP_RESTORE_NOTIFY_DEFAULTS`
+  remains only as the chat of a failure no record owns (an unknown `restore_id`).
+
+On the master's configuration (2026-12-09) the step removed the entry `notify` of the two store
+backups, whose jobs already stated both rules, wrote the block's `copy_file_patterns` /
+`copy_recent_hours` onto the six share-driven entries (the block's values were the parser's own), and
+`stated-integrity` wrote `server_metadata.enabled: false` on the twelve PostgreSQL and Oracle backup
+entries; the example's `ACME_APPDB_FULL` states its retention per file type on the entry.
 
 **What stays optional, and why** (one line each):
 
 - `note` - free text; it decides nothing.
-- a backup job's `env_secrets`, `backup_dir`, `server_metadata`, `cleanup_retention` - each replaces
-  the value its entry states, which is required.
-- a backup entry's `notify` - only what a job that states none would inherit, and every job states
-  its own.
 - a share-driven entry's logins (`credential_target`, `username`, `password_ref`, `sql_username`,
   `sql_password_ref`) - which apply follows the platform and access it states; a SQL login a run
   needs is already refused when absent (`lib.stated_facts`).
-- the legacy single-database spellings (`source_database_name`, `restore_database_name`,
-  `restore_data_file_on_vm`, `restore_log_file_on_vm`) - the databases are stated by
-  `database_mappings` or `restore_all_databases`.
 - `backup_certificate`, `certificate_api_url`, `certificate_api_token_ref`, `certificate_api_ca_file`
   - one certificate source for an encrypted backup, chosen by which one is given (a token ref is
   already required with an API).
-- `sqlcmd_path`, `robocopy_path` - a program on the host's PATH; inside a container `sqlcmd_path` is
-  already required.
-- `vm_log_unc`, `vm_log_local`, `vm_import_linux_log_path` - where the copy writes its own log.
-- `space_check.measure_restore` - an opt-in only the share-driven SQL Server restore offers.
-- `server_metadata` on a backup entry of an engine other than SQL Server - it cannot apply there.
+- `vm_import_linux_log_path` - a Linux target writes no copy log (the copy is `cp`, not robocopy).
 - `restore_all_databases` with `database_mappings` stated - the entry names its databases one way.
+
+**Stated since 1.518** on a share-driven entry, each written by `upgrade-config` at the value it ran on:
+`target.sqlcmd_path` (`"sqlcmd"` - the host's PATH, now said; a full path is the better answer and the
+operator's to give - 5 entries on the master), `space_check.measure_restore` (`false` - 7 entries), and
+on a Windows target `robocopy_path` (`"robocopy"`) and the copy log's folders `target.vm_log_unc` /
+`target.vm_log_local` (the parser's chain: a legacy `robocopy_log_path`'s folder, else the import
+folder - no Windows target on the master). Every backup entry states `server_metadata.enabled`.
+`catalog-backfill` refuses an Oracle entry that states no `oracle_sid` instead of cataloguing its
+pieces under the word `database`.
+
+**One spelling for the databases (1.518 phase 4).** A share-driven entry names its databases by
+`database_mappings` of `{"source_database": ..., "target_database": ...}` objects, or by
+`restore_all_databases`. The single-database spellings - `source_database` / `restore_database` /
+`data_file` / `log_file` in its blocks, `source_database_name` / `restore_database_name` /
+`restore_data_file_on_vm` / `restore_log_file_on_vm` flat - and a mapping's other keys (a bare name,
+`source`, `name`, `target`, `restore_database`) are refused when the entry loads, by name: each was a
+second way to say the same thing, read only while the first was empty. No record on the master or in
+the example used one. The files' folder is `restore_data_dir_on_vm`.
+
+**No literal default in the code (1.518 phase 4).** The share parser and the metadata parser load an
+entry that leaves a field out on the stated table's own value (`lib.restore.stated`), never on a word of
+their own, and the run is refused by name. The backup / restore code reads no configuration value
+through `.get(field) or <literal>` or `.get(field, <literal>)`:
+`tests/backup_restore/test_no_backup_or_restore_value_is_left_to_a_literal_default.py` lists every
+remaining site - a count or status read off an answer, a message's wording - and the debt (`prune.py`'s
+`sa`, which the SQL Server backup script defaults the same way), and fails on a new one. A SQL Server
+job whose instance states no `port` is skipped by `prune-backups` naming it, never listed on 1433. How long a listing of the entry's directory may run is
+`listing_timeout_seconds` on an Oracle or PostgreSQL backup entry (`600` / `300`, what it ran on) and
+on a PostgreSQL script-driven restore (`300`); `list-backup-files` refuses such a request without it.
+A restore step's copy into a container (a WAL archive, an RMAN location, an imp dump's folder) and the
+PostgreSQL swap of the combined cluster run under the step's stated `timeout_seconds` - the entry's
+`restore_timeout_seconds` (or `IMP_TIMEOUT_SECONDS`) - not an hour and half an hour of their own; the
+short probes around them (`docker inspect`, stop, start, a state read) keep their bounds.
+
+**Tuning values, stated on each entry since 1.518 phase 3** (the operator 2026-12-09, *tuning values in
+each entry*): what the code decided the same way for a 200 MB lab database and a 2 TB production one,
+invisible in the configuration that ran it. Each is now a field; left out, the entry loads on the value
+below and its runs are refused by name; `upgrade-config` writes it (the master, 2026-12-09: 58 records).
+
+| Field | On | Written at | Was |
+| --- | --- | --- | --- |
+| `size_anomaly_factor` | every backup entry | `3.0` | `lib.integrity.SIZE_ANOMALY_FACTOR` |
+| `size_history_min` | every backup entry | `5` | `SIZE_HISTORY_MIN` |
+| `backfill_settle_seconds` | every backup entry | `600` | `backup.BACKFILL_SETTLE_SECONDS` |
+| `partial_settle_seconds` | a backup entry that offloads | `15` | `repository_encryption.PARTIAL_SETTLE_SECONDS` |
+| `staging_copy_timeout_seconds` | a script-driven restore that stages | `86400` | `restore_script.STAGING_COPY_TIMEOUT_SECONDS` |
+| `listing_timeout_seconds` | an Oracle or PostgreSQL backup entry; a PostgreSQL script-driven restore (phase 4) | `600` Oracle, `300` PostgreSQL | `list-backup-files`' own wait - `prune` and `restore-by-id` hand it on |
+| `stop_timeout_seconds` | every backup entry (phase 4, 2.1) | `120` | `common.cli backup-stop`'s own default; the request now requires `timeout_seconds` |
+| `staging_stall_seconds` | a script-driven restore that stages (phase 4, 2.1) | `300` | `common.cli copy-files`' own stall, each staged file's read or write (copy-files, fetch-decrypted-file) |
+| `staging_listing_timeout_seconds` | a script-driven restore that stages (phase 4, 2.1) | `600` | `common.cli list-files`' own default, the staging prune's listing |
+| `hash_timeout_seconds` | every backup entry; a script-driven restore that stages; a share-driven restore (phase 4, 2.1) | `3600` | `common.cli file-checksum`'s and `backup-database`'s own hashing default; both requests now require it |
+
+A script-driven Oracle (RMAN) or PostgreSQL restore also states its steps' limits (1.518 phase 3b) -
+the `common` steps had defaulted them when `restore-by-id` passed none:
+
+| Field | On | Written at | Goes to |
+| --- | --- | --- | --- |
+| `restore_timeout_seconds` | Oracle RMAN, PostgreSQL | `7200` | `restore-full` / `-diff` / `-log`'s `timeout_seconds` (RMAN, the rebuild, the combine) |
+| `recovery_timeout_seconds` | PostgreSQL | `1800` | their `recovery_timeout_seconds` (the WAL replay into a container) |
+| `verify_timeout_seconds` | Oracle RMAN, PostgreSQL | `300` | `verify-restore`'s `timeout_seconds` (the state query) |
+| `env.IMP_TIMEOUT_SECONDS` | Oracle `imp` (2.88.94) | `7200` | the import step's `timeout_seconds` (and its copy into a container) |
+| `env.IMP_LENGTH_SEMANTICS` | Oracle `imp` | `BYTE` | its `length_semantics` (`CHAR`: a pre-9i single-byte dump loaded in two passes) |
+| `env.IMP_DEFAULT_TABLESPACE` | Oracle `imp` | `USERS` | its `default_tablespace` |
+| `checkdb_timeout_seconds`, `checkdb_jobs` | every restore entry (stated since 0.39.0) | `3600`, `1` | `verify-restore`'s `consistency_timeout_seconds` / `consistency_jobs`, now required there |
+
+The steps now refuse a request without them, so a restore continued from a plan written before 1.518
+is refused by name - start it again. The master's six such entries were written on 2026-12-09.
+
+**And the values `restore-by-id` read when the env said nothing** (1.518 phase 4): an Oracle entry
+states `env.ORACLE_SID` (it had taken `FREE`; every master entry states it), a PostgreSQL one
+`env.PGDATA` (`/var/lib/postgresql/18/docker`) and `env.PG_STAGING`
+(`/var/lib/postgresql/dbabrain_staging`) - written onto the master's three on 2026-12-09, and by
+`restore-add` onto a new entry, where the operator sees and corrects them.
+
+The constants stay in `lib.integrity` as the value `upgrade-config` writes, never read by a run. A Linux
+restore target whose `target.remote_command_timeout_seconds` is `0` is refused when the SSH session opens
+(it had fallen back to 30 s written in the code); every record states 60.
 
 **No fallback for a backup's timeout either** (the operator, 2026-11-14: *remove it*). The request
 builder handed a backup script `timeout or 3600`, so a job whose window stated `0` ran under an hour
@@ -1845,6 +2200,7 @@ only workaround was installing an SSH server to satisfy a check rather than a li
 | --- | --- | --- |
 | `ssh` | 22 | honoured |
 | `winrm` | 5985, or 5986 with `ssl: true` | dropped — a key is an SSH idea, and carrying one would make `spec_builder._ssh_password` suppress the password WinRM needs |
+| `wmi` (2026-12-07) | 135 | dropped, as for WinRM - see *An Oracle 8i export over WMI* below |
 | anything else, incl. `local` | — | refused: `local` would back up the dbabrain container under the target's name |
 
 An explicit `cmd_access.port` still wins. Defaulting to 22 regardless of method was harmless while
@@ -1853,6 +2209,46 @@ port and report the host unreachable, which is the least informative way to be w
 
 Nothing about the SSH path moved. The fourteen entries running when this changed were re-resolved
 side by side against the old rule: same access, same port, same key file for every one.
+
+### An Oracle 8i export over WMI (2026-12-07)
+
+The Oracle 8i databases run on Windows Server 2003 with no SSH, no WinRM and no PowerShell, and in
+NOARCHIVELOG mode, where RMAN backs a database up only while it is mounted - closed. They are
+backed up open, by `oracle_exp_windows.cmd` (`oracle_backup_method` `exp`): `exp` with the job's
+`EXP_PARAMS` (here `full=y consistent=y ...`, one point in time), then `imp` with `IMP_VERIFY_PARAMS`
+(`full=y show=y ...`), which reads the whole dump back and writes nothing to the database. The dump is
+catalogued `EXP_DUMP`. The entry reaches the host over `cmd_access` `wmi`, so the script runs under cmd.exe.
+
+| What the host lacks | What the run does instead |
+| --- | --- |
+| an exit code `exp` means | the verdict is the last line of `exp`'s own log, `Export terminated successfully`; it exited 0 after a failed login |
+| Windows credentials to hand on (a process started over WMI) | Oracle's NTS adapter fails (ORA-12640) for every login while the host's `sqlnet.ora` asks for it, so with `EXP_SQLNET_AUTHENTICATION_SERVICES` `(NONE)` the script points `TNS_ADMIN` at its own folder holding that value, removed when it ends; the host's files are untouched (`host` keeps the host's own). `exp` logs in as `EXP_USER` / `EXP_PASSWORD` (`env_secrets`), `as sysdba` when `EXP_CONNECT_AS` says so, through a parameter file deleted on every way out |
+| an answer to a prompt | stdin is `nul`: a refused login made `exp` ask for a username again and wait for ever |
+| SHA-256 | the `FILE` line leaves `sha256` empty; `run_backup` reads the dump over the drive's administrative share (`file-checksum`), checks the size against the line's, and fails the run when they differ or the file is not there |
+| SMB2 | the share is read with `smbclient` at the instance's `cmd_access.smb_min_protocol` (`NT1`); the offload sets it on the source share. A host reached over `wmi` that states none is refused by name - the dialect is never assumed from the transport |
+| a script to delete a file with its facts held | the dump is released at the source once its encrypted repository copy is proven (`offload_delete_source` `true`, rule R57 - 2.88.31): `delete-verified-file` looks at it, hashes it and deletes ONE file over the same share, every fact held as the PowerShell script holds it |
+
+Every setting is required on the job's `env` - the script holds no `exp` or `imp` option of its own:
+`ORACLE_HOME`, `ORACLE_SID`, `NLS_LANG` (the database's own character set, or `exp` converts the data),
+`EXP_PARAMS` (must hold `full=y`; `userid`, `file`, `log` and `parfile` are the script's and refused),
+`EXP_SQLNET_AUTHENTICATION_SERVICES` (`(NONE)` or `host`), `EXP_USER`, `EXP_CONNECT_AS`
+(`sysdba` | `normal`), `EXP_VERIFY` (`imp_show` | `none`) and `IMP_VERIFY_PARAMS` with `imp_show`,
+`BACKUP_LEVEL` `0` (an export is always whole); `ORACLE_BACKUP_METHOD` is the entry's, handed by the
+loader; `EXP_PASSWORD` comes from `env_secrets`. `RETENTION_DAYS` comes from `cleanup_retention`,
+in whole days - `keep` on an entry that releases its dumps (the release is then their only deleter, and
+the repository's `offload_retention` is how long a dump is kept: 15 days for the two 8i hosts, exported every 4 days,
+the operator, 2026-12-08). One dump and its log per run, `<SID>_FULL_<YYYYMMDD_HHMMSS>Z.dmp` / `.log`, UTC.
+
+**Export as a login other than SYS.** Oracle gives SYS no read-only transaction, so `consistent=y`
+holds no point in time for SYS (from 9i `exp` refuses it, EXP-00105; 8i says nothing). A run as SYS (or as any login AS SYSDBA, which is a SYS session)
+that asked for `consistent=y` says so in the catalog note (`as SYS - consistent=y is not honoured for
+SYS`); the fix is a login with `EXP_FULL_DATABASE`. Step 3's message names what the backup holds as the
+script says it, on an `INSTANCE_METADATA=` line (users, roles, grants and tablespace definitions) - never
+RMAN's controlfile and spfile; an `exp` / `expdp` entry whose script says nothing gets an export's line.
+
+While the script runs, its text - the password among its environment - is a `.cmd` in
+`%SystemRoot%\Temp`, which only its owner reads; the runner takes it out of the registry before the
+command starts.
 
 ## Retention cleanup: two commands, two conditions
 
@@ -1876,7 +2272,11 @@ with, so the two cannot drift — through `common`'s `prune-backup-files` (`docs
 is the deprecated spelling and is multiplied on the way in). Oracle and PostgreSQL entries are
 listed from the host; a SQL Server entry is listed **through the instance, with the job's own
 login** (`MSSQL_USER`, `env_secrets.MSSQL_PASSWORD`) since 0.26.0, and skipped by name only when
-the job states none. **A PostgreSQL entry is reported on and never deleted from**, `--apply` or
+the job states none. **`sa` is never assumed** (1.518, 2.89.19 - the operator, 2026-12-10: *sa must not be the
+default*): a job whose entry hands `MSSQL_PASSWORD` states `env.MSSQL_USER` (stated table, `BACKUP_JOB`), and
+one that does not is refused in its own run and named by the prune; the Linux backup and drill scripts refuse an
+empty `MSSQL_USER` instead of `${MSSQL_USER:-sa}`. `upgrade-config` writes the `sa` such a job ran as, where a
+reader sees it and can name a login of its own. **A PostgreSQL entry is reported on and never deleted from**, `--apply` or
 not: a base backup is a directory in a chain, and the backup script removes whole chains itself.
 Each run writes its own `job_runs` row under `backup_restore.prune_job.<backup_id>.<job>`, so "did
 the cleanup run" is a different question from "did the backup run".
@@ -2036,6 +2436,25 @@ product). The share-driven path keeps its own clean-up (`delete-backup`, by rete
 The END message says `plain files deleted: N of M staged copy(ies), B bytes`; the clean-up's message
 adds *K of them left by an earlier run*.
 
+**Each file's outcome on its row, by what the delete checked** (1.510, G-04, catalog version 14). After
+ORD 504 the plain copies of the restored database sat on three machines and nothing said which were gone; the
+operator: *file by file, fully verified before each is cleaned*. A decrypted copy is deleted by the
+catalog's own facts - the plaintext's `plain_size_bytes` / `plain_sha256` recorded when it was encrypted
+(the decryption already refused any other bytes). Then each `restore_run_files` row says:
+
+| Outcome | Row |
+| --- | --- |
+| deleted - its size and sha256 matched where it lay, removed, its absence read back | `target_deleted_at` and `target_checked_at` now, `target_on_disk` false, `target_checksum_matches` true |
+| already gone | `target_on_disk` false, `target_checked_at` now - no `target_deleted_at`: dbabrain did not delete it |
+| still there, its bytes read by the host | `target_on_disk` true, `target_checksum_matches` by the hash the host took (never by the reason's words) |
+| still there, not read (refused before the hash, no answer) | nothing written - a row is never written from a guess |
+
+The store holds the first by a constraint (`ck_restore_run_files_target_deleted`: a row with
+`target_deleted_at` is gone and matched). A row the store would not take, or a staged file with no row,
+is a warning on the restore (`record_error`), never swallowed. Every file left in the clear is named in
+the warning and the step 10 message with its status and reason (five, then a count); the count line
+says what *deleted* was proven by.
+
 ## Useful Manual Queries
 
 ```sql
@@ -2075,14 +2494,14 @@ block `run-sqlcmd` takes): this app says which file, as the target sees it, and 
 log files go (`move_files` - the logical names are still read on the server with `RESTORE
 FILELISTONLY`), and `common/restorestep/sqlserver.py` writes the statement - the one place a SQL
 Server RESTORE is written, shared with the drills (rules R43, the operator's choice). The text is
-the text this app wrote before, byte for byte (`tests/test_one_sqlserver_restore_statement.py`,
+the text this app wrote before, byte for byte (`tests/common/test_one_sqlserver_restore_statement.py`,
 against what 0.23.0 emitted), except that a quote in a name or path is now escaped for the two
 literals it sits in. The recovery, the recovery model, CHECKDB and the resume probe of an
 interrupted LOG chain are `run-sqlcmd` batches as before. Every value is resolved here: the
 instance, the SQL login, the host login, the timeouts. `common` reads no configuration and runs exactly the command
 this app used to run itself: the same `Invoke-Command` wrapper for a Windows target, the same
 `export PATH=…; sqlcmd … -C -b` over SSH for a Linux one - held byte for byte by
-`tests/test_the_sql_server_restore_runs_through_common.py`, because the Windows path cannot be
+`tests/backup_restore/test_the_sql_server_restore_runs_through_common.py`, because the Windows path cannot be
 proven from the Linux labs. What the app still owns is every decision: which files, which
 statements, what exit code 0 with *Msg 3013* in it means, when a lost connection is safe to retry
 and when a RESTORE LOG's state has to be inspected first.
@@ -2642,7 +3061,7 @@ holding the backup files*. Decided 2026-11-16, the existing `server_metadata` bl
   "node"` where one replayed metadata (the export it read), and `repository_path: ""` on backup entries
   that export it.
 - `dbabrain.backup_restore.instance_bundle_store`; held by
-  `tests/test_a_restores_metadata_comes_from_where_its_entry_says.py`.
+  `tests/backup_restore/test_a_restores_metadata_comes_from_where_its_entry_says.py`.
 
 ## A Physical Restore Brings the Source's Logins With It
 
@@ -2730,15 +3149,23 @@ is the cleanup's (`pg_archivecleanup: before the oldest base backup kept`). On 2
 twenty such segments, well inside their 7-day window, engaged the lockdown before this rule
 existed.
 
+**A file the offload released while the scrub ran is the offload's** (2.1.0, 1.508). The scrub lists
+its rows, then hashes them; the offload deletes a file at source once its repository copy is verified
+and marks the row pruned - possibly in between. So before a missing file counts as gone, its row is
+read again (`BackupCatalogStore.pruned_now`): pruned by then, it is reported as pruned with the row's
+own `pruned_by`, and no check is recorded against it. On 2026-12-03 three of the store's WAL segments,
+released at 17:29:36-40Z and hashed at 17:29:42Z, engaged the lockdown for 34 hours.
+
 **What ransomware leaves is looked for too** (0.35.0, 1.219). After each successful run the entry's
 backup folder is listed by `lib.integrity.RANSOM_MARKERS` only - `read-me*.txt`, `*.L0CK3D`,
 `*README*`, `*DECRYPT*`, `*RESTORE_FILES*`, `*HOW_TO_RECOVER*`, `*.locked`, `*.encrypted`, `*.crypt`,
 `*.crypted` - through `file-checksum`'s folder form, so a clean folder costs one listing. A hit is
 not a backup: the alert is CRITICAL (`RANSOM MARKERS in <folder>: ...`), the names are in the run's
 metadata, and the lockdown is engaged. And each file the run wrote is held to the sizes of the same
-database's and type's earlier backups: three times the median or a third of it is a WARNING
-(`SIZE far from its history: ...`, `size_anomalies`) - encrypted data does not compress. Fewer than
-five earlier files is no history to judge by. **Not yet**: a canary file with a known hash in each
+database's and type's earlier backups: the entry's `size_anomaly_factor` times the median or that
+fraction of it (3 written) is a WARNING (`SIZE far from its history: ...`, `size_anomalies`) - encrypted
+data does not compress. Fewer earlier files than its `size_history_min` (5 written) is no history to
+judge by. **Not yet**: a canary file with a known hash in each
 folder (it has to be written onto every host first).
 
 A verified run says so: `... finished: done - 3/3 file(s) hashed and verified`, and the run row's
@@ -2760,6 +3187,30 @@ a removed row. It exits 1 when a chain is broken. Rows from before 0.35.0 have n
 counted (`before_chain`), not judged. A check, a state change or an offload is not an edit: those
 fields are outside the hash. **Not yet**: the copy of each chain's head off the estate. Without it,
 someone who rewrites every hash from the start goes unseen. It needs the vault (V-1, D2).
+
+### Correcting a file's type: `catalog-correct` (2.1, G-25)
+
+```bash
+python -m dbabrain.backup_restore.cli catalog-correct @correct.json
+# {"file_id": 4711, "was": "FULL", "value": "EXP_DUMP", "reason": "an export catalogued before EXP_DUMP existed",
+#  "by": "<operator>", "apply": true}
+```
+
+The two first Oracle 8i dumps were catalogued `FULL` before `EXP_DUMP` existed, and were retyped by a
+scratch script that wrote the live store - and `file_type` is in the row hash, so the honest retype read
+as tampering. The command takes the type the row holds (`was`) and the one it should hold (`value`), never
+guessing either:
+
+- the row holds `was`: the new type goes to the file and to every row that copies it (checks, restore files,
+  copy attempts, chain files), recorded `how: applied` with the tables and row counts;
+- the row already holds `value` (changed outside dbabrain): only the record is written, `how: recorded`, and
+  only when the row's own hash proves it was written as `was`;
+- a hashed row whose hash no longer holds as it stands is refused - something else changed it, and a
+  correction would bury that.
+
+Without `apply` the answer says what would be written. `reason` and `by` are required. Each correction is a
+row of `catalog_corrections` (docs/01, schema 15); `catalog-verify-chain` hashes a corrected row as it was
+written and counts it under `corrected`. Only `file_type` can be corrected.
 
 ### Choosing a clean restore point after an attack: `restore-candidates` (0.35.0, 1.244)
 
@@ -2798,8 +3249,8 @@ backfill does three things:
 1. It hashes every file in each folder the entry's jobs write to, **on the server itself**, with one
    `file-checksum` call per folder in its `folder` form, through the container's mounts when there
    is one.
-2. It leaves out what the catalog already holds, and any file modified in the last 10 minutes
-   (`BACKFILL_SETTLE_SECONDS`), which may be a backup still being written.
+2. It leaves out what the catalog already holds, and any file modified within the entry's
+   `backfill_settle_seconds` (600 written), which may be a backup still being written.
 3. It records the rest with `baseline = 'backfill'` and `engine_verify = 'not_run'`. Each file's
    type and database come from the scripts' layout `<DB>/FULL|DIFF|LOG/`, and `_cert/` is CERT.
 
@@ -2818,6 +3269,72 @@ writes nothing new.
 
 One thing a listing cannot give, said rather than guessed: a level run's controlfile piece is written
 under the level's FORMAT, so its name reads as that level. A listed file the layout does not catalogue is counted in `not_a_backup`.
+A WAL segment backfilled here carries its chain coordinates from its name and size (1.570).
+
+### Chain coordinates: `catalog-chain-coordinates` (1.570)
+
+The operator, 2026-12-11: *store first_lsn, last_lsn, checkpoint_lsn, database_backup_lsn, differential_base_lsn
+when a backup file is catalogued, and compute the log chain by LSN instead of by date; for PostgreSQL and Oracle
+too*. Each catalogued full, diff and log carries its place in its engine's log sequence - the six `chain_*`
+columns of `backup_files` ([`01_runtime_store.md`](./01_runtime_store.md), schema 17) - which the restore page
+reads its chains by ([`06_reports_app.md`](./06_reports_app.md), *Restore points*). Where each comes from:
+
+| Engine | When the file is catalogued | Asked of the source |
+| --- | --- | --- |
+| SQL Server | - | right after the run, `msdb.dbo.backupset` joined to `backupmediafamily` by `physical_device_name` (the path the engine wrote): `first_lsn`, `last_lsn`, `checkpoint_lsn`, `database_backup_lsn`, `differential_base_lsn`, each turned to text by the instance |
+| PostgreSQL | a WAL segment's from its name and size; a base backup's from its manifest's `WAL-Ranges` and, for an incremental, its parent's - `pg_basebackup_database.sh` prints them on its receipt (`wal_ranges=`, `parent_wal_ranges=`) | nothing |
+| Oracle | - | right after the run, `V$BACKUP_PIECE` by handle and its set's `V$BACKUP_DATAFILE` (min `checkpoint_change#`; a level 1's min `incremental_change#`, a datafile created since its parent left out; `resetlogs_change#`) and `V$BACKUP_REDOLOG` (min `first_change#`, max `next_change#`; one redo thread only) |
+
+A receipt line may carry `chain=` - the six numbers comma-separated, empty where unknown - for a script that
+knows them itself; none prints it yet. The source is asked through **`run-sql`, read only**, with the login the
+inventory names for the instance (`request_fill.sql_connection`, as `source_clock` reads a clock), 200 paths a
+statement (`backup_restore.chain_coordinates`). **It never changes the run's verdict**: an answer it could not
+get - no login, a refused view, the source down - is said on the run's catalog summary (`chain_coordinates`) and
+the files keep NULL, read by order on the page.
+
+The rows catalogued before 2.1.0 are filled by the same reading:
+
+```bash
+python -m dbabrain.backup_restore.cli catalog-chain-coordinates --backup-id ACME_MSSQL_SALES_LOG            # dry run
+python -m dbabrain.backup_restore.cli catalog-chain-coordinates --backup-id ACME_MSSQL_SALES_LOG --apply
+```
+
+It reads the entry's fulls, diffs and logs that have no coordinate at all (`files_without_coordinates`, oldest
+first, `--max-files` 5000 a run, answered `truncated` when there were more - run it again), whatever their state:
+a file pruned from its server is still on the page, and its source may still know it. msdb keeps a file's history
+until its own cleanup (`sp_delete_backuphistory`), an Oracle controlfile its pieces for
+`CONTROL_FILE_RECORD_KEEP_TIME` - older files are answered `not_known` and stay as they are. A PostgreSQL WAL
+segment needs no source; a base backup catalogued before 2.1.0 keeps none (its manifest was not printed then)
+and its chain is read by order. A dry run unless `--apply`; a coordinate already written is never rewritten
+(`fill_chain_coordinates`), so a second pass writes nothing new. Exit 1 when a row could not be written.
+
+**The SQL Server planner reads its chain by LSN since 1.571** (the operator, 2026-12-11: *the backup page's file
+chains and the restore planner itself also read chains by these coordinates*). `restore-by-id`'s SQL Server plan
+lists the staged files' headers as before (`list-backup-files`: `first_lsn`, `last_lsn`, `checkpoint_lsn`,
+`differential_base_lsn` - the numbers `msdb.backupset` holds and the catalog keeps as `chain_*`). When every file
+the chain needs gave them (`_read_by_lsn`, `lib.chain_coordinates.restore_set` - the rule the restore page and
+the backup page read by):
+
+* the full is the newest at or before the moment, as before - with fulls A, B, C and one log L after them that
+  holds all three, a moment after L restores C + L, a moment between A and B restores A + L with STOPAT inside L;
+* the diff is the newest that **names** that full (`DifferentialBaseLSN` = its `CheckpointLSN`); a newer one of
+  another full is not applied and the run says so (*the DIFF ... is not restored - it names a base (LSN ...) that
+  is not this chain's (read by LSN)*) - in the order the plan applied it and the header check refused the whole
+  restore; the diffs and logs since the full are then listed once more;
+* the logs are walked from the base's last LSN while each begins where the one before ended, up to the first that
+  ends after the moment (to the latest: to the newest) - a log copied twice is applied once;
+* **a gap before the moment refuses the restore**, naming the file after it (*the backup chain is broken - a log
+  backup is missing before X: it starts at LSN ..., the chain read by LSN ends at LSN ...*) - never a restore
+  quietly stopped short. A gap after the moment does not matter.
+
+When a file the chain needs gave no LSN, the plan is exactly the order rule before it. The plan line says which
+(*SALES: full ... + log ... (read by LSN)* / *(read by catalog order)*; the `restore-full` step's `read_by`). The
+header check (`lib.integrity.sqlserver_chain_break`, 1.250) still runs on the set chosen: the engine's own proof.
+**Not changed:** the copy to another machine still narrows a SQL Server chain by the files' names and times
+(`lib.sqlserver_backup_chain`, in `common` - it has no LSNs); the share-driven workflow (`restore_database`)
+still chooses by time and holds its chain to the headers (`restore_chain_check`); a PostgreSQL restore replays the
+WAL it is given, its WAL already held to the segment names (`postgresql_wal_break`), and its incrementals are
+still every `_INCR` after the full by name; RMAN picks its own pieces by SCN.
 
 ## What `RESULT=ok` Proves — Liveness Is Not Enough
 
@@ -2934,7 +3451,7 @@ SRV01_MSSQL_FULL · 10. Backup process done
   `logging_on_run.enabled: false` - a config, not a rule here.
 - **A file known lost is said once.** The scrub no longer re-checks a file it already found
   `missing` (`files_to_check`), so the next runs of its entry are not CRITICAL for the same loss.
-- Held by `tests/test_a_backups_messages_follow_the_steps_of_its_flow.py`: each config (no repository,
+- Held by `tests/backup_restore/test_a_backups_messages_follow_the_steps_of_its_flow.py`: each config (no repository,
   every step on, encryption off, the delete off, the check off, no retention, the offload skipped), each
   failure and wait, every level, and every message through the real `notify` rules (logging and alert
   each on and off).
@@ -2976,7 +3493,7 @@ APP_TO_DRILL · 11. Restore process done | 11. Restore process FAILED at step N
 - **A failure** ends the restore at the step it was in - `11. Restore process FAILED at step N` with
   the engine's words. A copy-only run says 1, 2 and 11.
 - **Which chat** is the entry's `notify`, as for a backup.
-- Held by `tests/test_a_restores_messages_follow_its_steps_and_its_notify.py` (each engine, in place
+- Held by `tests/lib/test_a_restores_messages_follow_its_steps_and_its_notify.py` (each engine, in place
   and remote, server and repository, metadata on and off, encrypted or not, copy only, a failure at each
   step, and every message through the real `notify` rules) and `test_a_restores_messages_follow_its_flow.py`
   (the words).
@@ -3039,7 +3556,7 @@ target down first — with `SHUTDOWN ABORT`, deliberately:
   running regardless). On the entry's own 02:00–05:00 window that is a drill that hangs until
   morning, every time the target lands in that state.
 
-`tests/test_oracle_restore_shutdown.py` guards it, including a regression test that fails if
+`tests/lib/test_oracle_restore_shutdown.py` guards it, including a regression test that fails if
 `SHUTDOWN IMMEDIATE` is reintroduced anywhere in the script.
 
 ## The Drill's Own Machines Must Be in the Monitoring Estate
@@ -3066,7 +3583,11 @@ Every restore entry carries `server_id` (the machine the backup is read from) an
 entries always did; the SQL Server engine entries put an `id` inside `source` and `target`, and
 three of those `target.id` values were labels with an address baked in (`LABSQL-DOCKER-…`) that
 matched nothing in `db_instances.json`. `source` and `target` now hold connection details only;
-`source.id` / `target.id` are still read, and lose to the entry's own ids when both are present.
+`source.id` (and `source.server_id`) / `target.id` are refused by name since 2.1 (1.518, one spelling), with
+every other old spelling of the two blocks (`password_env`, `sql_password_env`, `api_link_get_cer`,
+`restore_sql_*`: `config.OLD_BLOCK_SPELLINGS`); `common.cli upgrade-config` writes them in the one read
+(field-names and restore-machine-ids, the `sources[]` form included). The flat `source_id` / `target_id` of
+the `sources[]` form are still read.
 
 `check-references` holds both ids to the inventory (`restore source -> instance`,
 `restore target -> instance`). A target nobody monitors is registered **inactive** —
@@ -3583,17 +4104,15 @@ follow the level 0.
 
 **Stated once, on the backup entry** (1.232). The window belongs to the directory, and one entry is
 one directory. `backups[].cleanup_retention` (the integer or the object) applies to every job of
-the entry that states none, and a job that states its own keeps it. A job and its entry stating
-different values is a `check-objects` violation, and `backup-add` refuses it. `upgrade-config`
+the entry; since 1.518 a job never states one (each field in one place, above). `upgrade-config`
 step `retention-per-type` moves the jobs' values onto the entry: jobs that agree become the
 integer and nothing changes. Jobs that differ become the object, each job's value on the types it
 writes and the longest as `default`, and the change is named, because until then the shortest
 job's window cut every type. On the master's configuration (2026-11-03) all 40 entries fold into
 the integer. **Run it with the deploy that carries 0.35.0, not before:** a worker on 0.34 reads
 the retention from the jobs only.
-The reference's site for jobs says `inherited_from: backup_restore.backups[]`, so `check-objects`
-does not report a job as missing the field when its entry states it. The first 0.35 deploy
-(2.87.64) reported 49 such jobs before this was added.
+The reference's site is the entry (`backup_restore.backups[]`) since 1.518. The first 0.35 deploy
+(2.87.64) reported 49 jobs as missing the field before the jobs' site inherited it from the entry.
 
 `list-backups` prints each job's windows, and with the per-type form its point-in-time reach
 (T3, 1.233). Every backup run records both in the catalog (`backup_runs.retention_json`,
@@ -3735,6 +4254,27 @@ unconditional until 0.34.0, and twice a restore that had finished and verified w
 with a timeout alert, by a pass that wrote in the same second (a lab Oracle restore on 2026-10-18,
 a lab PostgreSQL one on 2026-10-19). `update_job_run(..., only_if_running=True)` is a compare-and-set;
 a row it did not write is neither reported nor alerted.
+
+**The catalog's own row is closed only when its process has ended (2.1.0, 1.506).** The reaping above
+closes the `job_runs` row; nothing closed a `restore_runs` row (a restore, a copy-only, an offload),
+which stayed `copying` for ever when its process died: 14 offloads of containers a deploy replaced
+(2026-11-14 to 2026-12-03) showed in flight on the backup page, and the deploy's wait-until-quiet
+never saw the worker quiet. Each run now records the process that owns it (`claim_pid`, `claim_node`,
+`claim_started`, catalog version 12), and `schedule.close_ended_restore_runs` - at the top of each
+restore scan and each offload pass - closes a run **on proof only, never on age**
+(`run_claim.ended_verdict`):
+
+| The open run | |
+| --- | --- |
+| This host, pid alive (and the same process by its start marker) | **left, whatever its age** - a run past its time is its job's timeout to stop |
+| This host, pid gone or held by a later process | closed |
+| A host name this node no longer has - its `claim_node`, or for a row made before 2.1.0 the claims `job_runs` / `job_runs_history` wrote under that host (`hosts_claimed_by_node`) | closed: its processes ended with the container |
+| Another node's run, or a row with nothing to check | left |
+
+A closed run gets `phase = error`, `ended_at`, and an `error_text` naming the proof; its files still
+`copying` become `interrupted` (a SQLite catalog made before version 12 refuses that verdict: the run
+is closed and its files stay `copying`, said in the log line). One log line per run, no alert - the
+failure it records was the run's own.
 
 The reaper **does not stop anything**. Process control belongs to the daemon, which already
 kills a command that overruns its own timeout; stopping a restore mid-`RESTORE DATABASE`

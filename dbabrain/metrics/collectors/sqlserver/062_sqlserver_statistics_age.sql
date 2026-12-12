@@ -1,6 +1,12 @@
 -- MAINTENANCE_STATISTICS_AGE (SQL Server): stale statistics per database.
 -- Reports statistics on user tables (> 1000 rows) that are either old (last updated > 30 days
--- ago, or never) or heavily modified since the last update (modification_counter > 20% of rows).
+-- ago, or never) or modified past the engine's own auto-update threshold since the last update.
+--
+-- That threshold is the engine's, not a fixed 20 % (2.1.0, the 2026-12-11 SQL Server audit, (d) 9): from
+-- compatibility level 130 SQL Server updates a statistic after MIN(500 + 0.20 n, SQRT(1000 n))
+-- modifications ("Statistics", Microsoft Learn) - 44 721 on a 2-million-row table, not 400 000 - and
+-- before 130 after 500 + 0.20 n. A statistic past it is one auto-update has not caught up with (it
+-- updates at the next compile that reads it, or never with AUTO_UPDATE_STATISTICS off).
 -- Stale stats drive bad cardinality estimates and poor plans. Uses sys.dm_db_stats_properties
 -- (per-database TRY/CATCH covers very old builds without it).
 --
@@ -42,7 +48,11 @@ BEGIN
           AND sp.rows > 1000
           AND (sp.last_updated IS NULL
                OR sp.last_updated < DATEADD(day, -30, GETDATE())
-               OR sp.modification_counter > (sp.rows * 0.20));';
+               OR sp.modification_counter >
+                  CASE WHEN (SELECT compatibility_level FROM sys.databases WHERE database_id = DB_ID()) >= 130
+                            AND SQRT(1000.0 * sp.rows) < 500 + 0.20 * sp.rows
+                       THEN SQRT(1000.0 * sp.rows)
+                       ELSE 500 + 0.20 * sp.rows END);';
     BEGIN TRY EXEC sys.sp_executesql @sql; END TRY BEGIN CATCH END CATCH;
     FETCH NEXT FROM db_cursor INTO @db;
 END
@@ -112,7 +122,7 @@ FROM (
         CAST(CAST((SELECT COUNT(*) FROM #st) AS varchar(12)) AS varchar(64)) AS metric_value,
         CAST('count' AS varchar(32)) AS metric_unit,
         CAST(CASE WHEN EXISTS (SELECT 1 FROM #st) THEN 'WARNING' ELSE 'OK' END AS varchar(16)) AS status,
-        CAST(N'stale_statistics(>1000 rows, >30d old or >20% modified)=' + CAST((SELECT COUNT(*) FROM #st) AS nvarchar(12))
+        CAST(N'stale_statistics(>1000 rows, >30d old or modified past the auto-update threshold)=' + CAST((SELECT COUNT(*) FROM #st) AS nvarchar(12))
              + N' over_90d=' + CAST((SELECT COUNT(*) FROM #st
                                      WHERE last_updated IS NULL OR DATEDIFF(day, last_updated, GETDATE()) > 90) AS nvarchar(12))
              + N' stale_and_modified=' + CAST((SELECT COUNT(*) FROM #st

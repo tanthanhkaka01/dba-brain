@@ -35,7 +35,7 @@ duration pushes the next one further out.
 That was not true until 2026-09-19. ``sql_tasks`` measured from ``finished_at`` and the reports app
 from the moment the last send completed, so one estate ran three different meanings of the same
 field. What each app passes as ``last_run`` is listed in ``docs/configuration.md`` §5, and
-``tests/test_repeat_interval_is_measured_from_start.py`` holds them to it.
+``tests/backup_restore/test_repeat_interval_is_measured_from_start.py`` holds them to it.
 """
 
 from __future__ import annotations
@@ -335,6 +335,37 @@ def window_of(record: Any, *, context: str = "time_window") -> TimeWindow | None
         return parse_time_window_config(record, context=context).time_window
     except RuntimeError:
         return None
+
+
+def longest_gap_seconds(windows: list[TimeWindow | None]) -> int | None:
+    """The longest stretch these schedules together allow between two runs - a database's RPO as its backup jobs
+    are configured (2.1, 1.568; the operator, 2026-12-11: *RPO is the log backup's config, 900s for one database*). Each job
+    is run as the scheduler runs it - due once ``repeat_interval`` has passed since its last start, and then at the
+    first moment its window is open - over three weeks of a calendar (a weekly full, a diff on the other six days, a
+    dump every 331,200s in a 02-04 window), the runs of all of them merged, the longest gap of the last two weeks
+    taken. ``None`` when none has an interval (manual only)."""
+    scheduled = [w for w in windows if w is not None and w.repeat_interval and w.repeat_interval > 0]
+    if not scheduled:
+        return None
+    begin = datetime(2026, 1, 5)            # a Monday; the calendar's own dates are never read
+    end = begin + timedelta(days=21)
+    moments: list[datetime] = []
+    for window in scheduled:
+        repeat = timedelta(seconds=int(window.repeat_interval))
+        current = begin
+        while current < end:
+            # The scheduler looks every few seconds; a minute is fine enough for gaps of minutes to days.
+            while current < end and not is_time_window_open(window, current):
+                current += timedelta(minutes=1)
+            if current >= end:
+                break
+            moments.append(current)
+            current += repeat
+    moments.sort()
+    settled = [m for m in moments if m >= begin + timedelta(days=7)]
+    if len(settled) < 2:
+        return int((end - begin).total_seconds())
+    return int(max((b - a).total_seconds() for a, b in zip(settled, settled[1:])))
 
 
 def is_time_window_open(time_window: TimeWindow | None, current: datetime) -> bool:

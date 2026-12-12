@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from dbabrain.lib import chain_coordinates as coords
 from dbabrain.lib import integrity
 
 #: The rows read per server, each kind. The newest are the question; a server with years of 15-minute
@@ -303,7 +304,14 @@ def build_chains(backup_rows: list[dict], chain_rows: list[dict]) -> dict[int, d
     counts; an incremental of another engine builds on the one before it, so every one since the full
     does. Logs: every one after the last of those (or the full) up to the file itself. By the
     catalog's order of ending - the engine's own check of the chain (LSNs, WAL names) is the
-    restore's, before it restores anything."""
+    restore's, before it restores anything.
+
+    **Read by the engine's numbers where the catalog holds them** (2.1.0, 1.571; the operator, 2026-12-11) -
+    :func:`dbabrain.lib.chain_coordinates.restore_set`, the rule the restore page and the restore planner read
+    by: a diff onto the base it names, the logs walked from the base's point while each begins where the one
+    before ended. A gap is said (``broken``) and the chain is not complete. A file the reading needs that
+    carries no coordinates keeps the order above. ``readBy`` names the numbers only where they gave another
+    chain than the order would."""
     groups: dict[tuple[str, str], dict[str, list[dict]]] = {}
     for row in chain_rows:
         if _level(row) in ("full", "diff", "log"):
@@ -325,7 +333,8 @@ def build_chains(backup_rows: list[dict], chain_rows: list[dict]) -> dict[int, d
                                "note": "the catalog holds no full backup of this database taken before this file"}
             continue
         at, since = _moment(row), _moment(full)
-        cumulative = str(row.get("engine") or full.get("engine") or "") == "sqlserver"
+        engine = str(row.get("engine") or full.get("engine") or "").lower()
+        cumulative = engine == "sqlserver"
         before = [d for d in group["diff"] if since < _moment(d) < at]
         if level == "diff":
             diffs, logs = ([] if cumulative else before) + [row], []
@@ -335,6 +344,20 @@ def build_chains(backup_rows: list[dict], chain_rows: list[dict]) -> dict[int, d
             logs = [entry for entry in group["log"] if base < _moment(entry) <= at]
             if not any(int(entry["file_id"]) == file_id for entry in logs):
                 logs.append(row)
+        read = _by_coordinates(row, level, full, group, engine=engine, cumulative=cumulative)
+        read_by, broken, note = "", "", ""
+        if read is not None:
+            by_full, by_diffs, by_logs, broken, note = read
+            word = coords.WORD.get(engine, "position")
+            if by_full is None:
+                chains[file_id] = {"full": None, "diffs": [], "logs": None, "complete": False, "onRepository": False,
+                                   "missing": [], "missingCount": 0, "selfGone": not _can_be_had(row),
+                                   "note": note, "readBy": word, "broken": ""}
+                continue
+            ids = [int(r["file_id"]) for r in (full, *diffs, *logs)]
+            if broken or ids != [int(r["file_id"]) for r in (by_full, *by_diffs, *by_logs)]:
+                read_by = word
+            full, diffs, logs = by_full, by_diffs, by_logs
         needed = [full, *diffs, *logs]
         gone = [r for r in needed if not _can_be_had(r)]
         chains[file_id] = {
@@ -342,14 +365,78 @@ def build_chains(backup_rows: list[dict], chain_rows: list[dict]) -> dict[int, d
             "logs": ({"count": len(logs), "from": _moment(logs[0])[0], "to": _moment(logs[-1])[0],
                       "onRepository": sum(1 for r in logs if r.get("offload_state") == "verified"),
                       "onServer": sum(1 for r in logs if _on_server(r)["state"] == "present")} if logs else None),
-            "complete": not gone,
             "onRepository": all(r.get("offload_state") == "verified" for r in needed),
-            "missing": [str(r.get("file_name")) for r in gone[:5]], "missingCount": len(gone), "note": "",
+            "complete": not gone and not broken,
+            "missing": [str(r.get("file_name")) for r in gone[:5]], "missingCount": len(gone), "note": note,
+            # Which numbers the chain was read by - only where they gave another chain than the catalog's order
+            # (2.1.0) - and the gap that breaks it, said.
+            "readBy": read_by, "broken": broken,
             # The file itself is nowhere any more - a chain its retention swept, which is history, not
             # an alarm. The alarm is a file still kept whose chain lacks a piece.
             "selfGone": not _can_be_had(row),
         }
     return chains
+
+
+def _coords(row: dict) -> coords.Coordinates:
+    return coords.of(row)
+
+
+def _by_coordinates(row: dict, level: str, full: dict, group: dict[str, list[dict]], *, engine: str,
+                    cumulative: bool) -> tuple[dict | None, list[dict], list[dict], str, str] | None:
+    """``(full, diffs, logs, broken, note)`` of ``row``'s chain read by its engine's numbers
+    (:func:`dbabrain.lib.chain_coordinates.restore_set` - one rule with the restore page and the planner), or
+    ``None`` when a file the reading needs carries none: the order rule then, as before 2.1.0. ``full`` is
+    ``None`` when the base a diff names is not in the catalog (``note`` says so)."""
+    word = coords.WORD.get(engine, "position")
+    at, since = _moment(row), _moment(full)
+    if level == "diff":
+        # A diff restores onto the base it names, wherever that lies in time: a SQL Server differential onto
+        # its full, an incremental onto the backup before it - followed back to a full.
+        lineage, current = [row], row
+        while True:
+            earlier = sorted([r for r in (group["full"] if cumulative else group["full"] + group["diff"])
+                              if _moment(r) < _moment(current)], key=_moment)
+            read, parent = coords.named_parent(engine, _coords(current), [(r, _coords(r)) for r in earlier])
+            if not read:
+                return None
+            if parent is None:
+                if not cumulative:
+                    # Only the incrementals since the newest full before the page's rows are loaded: one this
+                    # names may lie before them. Not said as missing on that - the order, as before.
+                    return None
+                return None, [], [], "", (f"read by {word}: the full it names ({word} "
+                                          f"{_coords(current).diff_base}) is not in the catalog")
+            if _level(parent) == "full":
+                return parent, ([] if cumulative else lineage[:-1]) + [row], [], "", ""
+            lineage.insert(0, parent)
+            current = parent
+    if coords.no_place(row.get("file_type"), row.get("file_name")) or not _coords(row).is_log:
+        return None
+    diffs = [d for d in group["diff"] if since < _moment(d) < at]
+    logs = [entry for entry in group["log"] if since < _moment(entry) <= at
+            and not coords.no_place(entry.get("file_type"), entry.get("file_name"))]
+    if not any(int(entry["file_id"]) == int(row["file_id"]) for entry in logs):
+        logs.append(row)
+    found = coords.restore_set(engine, (full, _coords(full)), [(d, _coords(d)) for d in diffs],
+                               [(entry, _coords(entry), True) for entry in logs], cumulative=cumulative,
+                               through=lambda item: int(item["file_id"]) == int(row["file_id"]))
+    if found is None:
+        return None
+    note = "; ".join(f"{item.get('file_name')} passed over: {why}" for item, why in found.passed)
+    if found.reached:
+        return full, list(found.diffs), list(found.logs), "", note
+    walked = list(found.logs)
+    after = walked[-1].get("file_name") if walked else (found.diffs[-1] if found.diffs else full).get("file_name")
+    nxt = (f" - the next begins at {word} {_coords(found.stopped).first} ({found.stopped.get('file_name')})"
+           if found.stopped is not None else "")
+    if found.why == "gap":
+        broken = f"a log is missing after {after}: none begins at {word} {found.end}{nxt}"
+    elif found.why == "none":
+        broken = f"a log is missing after {after}: none holds its {word} {found.end}{nxt}"
+    else:
+        broken = f"this file does not continue the chain from {after} (another timeline, or a log already in it)"
+    return full, list(found.diffs), [*walked, row], f"read by {word}: {broken}", note
 
 
 def build_files(backup_rows: list[dict], restore_rows: list[dict], *, server_id: str,
@@ -716,7 +803,9 @@ def build_coverage(rows: list[dict], *, recovery_models: dict[tuple[str, str], s
     """Per server and database (1.252): the levels its present backups hold, how many are copied
     off the host, the last restore that used one - and what is missing, named. Complete is: a full,
     log or WAL backups, a copy off the host, a drill. A repository and a virus scan are not counted
-    until they exist (1.240 is off until V-1; 1.242).
+    until they exist (1.240 is off until V-1; 1.242). A database backed up by an export (``EXP_DUMP`` /
+    ``EXPDP_DUMP``) is asked for no log; one that holds every backup and lacks only a drill is
+    ``undrilled``, apart from ``incomplete`` (2.88.29).
 
     ``recovery_models`` - ``{(server_id, database): model}`` as collected (``DATABASE_CONFIG``,
     0.41.0, 1.396): a database in SIMPLE recovery has no log to back up, so none is asked of it; its
@@ -726,9 +815,10 @@ def build_coverage(rows: list[dict], *, recovery_models: dict[tuple[str, str], s
     for row in rows:
         key = (str(row.get("server_id") or ""), str(row.get("database_name") or ""))
         item = grouped.setdefault(key, {"server_id": key[0], "database_name": key[1],
-                                        "engine": row.get("engine"), "levels": set(), "files": 0,
+                                        "engine": row.get("engine"), "levels": set(), "types": set(), "files": 0,
                                         "offloaded": 0, "newest_full": None, "newest_diff": None,
                                         "newest_log": None, "last_restored": None})
+        item["types"].add(str(row.get("file_type") or "").upper())
         level = integrity.LEVEL_OF_FILE_TYPE.get(str(row.get("file_type") or "").upper())
         if level:
             item["levels"].add(level)
@@ -748,15 +838,34 @@ def build_coverage(rows: list[dict], *, recovery_models: dict[tuple[str, str], s
     for item in grouped.values():
         model = lowered.get((item["server_id"].lower(), item["database_name"].lower()), "")
         item["recovery_model"] = model
+        # Backed up by an export (exp / expdp, 2.88.28): a dump is the whole database at one moment and
+        # nothing replays after it - an 8i in NOARCHIVELOG has no log to back up. Asking for one read as a
+        # failing backup (the operator, 2026-12-08).
+        exported = bool(item["types"] & EXPORT_FILE_TYPES) and "log" not in item["levels"]
+        item["backed_up_by"] = "export" if exported else ""
         missing = []
         if "full" not in item["levels"]:
             missing.append("a full backup")
-        if "log" not in item["levels"] and model.upper() != "SIMPLE":
+        if "log" not in item["levels"] and model.upper() != "SIMPLE" and not exported:
             missing.append("log / WAL backups")
         if not item["offloaded"]:
             missing.append("a copy off the host")
         if not item["last_restored"]:
             missing.append("a restore drill")
-        out.append({**item, "levels": sorted(item["levels"]), "missing": missing,
-                    "status": "complete" if not missing else "incomplete"})
-    return sorted(out, key=lambda r: (r["status"] == "complete", r["server_id"], r["database_name"]))
+        out.append({**item, "levels": sorted(item["levels"]), "types": sorted(item["types"]), "missing": missing,
+                    "status": coverage_status(missing)})
+    return sorted(out, key=lambda r: (COVERAGE_ORDER.index(r["status"]), r["server_id"], r["database_name"]))
+
+
+#: The dump types of an export (``lib.integrity``): a database backed up this way is asked for no log.
+EXPORT_FILE_TYPES = frozenset({"EXP_DUMP", "EXPDP_DUMP"})
+#: Worst first. ``undrilled``: every backup a restore needs is held, none restored yet - nothing failed,
+#: and the page must not read as if it had (the operator, 2026-12-08: *do not let it look like a backup
+#: error*). ``incomplete``: a kind of backup or its copy is missing.
+COVERAGE_ORDER = ("incomplete", "undrilled", "complete")
+
+
+def coverage_status(missing: list[str]) -> str:
+    if not missing:
+        return "complete"
+    return "undrilled" if missing == ["a restore drill"] else "incomplete"

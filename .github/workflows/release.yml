@@ -65,7 +65,7 @@ jobs:
           DBABRAIN_LICENSE_CHECK: complete
         run: |
           python -m pip install ".[all]" -r requirements.txt pytest packaging
-          python -m pytest tests/test_third_party_notices_cover_every_installed_library.py -q -p no:cacheprovider
+          python -m pytest tests/tree/test_third_party_notices_cover_every_installed_library.py -q -p no:cacheprovider
 
       - uses: actions/upload-artifact@v4
         with:

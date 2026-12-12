@@ -22,7 +22,7 @@ Every command here takes a **JSON object** — inline, ``@path/to/request.json``
 (``-``) — parsed by the shared :func:`_read_json_request`. Never flags for the payload: it is the
 shape ``data/*.json`` already has, so config, a Telegram action and a shell caller pass the same
 object through untranslated, and a new field never breaks an existing caller.
-``tests/test_common_cli_json_contract.py`` holds every command to that, including new ones.
+``tests/common/test_common_cli_json_contract.py`` holds every command to that, including new ones.
 
 Three commands — ``add-sql``, ``metric-toggle`` and ``list-targets`` — predate the rule and
 still accept their original flag/word arguments, so pasted runbook lines keep working. The object
@@ -66,6 +66,7 @@ from dbabrain.common.cli_usage import (  # noqa: F401 - re-exported: every name 
     FILE_TRANSFER_USAGE,
     HOST_FACTS_USAGE,
     HOST_RESTART_USAGE,
+    HOST_UPDATES_USAGE,
     HOST_SERVICE_USAGE,
     INSTANCE_ACTIVE_USAGE,
     INVENTORY_SUMMARY_USAGE,
@@ -1197,7 +1198,7 @@ def read_app_commands(data_dir: str | Path | None = None) -> list[dict[str, Any]
     ``None`` and ``[]`` are different answers: no file is "not configured", an empty list is a node
     configured to run nothing. Read here with the shared JSON reader rather than through
     ``dbabrain.db.ops_status``, because ``common`` may not import ``db``
-    (``tests/test_import_boundaries.py``).
+    (``tests/tree/test_import_boundaries.py``).
     """
     from dbabrain.lib.json_io import load_json_file
     from dbabrain.lib.paths import DEFAULT_DATA_DIR
@@ -1314,7 +1315,7 @@ def emit_self_status(facts: dict[str, Any], request: dict[str, Any]) -> int:
         return 0
     # `format: txt` prints the listing and nothing else; the default prints the envelope and
     # nothing else, carrying the same listing under `data`. stdout is the answer, never both -
-    # tests/test_common_cli_response_shape.py holds every command in this CLI to that.
+    # tests/common/test_common_cli_response_shape.py holds every command in this CLI to that.
     return response.emit(response.ok(
         "self-status",
         message=f"{facts['version']} on {(facts['host'] or {}).get('hostname')}",
@@ -1411,7 +1412,8 @@ def _dispatch(argv: list[str]) -> int:
         return response.emit(response.ok(
             "list-targets",
             message=(f"{len(enabled)} target(s) you can address"
-                     + (f"; {len(targets) - len(enabled)} disabled and not listed as runnable."
+                     + (f"; {len(targets) - len(enabled)} switched off (enabled: false) - listed, and nothing "
+                        "scheduled runs on them."
                         if len(targets) != len(enabled) else ".")),
             data={"targets": targets},
             metrics={"target_count": len(targets), "enabled_count": len(enabled)},
@@ -1510,6 +1512,10 @@ def _dispatch(argv: list[str]) -> int:
         from dbabrain.common import cli_inspect
 
         return cli_inspect.run(argv[0], argv[1:], read_request=_read_json_request)
+    if argv[0] == "compare-databases":
+        from dbabrain.common import cli_compare
+
+        return cli_compare.run(argv[0], argv[1:], read_request=_read_json_request)
     if argv[0] == "copy-schema":
         from dbabrain.common import cli_schema
 
@@ -1598,6 +1604,8 @@ def _dispatch(argv: list[str]) -> int:
         return _gate_command(argv[1:], HOST_SERVICE_USAGE, "host-service")
     if argv[0] == "host-restart":
         return _gate_command(argv[1:], HOST_RESTART_USAGE, "host-restart")
+    if argv[0] == "host-updates":
+        return _gate_command(argv[1:], HOST_UPDATES_USAGE, "host-updates")
     if argv[0] == "ask":
         return _ask_command(argv[1:])
     if argv[0] == "authorize":

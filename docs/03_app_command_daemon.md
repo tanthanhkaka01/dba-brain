@@ -281,7 +281,7 @@ never completes by design — so a single pass skips it and logs
 started it and then waited for ever; that is why the web host shipped `active: false` from v0.4.0,
 a flag hiding the defect instead of fixing it. Every shipped command is active now, and on a fresh
 `dbabrain init` root one `--once` pass finishes every job `status=done` in a few seconds —
-`tests/test_every_app_command_runs_on_an_unconfigured_install.py` holds it to that. A service is
+`tests/jobs/test_every_app_command_runs_on_an_unconfigured_install.py` holds it to that. A service is
 proved by starting the daemon normally, not by `--once`.
 
 Use a different data directory:

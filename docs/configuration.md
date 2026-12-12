@@ -51,8 +51,8 @@ Two details that are deliberate:
 independently: the code goes wherever pip puts it, and the configuration stays where you keep
 configuration.
 
-Guarded by `tests/test_tool_root_resolution.py`, and by
-`tests/test_no_self_derived_project_root.py`, which refuses the old `Path(__file__).parents[n]`
+Guarded by `tests/lib/test_tool_root_resolution.py`, and by
+`tests/tree/test_no_self_derived_project_root.py`, which refuses the old `Path(__file__).parents[n]`
 idiom anywhere but the one module allowed to ask where its own code lives.
 
 ### Per-app configuration
@@ -84,6 +84,8 @@ declaration files it reads. It holds no threshold, target or schedule.
 | `timezone` | **Required.** The clock this node *shows* — see §3.1. Default `UTC`. |
 | `log_dir`, `runtime_dir` | Where logs and generated output go. Relative to this file. |
 | `output_retention_days` | Days a result file under `<runtime_dir>/output` is kept - query results, xlsx and config exports, often business data. Default `7`; `0` keeps them for ever. The daemon sweeps hourly, by age (0.26.0; before it, nothing removed them - review 0.25.0, F4.3). |
+| `clock.reference` | The NTP servers every instance's clock is judged against (2.1.0), nearest first - the domain controllers, then a public pool. No default; empty or absent is *not configured*: `INSTANCE_CLOCK` then stores each server's time against this node's own clock and grades nothing. See [`docs/04_metrics_engine.md`](04_metrics_engine.md) §Instance clocks. |
+| `sql_adhoc_archive_dir` | The folder where `sql_tasks run-sql-adhoc` keeps one JSON file per run - the SQL as given and as sent, what `expect` read, the answer - never the login (2.89.59). Relative to `config.json`. No default; empty or absent keeps nothing. Keep it out of `<runtime_dir>/output`, which `output_retention_days` sweeps. See [`docs/05_sql_task_runner.md`](05_sql_task_runner.md) §run-sql-adhoc. |
 | `console_level`, `file_level` | The two logging thresholds. |
 | `store_config_file` | Pointer to the runtime store declaration. Default `data/store_config.json`. |
 | `telegram_config_file` | Pointer to the delivery settings. Default `data/telegram_config.json`. |
@@ -247,7 +249,7 @@ recognise and the record runs on the default while looking configured. Two more 
 never failed: a `deprecated` spelling the parser still reads, and an `unlisted` value outside an open
 enum, such as a Telegram level this estate defined itself.
 
-`tests/test_shared_config_objects_reference.py` checks the file against the code *and* runs that
+`tests/lib/test_shared_config_objects_reference.py` checks the file against the code *and* runs that
 check over this estate, which is the only reason a reference like this is worth having. Its first run
 found `sql_access.mode` and `sql_access.timeout_seconds` in use by 7 instances and described nowhere,
 and two declared paths pointing at `backups[]` where the schedule actually lives on

@@ -115,6 +115,9 @@ class ScriptRestore:
     # SQL Server: a full restore over a database ONLINE on the target is refused unless stated
     # (owner decision G2.10). See config.BackupRestoreConfig.overwrite_existing.
     overwrite_existing: bool = False
+    # Oracle (2.1, G-26): rman - DUPLICATE of the recorded chain - or imp - an export's dump imported into a
+    # pluggable database. "" on another engine; an Oracle entry stating none is refused inside its run.
+    oracle_restore_method: str = ""
     # A target the inventory calls production is refused unless this says so (1.223).
     allow_production_target: bool = False
     # The engine's own consistency check after the restore (1.251): CHECKDB on a SQL Server
@@ -124,6 +127,20 @@ class ScriptRestore:
     # store's 60 GB drill ran a single-job pg_amcheck past the old fixed hour.
     checkdb_timeout_seconds: int = consistency_check.DEFAULT_TIMEOUT_SECONDS
     checkdb_jobs: int = consistency_check.DEFAULT_JOBS
+    # One round of the staging copy's whole-command limit (1.518 phase 3) - stated where the entry stages.
+    staging_copy_timeout_seconds: int = restore_integrity.STAGING_COPY_TIMEOUT_SECONDS
+    # How long one listing of the staging folder may take before its prune (1.518 phase 4) - the same.
+    staging_listing_timeout_seconds: int = restore_integrity.STAGING_LISTING_TIMEOUT_SECONDS
+    # How long one read or write of the staging copy may stop moving (1.518 phase 4) - the same.
+    staging_stall_seconds: int = restore_integrity.STAGING_STALL_SECONDS
+    # How long one hashing of the staged files may take (1.518 phase 4) - stated where the entry stages.
+    hash_timeout_seconds: int = restore_integrity.HASH_TIMEOUT_SECONDS
+    # The restore steps' limits (1.518 phase 3b) - passed to every step's request, which has no default.
+    restore_timeout_seconds: int = 7200
+    recovery_timeout_seconds: int = 1800
+    verify_timeout_seconds: int = 300
+    # How long one listing of the backup directory may run (1.518 phase 4) - PostgreSQL's chain is listed.
+    listing_timeout_seconds: int = 300
     # How often this drill must succeed - daily, weekly, monthly, or None (1.248); recorded on
     # each run so the reports judge it by its own deadline (lib.drill_tiers).
     tier: str | None = None
@@ -157,6 +174,11 @@ class ScriptRestore:
     # the entry states neither - refused inside its own run - and on an engine that restores a whole
     # instance, where there is nothing to name. See dbabrain.lib.restore.landing.
     landing: restore_landing.Landing | None = None
+    # Who a SQL Server restore's SQL runs as (1.510): the entry's `sql_runs_as` as written - read strictly by
+    # lib.restore.sql_runs_as inside the run, so a malformed one refuses its own restore and no other.
+    sql_runs_as: dict[str, Any] | None = None
+    # Onto the source instance itself, under new names (1.510, G-03): only `true` as written opens it.
+    restore_onto_source: bool = False
     # The fields that decide what a run does and that the entry left to a default (0.39.0, 1.366):
     # lib.restore.stated.SCRIPT_RESTORE_FIELDS - from production as a target to the time window, the
     # notify rules and the copy's transfer. The entry loads on what it had been running on; its run is
@@ -165,7 +187,10 @@ class ScriptRestore:
 
     @property
     def is_remote(self) -> bool:
-        return bool(self.target_server_id) and self.target_server_id != self.server_id
+        """Whether the restore copies its files into the target's staging - onto another machine, or onto the
+        source instance itself under new names (1.510, G-03): there too the chain is copied into a staging of
+        its own, never read from the folder the live databases' backups are written to."""
+        return bool(self.target_server_id) and (self.target_server_id != self.server_id or self.restore_onto_source)
 
     @property
     def target_mode(self) -> str:
@@ -294,6 +319,37 @@ def _target_machines(data_dir: Path | None) -> dict[str, str]:
     return machines
 
 
+#: What an ``imp`` restore's ``env`` must state (2.1, G-26): the PDB it imports into, the dump's owners,
+#: and the character set the dump was exported in - each decides what lands, none is guessed.
+IMP_REQUIRED_ENV = ("IMP_PDB", "IMP_SCHEMAS", "NLS_LANG")
+
+
+def _oracle_restore_method(entry: dict[str, Any], *, restore_id: str, db_type: str, env: dict[str, Any]) -> str:
+    """An Oracle entry's ``oracle_restore_method`` (2.1, G-26), read strictly; ``""`` when it states none
+    (refused inside its own run, as every unstated field is - rules R50) or is not Oracle."""
+    from dbabrain.lib.restore.oracle_chain import ORACLE_RESTORE_METHODS
+
+    raw = entry.get("oracle_restore_method")
+    if raw is None:
+        return ""
+    if db_type != "oracle":
+        raise ValueError(f"{restore_id}.oracle_restore_method is Oracle's; this entry restores {db_type}.")
+    method = str(raw).strip().lower() if isinstance(raw, str) else ""
+    if method not in ORACLE_RESTORE_METHODS:
+        raise ValueError(f"{restore_id}.oracle_restore_method must be one of {', '.join(ORACLE_RESTORE_METHODS)}; "
+                         f"got {raw!r}.")
+    if method == "imp":
+        missing = [name for name in IMP_REQUIRED_ENV if not str(env.get(name) or "").strip()]
+        if missing:
+            raise ValueError(f"{restore_id} imports an export's dump (oracle_restore_method imp), so its env states "
+                             f"{', '.join(missing)}: the PDB it imports into, the dump's owners, the dump's "
+                             "character set.")
+        if entry.get("restore_from") != "repository":
+            raise ValueError(f"{restore_id} imports an export's dump, which is released at its source once its "
+                             "encrypted copy is proven (rules R57): state restore_from repository.")
+    return method
+
+
 def _script_restore(index: int, entry: dict[str, Any], restore_id: str) -> ScriptRestore:
     """One entry, read strictly: everything about its target stated, or a ``ValueError`` naming
     what is missing."""
@@ -331,7 +387,11 @@ def _script_restore(index: int, entry: dict[str, Any], restore_id: str) -> Scrip
     env = entry.get("env") or {}
     if not isinstance(env, dict):
         raise ValueError(f"{restore_id}.env must be an object.")
-    if target_server_id == str(entry["server_id"]).strip():
+    # Onto the source instance itself (1.510, G-03): not a second instance on that machine - no container or
+    # port tells the two apart, there is one; the chain is copied into a staging of its own, as onto another
+    # machine. Held by lib.restore.onto_source when the run starts.
+    onto_source = entry.get("restore_onto_source") is True
+    if target_server_id == str(entry["server_id"]).strip() and not onto_source:
         # Same machine as the source: the two instances differ only by container (and, for
         # SQL Server, by port), so both are stated, and so is where the target reads the set.
         if not target_container:
@@ -350,7 +410,7 @@ def _script_restore(index: int, entry: dict[str, Any], restore_id: str) -> Scrip
                 f"env.MSSQL_PORT: the target container's port. Without it the restore would "
                 f"connect to the source instance."
             )
-    if target_server_id and target_server_id != str(entry["server_id"]).strip():
+    if target_server_id and (target_server_id != str(entry["server_id"]).strip() or onto_source):
         if not target_backup_dir:
             raise ValueError(
                 f"{restore_id} restores onto {target_server_id}, so it requires target_backup_dir: "
@@ -382,6 +442,7 @@ def _script_restore(index: int, entry: dict[str, Any], restore_id: str) -> Scrip
                                                 db_type=db_type)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{restore_id}: {exc}") from None
+    oracle_restore_method = _oracle_restore_method(entry, restore_id=restore_id, db_type=db_type, env=env)
     if space_check.measure_restore:
         # Refused, not ignored: an entry that says its restore is measured, and is not, is a
         # statement nothing keeps. Only the share-driven SQL Server restore can be asked today.
@@ -409,12 +470,37 @@ def _script_restore(index: int, entry: dict[str, Any], restore_id: str) -> Scrip
         ),
         active=bool(entry.get("active", True)),
         overwrite_existing=restore_integrity.stated_overwrite(entry.get("overwrite_existing")),
+        oracle_restore_method=oracle_restore_method,
         allow_production_target=entry.get("allow_production_target") is True,
         checkdb=entry.get("checkdb") is not False,
         checkdb_timeout_seconds=consistency_check.parse_timeout(
             entry.get("checkdb_timeout_seconds"), where=f"backup_restore.restores[{index}] ({restore_id})"),
         checkdb_jobs=consistency_check.parse_jobs(
             entry.get("checkdb_jobs"), where=f"backup_restore.restores[{index}] ({restore_id})"),
+        staging_copy_timeout_seconds=restore_integrity.tuning_value(
+            entry, "staging_copy_timeout_seconds", ran_on=restore_integrity.STAGING_COPY_TIMEOUT_SECONDS,
+            low=60, high=7 * 86400, label=f"backup_restore.restores[{index}] ({restore_id})"),
+        staging_stall_seconds=restore_integrity.tuning_value(
+            entry, "staging_stall_seconds", ran_on=restore_integrity.STAGING_STALL_SECONDS,
+            low=10, high=86400, label=f"backup_restore.restores[{index}] ({restore_id})"),
+        staging_listing_timeout_seconds=restore_integrity.tuning_value(
+            entry, "staging_listing_timeout_seconds", ran_on=restore_integrity.STAGING_LISTING_TIMEOUT_SECONDS,
+            low=10, high=86400, label=f"backup_restore.restores[{index}] ({restore_id})"),
+        hash_timeout_seconds=restore_integrity.tuning_value(
+            entry, "hash_timeout_seconds", ran_on=restore_integrity.HASH_TIMEOUT_SECONDS,
+            low=10, high=86400, label=f"backup_restore.restores[{index}] ({restore_id})"),
+        restore_timeout_seconds=restore_integrity.tuning_value(
+            entry, "restore_timeout_seconds", ran_on=7200, low=60, high=7 * 86400,
+            label=f"backup_restore.restores[{index}] ({restore_id})"),
+        recovery_timeout_seconds=restore_integrity.tuning_value(
+            entry, "recovery_timeout_seconds", ran_on=1800, low=60, high=7 * 86400,
+            label=f"backup_restore.restores[{index}] ({restore_id})"),
+        verify_timeout_seconds=restore_integrity.tuning_value(
+            entry, "verify_timeout_seconds", ran_on=300, low=1, high=86400,
+            label=f"backup_restore.restores[{index}] ({restore_id})"),
+        listing_timeout_seconds=restore_integrity.tuning_value(
+            entry, "listing_timeout_seconds", ran_on=restore_integrity.LISTING_TIMEOUT_SECONDS["postgresql"],
+            low=10, high=86400, label=f"backup_restore.restores[{index}] ({restore_id})"),
         tier=drill_tiers.parse_tier(entry.get("tier"), where=f"backup_restore.restores[{index}].tier"),
         copy_mode=copy_mode,
         space_check=space_check,
@@ -425,6 +511,8 @@ def _script_restore(index: int, entry: dict[str, Any], restore_id: str) -> Scrip
         copy_recent_hours=copy_recent_hours,
         staging_marker=str(entry.get("staging_marker") or "").strip(),
         landing=landing,
+        sql_runs_as=dict(entry["sql_runs_as"]) if isinstance(entry.get("sql_runs_as"), dict) else None,
+        restore_onto_source=entry.get("restore_onto_source") is True,
         unstated=restore_stated.unstated(entry, kind=restore_stated.SCRIPT_RESTORE),
         env={str(k): str(v) for k, v in env.items()},
         server_metadata=parse_server_metadata(
@@ -565,6 +653,12 @@ def _ssh_login(target: BackupTarget, *, data_dir, key, key_base64) -> dict[str, 
     login: dict[str, Any] = {"host": target.host, "port": target.port, "username": target.username}
     if str(getattr(target, "platform", "") or "").strip().lower() == windows_target.PLATFORM:
         login["platform"] = windows_target.PLATFORM
+    if str(getattr(target, "access", "") or "").strip().lower() == "winrm":
+        # A Windows host reached by WinRM alone (1.510): stated, as the platform is - the staging
+        # commands open PowerShell remoting for it, and a key is an SSH idea it never carries.
+        login["method"] = "winrm"
+        if getattr(target, "ssl", False):
+            login["ssl"] = True
     key_filename = resolve_ssh_key(target.key_file, data_dir) if target.key_file else None
     if key_filename:
         login["key_file"] = str(key_filename)
@@ -812,9 +906,6 @@ def transfer_backup_to_target(
     return out
 
 
-#: The whole-command limit handed to ``copy-files`` for one round of a staging copy: a day. One read
-#: or write that stops moving still fails its file after ``copy-files``' own ``stall_seconds``.
-STAGING_COPY_TIMEOUT_SECONDS = 24 * 3600
 
 
 class CopyNotProvenError(errors.Refused):
@@ -931,7 +1022,7 @@ def _stage_decrypted(job: Any, request: dict[str, Any], *, source: BackupTarget,
     # says which files it holds at their plain size, and each of those is hashed where it lies and
     # held to the plaintext's sha256 the store recorded; anything else is decrypted over it.
     staged = _already_decrypted(
-        staging, target_login=target_login, target_dir=target_dir,
+        staging, target_login=target_login, target_dir=target_dir, timeout=int(job.hash_timeout_seconds),
         expected={rel[: -len(SUFFIX)]: proven[f"{source_dir}/{rel}"] for rel in selected})
     identities: dict[int, str] = {}
     files, plain_bytes = [], 0
@@ -946,7 +1037,9 @@ def _stage_decrypted(job: Any, request: dict[str, Any], *, source: BackupTarget,
         if key_id not in identities:
             identities[key_id] = store.identity(key_id, passphrase=passphrase)
         if on_host:
+            # One file's decryption is part of the staging copy: its limit is the entry's (1.518 phase 4).
             answer = common_cli.run("decrypt-on-host", {
+                "timeout_seconds": int(job.staging_copy_timeout_seconds),
                 "host": {"runtime": "linux", "access": "ssh", **source_login},
                 "path": f"{source_dir}/{rel}",
                 "size_bytes": int(row["encrypted_size_bytes"]), "sha256": str(row["encrypted_sha256"]),
@@ -954,8 +1047,10 @@ def _stage_decrypted(job: Any, request: dict[str, Any], *, source: BackupTarget,
                 "must_be_under": target_dir,
                 "plain_size_bytes": int(row["plain_size_bytes"]), "plain_sha256": str(row["plain_sha256"]),
                 "identity": identities[key_id], "overwrite": True}, stream_stderr=True)
-            files.append({"path": answer["target_path"], "size_bytes": answer["plain_size_bytes"],
-                          "sha256": answer["plain_sha256"], "key_id": key_id, "decrypted_on": "the repository host"})
+            # Deleted later by the catalog's facts (1.510, G-04): the decryption refused any other bytes.
+            files.append({"path": answer["target_path"], "size_bytes": int(row["plain_size_bytes"]),
+                          "sha256": str(row["plain_sha256"]).lower(), "key_id": key_id,
+                          "decrypted_on": "the repository host"})
             plain_bytes += int(answer["plain_size_bytes"])
             continue
         answer = common_cli.run("fetch-decrypted-file", {
@@ -964,11 +1059,13 @@ def _stage_decrypted(job: Any, request: dict[str, Any], *, source: BackupTarget,
             "target": target_login, "target_path": f"{target_dir}/{plain_rel}",
             "file_name": posixpath.basename(plain_rel),
             "plain_size_bytes": int(row["plain_size_bytes"]), "plain_sha256": str(row["plain_sha256"]),
-            "identity": identities[key_id], "transfer": transfer,
+            "identity": identities[key_id], "transfer": transfer, "stall_seconds": int(job.staging_stall_seconds),
+            # One file's fetch is part of the staging copy: its limit is the entry's (1.518).
+            "timeout_seconds": int(job.staging_copy_timeout_seconds),
             # The staging folder is the restore's own: a file a previous drill left there is replaced.
-            "overwrite": True}, stream_stderr=True)
-        files.append({"path": answer["target_path"], "size_bytes": answer["plain_size_bytes"],
-                      "sha256": answer["plain_sha256"], "key_id": key_id})
+            "overwrite": True}, stream_stderr=True, timeout_seconds=int(job.staging_copy_timeout_seconds) + 60)
+        files.append({"path": answer["target_path"], "size_bytes": int(row["plain_size_bytes"]),
+                      "sha256": str(row["plain_sha256"]).lower(), "key_id": key_id})
         plain_bytes += int(answer["plain_size_bytes"])
     # The engine's own uid reads the staging (a SQL Server container runs as 10001): the access a plain
     # copy's finish-staging opens, opened here too - and each file given its backup's time, as a plain
@@ -1012,7 +1109,7 @@ def _backup_times(catalog: Any, file_ids: list[Any]) -> dict[Any, int]:
 
 
 def _already_decrypted(staging: dict[str, Any], *, target_login: dict[str, Any], target_dir: str,
-                       expected: dict[str, Any]) -> set[str]:
+                       expected: dict[str, Any], timeout: int) -> set[str]:
     """The plain files of ``expected`` the staging already holds AS the plaintext the store recorded.
 
     ``staging`` is ``prepare-staging``'s answer: ``pending`` names what is not there at its plain
@@ -1028,7 +1125,8 @@ def _already_decrypted(staging: dict[str, Any], *, target_login: dict[str, Any],
         return set()
     try:
         answer = common_cli.run("file-checksum", {"host": _ssh_host_block(target_login),
-                                                  "paths": [f"{target_dir}/{rel}" for rel in there]})
+                                                  "paths": [f"{target_dir}/{rel}" for rel in there],
+                                                  "timeout_seconds": timeout}, timeout_seconds=timeout + 60)
         found = {str(one.get("path") or ""): (str(one.get("sha256") or "").lower(), one.get("size_bytes"))
                  for one in answer.get("files") or []}
     except Exception:  # noqa: BLE001 - what cannot be proven is decrypted again
@@ -1068,10 +1166,14 @@ def _oracle_recorded_pieces(job: Any, *, catalog: Any, point_in_time: str) -> tu
         raise CopyNotProvenError(f"{job.label}: an Oracle restore from the repository reads the RMAN chain the "
                                  "backup catalog recorded, and no catalog is open.")
     runs, files = catalog.oracle_chain_rows(server_id=job.server_id)
+    moment = parse_moment(point_in_time) if point_in_time else None
     try:
-        chosen = oracle_chain.choose(oracle_chain.runs_from_rows(runs, files),
-                                     point_in_time=parse_moment(point_in_time) if point_in_time else None,
-                                     server_id=job.server_id)
+        if getattr(job, "oracle_restore_method", "") == "imp":
+            # An export's dump (2.1, G-26): one whole file, the newest one taken by the moment.
+            chosen = oracle_chain.choose_export(runs, files, point_in_time=moment, server_id=job.server_id)
+        else:
+            chosen = oracle_chain.choose(oracle_chain.runs_from_rows(runs, files), point_in_time=moment,
+                                         server_id=job.server_id)
     except oracle_chain.ChainNotRecorded as exc:
         raise CopyNotProvenError(f"{job.label}: {exc}") from exc
     return list(chosen.pieces), chosen.said
@@ -1129,10 +1231,12 @@ def _ssh_host_block(login: dict[str, Any]) -> dict[str, Any]:
     """``file-checksum``'s ``host`` for a machine reached over SSH - the login the staging copy uses.
 
     Its runtime is the login's platform: ``windows`` for a Windows host (PowerShell over Windows OpenSSH
-    - hashing, listing and the verified deletes all speak it), ``linux`` otherwise.
+    - hashing, listing and the verified deletes all speak it), ``linux`` otherwise. Its access is the
+    login's method: ``winrm`` for a Windows host reached by WinRM alone (1.510), ``ssh`` otherwise.
     """
-    block = {name: value for name, value in login.items() if name != "platform"}
-    return {"runtime": windows_target.PLATFORM if _is_windows_login(login) else "linux", "access": "ssh", **block}
+    block = {name: value for name, value in login.items() if name not in ("platform", "method")}
+    access = str(login.get("method") or "ssh").strip().lower()
+    return {"runtime": windows_target.PLATFORM if _is_windows_login(login) else "linux", "access": access, **block}
 
 
 def _is_windows_login(login: dict[str, Any]) -> bool:
@@ -1250,7 +1354,9 @@ def _copy_gated_between_hosts(job: ScriptRestore, request: dict[str, Any], *, so
     written_after_the_plan: list[str] = []
 
     def checksums(host: dict[str, Any], paths: list[str]) -> dict[str, tuple[str, int | None]]:
-        answer = common_cli.run("file-checksum", {"host": host, "paths": list(paths)})
+        answer = common_cli.run("file-checksum", {"host": host, "paths": list(paths),
+                                                  "timeout_seconds": int(job.hash_timeout_seconds)},
+                                timeout_seconds=int(job.hash_timeout_seconds) + 60)
         return {f["path"]: (f["sha256"], f.get("size_bytes")) for f in answer.get("files") or []}
 
     def facts_of(paths: list[str]) -> dict[str, tuple[str, int | None]]:
@@ -1296,10 +1402,11 @@ def _copy_gated_between_hosts(job: ScriptRestore, request: dict[str, Any], *, so
                     "source": request["source"], "target": request["target"], "files": files,
                     # prepare-staging decided each of these must travel: absent, another size, older
                     # than its source, or named by the gate as not proven.
-                    "overwrite": True, "transfer": transfer,
-                    # A staging copy was never bounded by a clock of its own (a 17 GB RMAN set
-                    # across two internet hops is hours); copy-files' default is six.
-                    "timeout_seconds": STAGING_COPY_TIMEOUT_SECONDS}, stream_stderr=True)
+                    "overwrite": True, "transfer": transfer, "stall_seconds": int(job.staging_stall_seconds),
+                    # The entry's own limit for one round (1.518; a 17 GB RMAN set across two internet
+                    # hops is hours). One read or write that stops moving fails its file after the
+                    # entry's staging_stall_seconds.
+                    "timeout_seconds": job.staging_copy_timeout_seconds}, stream_stderr=True)
                 by_target = {str(line.get("target")): line for line in sent.get("files") or []}
                 for sending in files:
                     line = by_target.get(sending["target"])
@@ -1428,14 +1535,17 @@ def _clear_absent_at_source(job: Any, answer: dict[str, Any], *, target_host: di
         return 0
     facts = (catalog.staged_file_facts(target_server_id=job.target_server_id, paths=files)
              if catalog is not None and files else {})
-    cleanup = verified_cleanup.delete_files(host=target_host, paths=files, facts=facts, must_be_under=target_dir)
+    cleanup = verified_cleanup.delete_files(host=target_host, paths=files, facts=facts, must_be_under=target_dir,
+                                            timeout_seconds=int(job.hash_timeout_seconds))
     left = ([f"{one['path']} (not in the catalog)" for one in cleanup["kept"]]
             + [f"{one['path']} ({one['status']} - {one['reason']})" for one in cleanup["not_deleted"]])
     if not left and folders:
         # Deepest first, as the copy listed them: a parent is empty by the time it is tried.
         items = [{"path": folder, "must_be_under": target_dir} for folder in folders]
         _ok, folder_answer, error = common_cli.run_allowing_failure(
-            "delete-empty-folders", {"host": target_host, "folders": items})
+            "delete-empty-folders", {"host": target_host, "folders": items,
+                                     "timeout_seconds": int(job.hash_timeout_seconds)},
+            timeout_seconds=int(job.hash_timeout_seconds) + 60)
         from dbabrain.lib import verified_cleanup as rules
 
         left = [f"{one['path']} ({one['status']} - {one['reason']})"
@@ -1513,7 +1623,13 @@ def delete_decrypted_staging(job: Any, *, target: BackupTarget, files: list[dict
     marked gone too; ``earlier_runs`` counts those an earlier run left. Never the restore's failure: a file that could not be deleted is named in ``error`` and
     stays for the retention sweep. Nothing encrypted is touched - every path is under the staging.
 
-    ``{"plain_files", "deleted", "already_gone", "bytes_deleted", "not_deleted", "error"}``.
+    **Each file's outcome is recorded on its row** (1.510, G-04 - after ORD 504 nobody could say which plain
+    copies were gone): deleted by its facts (``target_deleted_at``, matched, gone), already gone, or still
+    there - with whether its bytes still match, read from the hash the host took, not from the reason's
+    words. A row that could not be written is said in ``record_error``; the files are not touched again.
+
+    ``{"plain_files", "deleted", "already_gone", "bytes_deleted", "not_deleted", "error", "recorded",
+    "record_error"}``.
     """
     from dbabrain.backup_restore import verified_cleanup
 
@@ -1531,6 +1647,7 @@ def delete_decrypted_staging(job: Any, *, target: BackupTarget, files: list[dict
     host = _ssh_host_block(_ssh_login(target, data_dir=data_dir, key=key, key_base64=key_base64))
     # A Windows host compares paths without case; a Linux call is the one it always was.
     cleanup = verified_cleanup.delete_files(host=host, paths=list(facts), facts=facts, must_be_under=target_dir,
+                                            timeout_seconds=int(job.hash_timeout_seconds),
                                             **({"windows": True} if host.get("runtime") == windows_target.PLATFORM
                                                else {}))
     deleted = [str(path) for path in cleanup["deleted"]]
@@ -1540,29 +1657,82 @@ def delete_decrypted_staging(job: Any, *, target: BackupTarget, files: list[dict
     left = ([{"path": one["path"], "status": "kept", "reason": str(one.get("reason") or "not under the staging")}
              for one in cleanup["kept"]] + list(cleanup["not_deleted"]))
     if left:
-        first = left[0]
         result["not_deleted"] = left
-        result["error"] = (f"{len(left)} decrypted file(s) could not be deleted and are still in the clear on "
-                           f"{job.target_server_id} - {first['path']}: {first.get('status')} - {first.get('reason')}")
-    gone = set(deleted) | {str(path) for path in cleanup["already_gone"]}
-    if catalog is not None and gone:
-        # The files no longer on the target: said on their rows - this run's, and an earlier run's by its
-        # own row - so a page does not show a staged copy that is gone, and the next restore does not
-        # look for it again. The record is not the cleanup - a store that fails changes nothing.
-        try:
-            from dbabrain.db.store import utc_now_text
-
-            if restore_run_id is not None:
-                for row in catalog.run_files(int(restore_run_id)):
-                    if str(row.get("target_host_path") or row.get("target_path") or "") in gone:
-                        catalog.set_run_file(int(row["run_file_id"]), target_on_disk=0,
-                                             target_checked_at=utc_now_text())
-            for path, run_file_id in earlier.items():
-                if path in gone:
-                    catalog.set_run_file(run_file_id, target_on_disk=0, target_checked_at=utc_now_text())
-        except Exception:  # noqa: BLE001
-            pass
+        # Every file named, each with why (1.510, G-04): a plain copy left behind is the operator's to find.
+        result["error"] = (f"{len(left)} plain file(s) could not be deleted and are still in the clear on "
+                           f"{job.target_server_id} - " + kept_said(left))
+    if catalog is not None:
+        outcomes = staged_delete_outcomes(facts, deleted=deleted,
+                                          already_gone=[str(path) for path in cleanup["already_gone"]],
+                                          not_deleted=list(cleanup["not_deleted"]))
+        result.update(record_staged_deletes(catalog, outcomes, restore_run_id=restore_run_id, earlier=earlier))
     return result
+
+
+def kept_said(left: list[dict[str, Any]], *, most: int = 5) -> str:
+    """Each staged file left behind, by name, with its status and reason - ``most`` of them, then a count."""
+    said = [f"{str(one.get('path') or '').replace(chr(92), '/').rsplit('/', 1)[-1]}: {one.get('status')}"
+            + (f" ({one.get('reason')})" if one.get("reason") else "") for one in left[:most]]
+    return "; ".join(said) + (f"; and {len(left) - most} more" if len(left) > most else "")
+
+
+def staged_delete_outcomes(facts: dict[str, dict[str, Any]], *, deleted: list[str], already_gone: list[str],
+                           not_deleted: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Each staged file's row values after the verified delete, by path (1.510, G-04).
+
+    ``deleted``: held to its facts where it lay, removed, its absence read back - ``target_deleted_at``,
+    matched, gone. ``already_gone``: gone, nothing to hold it to. Not deleted, its bytes read by the host:
+    still there, matching or not by that hash. Not deleted and not read (a refusal before the hash, a host
+    that did not answer): nothing is said of it - a row is never written from a guess."""
+    from dbabrain.db.store import utc_now_text
+
+    now = utc_now_text()
+    out: dict[str, dict[str, Any]] = {}
+    for path in deleted:
+        out[str(path)] = {"target_on_disk": False, "target_checksum_matches": True,
+                          "target_checked_at": now, "target_deleted_at": now}
+    for path in already_gone:
+        out[str(path)] = {"target_on_disk": False, "target_checked_at": now}
+    for one in not_deleted:
+        path, expected = str(one.get("path") or ""), facts.get(str(one.get("path") or ""))
+        found_sha, found_size = one.get("sha256_found"), one.get("size_bytes_found")
+        if not path or expected is None or found_sha is None:
+            continue
+        matches = (str(found_sha).lower() == str(expected["sha256"]).lower()
+                   and (found_size is None or int(found_size) == int(expected["size_bytes"])))
+        out[path] = {"target_on_disk": True, "target_checksum_matches": matches, "target_checked_at": now}
+    return out
+
+
+def record_staged_deletes(catalog: Any, outcomes: dict[str, dict[str, Any]], *, restore_run_id: int | None,
+                          earlier: dict[str, int]) -> dict[str, Any]:
+    """The outcomes on their rows - this run's (by the target path it copied to) and an earlier run's (by its
+    own row). ``{"recorded": n}``, and ``record_error`` when the store refused: said, never swallowed - the
+    files themselves are already as the cleanup left them."""
+    if not outcomes:
+        return {"recorded": 0}
+    rows: dict[str, int] = {}
+    written = 0
+    try:
+        if restore_run_id is not None:
+            for row in catalog.run_files(int(restore_run_id)):
+                for key in (row.get("target_host_path"), row.get("target_path")):
+                    if key:
+                        rows.setdefault(str(key), int(row["run_file_id"]))
+        rows.update(earlier)
+        for path, values in outcomes.items():
+            if path in rows:
+                catalog.set_run_file(rows[path], **values)
+                written += 1
+    except Exception as exc:  # noqa: BLE001 - the record is not the cleanup: said, and the restore stands
+        return {"recorded": written, "record_error": f"the catalog could not record what the cleanup did - "
+                                                     f"{type(exc).__name__}: {exc}"[:300]}
+    unrecorded = sorted(path for path in outcomes if path not in rows)
+    answer: dict[str, Any] = {"recorded": written}
+    if unrecorded:
+        answer["record_error"] = (f"{len(unrecorded)} staged file(s) have no row in the catalog to record on - "
+                                  f"{unrecorded[0]}")
+    return answer
 
 
 def prune_staged_backups(
@@ -1608,7 +1778,9 @@ def prune_staged_backups(
         return result
     host = _ssh_host_block(_ssh_login(target, data_dir=data_dir, key=key, key_base64=key_base64))
     windows = host.get("runtime") == windows_target.PLATFORM
-    listing = common_cli.run("list-files", {"host": host, "folder": target_dir, "with_folders": True})
+    wait = int(job.staging_listing_timeout_seconds)
+    listing = common_cli.run("list-files", {"host": host, "folder": target_dir, "with_folders": True,
+                                            "timeout_seconds": wait}, timeout_seconds=wait + 60)
     if not listing.get("folder_found"):
         return result
     if listing.get("truncated"):
@@ -1638,11 +1810,13 @@ def prune_staged_backups(
     facts = (catalog.staged_file_facts(target_server_id=job.target_server_id, paths=old)
              if catalog is not None and old else {})
     cleanup = verified_cleanup.delete_files(host=host, paths=old, facts=facts, must_be_under=target_dir,
+                                            timeout_seconds=int(job.hash_timeout_seconds),
                                             **({"windows": True} if windows else {}))
     gone = set(cleanup["deleted"]) | set(cleanup["already_gone"])
     husks = verified_cleanup.delete_husks(
         host=host, root=target_dir, folders=folders,
-        entries_left=[str(entry.get("path")) for entry in entries if str(entry.get("path")) not in gone])
+        entries_left=[str(entry.get("path")) for entry in entries if str(entry.get("path")) not in gone],
+        timeout_seconds=int(job.hash_timeout_seconds))
     result["pruned"] = len(cleanup["deleted"])
     result["folders_removed"] = len(husks["removed"])
     if cleanup["kept"]:

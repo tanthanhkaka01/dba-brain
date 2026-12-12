@@ -299,6 +299,49 @@ def startup_verdict(
         "left open by a daemon that is no longer running, and this one owns no children yet")
 
 
+def ended_verdict(
+    *,
+    host: str,
+    pid: int | None,
+    node: str,
+    started: str,
+    this_host: str,
+    this_node: str,
+    pid_alive: bool | None,
+    started_now: str | None = None,
+    host_was_this_nodes: bool = False,
+) -> ReapVerdict:
+    """Has the process that owns an open catalog run (a restore, a copy, an offload) ended? (2.1.0, 1.506)
+
+    Stricter than :func:`reap_verdict`: **no age and no timeout ever closes the row** - the operator,
+    2026-12-04: *it is cleaned only once the process is dead; a process still alive and running is not
+    cleaned*. A run past its time is its job's timeout to stop, not this rule's. Closed on proof only:
+
+    * the run's host is **this host** and its pid is gone - or now belongs to another process (its start
+      marker differs from the one the run recorded);
+    * the run's host is **a host name this node no longer has** - its own ``node`` says so, or, for a row
+      made before runs recorded one, the claims of ``job_runs`` do (``host_was_this_nodes``): a container
+      a deploy replaced, whose processes all ended with it.
+
+    Anything else is left: another node's run, which this host cannot see, and a row of this host with
+    no pid to read - a missing identity is not evidence.
+    """
+    host, node = str(host or "").strip(), str(node or "").strip()
+    if host and host == this_host:
+        if pid is None:
+            return ReapVerdict(False, f"no pid recorded on {host}: nothing to prove it ended")
+        if not pid_alive:
+            return ReapVerdict(True, f"pid {pid} is gone on {host}")
+        if started and started_now and started_now != started:
+            return ReapVerdict(True, f"pid {pid} on {host} is another process now (started {started_now}, "
+                                     f"the run's started {started})")
+        return ReapVerdict(False, f"pid {pid} is alive on {host}: the run is still going")
+    if host and this_node and (node == this_node or (not node and host_was_this_nodes)):
+        return ReapVerdict(True, f"process ended with container {host}, a host name this node ({this_host}) "
+                                 "no longer has")
+    return ReapVerdict(False, f"run of {host or 'no host'} on another node, or with no claim: left to its own node")
+
+
 __all__ = [
     "FOREIGN_HOST_GRACE_SECONDS",
     "HOST_FIELD",
@@ -310,6 +353,7 @@ __all__ = [
     "claim_node",
     "claim_owner",
     "claim_started",
+    "ended_verdict",
     "row_host",
     "row_metadata",
     "reap_verdict",

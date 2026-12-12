@@ -33,6 +33,7 @@ from typing import Any
 from dbabrain.transport import common_cli
 from dbabrain.backup_restore.config import DEFAULT_RESTORE_CONFIG_PATH, parse_backup_restore_notify
 from dbabrain.backup_restore.events import emit_backup_restore_event, stdout_excerpt
+from dbabrain.backup_restore import chain_coordinates as chain_reader
 from dbabrain.backup_restore import schedule
 from dbabrain.backup_restore.server_metadata import (
     export_for_backup,
@@ -45,7 +46,7 @@ from dbabrain.lib.data_sources import resolve_ssh_key, resolve_ssh_password
 from dbabrain.lib.ssh_errors import SshError
 from dbabrain.lib.notify import NotifyConfig
 from dbabrain.lib import cleanup_retention
-from dbabrain.lib import integrity
+from dbabrain.lib import chain_coordinates, integrity
 from dbabrain.db import lockdown_store
 from dbabrain.lib.backup_run import RUN_TAG_ENV, run_tag
 from dbabrain.lib import offload as offload_rules
@@ -116,9 +117,26 @@ class BackupJob:
     scope: Any = None
     # Older files of the entry re-hashed after each run (1.218, lib.integrity.scrub_files_per_run).
     scrub_files_per_run: int = integrity.SCRUB_FILES_PER_RUN
+    # The entry's tuning values (1.518 phase 3) - stated on it, read at no value of the code's. Left out,
+    # the entry loads on what it ran on and its runs are refused by name (entry_unstated).
+    size_anomaly_factor: float = integrity.SIZE_ANOMALY_FACTOR
+    size_history_min: int = integrity.SIZE_HISTORY_MIN
+    backfill_settle_seconds: int = integrity.BACKFILL_SETTLE_SECONDS
+    partial_settle_seconds: int = integrity.PARTIAL_SETTLE_SECONDS
+    # How long one listing of the entry's directory may run (1.518 phase 4) - Oracle and PostgreSQL; 0 on
+    # an engine listed through the instance.
+    listing_timeout_seconds: int = 0
+    # How long one hashing of the entry's files may take (1.518 phase 4) - stated on the entry.
+    hash_timeout_seconds: int = integrity.HASH_TIMEOUT_SECONDS
+    # How long backup-stop may take on the host (1.518 phase 4) - stated on the entry.
+    stop_timeout_seconds: int = integrity.STOP_TIMEOUT_SECONDS
     # Oracle (0.40.0, 1.380): after each run the source's RMAN is asked for the restore chain and the
     # answer kept on the run - what a restore from the repository copies by. Stated on the entry.
     record_chain: bool = False
+    # Oracle (2.88.28): rman | exp | expdp - how the entry backs up, handed to its script as
+    # ORACLE_BACKUP_METHOD, which refuses a method it does not carry out. "" for an entry that
+    # states none (refused inside its run; upgrade-config writes rman).
+    oracle_backup_method: str = ""
     # The windows per file type (1.227); ``cleanup_retention`` above is their longest, for the
     # readers that apply one number. ``None`` for a job built without the loader.
     retention: Any = None
@@ -127,6 +145,10 @@ class BackupJob:
     # loads on what it had been running on; its run is refused, naming them (require_job_stated).
     unstated: tuple[str, ...] = ()
     entry_unstated: tuple[str, ...] = ()
+    #: Fields stated on the wrong kind of record (1.518): an entry field on this job, a job field on
+    #: its entry. Refused in the job's own run, like an unstated one.
+    misplaced: tuple[str, ...] = ()
+    entry_misplaced: tuple[str, ...] = ()
 
     @property
     def retention_days(self) -> int | None:
@@ -186,6 +208,33 @@ def _read_backup_entries(path: Path | None) -> list[Any] | None:
     return entries
 
 
+def _tuning(entry: dict[str, Any], *, label: str) -> dict[str, Any]:
+    """The entry's tuning fields (1.518 phase 3), each refused when malformed. Left out, it is the value the
+    entry had run on - and the entry's runs are refused by name (lib.restore.stated), so it is never used."""
+    return {
+        "size_anomaly_factor": integrity.tuning_value(entry, "size_anomaly_factor", ran_on=integrity.SIZE_ANOMALY_FACTOR,
+                                                      low=1.1, high=100, label=label, whole=False),
+        "size_history_min": integrity.tuning_value(entry, "size_history_min", ran_on=integrity.SIZE_HISTORY_MIN,
+                                                   low=1, high=1000, label=label),
+        "backfill_settle_seconds": integrity.tuning_value(entry, "backfill_settle_seconds",
+                                                          ran_on=integrity.BACKFILL_SETTLE_SECONDS,
+                                                          low=0, high=86400, label=label),
+        "partial_settle_seconds": integrity.tuning_value(entry, "partial_settle_seconds",
+                                                         ran_on=integrity.PARTIAL_SETTLE_SECONDS,
+                                                         low=1, high=3600, label=label),
+        "hash_timeout_seconds": integrity.tuning_value(entry, "hash_timeout_seconds",
+                                                       ran_on=integrity.HASH_TIMEOUT_SECONDS,
+                                                       low=10, high=86400, label=label),
+        "stop_timeout_seconds": integrity.tuning_value(entry, "stop_timeout_seconds",
+                                                       ran_on=integrity.STOP_TIMEOUT_SECONDS,
+                                                       low=10, high=3600, label=label),
+        **({"listing_timeout_seconds": integrity.tuning_value(
+            entry, "listing_timeout_seconds", ran_on=integrity.LISTING_TIMEOUT_SECONDS[engine],
+            low=10, high=86400, label=label)} if (engine := integrity.listed_through_a_shell(entry.get("db_type")))
+           else {}),
+    }
+
+
 def load_backup_jobs(config_path: str | Path | None = None) -> list[BackupJob]:
     """Read ``backup_restore.backups[]`` into one BackupJob per (entry, job).
 
@@ -215,21 +264,33 @@ def load_backup_jobs(config_path: str | Path | None = None) -> list[BackupJob]:
         if not server_id:
             raise ValueError(f"backup_restore.backups[{index}] ({backup_id}) requires server_id.")
         backup_dir = str(entry.get("backup_dir") or "").strip()
-        entry_notify = parse_backup_restore_notify(
-            entry, context=f"backup_restore.backups[{index}] ({backup_id})"
-        )
         entry_offload = offload_rules.parse_backup_offload(
             entry, label=f"backup_restore.backups[{index}] ({backup_id})", db_type=db_type)
         raw_jobs = entry.get("jobs") or []
         if not isinstance(raw_jobs, list) or not raw_jobs:
             raise ValueError(f"backup_restore.backups[{index}] ({backup_id}) requires a non-empty jobs array.")
         entry_unstated = record_stated.unstated(entry, kind=record_stated.BACKUP_ENTRY)
+        entry_misplaced = record_stated.misplaced(entry, kind=record_stated.BACKUP_ENTRY)
         record_chain = entry.get("record_chain")
         if record_chain is not None and not isinstance(record_chain, bool):
             raise ValueError(f"backup_restore.backups[{index}] ({backup_id}).record_chain must be true or false.")
         if record_chain and db_type != "oracle":
             raise ValueError(f"backup_restore.backups[{index}] ({backup_id}).record_chain is Oracle's: the RMAN "
                              f"chain is what it records, and a {db_type or 'non-Oracle'} entry has none.")
+        oracle_backup_method = entry.get("oracle_backup_method")
+        if oracle_backup_method is not None:
+            if db_type != "oracle":
+                raise ValueError(f"backup_restore.backups[{index}] ({backup_id}).oracle_backup_method is Oracle's; "
+                                 f"a {db_type or 'non-Oracle'} entry has one way to back up.")
+            if (not isinstance(oracle_backup_method, str)
+                    or oracle_backup_method.strip().lower() not in cleanup_retention.ORACLE_BACKUP_METHODS):
+                raise ValueError(f"backup_restore.backups[{index}] ({backup_id}).oracle_backup_method must be one of "
+                                 f"{', '.join(cleanup_retention.ORACLE_BACKUP_METHODS)}; got {oracle_backup_method!r}.")
+            oracle_backup_method = oracle_backup_method.strip().lower()
+        method = oracle_backup_method or ""
+        if record_chain and method and method != "rman":
+            raise ValueError(f"backup_restore.backups[{index}] ({backup_id}).record_chain records RMAN's chain; an "
+                             f"oracle_backup_method {method} entry writes none - state record_chain false.")
         oracle_sid = entry.get("oracle_sid")
         if oracle_sid is not None:
             # 1.387: the instance the entry backs up, handed to each job as ORACLE_SID.
@@ -248,20 +309,24 @@ def load_backup_jobs(config_path: str | Path | None = None) -> list[BackupJob]:
             script = str(raw_job.get("script") or "").strip()
             if not script:
                 raise ValueError(f"{backup_id}.{job_name} requires script.")
-            job_backup_dir = str(raw_job.get("backup_dir") or backup_dir).strip()
-            if not job_backup_dir:
-                raise ValueError(f"{backup_id}.{job_name} requires backup_dir (on the job or the entry).")
+            # Each field in one place (1.518): the folder, the retention, the secrets and the server
+            # metadata are the entry's, read from the entry only - a job's copy is refused in its run
+            # (``misplaced``), never preferred and never fallen back from.
+            if not backup_dir:
+                raise ValueError(f"{backup_id} requires backup_dir.")
             context = f"backup_restore.backups[{index}].jobs[{job_index}]"
             parsed = parse_time_window_config(raw_job, context=context)
             # The same field the restore side reads, in the same unit, handled differently:
             # backup prunes the directory it wrote to, restore prunes what it staged. One idea,
             # one spelling - see dbabrain.lib.cleanup_retention.
-            # The entry states it once for its folder (1.232, the plan's §1.2); a job that still
-            # states its own keeps it - check-objects names a job and an entry that disagree.
-            stated = cleanup_retention.retention_source(raw_job, entry)
-            retention_seconds = cleanup_retention.parse(stated, context=f"{backup_id}.{job_name}")
-            per_type = cleanup_retention.parse_per_type(stated, context=f"{backup_id}.{job_name}",
-                                                        engine=db_type)
+            # The entry states it once for its folder (1.232; one place since 1.518).
+            if not cleanup_retention.states_it(entry) and cleanup_retention.states_it(raw_job):
+                raise ValueError(f"{backup_id}.{job_name} states {cleanup_retention.FIELD} on the job; it is the "
+                                 "entry's - once, for the folder all its jobs write (1.518). Move it to the entry, "
+                                 "or run upgrade-config (step one-place folds the jobs' values).")
+            retention_seconds = cleanup_retention.parse(entry, context=f"{backup_id}.{job_name}")
+            per_type = cleanup_retention.parse_per_type(entry, context=f"{backup_id}.{job_name}",
+                                                        engine=db_type, method=method)
             job_env = raw_job.get("env") or {}
             if not isinstance(job_env, dict):
                 raise ValueError(f"{backup_id}.{job_name}.env must be an object.")
@@ -271,17 +336,22 @@ def load_backup_jobs(config_path: str | Path | None = None) -> list[BackupJob]:
                     raise ValueError(f"{backup_id}.{job_name}.env.ORACLE_SID {stated_sid!r} is not the entry's "
                                      f"oracle_sid {oracle_sid!r}: one entry backs up one instance.")
                 job_env = {**job_env, "ORACLE_SID": oracle_sid}
-            job_env_secrets = raw_job.get("env_secrets") or entry.get("env_secrets") or {}
+            if method:
+                stated_method = str(job_env.get("ORACLE_BACKUP_METHOD") or "").strip().lower()
+                if stated_method and stated_method != method:
+                    raise ValueError(f"{backup_id}.{job_name}.env.ORACLE_BACKUP_METHOD {stated_method!r} is not the "
+                                     f"entry's oracle_backup_method {method!r}.")
+                job_env = {**job_env, "ORACLE_BACKUP_METHOD": method}
+            job_env_secrets = entry.get("env_secrets") or {}
             if not isinstance(job_env_secrets, dict):
-                raise ValueError(f"{backup_id}.{job_name}.env_secrets must be an object "
-                                 f"of {{ENV_NAME: secret_ref}}.")
+                raise ValueError(f"{backup_id}.env_secrets must be an object of {{ENV_NAME: secret_ref}}.")
             item = BackupJob(
                 backup_id=backup_id,
                 job=job_name,
                 db_type=db_type,
                 server_id=server_id,
                 script=script,
-                backup_dir=job_backup_dir,
+                backup_dir=backup_dir,
                 cleanup_retention=retention_seconds,
                 retention=per_type,
                 time_window=parsed.time_window,
@@ -289,20 +359,23 @@ def load_backup_jobs(config_path: str | Path | None = None) -> list[BackupJob]:
                 env={str(k): str(v) for k, v in job_env.items()},
                 env_secrets={str(k): str(v) for k, v in job_env_secrets.items()},
                 server_metadata=parse_server_metadata(
-                    raw_job.get("server_metadata", entry.get("server_metadata")),
+                    entry.get("server_metadata"),
                     label=f"{backup_id}.{job_name}",
                     db_type=str(entry.get("db_type") or ""),
                 ),
-                # The entry's block is the default; the sub-job's overrides it rule by rule.
-                # This is why a full backup can report every run while the log/WAL job beside
-                # it — running every 15 minutes — stays quiet.
-                notify=parse_backup_restore_notify(raw_job, context=context, inherit=entry_notify),
+                # Each job states its own rules (1.518) - why a full backup can report every run while
+                # the log/WAL job beside it, running every 15 minutes, stays quiet.
+                notify=parse_backup_restore_notify(raw_job, context=context),
                 offload=entry_offload,
                 scope=backup_scope.parse_backup_databases(raw_job, label=f"{backup_id}.{job_name}", db_type=db_type),
                 scrub_files_per_run=integrity.scrub_files_per_run(entry, label=backup_id),
+                **_tuning(entry, label=backup_id),
                 record_chain=record_chain is True,
-                unstated=record_stated.unstated(raw_job, kind=record_stated.BACKUP_JOB),
+                oracle_backup_method=method,
+                unstated=record_stated.unstated(raw_job, kind=record_stated.BACKUP_JOB, parent=entry),
                 entry_unstated=entry_unstated,
+                misplaced=record_stated.misplaced(raw_job, kind=record_stated.BACKUP_JOB),
+                entry_misplaced=entry_misplaced,
             )
             if item.job_code in seen:
                 raise ValueError(f"Duplicate backup job: {item.label}. backup_id + job must be unique.")
@@ -317,6 +390,9 @@ def require_job_stated(job: BackupJob) -> None:
     the pass runs; ``upgrade-config`` writes the value the job had been running on."""
     record_stated.require_stated(job.entry_unstated, label=f"backup entry {job.backup_id}")
     record_stated.require_stated(job.unstated, label=f"backup job {job.label}")
+    record_stated.require_in_place(job.entry_misplaced, label=f"backup entry {job.backup_id}",
+                                   kind=record_stated.BACKUP_ENTRY)
+    record_stated.require_in_place(job.misplaced, label=f"backup job {job.label}", kind=record_stated.BACKUP_JOB)
 
 
 def select_due_backup_jobs(
@@ -358,6 +434,12 @@ class BackupTarget:
     access: str = "ssh"
     #: WinRM only: 5986 with TLS, 5985 without.
     ssl: bool = False
+    #: ``cmd_access.smb_min_protocol``: the oldest SMB dialect its shares are read with (2.88.28).
+    smb_min_protocol: str = ""
+    #: ``cmd_access.shell`` and ``shell_version`` (2.88.81, ORD 518): what runs the script there, and which
+    #: version of it - a script needing more is refused before it is shipped.
+    shell: str = ""
+    shell_version: str = ""
 
 
 def resolve_backup_target(job: BackupJob, *, data_dir: str | Path | None = None) -> BackupTarget:
@@ -432,12 +514,16 @@ def resolve_ssh_target(
         platform=platform,
         access=method,
         ssl=ssl,
+        smb_min_protocol=str(cmd_access.get("smb_min_protocol") or "").strip().upper(),
+        shell=str(cmd_access.get("shell") or "").strip().lower(),
+        shell_version=str(cmd_access.get("shell_version") or "").strip(),
     )
 
 
-#: Transports a backup can be run over. Both are already implemented in
-#: :func:`dbabrain.common.hostcmd.run_script`; this set is what the config resolver will accept.
-SUPPORTED_BACKUP_ACCESS = frozenset({"ssh", "winrm"})
+#: Transports a backup can be run over, each implemented in :func:`dbabrain.common.hostcmd.run_script`;
+#: this set is what the config resolver will accept. ``wmi`` (2026-12-07): a Windows Server 2003 host,
+#: its script run under cmd.exe - the Oracle 8i export (``oracle_exp_windows.cmd``).
+SUPPORTED_BACKUP_ACCESS = frozenset({"ssh", "winrm", "wmi"})
 
 
 def _default_access_port(method: str, *, ssl: bool) -> int:
@@ -449,6 +535,8 @@ def _default_access_port(method: str, *, ssl: bool) -> int:
     """
     if method == "winrm":
         return 5986 if ssl else 5985
+    if method == "wmi":
+        return 135
     return 22
 
 
@@ -479,6 +567,9 @@ class BackupRunResult:
     error_text: str | None = None
     #: The files the script wrote, from its FILE lines (``common.cli backup-database``'s ``files``).
     files: list[dict[str, Any]] = field(default_factory=list)
+    #: The script started and was cut off at its timeout (``backup-database``'s ``timed_out``): it may
+    #: still be running on the host, and what it wrote is not in ``files``.
+    timed_out: bool = False
 
 
 def record_in_catalog(
@@ -530,6 +621,8 @@ def record_in_catalog(
             "checksum_last_check": entry.get("sha256"),
             # Waiting for its repository copy, when the entry has one (1.240); NULL when it has none.
             "offload_state": "pending" if (item.offload is not None and item.offload.enabled) else None,
+            # Its place in the engine's log sequence, as the receipt gave it (2.1.0, 1.570): absent, NULL.
+            **{name: entry[name] for name in chain_coordinates.COLUMNS if entry.get(name)},
         })
     unverified = [row for row in rows if row["verdict"] != "ok"]
     status = "DONE" if result.status == "done" and not unverified else "ERROR"
@@ -604,7 +697,6 @@ def _backfill_item(engine: str, relative: str, name: str) -> tuple[str, str, str
         return integrity.script_file_type(engine, relative), name, relative
     return integrity.sqlserver_file_type(relative), name, relative
 #: A file written this recently may be a backup still being written: it is left for the next pass.
-BACKFILL_SETTLE_SECONDS = 600
 
 
 def catalog_backfill(
@@ -629,7 +721,7 @@ def catalog_backfill(
     since the backfill - not that it was good when written - and the row says which it is.
 
     A dry run unless ``apply``: the answer lists what would be written. Files already catalogued are
-    left alone, and so is a file written in the last ``BACKFILL_SETTLE_SECONDS`` (a backup running now).
+    left alone, and so is a file written in the last ``backfill_settle_seconds`` - the entry's (a backup running now).
     """
     from dbabrain.backup_restore.spec_builder import host_block
 
@@ -638,6 +730,10 @@ def catalog_backfill(
         raise ValueError(f"No backup entry found with backup_id={backup_id}.")
     job = jobs[0]
     engine = str(job.db_type or "").strip().lower()
+    if engine == "oracle" and not str(job.env.get("ORACLE_SID") or "").strip():
+        # Its files are catalogued under the SID the entry states - never a placeholder (1.518).
+        raise ValueError(f"{backup_id}: states no oracle_sid - the SID its files are catalogued under. "
+                         "State it on the entry (upgrade-config cannot guess it).")
     if engine not in BACKFILL_PATTERNS:
         raise ValueError(
             f"{backup_id}: catalog-backfill reads the layouts the SQL Server, PostgreSQL and Oracle backup "
@@ -647,7 +743,7 @@ def catalog_backfill(
     needs_password = not target.key_file and bool(target.password_ref)
     secrets = _load_secrets(data_dir=data_dir, key=key, key_base64=key_base64) if needs_password else {}
     host = host_block(target, secrets=secrets, data_dir=data_dir)
-    settled_before = (now or datetime.now(timezone.utc)).timestamp() - BACKFILL_SETTLE_SECONDS
+    settled_before = (now or datetime.now(timezone.utc)).timestamp() - job.backfill_settle_seconds
     summary: dict[str, Any] = {"backup_id": backup_id, "server_id": job.server_id, "apply": bool(apply),
                                "folders": [], "found": 0, "catalogued_already": 0, "too_new": 0,
                                "written": 0, "would_write": 0, "failed": [], "truncated": False, "files": []}
@@ -655,7 +751,9 @@ def catalog_backfill(
     for folder in sorted({j.backup_dir for j in jobs if j.backup_dir}):
         answer = common_cli.run("file-checksum", {
             "host": host, "folder": folder, "include": BACKFILL_PATTERNS[engine],
-            "container": target.container_name or "", "max_files": int(max_files)})
+            "container": target.container_name or "", "max_files": int(max_files),
+            "timeout_seconds": int(job.hash_timeout_seconds)},
+            timeout_seconds=int(job.hash_timeout_seconds) + _HASH_MARGIN_SECONDS)
         host_folder = str(answer.get("host_folder") or folder)
         files = list(answer.get("files") or [])
         summary["folders"].append({"folder": folder, "host_folder": host_folder,
@@ -697,8 +795,8 @@ def catalog_backfill(
                 database = parts[0] if len(parts) > 1 and file_type != "CERT" else ""
             else:
                 # As the scripts' receipts say: a PostgreSQL backup is the cluster's, an RMAN piece the
-                # database's - the entry's SID when it has one.
-                database = "cluster" if engine == "postgresql" else str(job.env.get("ORACLE_SID") or "database")
+                # database's - the entry's SID, refused above when it states none.
+                database = "cluster" if engine == "postgresql" else str(job.env["ORACLE_SID"])
             row = {
                 "backup_id": backup_id, "server_id": job.server_id, "engine": engine,
                 "database_name": database,
@@ -714,6 +812,8 @@ def catalog_backfill(
                 "engine_verify": "not_run", "baseline": "backfill", "state": "present", "on_disk": 1,
                 "checksum_matches": 1,
                 "engine_verify_text": _BACKFILL_NOTES.get(engine, _BACKFILL_NOTE),
+                # A WAL segment's place in the log is its name and size (2.1.0, 1.570).
+                **(chain_coordinates.postgresql_wal(name, item.get("size_bytes")) if file_type == "WAL" else {}),
             }
             if len(summary["files"]) < 50:
                 summary["files"].append({"file": relative, "type": file_type, "size_bytes": row["size_bytes"]})
@@ -785,7 +885,8 @@ def verify_backup_files(
             secrets = (_load_secrets(data_dir=data_dir, key=key, key_base64=key_base64)
                        if needs_password else {})
             host = host_block(target, secrets=secrets, data_dir=data_dir)
-            paths, answer = _hash_stored_files(checkable, host=host, container=getattr(target, "container_name", "") or "")
+            paths, answer = _hash_stored_files(checkable, host=host, timeout=int(job.hash_timeout_seconds),
+                                               container=getattr(target, "container_name", "") or "")
         except Exception as exc:  # noqa: BLE001 - one unreachable server must not stop the others
             reasons = [{"file": r["file_name"], "why": f"{job.server_id}: {exc}"} for r in checkable]
             summary["skipped"] += reasons
@@ -793,8 +894,17 @@ def verify_backup_files(
             summary["unreadable"] += reasons
             continue
         found = {item["path"]: item for item in answer.get("files") or []}
+        # Released since they were listed (1.508): the offload deletes a file at source once its copy is
+        # verified and marks the row pruned - possibly between the listing above and the hashing. The
+        # row as it is now says so; read from the listing, three such files engaged the lockdown of
+        # 2026-12-03 17:29:53Z.
+        released = catalog.pruned_now([r["file_id"] for r in checkable if paths[r["file_id"]] not in found])
         for row in checkable:
             item = found.get(paths[row["file_id"]])
+            if not item and row["file_id"] in released:
+                summary["pruned"].append({"server_id": row["server_id"], "file": row["file_name"],
+                                          "why": released[row["file_id"]]})
+                continue
             # Gone past its type's window: the backup script's own retention removed it (1.233), and
             # the catalog says so - pruned, with the window - instead of an attack's "gone".
             why = "" if item else next((reason for reason in (
@@ -851,7 +961,12 @@ def _cut_by_archivecleanup(catalog: Any, row: dict[str, Any], bases: dict[str, s
     return ""
 
 
-def _hash_stored_files(rows: list[dict[str, Any]], *, host: dict[str, Any],
+#: How long the transport waits past a hashing's own limit (``hash_timeout_seconds``): the process's start and
+#: the answer's way back, never a second limit on the hashing itself.
+_HASH_MARGIN_SECONDS = 300
+
+
+def _hash_stored_files(rows: list[dict[str, Any]], *, host: dict[str, Any], timeout: int,
                        container: str) -> tuple[dict[int, str], dict[str, Any]]:
     """Hash the stored files on their server: by their path on the host, and - when that cannot be
     read and the engine runs in a container - inside the container by its own path. A backup in a
@@ -859,14 +974,17 @@ def _hash_stored_files(rows: list[dict[str, Any]], *, host: dict[str, Any],
     SSH user may not read: every file was skipped and the scrub said "checked 0". Answers the path
     each file was hashed under, and the ``file-checksum`` answer."""
     on_host = {r["file_id"]: integrity.hashed_path(r["file_type"], r["host_path"]) for r in rows}
+    wait = timeout + _HASH_MARGIN_SECONDS
     try:
-        return on_host, common_cli.run("file-checksum", {"host": host, "paths": sorted(set(on_host.values()))})
+        return on_host, common_cli.run("file-checksum", {"host": host, "paths": sorted(set(on_host.values())),
+                                                         "timeout_seconds": timeout}, timeout_seconds=wait)
     except Exception:
         if not container or not all(r.get("file_path") for r in rows):
             raise
     inside = {r["file_id"]: integrity.hashed_path(r["file_type"], r["file_path"]) for r in rows}
     return inside, common_cli.run("file-checksum", {
-        "host": {**host, "runtime": "docker", "container": container}, "paths": sorted(set(inside.values()))})
+        "host": {**host, "runtime": "docker", "container": container}, "paths": sorted(set(inside.values())),
+        "timeout_seconds": timeout}, timeout_seconds=wait)
 
 
 def _script_path(script: str, *, label: str) -> Path:
@@ -1057,7 +1175,8 @@ def _ransom_markers(item: "BackupJob", *, data_dir: Any, key: str | None, key_ba
         needs_password = not target.key_file and bool(target.password_ref)
         secrets = _load_secrets(data_dir=data_dir, key=key, key_base64=key_base64) if needs_password else {}
         host = host_block(target, secrets=secrets, data_dir=data_dir)
-        request = {"folder": item.backup_dir, "include": list(integrity.RANSOM_MARKERS), "max_files": 50}
+        request = {"folder": item.backup_dir, "include": list(integrity.RANSOM_MARKERS), "max_files": 50,
+                   "timeout_seconds": int(item.hash_timeout_seconds)}
         try:
             answer = common_cli.run("file-checksum", {**request, "host": host,
                                                       "container": target.container_name or ""})
@@ -1084,7 +1203,8 @@ def _size_anomalies(catalog: Any, item: "BackupJob", catalog_summary: dict[str, 
                                             file_type=row.get("file_type") or "",
                                             before_run=int(catalog_summary["backup_run_id"]),
                                             file_name=str(row.get("file_name") or ""))
-            why = integrity.size_anomaly(row.get("size_bytes"), history)
+            why = integrity.size_anomaly(row.get("size_bytes"), history, factor=item.size_anomaly_factor,
+                                         history_min=item.size_history_min)
             if why:
                 found.append(f"{row.get('file_name')}: {why}")
     except Exception:  # noqa: BLE001 - a judgement that cannot be made is not a finding
@@ -1139,6 +1259,7 @@ def execute_backup_job(
         job=job, status=result.get("status") or "error", exit_code=result.get("exit_code"),
         duration_ms=result.get("duration_ms"), stdout=result.get("stdout"), stderr=result.get("stderr"),
         error_text=result.get("error") or error or None, files=list(result.get("files") or []),
+        timed_out=bool(result.get("timed_out")),
     )
 
 
@@ -1182,6 +1303,50 @@ def _stopped_by_operator(store: Any, log_id: int) -> bool:
         return False
 
 
+def _stop_on_host(job: BackupJob, log_id: int, *, data_dir: str | Path | None, key: str | None,
+                  key_base64: str | None) -> tuple[bool, dict[str, Any], str]:
+    """``common.cli backup-stop`` for one run of ``job``: its process tree on the host, then its
+    sessions. Answers (stopped, the stop's data, its error) - for the operator's stop and for a run the
+    transport cut off at its timeout, which go the same way to the same host with the run's own login."""
+    tag = run_tag(job.backup_id, log_id)
+    target = resolve_backup_target(job, data_dir=data_dir)
+    request = _backup_request(job, target=target, data_dir=data_dir, key=key, key_base64=key_base64)
+    _ok, data, error = common_cli.run_allowing_failure("backup-stop", {
+        "run_tag": tag, "db_type": request["db_type"], "host": request["host"],
+        "env": request.get("env") or {}, "timeout_seconds": int(job.stop_timeout_seconds)},
+        timeout_seconds=int(job.stop_timeout_seconds) + 60)
+    data = dict(data or {})
+    return bool(data.get("stopped")), data, str(error or data.get("error") or "")
+
+
+def _stop_timed_out_run(item: BackupJob, result: BackupRunResult, *, log_id: int, data_dir: str | Path | None,
+                        key: str | None, key_base64: str | None) -> dict[str, Any]:
+    """Stop on its host a run the transport cut off at its timeout, and say so on the run (2026-12-10).
+
+    A timeout only stops the *waiting*: 50.253's first LOG backup was cut at 1800 s, its script went on
+    and backed up eight more databases at the same time as the next run, and the files of both were on
+    the server while the catalog held only the second's. Stopping the script keeps two runs of one
+    entry from ever writing side by side. What it wrote before the stop came back in no FILE line, so
+    the error names ``catalog-backfill``, the one command that records such files."""
+    try:
+        stopped, data, error = _stop_on_host(item, log_id, data_dir=data_dir, key=key, key_base64=key_base64)
+    except Exception as exc:  # noqa: BLE001 - a stop that could not run is said on the run, never lost
+        stopped, data, error = False, {}, f"{type(exc).__name__}: {exc}"
+    ended = (f"{len(data.get('killed') or [])} process(es), "
+             f"{len(data.get('sessions_killed') or [])} session(s) ended")
+    if stopped:
+        said = (f"stopped on the host ({ended}); files written before the stop are not catalogued - "
+                f"run catalog-backfill --backup-id {item.backup_id}")
+    else:
+        said = (f"NOT stopped on the host ({ended}): {error or 'something of the run is still there'} - "
+                "the script may go on beside the next run")
+    result.error_text = " - ".join(filter(None, [result.error_text, said]))
+    return {"stopped": stopped, "pid": data.get("pid"), "killed": data.get("killed") or [],
+            "sessions_killed": data.get("sessions_killed") or [],
+            "sessions_left": data.get("sessions_left") or [], "process_alive": data.get("process_alive"),
+            "error": "" if stopped else error}
+
+
 def stop_backup_run(
     *,
     app_config: DbaBrainConfig,
@@ -1210,15 +1375,9 @@ def stop_backup_run(
                 continue
             log_id = int(row["log_id"])
             tag = run_tag(job.backup_id, log_id)
-            target = resolve_backup_target(job, data_dir=data_dir)
-            request = _backup_request(job, target=target, data_dir=data_dir, key=key, key_base64=key_base64)
-            _ok, data, error = common_cli.run_allowing_failure("backup-stop", {
-                "run_tag": tag, "db_type": request["db_type"], "host": request["host"],
-                "env": request.get("env") or {}})
-            data = dict(data or {})
+            stopped, data, error = _stop_on_host(job, log_id, data_dir=data_dir, key=key, key_base64=key_base64)
             ended = (f"{len(data.get('killed') or [])} process(es), "
                      f"{len(data.get('sessions_killed') or [])} session(s) ended")
-            stopped = bool(data.get("stopped"))
             message = (f"Backup {job.label} stopped by the operator - {ended}."
                        if stopped else
                        f"Backup {job.label} stop asked by the operator - {ended}, NOT fully stopped: "
@@ -1444,6 +1603,11 @@ def run_claimed_backup_job(
             stdout="", stderr=text, error_text=text,
         )
 
+    timeout_stop: dict[str, Any] | None = None
+    if result.timed_out and not dry_run:
+        timeout_stop = _stop_timed_out_run(item, result, log_id=log_id, data_dir=data_dir, key=key,
+                                           key_base64=key_base64)
+
     # Only after the data backup succeeded, and never able to change its verdict: a metadata
     # export that could not read sys.credentials must not turn a good backup into a failed
     # one, which is why export_for_backup returns its failure instead of raising. Exporting
@@ -1476,6 +1640,16 @@ def run_claimed_backup_job(
             result.status = "error"
         result.error_text = " ".join(filter(None, [
             result.error_text, f"the backup catalog could not be written: {type(exc).__name__}: {exc}"]))
+    # Where each file sits in its engine's log sequence, asked of the source while it knows (2.1.0, 1.570): what
+    # the receipt did not give - SQL Server's msdb LSNs, Oracle's SCNs. Never able to change the run's verdict.
+    if catalog_summary and catalog_summary.get("files") and not dry_run:
+        try:
+            secrets = _load_secrets(data_dir=data_dir, key=key, key_base64=key_base64)
+        except Exception:  # noqa: BLE001 - the login is then looked up without them, and says why if it cannot
+            secrets = None
+        catalog_summary["chain_coordinates"] = chain_reader.after_run(
+            catalog, backup_run_id=int(catalog_summary["backup_run_id"]), engine=str(item.db_type or ""),
+            server_id=item.server_id, data_dir=data_dir, secrets=secrets)
     # The rolling scrub (1.218): the entry's older files, the ones checked longest ago first,
     # re-hashed where they lie. Not on a failed run - its host may be the reason it failed.
     scrub: dict[str, Any] | None = None
@@ -1512,6 +1686,12 @@ def run_claimed_backup_job(
         "duration_ms": result.duration_ms,
         "stdout_tail": stdout_excerpt(result.stdout),
     }
+    if timeout_stop is not None:
+        metadata["timeout_stop"] = timeout_stop
+        if not timeout_stop["stopped"]:
+            # A script still running on the host after its run was closed: the next run would start
+            # beside it, so it is not an ordinary failed backup.
+            level = "critical"
     if catalog_summary is not None:
         metadata["catalog"] = catalog_summary
         if catalog_summary["files"]:

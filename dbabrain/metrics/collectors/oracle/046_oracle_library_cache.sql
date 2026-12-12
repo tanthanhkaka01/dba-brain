@@ -14,8 +14,16 @@
 -- plugin) - the operator asked for what other monitors do (2026-10-15, item 1.150) - one params
 -- CTE each, so changing one is one number. Before this file a 9i+ database had no variant at all,
 -- and ORACLE_PERFORMANCE_24H measured nothing there.
+-- 2.1.0 (audits/20261211_audit_metrics_oracle_gap.md, section 4): never CRITICAL, at most WARNING.
+-- A hit ratio is a trend, not an incident: Enterprise Manager ships its hit-ratio metrics with no
+-- default threshold, and any ratio can be raised by adding wasted work (Millsap) - a CRITICAL here
+-- paged someone for a batch full scan. Below logging_below_pct LOGGING, below warning_below_pct
+-- WARNING; both are sql_settings, one a line.
 WITH params AS (
-    SELECT 98 AS warning_below_pct, 95 AS critical_below_pct FROM dual
+    SELECT
+        98 AS logging_below_pct,
+        95 AS warning_below_pct
+    FROM dual
 ),
 m AS (
     SELECT ROUND(value, 2) AS hit_pct, end_time
@@ -27,15 +35,15 @@ SELECT
     TO_CHAR(m.hit_pct) AS metric_value,
     CAST('percent' AS varchar2(32)) AS metric_unit,
     CASE
-        WHEN m.hit_pct < p.critical_below_pct THEN 'CRITICAL'
         WHEN m.hit_pct < p.warning_below_pct THEN 'WARNING'
+        WHEN m.hit_pct < p.logging_below_pct THEN 'LOGGING'
         ELSE 'OK'
     END AS status,
     'library_cache_hit_pct=' || TO_CHAR(m.hit_pct)
         || ', interval_end=' || TO_CHAR(m.end_time, 'YYYY-MM-DD HH24:MI:SS')
         || ', hard_parses_per_sec=' || NVL((SELECT TO_CHAR(ROUND(value, 2)) FROM v$sysmetric
                                             WHERE metric_name = 'Hard Parse Count Per Sec' AND group_id = 2), 'n/a')
-        || ', warning_below_pct=' || p.warning_below_pct || ', critical_below_pct=' || p.critical_below_pct AS message
+        || ', logging_below_pct=' || p.logging_below_pct || ', warning_below_pct=' || p.warning_below_pct AS message
 FROM m CROSS JOIN params p
 UNION ALL
 -- Inside a PDB v$sysmetric answers no rows (seen on the .251 26ai lab): this figure is the

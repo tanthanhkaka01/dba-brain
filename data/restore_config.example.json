@@ -12,11 +12,6 @@
         "space_check: does the incoming copy fit? free >= bytes_to_copy x factor, checked before a share is prepared or a byte is moved. Defaults to on at 2.0 when the entry says nothing, on every engine: the copy is not the only thing that grows, and a restored log file can outgrow anything the backup size predicts. The database a backup restores to is not measured unless the entry adds \"measure_restore\": true (a share-driven SQL Server restore only). on_unknown says what to do when a number cannot be read; 'refuse' is the default, because an unmeasured restore is the one that fills a disk."
     ],
     "backup_restore": {
-        "copy_file_patterns": [
-            "*.bak",
-            "*.trn"
-        ],
-        "copy_recent_hours": 24,
         "_note": "Which files are worth copying off a backup share, and how far back to look. A wider window means recopying files that are already there; a narrower one means missing a backup taken late.",
         "backups": [
             {
@@ -25,6 +20,12 @@
                 "db_type": "sqlserver",
                 "server_id": "ACME-192-0-2-10",
                 "backup_dir": "D:\\SQLBK\\dbops",
+                "cleanup_retention": {
+                    "FULL": 1209600,
+                    "DIFF": 1209600,
+                    "LOG": 604800,
+                    "default": 1209600
+                },
                 "note": "Full backup of the application instance. The SSH or WinRM transport, the credential and the address all come from db_instances.json via server_id.",
                 "env_secrets": {
                     "BACKUP_ENCRYPTION_PASSWORD": "BACKUP_ENC_ACME_APPDB"
@@ -34,13 +35,29 @@
                         "job": "database",
                         "active": true,
                         "script": "assets/backup/sqlserver/mssql_backup_database.sh",
-                        "cleanup_retention": 1209600,
                         "time_window": {
                             "from_hour": 1,
                             "to_hour": 5,
                             "repeat_interval": 72000,
                             "retry_interval": 3600,
-                            "timeout": 7200
+                            "timeout": 7200,
+                            "from_year": null,
+                            "to_year": null,
+                            "from_month": null,
+                            "to_month": null,
+                            "from_day": null,
+                            "to_day": null,
+                            "from_minute": null,
+                            "to_minute": null,
+                            "weekdays": [
+                                1,
+                                2,
+                                3,
+                                4,
+                                5,
+                                6,
+                                7
+                            ]
                         },
                         "notify": {
                             "logging_on_run": {
@@ -62,14 +79,30 @@
                         "job": "log",
                         "active": true,
                         "script": "assets/backup/sqlserver/mssql_backup_log.sh",
-                        "cleanup_retention": 604800,
                         "_note": "A separate job because the log backup is what sets the recovery point objective. Every fifteen minutes, all day - if this schedule and backup_policy.json disagree, the report is right and one of them is wrong.",
                         "time_window": {
                             "from_hour": 0,
                             "to_hour": 23,
                             "repeat_interval": 900,
                             "retry_interval": 300,
-                            "timeout": 900
+                            "timeout": 900,
+                            "from_year": null,
+                            "to_year": null,
+                            "from_month": null,
+                            "to_month": null,
+                            "from_day": null,
+                            "to_day": null,
+                            "from_minute": null,
+                            "to_minute": null,
+                            "weekdays": [
+                                1,
+                                2,
+                                3,
+                                4,
+                                5,
+                                6,
+                                7
+                            ]
                         },
                         "notify": {
                             "logging_on_run": {
@@ -109,13 +142,19 @@
                 "offload_copy_timeout_seconds": 86400,
                 "offload_hash_timeout_seconds": 21600,
                 "offload_stall_seconds": 300,
+                "offload_smb_timeout_seconds": 20,
                 "offload_retention": {},
                 "offload_source_keeps_newest_chain": true,
                 "offload_files_since": "",
                 "scrub_files_per_run": 20,
                 "server_metadata": {
                     "enabled": false
-                }
+                },
+                "size_anomaly_factor": 3.0,
+                "size_history_min": 5,
+                "backfill_settle_seconds": 600,
+                "stop_timeout_seconds": 120,
+                "hash_timeout_seconds": 3600
             },
             {
                 "backup_id": "ACME_SALESDB_BASEBACKUP",
@@ -138,7 +177,15 @@
                             "timeout": 10800,
                             "weekdays": [
                                 7
-                            ]
+                            ],
+                            "from_year": null,
+                            "to_year": null,
+                            "from_month": null,
+                            "to_month": null,
+                            "from_day": null,
+                            "to_day": null,
+                            "from_minute": null,
+                            "to_minute": null
                         },
                         "notify": {
                             "logging_on_run": {
@@ -176,7 +223,15 @@
                                 4,
                                 5,
                                 6
-                            ]
+                            ],
+                            "from_year": null,
+                            "to_year": null,
+                            "from_month": null,
+                            "to_month": null,
+                            "from_day": null,
+                            "to_day": null,
+                            "from_minute": null,
+                            "to_minute": null
                         },
                         "notify": {
                             "logging_on_run": {
@@ -219,11 +274,21 @@
                 "offload_copy_timeout_seconds": 86400,
                 "offload_hash_timeout_seconds": 21600,
                 "offload_stall_seconds": 300,
+                "offload_smb_timeout_seconds": 20,
                 "offload_retention": {},
                 "offload_source_keeps_newest_chain": true,
                 "offload_files_since": "",
                 "scrub_files_per_run": 20,
-                "cleanup_retention": 1814400
+                "cleanup_retention": 1814400,
+                "server_metadata": {
+                    "enabled": false
+                },
+                "size_anomaly_factor": 3.0,
+                "size_history_min": 5,
+                "backfill_settle_seconds": 600,
+                "listing_timeout_seconds": 300,
+                "stop_timeout_seconds": 120,
+                "hash_timeout_seconds": 3600
             }
         ],
         "restores": [
@@ -237,7 +302,8 @@
                 "space_check": {
                     "enabled": true,
                     "factor": 2.0,
-                    "on_unknown": "refuse"
+                    "on_unknown": "refuse",
+                    "measure_restore": false
                 },
                 "note": "The drill. It restores yesterday's backup onto a disposable instance, verifies it, and drops the copy a day later. Scoped to the databases that matter - an empty list would go on restoring whatever it found, including files nobody produces any more. The backups are dbabrain's own and encrypted, so source.backup_certificate reads the certificate pair its backup job exports beside them (from the share, or from source_dir over the source host's login). The drill instance runs in a container on a host with no sqlcmd of its own: target.sql_container runs the container's, and the container binds the import path at the same path.",
                 "source": {
@@ -306,7 +372,24 @@
                     "to_hour": 5,
                     "repeat_interval": 72000,
                     "retry_interval": 3600,
-                    "timeout": 7200
+                    "timeout": 7200,
+                    "from_year": null,
+                    "to_year": null,
+                    "from_month": null,
+                    "to_month": null,
+                    "from_day": null,
+                    "to_day": null,
+                    "from_minute": null,
+                    "to_minute": null,
+                    "weekdays": [
+                        1,
+                        2,
+                        3,
+                        4,
+                        5,
+                        6,
+                        7
+                    ]
                 },
                 "notify": {
                     "logging_on_run": {
@@ -324,7 +407,13 @@
                 "checkdb_jobs": 1,
                 "tier": null,
                 "full_backup_subdir": "FULL",
-                "execution_mode": "sync"
+                "execution_mode": "sync",
+                "copy_file_patterns": [
+                    "*.bak",
+                    "*.trn"
+                ],
+                "copy_recent_hours": 24,
+                "hash_timeout_seconds": 3600
             }
         ]
     }

@@ -27,6 +27,7 @@ import json
 from typing import Any
 
 from dbabrain.db import backend as backend_mod
+from dbabrain.db import store_keys
 from dbabrain.db import envelope_generations as G
 from dbabrain.db.backend import StoreTarget
 from dbabrain.db.store import utc_now_text
@@ -35,7 +36,8 @@ from dbabrain.lib import repository_keys as K
 from dbabrain.lib import secret_text
 
 #: 2 (1.0.0, 1.411): the retire columns; UNIQUE (recipient) over the active rows only.
-REPOSITORY_ENCRYPTION_SCHEMA_VERSION = 2
+#: 3 (2.1.0, 1.531): the foreign keys to repository_keys and backup_files - dbabrain.db.store_keys.
+REPOSITORY_ENCRYPTION_SCHEMA_VERSION = 3
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS repository_keys
@@ -123,7 +125,8 @@ class RepositoryEncryptionStore:
             G.migrate(conn, self.target.store.backend, table="repository_keys",
                       old_constraint="uq_repository_keys_recipient", index="uq_repository_keys_recipient_active",
                       unique_columns=("recipient",), schema_sql=SCHEMA_SQL)
-            backend_mod.record_schema_version(conn, "RepositoryEncryptionStore", REPOSITORY_ENCRYPTION_SCHEMA_VERSION)
+            if self.target.is_sqlite or store_keys.hold_foreign_keys(conn, store_keys.REPOSITORY_TABLES):
+                backend_mod.record_schema_version(conn, "RepositoryEncryptionStore", REPOSITORY_ENCRYPTION_SCHEMA_VERSION)
         backend_mod.mark_schema_ready("RepositoryEncryptionStore", self.target)
 
     # ------------------------------------------------------------------ #

@@ -1,3 +1,20 @@
+-- STORAGE_DATA_FILE_SPACE (SQL Server): the data files of each database, graded by their FILEGROUP.
+--
+-- 2.1.0, the 2026-12-11 SQL Server audit, (d) 4: this graded the growth SETTING, not the space - a
+-- file with autogrowth off (max_size = 0) was CRITICAL at any fullness, and so was one at its max_size,
+-- so a pre-sized file at 10 % used paged. Error 1105 happens only when the FILEGROUP is full: SQL Server
+-- fills every file of a filegroup in proportion, and a full file beside one that can grow is no
+-- incident (the Oracle variant grades the tablespace, not the file, for the same reason). Now:
+-- * a filegroup none of whose files can grow (max_size = 0, growth = 0, or at max_size) is graded on
+--   its used share - >= @fg_critical_pct CRITICAL, >= @fg_warning_pct WARNING - as LOG_FILE_SPACE
+--   grades a log that cannot grow (85 / 95 %); Azure SQL's recommended alert is data space > 95 %;
+-- * a filegroup with a file that can grow keeps the old LOGGING notes (near max_size, nearly full);
+--   the volume it grows on is STORAGE_DISK_FREE_SPACE's and STORAGE_DAYS_TO_FULL's.
+-- Each file is still one row (its history and the size charts read it); the message names its
+-- filegroup, the filegroup's used share, and whether the filegroup and the file can grow.
+DECLARE @fg_warning_pct int = 85;
+DECLARE @fg_critical_pct int = 95;
+
 IF OBJECT_ID('tempdb..#metrics') IS NOT NULL
     DROP TABLE #metrics;
 
@@ -32,6 +49,34 @@ DECLARE @sql nvarchar(max) = N'';
 SELECT @sql = @sql + N'
 USE ' + QUOTENAME(d.name) + N';
 
+;WITH f AS
+(
+    SELECT
+        mf.name,
+        mf.data_space_id,
+        mf.size,
+        mf.max_size,
+        mf.growth,
+        mf.is_percent_growth,
+        CAST(FILEPROPERTY(mf.name, ''SpaceUsed'') AS decimal(19,2)) AS used_pages,
+        CASE
+            WHEN mf.max_size = 0 OR mf.growth = 0 THEN 0
+            WHEN mf.max_size > 0 AND mf.size >= mf.max_size THEN 0
+            ELSE 1
+        END AS can_grow
+    FROM sys.database_files AS mf
+    WHERE mf.type_desc = ''ROWS''
+),
+fg AS
+(
+    SELECT
+        data_space_id,
+        SUM(CAST(size AS decimal(19,2))) AS fg_pages,
+        SUM(used_pages) AS fg_used_pages,
+        MAX(can_grow) AS fg_can_grow
+    FROM f
+    GROUP BY data_space_id
+)
 INSERT INTO #metrics
 (
     metric_item,
@@ -41,21 +86,21 @@ INSERT INTO #metrics
     message
 )
 SELECT
-    CAST(CONCAT(DB_NAME() COLLATE DATABASE_DEFAULT, '':'', mf.name COLLATE DATABASE_DEFAULT) AS varchar(256)) AS metric_item,
+    CAST(CONCAT(DB_NAME() COLLATE DATABASE_DEFAULT, '':'', f.name COLLATE DATABASE_DEFAULT) AS varchar(256)) AS metric_item,
 
     CAST(CAST(x.used_pct AS decimal(10,2)) AS varchar(32)) AS metric_value,
 
     ''pct'' AS metric_unit,
 
     CASE
-        WHEN mf.max_size = 0 THEN ''CRITICAL''
+        -- No file of the filegroup can grow: its used share is what 1105 waits for.
+        WHEN g.fg_can_grow = 0 AND x.fg_used_pct >= @fg_critical_pct THEN ''CRITICAL''
+        WHEN g.fg_can_grow = 0 AND x.fg_used_pct >= @fg_warning_pct THEN ''WARNING''
+        WHEN g.fg_can_grow = 0 THEN ''OK''
 
-        WHEN mf.max_size > 0
-             AND mf.size >= mf.max_size
-        THEN ''CRITICAL''
-
-        WHEN mf.max_size > 0
-             AND ((mf.max_size - mf.size) / 128.0) < 1024
+        -- The filegroup can grow: notes, not alarms.
+        WHEN f.max_size > 0
+             AND ((f.max_size - f.size) / 128.0) < 1024
         THEN ''LOGGING''
 
         WHEN x.used_pct >= 95
@@ -71,37 +116,38 @@ SELECT
 
     CONCAT(
         ''database='', DB_NAME() COLLATE DATABASE_DEFAULT,
-        '', file='', mf.name COLLATE DATABASE_DEFAULT,
+        '', file='', f.name COLLATE DATABASE_DEFAULT,
         '', used_pct='', CAST(CAST(x.used_pct AS decimal(10,2)) AS varchar(32)),
         '', size_mb='', CAST(CAST(x.size_mb AS decimal(19,2)) AS varchar(32)),
         '', free_mb='', CAST(CAST(x.free_mb AS decimal(19,2)) AS varchar(32)),
         '', growth_mb='',
             CASE
-                WHEN mf.is_percent_growth = 1 THEN CONCAT(mf.growth, ''%'')
-                ELSE CAST(CAST(mf.growth / 128.0 AS decimal(19,2)) AS varchar(32))
+                WHEN f.is_percent_growth = 1 THEN CONCAT(f.growth, ''%'')
+                ELSE CAST(CAST(f.growth / 128.0 AS decimal(19,2)) AS varchar(32))
             END,
-        '', is_percent_growth='', mf.is_percent_growth,
+        '', is_percent_growth='', f.is_percent_growth,
         '', max_size_mb='',
             CASE
-                WHEN mf.max_size = -1 THEN ''UNLIMITED''
-                WHEN mf.max_size = 0 THEN ''NO_GROWTH''
-                ELSE CAST(CAST(mf.max_size / 128.0 AS decimal(19,2)) AS varchar(32))
-            END
+                WHEN f.max_size = -1 THEN ''UNLIMITED''
+                WHEN f.max_size = 0 THEN ''NO_GROWTH''
+                ELSE CAST(CAST(f.max_size / 128.0 AS decimal(19,2)) AS varchar(32))
+            END,
+        '', filegroup='', ISNULL(REPLACE(FILEGROUP_NAME(f.data_space_id), '','', '' ''), ''?''),
+        '', filegroup_used_pct='', CAST(CAST(x.fg_used_pct AS decimal(10,2)) AS varchar(32)),
+        '', filegroup_can_grow='', g.fg_can_grow,
+        '', file_can_grow='', f.can_grow
     ) AS message
-FROM sys.database_files AS mf
+FROM f
+INNER JOIN fg AS g
+    ON g.data_space_id = f.data_space_id
 CROSS APPLY
 (
     SELECT
-        CAST(FILEPROPERTY(mf.name, ''SpaceUsed'') AS decimal(19,2)) AS used_pages
-) AS p
-CROSS APPLY
-(
-    SELECT
-        mf.size / 128.0 AS size_mb,
-        (mf.size - p.used_pages) / 128.0 AS free_mb,
-        (p.used_pages / NULLIF(mf.size, 0)) * 100 AS used_pct
-) AS x
-WHERE mf.type_desc = ''ROWS'';
+        f.size / 128.0 AS size_mb,
+        (f.size - f.used_pages) / 128.0 AS free_mb,
+        (f.used_pages / NULLIF(f.size, 0)) * 100 AS used_pct,
+        (g.fg_used_pages / NULLIF(g.fg_pages, 0)) * 100 AS fg_used_pct
+) AS x;
 '
 FROM sys.databases AS d
 WHERE d.database_id > 4
@@ -113,7 +159,8 @@ WHERE d.database_id > 4
   AND NOT EXISTS (SELECT 1 FROM @ag_secondary AS s
                   WHERE s.db_name = d.name COLLATE DATABASE_DEFAULT);
 
-EXEC sys.sp_executesql @sql;
+EXEC sys.sp_executesql @sql, N'@fg_warning_pct int, @fg_critical_pct int',
+    @fg_warning_pct = @fg_warning_pct, @fg_critical_pct = @fg_critical_pct;
 
 IF EXISTS (SELECT 1 FROM #metrics)
 BEGIN

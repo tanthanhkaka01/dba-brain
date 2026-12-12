@@ -78,9 +78,11 @@ other column in the store. See `docs/14_lib.md` §Timezone for why that line mus
 | the other `dbabrain/db/` stores — `ConfigStore`, `WebAuthStore`, `RunRequestStore`, `BackupCatalogStore`, `AiAssistStore`, `CertificateVault`, `RepositoryEncryptionStore`, `LockdownStore` | each owns the tables its section below names |
 | every other module | **must not open a connection.** Call a store method. |
 
-**All four now live below the apps.** They did not always: `MetricStore` moved out of `metrics/`, and `SlaStore` and `BackupRestoreHistory` out of their apps on 2026-08-11. A store class inside an app is shared API in a place nothing else may import from, and the cost was concrete — `db/cli.py` composes the schema from all four, so it had to import *up* into `sla` and `backup_restore`, the one standing exception in `tests/test_import_boundaries.py`. Each old path keeps a re-export shim, and no DDL or schema version changed in the move, so a deployed store needed no migration.
+**All four now live below the apps.** They did not always: `MetricStore` moved out of `metrics/`, and `SlaStore` and `BackupRestoreHistory` out of their apps on 2026-08-11. A store class inside an app is shared API in a place nothing else may import from, and the cost was concrete — `db/cli.py` composes the schema from all four, so it had to import *up* into `sla` and `backup_restore`, the one standing exception in `tests/tree/test_import_boundaries.py`. Each old path keeps a re-export shim, and no DDL or schema version changed in the move, so a deployed store needed no migration.
 
 That last table row is enforced by convention, and it is worth keeping: four modules used to call `sqlite3.connect()` themselves — `jobs/status.py`, `reports/inventory_health.py`, `reports/server_report.py` and `control/worker_status.py`. Each worked only because the store happened to be SQLite, and together they were four copies of "read `metric_results`" that had already drifted apart. They now call `MetricStore.fetch_freshness()`, `fetch_health_metrics()` and `fetch_server_series()`. The last three raw queries in app code — the backup-health report's evidence rows, its daily guard and the alert dedupe check — became `MetricStore.fetch_results_since()`, `DbaBrainStore.report_exists_on_local_date()` and `DbaBrainStore.recent_alert_exists()` on the same date. If you need a new read, add a method to the owning store class rather than opening a connection.
+
+Two reads of 2.1.0 serve the metrics that need an earlier result (plan `audits/20261211_plan_metrics_read_from_the_store.md`): `MetricStore.fetch_reads` - the newest *n* reads of one metric by `target_id` or `server_id`, of the stated statuses and items, never a failed read, from the live table, answered by `ix_metric_results_target_metric_time` / `ix_metric_results_server_metric_time` - is the one read behind a metric's `store_reads` ([04](./04_metrics_engine.md#store-reads-a-metric-that-reads-earlier-results-210)); `MetricStore.reported_event_items` - which `event` items of a target's metric a level report already marked told (`daily_report_created`) - is what the reports tell an event once by. They replace `fetch_previous_read` and `stored_event_items`, the engine's own change and event reads until then.
 
 To check nothing has regressed:
 
@@ -242,7 +244,7 @@ SQLite gets the same DDL through `SqliteConnection` (a `sqlite3.Connection` that
 SQL literal compares a flag with `TRUE`/`FALSE`, which both engines read; an optional moment filter binds
 `NULL`, never `''`, which is no `timestamptz`. Telegram's `message_date` is a moment since 2.0.0 (it held the
 Unix time). New columns follow the same table: never a bare `TEXT` for a moment, a flag or a document -
-`tests/test_every_store_column_has_its_type.py` holds it.
+`tests/db/test_every_store_column_has_its_type.py` holds it.
 
 **A PostgreSQL store made before 2.0.0 is refused** by every store until it is moved (its `schema_meta.updated_at`
 is still `text`):
@@ -283,7 +285,7 @@ then point `data/store_config.json`'s `schema` at the new schema on every node.
 `initialize()` is called at the top of ~60 store methods. On SQLite that is a cheap no-op script against a local file; on PostgreSQL it is ~55 DDL statements over the network from **eight concurrent app-command processes**, and concurrent catalog writes fail outright with `tuple concurrently updated`. That put the daemon into a crash loop on the first cutover attempt. Three things now prevent it:
 
 1. **In-process memo** — once per process per store.
-2. **`schema_meta` version check** — the daemon's app commands are new processes every run, so the memo never helps them. One indexed `SELECT` answers "already built?" instead of running the DDL. Each store owns a version constant (`SCHEMA_VERSION`, `METRIC_SCHEMA_VERSION`, `SLA_SCHEMA_VERSION`, `HISTORY_SCHEMA_VERSION`, `CATALOG_SCHEMA_VERSION`, ... - one per store module); bump one when its tables or additive migrations change.
+2. **`schema_meta` version check** — the daemon's app commands are new processes every run, so the memo never helps them. One indexed `SELECT` answers "already built?" instead of running the DDL. Each store owns a version constant (`SCHEMA_VERSION`, `METRIC_SCHEMA_VERSION`, `SLA_SCHEMA_VERSION`, `HISTORY_SCHEMA_VERSION`, `CATALOG_SCHEMA_VERSION`, ... - one per store module); bump one when its tables or additive migrations change. The marker is the **newest** schema built (2.1, G-09): `record_schema_version` raises it and moves `updated_at` with it, and never lowers it - an older tree beside a newer one (a worker on 3, the master on 4) wrote the row over each other, and the date stayed at the row's first insert, so `MetricStore 4` read as written two days before any code said 4. `db.cli check` prints each owner whose marker is not this code's version: *code behind* (a newer tree built it; this one redoes its own `IF NOT EXISTS` DDL each process), *code ahead* (the next `initialize` builds it), *not built*.
 3. **Session-scoped advisory lock** — serializes the DDL when it does run. It must be *session*-scoped: `pg_advisory_xact_lock` looked right and protected nothing, because `executescript` commits after each script and that commit released the lock mid-initialization.
 
 `python -m dbabrain.db.cli init` passes `force=True`, which skips both guards — an explicit "build the schema" request should do the work, and it is the only way to re-run a repair on a store whose recorded version has not changed.
@@ -342,6 +344,33 @@ schema_version: 1
 `check` needs the passphrase (`--key-base64`, or `DBABRAIN_SECRET_KEY` in the environment) to
 resolve `password_ref` — a PostgreSQL backend cannot be inspected without it. `store-info` is the
 read-only exception: it prints the declaration and the password-free connection string.
+
+`check` also compares the indexes the code declares with the live store's (2.1, G-08;
+`db/index_check.py`): every `CREATE INDEX` with a literal name in `dbabrain/db/*.py`, plus the archive
+index `archive-index` builds, against `pg_index` (with `indisvalid`) or `sqlite_master`. It prints
+`indexes: N present, N missing, N invalid, N on tables not made yet`, names each missing or INVALID one
+(a stopped `CREATE INDEX CONCURRENTLY` leaves an index PostgreSQL keeps and never uses), and exits 1 when
+there is one. On 2026-12-08 a never-declared index stopped every metric for 15 minutes and was found only
+by that; the estate's store read 89 present, none missing, on 2026-12-09.
+
+`build-index --name <index> [--apply]` (2.1, G-10) builds one of those, with the code's own statement
+(`index_check.declared_statement`) - an index the code does not declare is refused, so the next
+upgrade's `IF NOT EXISTS` finds what it would have made. Without `--apply` it only reads: the state, the
+statement, and on PostgreSQL the table's size with its indexes, since the host's free disk is not
+readable from SQL and must be read there (`df`) first. `--apply` runs it `CONCURRENTLY` outside a
+transaction (writes go on), drops and rebuilds an INVALID one, and reads the validity back; exit 1 if it
+is not valid after. The archive's history index stays with `archive-index`, which also lays the view.
+
+**Which session is which process** (2.1, G-11). Every PostgreSQL connection of the store names itself
+`<application_name>:<app>:<pid>` - `dbabrain:metrics:2646429` is a metrics pass, the pid its process's (the
+daemon's child, as `job_runs.metadata_json.pid` records it). On 2026-12-08 four hung metrics passes were
+stopped by PID on the worker by hand, because every process connected under one name. `db.cli store-sessions
+[--app metrics] [--all]` lists dbabrain's own sessions - state, wait, how long the statement has run, its first
+300 characters, the running job it belongs to - and counts the other applications' on the same database
+(the estate's store database is shared; `--all` lists them). `db.cli cancel-session --backend-pid N
+[--terminate] --confirm yes` cancels one (`pg_cancel_backend`; `--terminate` closes it); without `--confirm yes`
+it only names the session, and a session whose name does not begin with the store's `application_name` is
+refused. `migrate-types` finds the store's writers by that prefix, so it still finds them all.
 
 The provisioning and migration commands read the `postgresql` block even **while `backend` is still `sqlite`**, so you can build and verify the new store before flipping the switch.
 
@@ -433,6 +462,8 @@ Most tables are initialized by `DbaBrainStore.initialize()` in `dbabrain/db/stor
 The config mirror initializes `config_sources`, `config_collections`, `config_items` and `config_item_revisions` from `dbabrain/db/config_store.py`. The web console initializes `web_users`, `web_sessions` and `web_login_attempts` from `dbabrain/db/web_auth_store.py`, the run queue initializes `app_command_requests` from `dbabrain/db/run_requests.py`, and the backup catalog initializes `backup_runs`, `backup_files`, `backup_file_checks`, `restore_runs`, `restore_run_files`, `copy_attempts` and `restore_chain_files` from `dbabrain/db/backup_catalog.py`.
 
 `python -m dbabrain.db.cli init` runs all eight against the active backend, which is the easiest way to create a store from scratch.
+
+**`metric_results.status` is held to the six metric statuses (MetricStore version 5, 2.1.0, 1.530).** A new table has `status NOT NULL` with the CHECK `ck_metric_results_status` (`dbabrain.lib.metric_status.check_sql()`) in its `CREATE TABLE`, SQLite or PostgreSQL. An existing PostgreSQL table - 27 million rows, 19 GB on the estate - gets it from `hold_results_to_the_stored_statuses` without a scan or a long lock: the statuses it holds are read through `ix_metric_results_status` one value at a time (a loose index scan), each one outside the six is rewritten through the same index (`WARN` and `UNKNOWN` to `WARNING`, NULL to `NO_DATA`, any other word to `ERROR`), and the CHECK is added `NOT VALID` - in a savepoint, waiting at most five seconds for the table's lock, so a long report read never queues the inserts behind the `ALTER`. The rewrite comes first because a `NOT VALID` CHECK is still checked on every `UPDATE`, and the daily report marks old rows. When the lock is not had the schema version stays at 4 and the next process tries again. `VALIDATE CONSTRAINT` (a full read, which blocks no writes) is left for a quiet hour: `db validate-constraints --apply` (1.534). An existing SQLite table keeps its shape: SQLite cannot add a constraint to a table. The archive is not held (`docs/04_metrics_engine.md`).
 
 **Before the schema script, `prepare_run_claims` makes an existing store fit to carry the two claim indexes.** `CREATE TABLE IF NOT EXISTS` will not add a column to a table that already exists, and a unique index cannot be built over data that already violates it: every node killed mid-run left a key holding two `running` rows. So the columns are added, the duplicates are **closed rather than deleted** — the newest row of each key keeps running and the older ones become `timeout`, which is what they always were in fact — and the count is returned so the upgrade can say what it did. On a fresh store it finds no tables and does nothing.
 
@@ -530,6 +561,53 @@ table keyed from the start). `archive-keys` stays for a store that answered `blo
 table stands; a SQLite table is rebuilt from the new declaration and its indexes re-made (in SQLite's
 legacy rename, so `metric_results_all` keeps reading the archive by its name).
 
+**2.1.0: a table that holds another's id says so by a foreign key** (1.531; the operator, 2026-12-10: *every
+table has a primary key, and a foreign key between the tables that belong together - see whether that is so*).
+Every table had its primary key already; sixteen links had none - a metric result, archived result and
+`target_health` row to their `metric_runs` run, `backup_files` to the restore and the offload run
+(`restore_runs`), the repository's encrypted files and rows to their key and their `backup_files` file, a
+repository key to the key that replaced it, a report and a workflow step to the Telegram message that sent
+them, a conversation to the command that opened it and the message that answered it, an assistant request to
+its Telegram message - and, found on a second read of every `*_id` column with neither key (1.537, 2026-12-11),
+a backup certificate to the row that replaced it under a new passphrase (`CertificateVault` schema 3). The
+other such columns stay keyless on purpose: configuration ids (`server_id`, `backup_id`, `sql_id`,
+`policy_id`), Telegram and Anthropic ids, ids of more than one kind (`source_id`, `by_run_id`), and
+`job_run_id` - `job_runs` ages out into its archive and a key would stop the sweep. `dbabrain.db.store_keys` lists them, and each store that builds one of the two tables
+adds the key from its `initialize` (MetricStore 6, BackupCatalogStore 16, RepositoryEncryptionStore 3,
+DbaBrainStore 7, AiAssistStore 2).
+
+**On SQLite** (1.536) the same keys are part of the table: SQLite cannot add a constraint to a table once
+made, and the `CREATE TABLE` both backends share cannot name them - PostgreSQL refuses a reference to a table
+not made yet (`backup_files` is made before `restore_runs`). So the store's SQLite connection adds each as a
+table constraint when it renders a `CREATE TABLE` (`backend.render_sqlite_ddl` -> `store_keys.with_sqlite_keys`),
+from the same list, **only where the parent is there** - made by the same script or already in the file:
+SQLite takes a reference to a missing table and then refuses every insert into the child, so the assistant's
+store opened before the Telegram tables would write nothing. `db init` makes the Telegram and catalog tables
+first, so a store it makes holds all of them. A table made before 1.536 keeps its shape; `db archive-keys`,
+which rebuilds an old archive to give it its primary key, gives it the run's key too and copies its rows with
+the check off - a run an old row names may be gone - as PostgreSQL adds a key `NOT VALID`. A test that writes
+a result, a repository copy or an offloaded file writes its run or key first (`tests/conftest.py`
+`metric_run`, `restore_run`, `repository_key`).
+
+- **Added `NOT VALID`.** Every insert and update from then on is checked; the rows already there are not read
+  at the upgrade (`metric_results` is 27 million rows, its archive 56 million). On 2026-12-10 the thirteen
+  links outside the metric tables had no row pointing at nothing, and the metric results of the last 14,164
+  runs all had their run. **Prove the rest with `db validate-constraints`** (1.534): it lists every constraint
+  the upgrade added `NOT VALID` - the sixteen keys and the status CHECK of 1.530 - smallest table first, and
+  with `--apply` runs `VALIDATE CONSTRAINT` on each in its own transaction (reads and writes go on; it reads
+  the whole child, 19 GB for `metric_results` and 31 GB for the archive on the estate, so a quiet hour). One
+  whose rows do not all pass is named with the database's answer and stays `NOT VALID`; the others are still
+  tried. A rule added `NOT VALID` on purpose - held for new rows, never over the rows before it (the copy
+  size rule, `job_runs` / `sql_runs` durations) - is listed apart and validated only when named (`--name`).
+  After the 2.89.31 deploy (2026-12-10) all seventeen read `NOT VALID` on the live store.
+- **A busy table is not waited on.** Each `ALTER` waits at most 5 s for its lock, in its own savepoint; a key
+  not had leaves that store's schema version where it was, so the next process tries again.
+- **A key whose other table is not built yet** is left to that table's store, which adds it when it is built.
+- **Left without a key, on purpose:** `*.job_run_id` (the run is in `job_runs` while recent and in
+  `job_runs_history` after - no one table holds every id); `server_id`, `target_id`, `sql_id`, `policy_id`,
+  `command_id` (their parent is the configuration, not a table); Telegram's own `chat_id`, `user_id`,
+  `message_id`, `update_id`, and `backup_file_checks.by_run_id` (text naming one of several kinds of run).
+
 ### One relation for a past day - `metric_results_all` and `db.cli archive-index` (2.88.13)
 
 A question about a day months back - what blocked a server on 7 October - is answered only from rows the
@@ -620,7 +698,7 @@ Each file becomes:
   the `notes` arrays, the nested policy objects.
 
 Together those rebuild the file exactly (`config_sync.rebuild_payload`), which is what makes the
-store a mirror rather than a lossy summary. `tests/test_config_sync.py` holds every catalogued file
+store a mirror rather than a lossy summary. `tests/db/test_config_sync.py` holds every catalogued file
 to that round trip.
 
 **Nothing is ever deleted.** A record that has left its file is flagged `is_active = 0` and keeps
@@ -859,6 +937,42 @@ them on the first run of 0.39.0. While a node of an earlier build shares the sto
 its own DDL when it finds the other's version recorded - nothing is lost, the rows of the new table
 are simply not read by the older build.
 
+**Schema 15 (2.1.0, G-25).** `catalog_corrections` - one row per correction of a catalogued file's
+`file_type` (`CORRECTABLE_COLUMNS`; a name, path, size or checksum is evidence and never corrected):
+`file_id`, `column_name`, `old_value`, `new_value`, `how` (`applied` - the command changed the rows;
+`recorded` - they were changed outside dbabrain, and the record catches up), `tables_changed`,
+`reason`, `corrected_by`, `app_version`, `corrected_at`. Additive. `file_type` is in a row's hash, so
+`catalog-verify-chain` hashes a corrected row with the value of its **first** correction's `old_value` -
+the value it was written with - and counts it (`corrected`): the chain holds and the correction shows.
+
+**Schema 17 (2.1.0, 1.570).** A backup file's **chain coordinates** - its place in its engine's log sequence
+(the operator, 2026-12-11: *store first_lsn, last_lsn, checkpoint_lsn, database_backup_lsn, differential_base_lsn
+when a backup file is catalogued, and compute the log chain by LSN instead of by date; for PostgreSQL and Oracle
+too*): `backup_files.chain_first`, `chain_last`, `chain_checkpoint`, `chain_base`, `chain_diff_base`,
+`chain_timeline`, all `VARCHAR(40) NULL`. One meaning per engine (`lib.chain_coordinates`):
+
+| Column | SQL Server (`msdb.dbo.backupset`) | PostgreSQL | Oracle (`V$BACKUP_*`) |
+| --- | --- | --- | --- |
+| `chain_first` | `first_lsn` | base: earliest WAL-Ranges `Start-LSN`; WAL segment: its first LSN | archivelog set: min `first_change#` |
+| `chain_last` | `last_lsn` | base: latest `End-LSN`; WAL segment: the next segment's first LSN | archivelog set: max `next_change#` |
+| `chain_checkpoint` | `checkpoint_lsn` | base: its start (what an incremental names) | level 0/1: min datafile `checkpoint_change#` |
+| `chain_base` | `database_backup_lsn` | - | - |
+| `chain_diff_base` | `differential_base_lsn` | incremental: its parent's earliest start (`INCREMENTAL FROM LSN`) | level 1: min datafile `incremental_change#` |
+| `chain_timeline` | - | base: its last WAL-Ranges timeline; WAL: the name's | `resetlogs_change#` |
+
+**Decimal digits, compared as integers by the reader** - not `NUMERIC`: SQL Server's LSN is `numeric(25,0)`,
+wider than a 64-bit integer, and the store's `NUMERIC` is SQLite's `REAL` and a float when PostgreSQL's is read
+back (`db.backend`), which drops an LSN's last digits. A PostgreSQL `X/Y` LSN is stored as its 64-bit position.
+NULL is *not known* - every row catalogued before schema 17, and a file its engine gave none for (a controlfile
+piece, an archivelog set of two redo threads, a `.backup` / `.history` file); the restore page reads such a
+file's chain by the catalog's order, as before. Written when the file is catalogued - from the backup script's
+receipt (`chain=`, PostgreSQL's `wal_ranges=`; a WAL segment's from its name and size) or, right after the run,
+from the source through `run-sql` - and by `catalog-chain-coordinates` for older rows
+([`08_backup_restore_app.md`](./08_backup_restore_app.md#chain-coordinates-catalog-chain-coordinates-1570)).
+`fill_chain_coordinates` writes a column only where it is NULL: a coordinate is never rewritten. Not in a row's
+hash (`CHAIN_FIELDS`): an older row filled later still verifies. Additive: a store of schema 16 gains the six
+columns on its next initialize (`RUN_COLUMNS`).
+
 ## AI Assistant (`ai_*`) - 0.34.0
 
 Written by `dbabrain/db/ai_assist_store.py` (schema `AiAssistStore` 1) for the Telegram AI
@@ -883,6 +997,23 @@ GROUP BY user_id, user_name;
 `python -m dbabrain.telegram.cli ai-usage --days 30 --by user|day|model` and
 `ai-show --id <ai_request_id>` (the question with every message, call and tool run) read them back.
 
+**The report pages' corner box** (2.1, 1.569; schema `AiAssistStore` 3): two more tables, written by the web
+console and the assistant's job. A question asked in the box is answered as any question - its request, calls
+and tool runs are the rows above, under `chat_id` / `user_id` `web:<console username>`; these keep what the
+box itself was asked and left, with who, where and when (petweb's record of its AI and feedback boxes).
+
+| Table | One row per | Natural key |
+| --- | --- | --- |
+| `ai_web_questions` | question asked in the box: `web_username`, `web_user_name`, `web_user_level`, `page`, `lang`, `turn` (1 = the box's talk started again: a new conversation), `question`, `client_ip`, `user_agent`; `status` `queued` (the console) -> `taken` (the job, once) -> `answered` / `failed` (the answer or the refusal in `answer_text`, why in `reason`, its `ai_request_id`), or `expired` (withdrawn by the console when nothing took it in `web_answer_wait_seconds`); `asked_at`, `taken_at`, `answered_at` | `ai_web_question_id`; `ai_request_id` unique |
+| `web_feedback` | message left in the box's feedback, bug or question-for-a-person tab: `kind` (`feedback` / `bug` / `question`), `message`, `email` (optional), `page`, `lang`, the reader (`web_username`, `web_user_name`, `web_user_level`, `client_ip`, `user_agent`), `nonce`, `state` (`new` / `seen` / `done`), `node_host`, `app_version`, `created_at` | `nonce` - a send retried is kept once |
+
+```sql
+-- What was asked in the report pages' box this week, and what it cost
+SELECT q.asked_at, q.web_username, q.page, q.status, q.question, r.cost_usd
+FROM ai_web_questions q LEFT JOIN ai_requests r ON r.ai_request_id = q.ai_request_id
+WHERE q.asked_at >= '2026-12-07T00:00:00Z' ORDER BY q.ai_web_question_id DESC;
+```
+
 ## The store read back for a person (`db.cli`)
 
 Three `db.cli` commands answer from the store for a person or a report, and the modules behind
@@ -892,7 +1023,9 @@ under rules R03 - *`db` does not import `common` either*; they import only `lib`
 
 | Module | Responsibility | Key public API |
 | --- | --- | --- |
-| `read_only_query.py` | (0.38.0, 1.312 - moved down from `telegram.ai_tools`) The store read for a model: `store_schema` (its tables and columns, a blocked table neither listed nor readable) and `store_query` (one SELECT through `lib.read_only_sql`, in a read-only transaction with a statement timeout, always rolled back, capped at `max_rows` and saying when it was cut). Used by the Telegram assistant, the MCP server and, since 2.88.12, the command line: `db.cli store-schema '{"table": ...}'` and `db.cli store-query '{"sql": "SELECT ...", "max_rows": N}'` (JSON, `@file` or `-`), with the MCP server's limits from `data/mcp_tools.json` - a CLI agent had no way to the store's rows but the ready-made reports (Claude bench round 2) | `store_schema`, `store_query` |
+| `index_check.py` | (2.1, G-08, G-10) The indexes the store's code declares - read from the `CREATE INDEX` statements of this package - against the live ones; `db.cli check` prints and exits 1 on a missing or INVALID index, `db.cli build-index` builds one with its declared statement | `declared_indexes`, `live_indexes`, `compare`, `declared_statement`, `concurrently`, `index_state` |
+| `store_sessions.py` | (2.1, G-11) The name each store connection gives itself (`<application_name>:<app>:<pid>`), the store's sessions beside the running jobs, and stopping one of dbabrain's own | `session_name`, `store_sessions`, `running_jobs`, `stop_session` |
+| `read_only_query.py` | (0.38.0, 1.312 - moved down from `telegram.ai_tools`) The store read for a model: `store_schema` (its tables and columns, a blocked table neither listed nor readable) and `store_query` (one SELECT through `lib.read_only_sql`, in a read-only transaction with a statement timeout, always rolled back, capped at `max_rows` and saying when it was cut; a column the table does not have is answered with the columns of each table the statement reads - 2.1, G-23). Used by the Telegram assistant, the MCP server and, since 2.88.12, the command line: `db.cli store-schema '{"table": ...}'` and `db.cli store-query '{"sql": "SELECT ...", "max_rows": N}'` (JSON, `@file` or `-`), with the MCP server's limits from `data/mcp_tools.json` - a CLI agent had no way to the store's rows but the ready-made reports (Claude bench round 2) | `store_schema`, `store_query` |
 | `restore_drill.py` | Was a restore actually *proven* for this database inside its policy window — the question behind the `restore-drill-status` CLI. A backup that exists is not a backup that restores. | drill status per database |
 | `sql_run_history.py` | What the SQL task runner has actually been **doing** — `sql_runs` read back for a person, newest first, each run with the reason it failed. `sql_tasks` answers what is configured; this answers what ran, and the two never import each other. | `collect`, `render` |
 | `node_status.py` | (1.0.0, was `jobs.status`) This node's app commands - on this node?, active, last run, its status, due now, inside its window - and metric freshness per target: `db.cli node-status [--json] [--no-metrics]`. It reads by `lib.app_schedule`, the rules the daemon schedules by, so the master's `control worker-status` runs a shared command in the worker's container, not the jobs app's CLI (rules R42; the full suite of 2026-11-21). `python -m dbabrain.jobs.status` still answers, as this module | `build_status`, `render` |

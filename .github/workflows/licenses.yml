@@ -42,7 +42,7 @@ jobs:
       - name: Every library is named and none is under an unreviewed license
         env:
           DBABRAIN_LICENSE_CHECK: complete
-        run: python -m pytest tests/test_third_party_notices_cover_every_installed_library.py -q -p no:cacheprovider
+        run: python -m pytest tests/tree/test_third_party_notices_cover_every_installed_library.py -q -p no:cacheprovider
 
       # What was judged, for whoever reads a red run: every library and the version that was read.
       - name: The libraries that were read

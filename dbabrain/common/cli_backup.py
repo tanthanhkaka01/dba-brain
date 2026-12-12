@@ -63,6 +63,8 @@ discovered by the restore that needed it.
 
 data: {"status": "done"|"error", "exit_code", "duration_ms", "receipt", "error", "files",
        "stdout", "stderr", "label", "level", "script", "host", "env_names", ...}
+"timed_out": true when the script started and was cut off at "timeout" - the transport stopped
+waiting, the script may still be running on the host, and the files it wrote are not in "files".
 env_names, never env values - half of them are passphrases.
 """
 

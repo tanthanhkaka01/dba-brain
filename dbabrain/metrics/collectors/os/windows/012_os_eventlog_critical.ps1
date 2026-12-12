@@ -1,4 +1,29 @@
 $ErrorActionPreference = 'Stop'
+# OS_EVENTLOG_CRITICAL (Windows): the System log's known signals by event id, and each log's count of
+# Critical / Error events as context.
+#
+# Graded since 2.1.0 (audit 20261211 Windows gap 1 and (d) 7) - by id, not by count: a single NTFS 55
+# was LOGGING while 20 harmless application errors warned, and storport 129 / 153 - logged at
+# Warning level - were never read. One row per signal class over the last
+# OS_EVENT_SIGNAL_WINDOW_SECONDS (3600, the interval: one storm is told in the hour it happens, not
+# for 24 hourly runs), WARNING from one event, CRITICAL from OS_EVENT_SIGNAL_CRITICAL_COUNT (10):
+# - signal:storage     disk 7 / 11 / 51 / 153 / 157, storport 129 / 153, iScsiPrt 9 / 39 / 129,
+#                      the storage path timing out or failing before SQL Server's 833 (Microsoft:
+#                      "Guidance for troubleshooting data corruption and disk errors");
+# - signal:filesystem  Ntfs 50 / 55 / 98 / 140 - corruption that becomes 823 / 824: run chkdsk;
+# - signal:hardware    WHEA-Logger: an Error or Critical one (uncorrected) is CRITICAL at once, a
+#                      Warning one (corrected, logged past its threshold) WARNING;
+# - signal:service_crash  Service Control Manager 7031 / 7034 (a service terminated unexpectedly):
+#                      WARNING, CRITICAL when the service is a database's (its name holds one of
+#                      OS_DB_SERVICE_WORDS: SQL Server, MSSQL, SQLAgent, Oracle, postgresql, MySQL).
+# The per-log count (Level 1-2 over OS_EVENTLOG_HOURS, 24) is LOGGING, its top ids named.
+# OS_EVENT_FIXTURE names a JSON file of events (ProviderName, Id, Level, Message) that stands for the
+# System log's signals in the tests; nothing sets it on a host.
+function Get-Setting($Name, $Default) {
+    $value = [Environment]::GetEnvironmentVariable($Name)
+    if ($value) { return [double]$value }
+    return [double]$Default
+}
 function New-MetricRow($Item, $Value, $Unit, $Status, $Message) {
     [ordered]@{ metric_item = [string]$Item; metric_value = [string]$Value; metric_unit = [string]$Unit; status = [string]$Status; message = [string]$Message }
 }
@@ -59,14 +84,86 @@ try {
     }
     $since = (Get-Date).AddHours(-1 * $hours)
     $rows = @()
+
+    $signalWindow = [int](Get-Setting 'OS_EVENT_SIGNAL_WINDOW_SECONDS' 3600)
+    $criticalCount = [int](Get-Setting 'OS_EVENT_SIGNAL_CRITICAL_COUNT' 10)
+    $dbWords = @('SQL Server', 'MSSQL', 'SQLAgent', 'Oracle', 'postgresql', 'MySQL')
+    if ($env:OS_DB_SERVICE_WORDS) { $dbWords = @($env:OS_DB_SERVICE_WORDS -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    # Provider -> ids. The provider is matched on its name's end: disk events come from "disk",
+    # storport's from "storport" or "Microsoft-Windows-StorPort" depending on the build.
+    $classes = [ordered]@{
+        storage = @{ disk = @(7, 11, 51, 153, 157); storport = @(129, 153); iscsiprt = @(9, 39, 129) }
+        filesystem = @{ ntfs = @(50, 55, 98, 140) }
+        hardware = @{ 'whea-logger' = @() }
+        service_crash = @{ 'service control manager' = @(7031, 7034) }
+    }
+    $advice = @{
+        storage = 'the storage path is timing out or failing - read the disk, HBA, multipath or the hypervisor datastore before SQL Server reports 833 / 823'
+        filesystem = 'NTFS met corruption - plan chkdsk; OS_FILESYSTEM_HEALTH says whether the dirty bit is set'
+        hardware = 'the hardware reported an error (WHEA) - tell whoever owns the host; uncorrected ones end in a bug check'
+        service_crash = 'a service terminated unexpectedly - the event names it; SQL Server''s own error log says why'
+    }
+    $fixture = [Environment]::GetEnvironmentVariable('OS_EVENT_FIXTURE')
+    try {
+        # Parenthesised: Windows PowerShell's ConvertFrom-Json hands an array on as one object.
+        if ($fixture) { $signals = @((Get-Content -Raw -Path $fixture | ConvertFrom-Json) | ForEach-Object { $_ }) }
+        else {
+            $signalSince = (Get-Date).AddSeconds(-1 * $signalWindow)
+            # Asked by id, at every level: storport 129 and disk 153 are Warnings. WHEA by its provider
+            # (an unregistered provider - Windows before 2008 - answers nothing).
+            $ids = @()
+            foreach ($class in $classes.Keys) { foreach ($name in $classes[$class].Keys) { $ids += $classes[$class][$name] } }
+            $ids = @($ids | Sort-Object -Unique)
+            $signals = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = $ids; StartTime = $signalSince } -MaxEvents $maxEvents -ErrorAction SilentlyContinue)
+            $signals += @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = $signalSince } -MaxEvents $maxEvents -ErrorAction SilentlyContinue)
+        }
+        foreach ($class in $classes.Keys) {
+            $hits = @()
+            foreach ($entry in $signals) {
+                # Information is no signal: Ntfs 98 is also the "volume is healthy" line at Level 4.
+                $level = [int]$entry.Level
+                if ($level -eq 0 -or $level -ge 4) { continue }
+                $provider = ([string]$entry.ProviderName).ToLower()
+                foreach ($name in $classes[$class].Keys) {
+                    $classIds = $classes[$class][$name]
+                    if (($provider -eq $name -or $provider.EndsWith('-' + $name)) -and ($classIds.Count -eq 0 -or $classIds -contains [int]$entry.Id)) { $hits += $entry }
+                }
+            }
+            $count = $hits.Count
+            $status = if ($count -ge $criticalCount) { 'CRITICAL' } elseif ($count -gt 0) { 'WARNING' } else { 'OK' }
+            $why = ''
+            if ($class -eq 'hardware' -and @($hits | Where-Object { [int]$_.Level -le 2 }).Count -gt 0) {
+                $status = 'CRITICAL'; $why = ' An uncorrected hardware error (WHEA Error / Critical) is CRITICAL at once.'
+            }
+            if ($class -eq 'service_crash') {
+                $database = @($hits | Where-Object { $text = [string]$_.Message; @($dbWords | Where-Object { $text -like "*$_*" }).Count -gt 0 })
+                if ($database.Count -gt 0) { $status = 'CRITICAL'; $why = " A database service is among them ($($dbWords -join ' / '))." }
+            }
+            if ($count -eq 0) {
+                $rows += New-MetricRow "signal:$class" 0 'events' 'OK' "No $class signal in the System log over the last $($signalWindow)s."
+            }
+            else {
+                $named = ($hits | Group-Object { "$($_.ProviderName)/$($_.Id)" } | Sort-Object Count -Descending |
+                    ForEach-Object { "$($_.Name) x$($_.Count)" }) -join '; '
+                $rows += New-MetricRow "signal:$class" $count 'events' $status (
+                    "$count event(s) in the last $($signalWindow)s, critical_from=$criticalCount, ids=$named, newest=" +
+                    (Get-EventExcerpt $hits[0]) + ".$why Next: $($advice[$class]).")
+            }
+        }
+    }
+    catch {
+        $rows += New-MetricRow 'signal:storage' 'n/a' 'events' 'LOGGING' ("not read: the System log's signals could not be read here. " + $_.Exception.Message)
+    }
     foreach ($log in $logs) {
         # Level 1 = Critical, 2 = Error. Warnings are deliberately out of scope.
         # -MaxEvents returns the NEWEST first, so a truncated read still carries the most recent
         # events - the ones an operator is looking at - rather than an arbitrary slice.
-        $events = @(Get-WinEvent -FilterHashtable @{ LogName = $log; Level = 1, 2; StartTime = $since } -MaxEvents $maxEvents -ErrorAction SilentlyContinue)
+        if ($fixture) { $events = @() }
+        else { $events = @(Get-WinEvent -FilterHashtable @{ LogName = $log; Level = 1, 2; StartTime = $since } -MaxEvents $maxEvents -ErrorAction SilentlyContinue) }
         $count = $events.Count
         $truncated = $count -ge $maxEvents
-        $status = if ($count -eq 0) { 'OK' } elseif ($count -ge 20) { 'WARN' } else { 'LOGGING' }
+        # Context, not a finding (2.1.0): the signal rows above grade by id.
+        $status = if ($count -eq 0) { 'OK' } else { 'LOGGING' }
         if ($count -eq 0) {
             $rows += New-MetricRow $log '0' 'events' 'OK' "No critical or error events in $log over the last $hours hours."
         }

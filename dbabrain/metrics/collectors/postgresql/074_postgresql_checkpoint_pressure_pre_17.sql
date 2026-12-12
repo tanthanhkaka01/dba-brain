@@ -9,9 +9,10 @@
 -- Collectors record cumulative counters and do not grade them. Dividing cumulative counters produces
 -- an average over the entire uptime: a past bulk load keeps the ratio high for months, while a
 -- spike today is diluted to invisibility by historic timed checkpoints. Status is LOGGING and
--- report_policy declares collect_only: true. Consecutive collections are differenced downstream
--- in dbabrain/lib/interval_rates.py to grade interval checkpoint pressure against approved
--- thresholds (>= 40% WARNING, >= 70% CRITICAL).
+-- report_policy declares collect_only: true. Two consecutive collections are differenced by the
+-- store metric POSTGRES_CHECKPOINT_INTERVAL (2.1.0, store/postgresql_checkpoint_interval.py), which
+-- grades the interval against the approved thresholds (>= 40% WARNING, >= 70% CRITICAL, its
+-- collector_env). counters_since is a field of its own in the message, so that metric reads it clean.
 --
 -- Thresholds are declared in the thresholds CTE so downstream readers and documentation reference
 -- identical numbers without hardcoded literals in CASE expressions.
@@ -45,7 +46,7 @@ SELECT
         || ', total_checkpoints=' || s.total_checkpoints
         || ', req_checkpoint_pct=' || to_char(s.req_checkpoint_pct, 'FM990.00')
         || ', counters_since=' || s.counters_since
-        || ' | cumulative since stats_reset; grading against thresholds (warn 40%, crit 70%) requires downstream interval differencing'
+        || ', note=cumulative_since_stats_reset_graded_between_two_reads_by_POSTGRES_CHECKPOINT_INTERVAL'
         AS text
     ) AS message
 FROM stats s

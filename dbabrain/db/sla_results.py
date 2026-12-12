@@ -73,6 +73,21 @@ class SlaPolicyResult:
     #: limit said nothing about whether last week can still be restored (1.233). "" where the
     #: catalog holds no retention for the server.
     recovery_reach: str = ""
+    #: For a policy whose ``database_scope`` is ``"user"``: the engine's system databases the newest
+    #: cycle measured and the count left out, each with its status - shown on a line of its own, so
+    #: nothing measured disappears from the page (1.525). "" when none was left out.
+    not_counted: str = ""
+    #: What ``good_count`` / ``total_count`` count: ``samples`` (a time SLO), ``minutes`` (one counted in
+    #: minutes), ``databases`` (backup RPO, restore drills, a ``user``-scoped policy) or ``items`` (the
+    #: newest cycle's items of a current_state / finding_inventory policy). The page printed "3/8" for a
+    #: CHECKDB row and "591/598" for a time SLO in one column, and the two numbers meant two things (1.525).
+    count_unit: str = ""
+    #: 2.1.0: the tier the unit was graded against (``T1`` ...), "" when the policy does not grade by tier
+    #: or the unit has none - its reason then says which.
+    tier: str = ""
+    #: 2.1.0: minutes counted down because the instance refused every connection while the collector
+    #: reached another target the same way (``dbabrain.lib.sla_tiers``); part of ``bad_count``.
+    unreachable_minutes: int = 0
 
 
 @dataclass(frozen=True)

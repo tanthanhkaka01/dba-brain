@@ -44,7 +44,7 @@ class Estate:
         self._monkeypatch = monkeypatch
 
         # `data_sources` is the one reader of the data folder (see
-        # tests/test_app_common_imports.py), so this is the only redirection needed for anything
+        # tests/tree/test_app_common_imports.py), so this is the only redirection needed for anything
         # that goes through it. Modules that imported the constant into their own namespace get
         # redirected on request, via `also_redirect`.
         from dbabrain.lib import data_sources
@@ -1047,7 +1047,7 @@ def restore_targets_are_lab(monkeypatch):
     entry with no inventory at all: they are about the copy, the steps or the chain, not about
     which machine is production, and until D-39.6 an unlisted target passed. This stands in for the
     inventory's answer only (``backup_restore.config.target_environment``); the refusal itself
-    still runs, and ``tests/test_an_unmarked_restore_target_is_refused.py`` holds it. Opt in with
+    still runs, and ``tests/lib/test_an_unmarked_restore_target_is_refused.py`` holds it. Opt in with
     ``pytestmark = pytest.mark.usefixtures("restore_targets_are_lab")`` - never autouse, or the
     tests of the guard would be testing this stand-in.
     """
@@ -1086,7 +1086,7 @@ def _metric_batch_runs_in_this_process(monkeypatch):
     target does. So the command runs here; the request and the answer still go through
     `json.dumps`/`loads`, because the boundary is where a value that is not JSON would break it,
     and a test must break there too. A real-process run is its own test
-    (`tests/test_metric_batch_runs_as_its_own_process.py`).
+    (`tests/common/test_metric_batch_runs_as_its_own_process.py`).
     """
     from dbabrain.transport import common_cli
 
@@ -1284,3 +1284,56 @@ def _a_node_holds_a_valid_dbabrain_key(request, monkeypatch):
     from dbabrain.jobs import key_watch
 
     monkeypatch.setattr(key_watch, "watch", lambda _data_dir, gate, **_kwargs: gate)
+
+
+def pytest_collection_modifyitems(items):
+    """Each test carries its file's kind as a marker - guard, contract, case or unit (``tests/kinds.py``), so
+    ``pytest -m guard`` runs the guards and ``-m "not unit"`` everything but a module's own behaviour."""
+    import kinds
+
+    seen: dict[Path, str] = {}
+    for item in items:
+        path = Path(str(item.fspath))
+        if path not in seen:
+            seen[path] = kinds.kind_of(path)
+        item.add_marker(getattr(pytest.mark, seen[path]))
+
+
+def metric_run(store: Any, run_id: int = 1) -> int:
+    """``run_id``, with the metric run it names made first if the store has none (1.536).
+
+    A result row holds its run by a foreign key on both backends, so a test that writes results for a
+    made-up run (``run_id=1``) writes that run too - the collector always starts it before it writes."""
+    store.initialize()
+    with store.connect() as conn:
+        if conn.execute("SELECT 1 AS present FROM metric_runs WHERE run_id = ?", (int(run_id),)).fetchone() is None:
+            conn.execute("INSERT INTO metric_runs (run_id, started_at, status) VALUES (?, ?, 'SUCCESS')",
+                         (int(run_id), "2026-01-01T00:00:00Z"))
+    return int(run_id)
+
+
+def restore_run(catalog: Any, run_id: int = 1) -> int:
+    """``run_id``, with the offload or restore run it names made first if the catalog has none (1.536):
+    a backup file holds the run that copied it (``offload_run_id``) by a foreign key."""
+    catalog.initialize()
+    with catalog.connect() as conn:
+        if conn.execute("SELECT 1 AS present FROM restore_runs WHERE restore_run_id = ?",
+                        (int(run_id),)).fetchone() is None:
+            conn.execute("INSERT INTO restore_runs (restore_run_id, action, source_server_id, target_server_id, "
+                         "point_in_time, started_at, copy_max_retry) VALUES (?, 'offload', '', '', ?, ?, 0)",
+                         (int(run_id), "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"))
+    return int(run_id)
+
+
+def repository_key(store: Any, key_id: int = 1) -> int:
+    """``key_id``, with a repository key of that id made first if the store has none (1.536): an
+    encrypted copy holds the key that sealed it by a foreign key, and the offload always reads its key
+    from that table."""
+    store.initialize()
+    with store.connect() as conn:
+        if conn.execute("SELECT 1 AS present FROM repository_keys WHERE key_id = ?", (int(key_id),)).fetchone() is None:
+            conn.execute("INSERT INTO repository_keys (key_id, server_id, algorithm, recipient, identity_envelope, "
+                         "created_at, encrypt_until, lifetime_days, created_by) "
+                         "VALUES (?, 'REPO', 'age-x25519', 'age1test', '{}', ?, ?, 90, 'test')",
+                         (int(key_id), "2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z"))
+    return int(key_id)

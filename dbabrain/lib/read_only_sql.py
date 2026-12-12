@@ -50,7 +50,28 @@ ACTING_PACKAGES = re.compile(
     r"dbms_aq|dbms_aqadm|dbms_ddl|dbms_cloud|dbms_backup_restore|dbms_system|dbms_datapump|"
     r"dbms_export_extension|dbms_aw|dbms_xdb|dbms_fga|dbms_rls|dbms_output|dbms_flashback)\s*\.\s*\w+\s*\(|"
     r"\b(httpuritype|xdburitype|dburitype)\s*\(", re.IGNORECASE)
-_WRITE_WORDS = re.compile(r"\b(" + "|".join(WRITE_WORDS) + r")\b", re.IGNORECASE)
+#: A word, not part of a name: ``$`` and ``#`` are letters of an Oracle or MySQL name (``v$lock``, ``gv$lock``,
+#: ``sys.x$ksppi``) and ``@`` / ``#`` open a SQL Server variable or temporary table (``@lock``, ``#lock``) - with
+#: ``\b`` alone, Oracle's lock view read as the LOCK statement (2.1, 1.524: run-select refused ``SELECT * FROM v$lock``).
+_NAME_BEFORE = r"(?<![\w$#@])"
+_NAME_AFTER = r"(?![\w$#])"
+_WRITE_WORDS = re.compile(_NAME_BEFORE + r"(" + "|".join(WRITE_WORDS) + r")" + _NAME_AFTER, re.IGNORECASE)
+#: What makes a SELECT take locks a plain read does not, held until the run's rollback (2.1, 2026-12-09):
+#: SQL Server's table hints that take update or exclusive locks, or keep shared ones to the end of the
+#: transaction - ``SELECT * FROM t WITH (UPDLOCK, HOLDLOCK)`` passed every word above - and PostgreSQL /
+#: MySQL ``FOR SHARE`` / ``FOR KEY SHARE`` (``FOR UPDATE`` and ``LOCK IN SHARE MODE`` stop at UPDATE and
+#: LOCK). Nothing is written, but a long read on production holding them blocks the application behind it.
+#: Not ``NOLOCK`` / ``READPAST`` / ``ROWLOCK`` alone: they take no more than a read does.
+LOCK_HINTS = ("UPDLOCK", "XLOCK", "TABLOCK", "TABLOCKX", "HOLDLOCK", "SERIALIZABLE", "REPEATABLEREAD")
+_LOCKING = re.compile(_NAME_BEFORE + r"(" + "|".join(LOCK_HINTS) + r")" + _NAME_AFTER
+                      + r"|\bFOR\s+(?:KEY\s+)?SHARE\b", re.IGNORECASE)
+
+
+def _refuse_locking(bare: str) -> None:
+    found = _LOCKING.search(bare)
+    if found:
+        raise ReadOnlyRefusal(f"{' '.join(found.group(0).upper().split())} is not allowed - it takes locks a read "
+                              "does not, held until the run ends; read without it.")
 _STRINGS = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|\$\$.*?\$\$", re.DOTALL)
 #: Literals only - a double-quoted name is an IDENTIFIER, and "web_users" is still that table.
 _LITERALS = re.compile(r"'(?:[^']|'')*'|\$\$.*?\$\$", re.DOTALL)
@@ -83,6 +104,7 @@ def read_only_sql(sql: str, *, blocked_tables: list[str] | tuple[str, ...] = ())
     word = _WRITE_WORDS.search(bare)
     if word:
         raise ReadOnlyRefusal(f"{word.group(1).upper()} is not allowed - the tools only read.")
+    _refuse_locking(bare)
     # A call is read with a quoted name's quotes taken off: "pg_sleep"(600) and `sleep`(600) are the
     # same calls, and `bare` - which drops a double-quoted name whole, so that a column called
     # "update" is no refusal - hid them from this check (found on the public demo, 2026-11-12).
@@ -135,6 +157,7 @@ def read_only_batch(sql: str, *, blocked_tables: list[str] | tuple[str, ...] = (
         word = _WRITE_WORDS.search(bare[head.end():])
         if word:
             raise ReadOnlyRefusal(f"{word.group(1).upper()} is not allowed - the tools only read.")
+        _refuse_locking(bare[head.end():])
         acting = WRITE_FUNCTIONS.search(names) or ACTING_PACKAGES.search(names)
         if acting:
             raise ReadOnlyRefusal(f"{acting.group(0).rstrip('(').strip()}() is not allowed - it acts, it does not read.")

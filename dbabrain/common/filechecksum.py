@@ -13,6 +13,12 @@ a batch of paths goes to the host as one command and comes back as one line per 
 Windows Server 2008 R2 ships 2.0, and this estate still has 2008 R2 hosts. The same script works on
 every version, so there is one Windows path, not a fallback.
 
+**A Windows Server 2003 host (cmd_access ``wmi``) is hashed by this node, over SMB** (2026-12-07).
+It has no PowerShell, its ``certutil`` hashes SHA-1 only and its .NET is 1.1, so nothing it ships
+can take a SHA-256. The file is read through the drive's administrative share (``D$``, SMB1 - NT 5
+speaks nothing newer) and hashed here as it streams: the bytes on the host, read once more. The
+folder is still listed on the host itself (``dir`` under cmd.exe).
+
 A missing file is an answer, not an error: it is listed under ``missing``, and the caller - a
 restore gate, the scrub - decides what a missing backup means.
 """
@@ -40,7 +46,6 @@ MAX_COMMAND_CHARS = {WINDOWS: 2400, "posix": 60000}
 
 #: Seconds one batch may take. A 60 GB FULL hashes at disk speed - minutes, not seconds. Named for
 #: what it limits: a verified delete hashes the file first and takes this same limit.
-HASH_TIMEOUT_SECONDS = 3600
 #: The most files one ``folder`` request hashes; more is said (``truncated``), never silently cut.
 DEFAULT_MAX_FILES = 5000
 
@@ -175,7 +180,84 @@ def _hash_here(paths: list[str]) -> dict[str, dict[str, Any]]:
     return found
 
 
+#: What smbclient says for a file or folder that is not there - a missing file, not a failed read.
+_SMB_NOT_FOUND = ("NT_STATUS_OBJECT_NAME_NOT_FOUND", "NT_STATUS_OBJECT_PATH_NOT_FOUND", "NT_STATUS_NO_SUCH_FILE")
+
+
+def _share_request(host: Host, share: str, *, timeout: int) -> dict[str, Any]:
+    # The dialect is the host's, stated on its block (cmd_access.smb_min_protocol): a host reached
+    # over WMI is old enough to speak SMB1 only, and smbclient's own minimum then waits 20 s and fails.
+    if not host.smb_min_protocol:
+        raise FileChecksumError(f"{host.host} is reached over wmi and its files are hashed over its share: "
+                                "state host.smb_min_protocol (cmd_access.smb_min_protocol on its instance - "
+                                "NT1 for Windows Server 2003).")
+    return {"host": host.host, "share": share, "username": host.username, "password": host.password,
+            "min_protocol": host.smb_min_protocol, "timeout_seconds": timeout}
+
+
+def _read_share_file(login: dict[str, Any], subpath: str) -> tuple[str, int]:
+    """``(sha256, bytes read)`` of one file on a share, streamed - nothing is written on this node. ``login`` is
+    the share login :func:`_share_request` builds from the host, not a request anybody sends."""
+    from dbabrain.common import filecopy, smb
+
+    digest, size = hashlib.sha256(), 0
+    if os.name == "nt":
+        smb._register_if_given(login, login["host"])
+        with open(smb._unc(login["host"], login["share"], subpath), "rb") as handle:
+            for chunk in iter(lambda: handle.read(filecopy.CHUNK), b""):
+                digest.update(chunk)
+                size += len(chunk)
+        return digest.hexdigest(), size
+    reader = filecopy._SmbclientReader(login, subpath)
+    try:
+        while True:
+            chunk = reader.read(filecopy.CHUNK)
+            if not chunk:
+                break
+            digest.update(chunk)
+            size += len(chunk)
+    finally:
+        failure = reader.finish()
+    if failure:
+        raise FileChecksumError(f"reading \\\\{login['host']}\\{login['share']}\\{subpath} failed: {failure}")
+    return digest.hexdigest(), size
+
+
+def _hash_over_share(host: Host, paths: list[str], *, timeout: int) -> dict[str, dict[str, Any]]:
+    """Each file of a host reached over WMI, hashed here as it is read over its drive's share."""
+    from dbabrain.common import smb
+    from dbabrain.lib import wmi_run
+
+    found: dict[str, dict[str, Any]] = {}
+    for path in paths:
+        try:
+            share, subpath = wmi_run.admin_share(path)
+        except ValueError as exc:
+            raise FileChecksumError(str(exc)) from exc
+        login = _share_request(host, share, timeout=timeout)
+        folder, _, name = subpath.rpartition("\\")
+        try:
+            listed = smb.listing({**login, "path": folder, "recurse": False})
+        except smb.SmbError as exc:
+            if any(marker in str(exc) for marker in _SMB_NOT_FOUND):
+                continue
+            raise FileChecksumError(f"listing {folder or share} on {host.host}: {exc}") from exc
+        entry = next((item for item in listed["files"] if item["name"].lower() == name.lower()), None)
+        if entry is None:
+            continue
+        sha, size = _read_share_file(login, subpath)
+        if size != entry["size_bytes"]:
+            # Listed at one size and read at another: still being written, or changed under the read.
+            raise FileChecksumError(f"{path} on {host.host} was listed at {entry['size_bytes']} bytes and read "
+                                    f"at {size}: it changed while it was hashed")
+        found[path] = {"path": path, "sha256": sha, "size_bytes": size,
+                       "mtime_utc": _utc(entry["modified_epoch"]) if entry.get("modified_epoch") else None}
+    return found
+
+
 def _hash_on(host: Host, paths: list[str], *, timeout: int) -> dict[str, dict[str, Any]]:
+    if host.is_wmi:
+        return _hash_over_share(host, paths, timeout=timeout)
     windows = host.runtime == WINDOWS
     found: dict[str, dict[str, Any]] = {}
     session = open_session(host)
@@ -218,6 +300,18 @@ def _list_folder(host: Host | None, folder: str, *, timeout: int) -> list[str] |
         if not os.path.isdir(folder):
             return None
         return [os.path.join(root, name) for root, _dirs, names in os.walk(folder) for name in names]
+    if host.is_wmi:
+        # cmd.exe: a quote or a percent sign in the folder would be read by it, and no backup folder
+        # here holds one.
+        if any(char in folder for char in '"%^&|<>'):
+            raise FileChecksumError(f"a folder listed over WMI holds no quote, %, ^, &, | or angle bracket: {folder!r}")
+        root = folder.rstrip("\\")
+        out = run(host, f'if exist "{root}\\" (dir /s /b /a-d "{root}" 2>nul) else echo NOFOLDER',
+                  timeout=timeout)["stdout"] or ""
+        lines = [line.rstrip("\r") for line in out.splitlines() if line.strip()]
+        if "NOFOLDER" in lines:
+            return None
+        return lines
     if host.runtime == WINDOWS:
         script = (f"$root = {_ps_literal(folder)}\n"
                   "if (-not (Test-Path -LiteralPath $root -PathType Container)) { 'NOFOLDER'; exit 0 }\n"
@@ -292,7 +386,7 @@ def checksum(request: dict[str, Any]) -> dict[str, Any]:
         {"host": {...},                 // hostcmd's block; omit to hash on this machine
          "paths": ["/opt/backup/APPDB_FULL_20261029.bak", ...],
          "algorithm": "sha256",         // the only one; stated so a later one is a choice
-         "timeout_seconds": 3600}
+         "timeout_seconds": 3600}       // required (1.518): the caller's entry states it
 
     Or, instead of ``paths``, every file under a folder (0.34.0, 1.215 - a catalog backfill)::
 
@@ -308,7 +402,11 @@ def checksum(request: dict[str, Any]) -> dict[str, Any]:
     algorithm = str(request.get("algorithm") or SHA256).strip().lower()
     if algorithm not in ALGORITHMS:
         raise FileChecksumError(f"algorithm must be one of {', '.join(ALGORITHMS)}; got {algorithm!r}.")
-    timeout = int(request.get("timeout_seconds") or HASH_TIMEOUT_SECONDS)
+    # Stated by the request (1.518 phase 4) - the caller's entry's hash_timeout_seconds; 3600 was this code's.
+    timeout = request.get("timeout_seconds")
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 1:
+        raise FileChecksumError("timeout_seconds is required: how long the hashing may take, a whole number of "
+                                f"seconds, 1 or more; got {timeout!r}.")
     raw_host = request.get("host")
     host = parse_host(raw_host) if raw_host else None
     raw_paths = request.get("paths")

@@ -302,7 +302,7 @@ def collect(*, tool_root: Path, version: str, public_version: str | None = None,
     ``web`` is passed in rather than looked up here: everything else in this module reads the
     *machine* (memory, disks, uptime), which a packaged install can always answer, while the web
     addresses come out of the data folder. Resolving config is the CLI's job — see
-    ``READS_LOCAL_CONFIG`` in ``tests/test_common_layers.py``, which caught exactly this.
+    ``READS_LOCAL_CONFIG`` in ``tests/tree/test_common_layers.py``, which caught exactly this.
     """
     ours = dbabrain_uptime(runtime_dir)
     # The role of the DAEMON, not of this process. `DBABRAIN_NODE_ROLE` is read from the environment,
@@ -515,7 +515,7 @@ def summarize_apps(commands: list[dict[str, Any]] | None, *, node_role: str,
     """The app commands as this node would run them, one entry each, inactive ones included.
 
     Takes everything as data - the records, the role, the last runs - because deciding where they
-    come from is the CLI's job (``tests/test_common_layers.py``). ``last_runs`` of ``None`` means the
+    come from is the CLI's job (``tests/tree/test_common_layers.py``). ``last_runs`` of ``None`` means the
     store was not read, which is different from "never ran": ``store_error`` says why.
 
     Asked for on 2026-09-23 because two schedulers were running disjoint sets on two schemas, and

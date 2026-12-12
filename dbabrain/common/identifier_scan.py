@@ -75,6 +75,8 @@ DEFAULT_PATHS: tuple[str, ...] = (
 #: file. A type that ships and holds prose has to be read; term coverage is not file coverage.
 DEFAULT_EXTENSIONS: tuple[str, ...] = (
     ".py", ".pyi", ".sql", ".sh", ".ps1", ".bat", ".cmd",
+    # The WMI collectors (2.88.24) carry comments about the hosts they were written for: read them.
+    ".vbs",
     ".json", ".yml", ".yaml", ".toml", ".cfg", ".ini",
     ".md", ".txt", ".env", ".example",
     ".html", ".htm", ".css", ".js", ".j2", ".jinja", ".jinja2", ".xml",

@@ -18,6 +18,17 @@ Five tables:
   four token counts, the cost, the whole response.
 * ``ai_tool_runs``      one per tool call: its input, what it returned (redacted), how long.
 
+Two for the report pages' corner box (2.1, 1.569; the operator, 2026-12-11: *attach petweb's AI Q&A and
+feedback box to the report pages, keep full logs like petweb*):
+
+* ``ai_web_questions``  one per question a signed-in reader asks in the box: who (the console account and its
+  level), on which page, in which language, the box's turn, and what became of it - queued by the console,
+  taken and answered by the assistant's job (its ``ai_requests`` row holds every message, call and tool run),
+  or withdrawn when nobody took it in time. The console waits on the row; the job never reads a browser.
+* ``web_feedback``      one per message left in the box's feedback and bug tabs - dbabrain.dev's
+  ``SITE_FEEDBACK`` (kind, message, email, page, language, browser, nonce, state) with the reader petweb's
+  ``feedback`` keeps (the account, its level). The nonce is the key a retried send is recognised by.
+
 **Keys, in full** (the operator's rule for every store table): a primary key each, a foreign key to
 every parent inside the five, a unique key on each natural key. **No foreign key to
 ``telegram_messages`` or ``telegram_send_messages``**: those age out, and these rows are the record.
@@ -32,20 +43,29 @@ from typing import Any
 
 from dbabrain.lib import errors
 from dbabrain.lib.config import StoreConfig
+# The kit's corner box: feedback, a page's bug, or a question for a person - dbabrain.dev's kinds, one list.
+from dbabrain.lib.corner_box import FEEDBACK_KINDS
 from dbabrain.db import backend as backend_mod
+from dbabrain.db import store_keys
 from dbabrain.db.backend import StoreTarget
 from dbabrain.db.store import utc_now_text
 from dbabrain.db.store_base import epoch_moment
 
 #: Bumped when these tables change.
-AI_SCHEMA_VERSION = 1
+#: 2 (2.1.0, 1.531): ai_requests.telegram_message_id a foreign key - dbabrain.db.store_keys.
+#: 3 (2.1.0, 1.569): ai_web_questions and web_feedback, the report pages' corner box.
+AI_SCHEMA_VERSION = 3
 
-TABLES = ("ai_conversations", "ai_requests", "ai_messages", "ai_api_calls", "ai_tool_runs")
+TABLES = ("ai_conversations", "ai_requests", "ai_messages", "ai_api_calls", "ai_tool_runs", "ai_web_questions",
+          "web_feedback")
 
 REQUEST_KINDS = ("question", "command")
 REQUEST_STATUSES = ("running", "done", "error", "blocked", "stopped")
 CLOSE_REASONS = ("new", "idle", "length")
 ROLES = ("user", "assistant")
+#: queued (the console wrote it) -> taken (the job claimed it) -> answered | failed; expired - not taken in time.
+WEB_STATUSES = ("queued", "taken", "answered", "failed", "expired")
+FEEDBACK_STATES = ("new", "seen", "done")
 
 # The column default every catalog table uses - one definition (test_no_duplicate_definitions).
 from dbabrain.db.backup_catalog import _NOW  # noqa: E402
@@ -173,6 +193,54 @@ CREATE TABLE IF NOT EXISTS ai_tool_runs
     created_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
     CONSTRAINT uq_ai_tool_runs UNIQUE (ai_request_id, tool_use_id)
 );
+
+CREATE TABLE IF NOT EXISTS ai_web_questions
+(
+    ai_web_question_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    web_username VARCHAR(4000) NOT NULL,
+    web_user_name VARCHAR(4000) NOT NULL DEFAULT '',
+    web_user_level INTEGER NOT NULL CHECK (web_user_level BETWEEN 1 AND 100),
+    page VARCHAR(4000) NOT NULL DEFAULT '',
+    lang VARCHAR(4000) NOT NULL DEFAULT '',
+    turn INTEGER NOT NULL DEFAULT 1 CHECK (turn >= 1),
+    question TEXT NOT NULL,
+    client_ip VARCHAR(4000) NOT NULL DEFAULT '',
+    user_agent VARCHAR(4000) NOT NULL DEFAULT '',
+    status VARCHAR(4000) NOT NULL CHECK ({_in('status', WEB_STATUSES)}),
+    ai_request_id INTEGER NULL REFERENCES ai_requests (ai_request_id),
+    answer_text TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    asked_at TIMESTAMPTZ NOT NULL,
+    taken_at TIMESTAMPTZ NULL,
+    answered_at TIMESTAMPTZ NULL,
+    CONSTRAINT uq_ai_web_questions_request UNIQUE (ai_request_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_ai_web_questions_status ON ai_web_questions (status, ai_web_question_id);
+CREATE INDEX IF NOT EXISTS ix_ai_web_questions_user ON ai_web_questions (web_username, asked_at);
+
+CREATE TABLE IF NOT EXISTS web_feedback
+(
+    web_feedback_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind VARCHAR(4000) NOT NULL CHECK ({_in('kind', FEEDBACK_KINDS)}),
+    message TEXT NOT NULL,
+    email VARCHAR(4000) NOT NULL DEFAULT '',
+    page VARCHAR(4000) NOT NULL DEFAULT '',
+    lang VARCHAR(4000) NOT NULL DEFAULT '',
+    web_username VARCHAR(4000) NOT NULL,
+    web_user_name VARCHAR(4000) NOT NULL DEFAULT '',
+    web_user_level INTEGER NOT NULL CHECK (web_user_level BETWEEN 1 AND 100),
+    client_ip VARCHAR(4000) NOT NULL DEFAULT '',
+    user_agent VARCHAR(4000) NOT NULL DEFAULT '',
+    nonce VARCHAR(4000) NOT NULL,
+    state VARCHAR(4000) NOT NULL DEFAULT 'new' CHECK ({_in('state', FEEDBACK_STATES)}),
+    node_host VARCHAR(4000) NOT NULL DEFAULT '',
+    app_version VARCHAR(4000) NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL,
+    CONSTRAINT uq_web_feedback_nonce UNIQUE (nonce)
+);
+
+CREATE INDEX IF NOT EXISTS ix_web_feedback_user ON web_feedback (web_username, created_at);
 """
 
 
@@ -196,6 +264,11 @@ _COLUMNS = {
                      "response_json", "error_text", "started_at", "finished_at"),
     "ai_tool_runs": ("ai_request_id", "ai_api_call_id", "tool_use_id", "tool_name", "input_json", "output_text",
                      "output_chars", "sent_chars", "is_error", "row_count", "duration_ms"),
+    "ai_web_questions": ("web_username", "web_user_name", "web_user_level", "page", "lang", "turn", "question",
+                         "client_ip", "user_agent", "status", "ai_request_id", "answer_text", "reason", "asked_at",
+                         "taken_at", "answered_at"),
+    "web_feedback": ("kind", "message", "email", "page", "lang", "web_username", "web_user_name", "web_user_level",
+                     "client_ip", "user_agent", "nonce", "state", "node_host", "app_version", "created_at"),
 }
 
 
@@ -250,7 +323,8 @@ class AiAssistStore:
         with self.connect() as conn:
             backend_mod.acquire_schema_lock(conn)
             conn.executescript(SCHEMA_SQL)
-            backend_mod.record_schema_version(conn, "AiAssistStore", AI_SCHEMA_VERSION)
+            if self.target.is_sqlite or store_keys.hold_foreign_keys(conn, store_keys.AI_TABLES):
+                backend_mod.record_schema_version(conn, "AiAssistStore", AI_SCHEMA_VERSION)
         backend_mod.mark_schema_ready("AiAssistStore", self.target)
 
     # ------------------------------------------------------------------ #
@@ -598,3 +672,110 @@ class AiAssistStore:
         return {"request": dict(request),
                 "messages": [{**dict(row), "content": json.loads(row["content_json"])} for row in messages],
                 "api_calls": [dict(row) for row in calls], "tool_runs": [dict(row) for row in tools]}
+
+    # ------------------------------------------------------------------ #
+    # The report pages' corner box (2.1, 1.569)
+    # ------------------------------------------------------------------ #
+    def ask_on_the_web(self, **values: Any) -> int:
+        """Queue a question asked in the box - the console's only write of a question. The job takes it."""
+        values = _known("ai_web_questions", {"asked_at": utc_now_text(), "status": "queued", **values})
+        for name in ("web_username", "web_user_level", "question"):
+            if values.get(name) in (None, ""):
+                raise AiAssistStoreError(f"ai_web_questions needs {name}.")
+        self.initialize()
+        with self.connect() as conn:
+            return _insert(conn, "ai_web_questions", values)
+
+    def web_question(self, ai_web_question_id: int) -> dict[str, Any] | None:
+        self.initialize()
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM ai_web_questions WHERE ai_web_question_id = ?",
+                               (int(ai_web_question_id),)).fetchone()
+        return dict(row) if row is not None else None
+
+    def open_web_question(self, web_username: str) -> dict[str, Any] | None:
+        """The reader's question still queued or being answered - one at a time, as a chat asks."""
+        self.initialize()
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM ai_web_questions WHERE web_username = ? AND status IN ('queued', 'taken') "
+                               "ORDER BY ai_web_question_id LIMIT 1", (str(web_username),)).fetchone()
+        return dict(row) if row is not None else None
+
+    def queued_web_questions(self, *, limit: int) -> list[dict[str, Any]]:
+        """The box's questions nobody has taken yet, oldest first."""
+        self.initialize()
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM ai_web_questions WHERE status = 'queued' "
+                                "ORDER BY ai_web_question_id LIMIT ?", (max(int(limit), 1),)).fetchall()
+        return [dict(row) for row in rows]
+
+    def take_web_question(self, ai_web_question_id: int) -> bool:
+        """The job's claim: True for the one run that moved it from queued, False for any other (or a withdrawn one)."""
+        self.initialize()
+        with self.connect() as conn:
+            cursor = conn.execute("UPDATE ai_web_questions SET status = 'taken', taken_at = ? "
+                                  "WHERE ai_web_question_id = ? AND status = 'queued'",
+                                  (utc_now_text(), int(ai_web_question_id)))
+            return int(getattr(cursor, "rowcount", 0) or 0) == 1
+
+    def finish_web_question(self, ai_web_question_id: int, *, status: str, answer_text: str, reason: str = "",
+                            ai_request_id: int | None = None) -> None:
+        if status not in ("answered", "failed"):
+            raise AiAssistStoreError("a web question finishes answered or failed.")
+        self.initialize()
+        with self.connect() as conn:
+            conn.execute("UPDATE ai_web_questions SET status = ?, answer_text = ?, reason = ?, answered_at = ?, "
+                         "ai_request_id = COALESCE(?, ai_request_id) WHERE ai_web_question_id = ?",
+                         (status, answer_text, reason, utc_now_text(),
+                          int(ai_request_id) if ai_request_id else None, int(ai_web_question_id)))
+
+    def withdraw_web_question(self, ai_web_question_id: int, *, reason: str) -> bool:
+        """The console stopped waiting: a question still queued is never answered after - nobody would read it,
+        and it would cost what an answer costs. True when it was withdrawn; False when the job had taken it."""
+        self.initialize()
+        with self.connect() as conn:
+            cursor = conn.execute("UPDATE ai_web_questions SET status = 'expired', reason = ?, answered_at = ? "
+                                  "WHERE ai_web_question_id = ? AND status = 'queued'",
+                                  (reason, utc_now_text(), int(ai_web_question_id)))
+            return int(getattr(cursor, "rowcount", 0) or 0) == 1
+
+    def close_stale_web_questions(self, *, taken_before: str, reason: str) -> int:
+        """A question a dead run had taken: failed, so its reader is not shown it as still running for ever."""
+        self.initialize()
+        with self.connect() as conn:
+            cursor = conn.execute("UPDATE ai_web_questions SET status = 'failed', reason = ?, answered_at = ? "
+                                  "WHERE status = 'taken' AND taken_at < ?", (reason, utc_now_text(), taken_before))
+            return int(getattr(cursor, "rowcount", 0) or 0)
+
+    def leave_feedback(self, *, per_hour: int, **values: Any) -> str:
+        """Keep one message of the box's feedback and bug tabs: ``ok``; ``again`` - the same nonce twice (a send
+        retried), kept once; ``busy`` - the reader left ``per_hour`` in the last hour (dbabrain.dev's answers)."""
+        values = _known("web_feedback", {"created_at": utc_now_text(), "state": "new", **values})
+        for name in ("kind", "message", "web_username", "web_user_level", "nonce"):
+            if values.get(name) in (None, ""):
+                raise AiAssistStoreError(f"web_feedback needs {name}.")
+        if values["kind"] not in FEEDBACK_KINDS:
+            raise AiAssistStoreError(f"web_feedback.kind must be one of {', '.join(FEEDBACK_KINDS)}.")
+        hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.initialize()
+        with self.connect() as conn:
+            if conn.execute("SELECT 1 FROM web_feedback WHERE nonce = ?", (str(values["nonce"]),)).fetchone():
+                return "again"
+            row = conn.execute("SELECT COUNT(*) AS n FROM web_feedback WHERE web_username = ? AND created_at >= ?",
+                               (str(values["web_username"]), hour_ago)).fetchone()
+            if int(row["n"] or 0) >= int(per_hour):
+                return "busy"
+            try:
+                _insert(conn, "web_feedback", values)
+            except Exception as exc:
+                if backend_mod.is_unique_violation(exc):
+                    return "again"
+                raise
+        return "ok"
+
+    def recent_feedback(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        self.initialize()
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM web_feedback ORDER BY web_feedback_id DESC LIMIT ?",
+                                (max(int(limit), 1),)).fetchall()
+        return [dict(row) for row in rows]

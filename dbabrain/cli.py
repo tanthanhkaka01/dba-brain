@@ -14,7 +14,7 @@ is where the rules stop being true. ``init``, ``guide``, ``encrypt-secret``, ``e
 smoke test (``--message`` / ``--recent`` / ``--export-sqlite-schema``) is gone - ``db.cli
 export-sqlite-schema`` was already the store's own command. ``check-credentials`` was the last: it
 asked the metrics target loader and a Telegram resolver, both ``lib.data_sources``' since, and it is
-``common/cli_check_credentials.py`` now. ``tests/test_the_root_package_only_dispatches.py`` holds
+``common/cli_check_credentials.py`` now. ``tests/lib/test_the_root_package_only_dispatches.py`` holds
 the root to having none left.
 """
 

@@ -46,7 +46,7 @@ from typing import Any
 
 from dbabrain.common.hostcmd import DOCKER, Host, parse_host, run
 from dbabrain.lib.shell import docker_cli
-from dbabrain.common.restorestep import DIFF, FULL, LOG, RestoreStepError
+from dbabrain.common.restorestep import DIFF, FULL, LOG, RestoreStepError, stated_seconds
 
 #: Written as this OS user so nothing in the data directory ends up owned by root.
 DEFAULT_RUN_AS = "postgres"
@@ -134,14 +134,17 @@ def _stage_command(host: Host, path: str) -> str:
 
 
 def _stage_into_container(on_host: Host, host: Host, paths: list[str],
-                          mounts: list[dict[str, Any]]) -> list[str]:
-    """Make every path readable inside the container. Returns the ones that had to be copied."""
+                          mounts: list[dict[str, Any]], *, timeout: int) -> list[str]:
+    """Make every path readable inside the container. Returns the ones that had to be copied.
+
+    Each copy runs under the step's stated ``timeout_seconds`` (1.518 phase 4): an hour of this module's
+    own cut a large WAL archive's copy short whatever the entry's restore limit said."""
     staged: list[str] = []
     for path in paths:
         clean = path.rstrip("/")
         if not clean or _served_by_a_mount(mounts, clean):
             continue
-        result = run(on_host, _stage_command(host, clean), timeout=3600)
+        result = run(on_host, _stage_command(host, clean), timeout=timeout)
         if result["exit_code"] != 0:
             raise RestoreStepError(
                 f"could not stage {clean} into {host.container}: "
@@ -333,7 +336,8 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
             on_host = _host_of(host)
             staged = _stage_into_container(
                 on_host, host, [wal_dir],
-                _container_mounts(on_host, host.container, sudo=host.sudo))
+                _container_mounts(on_host, host.container, sudo=host.sudo),
+                timeout=stated_seconds(request, "timeout_seconds", what="how long staging the WAL may run"))
         result = run(host, command)
         if result["exit_code"] != 0:
             raise RestoreStepError(f"writing recovery config failed: {result['stderr'][-300:]}")
@@ -387,7 +391,8 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
             return {"db_type": "postgresql", "level": level, "command": command,
                     "action": action, "dry_run": True}
         held = _target_holds(lambda check: run(host, check, timeout=300), data_dir, overwrite=overwrite)
-        result = run(host, command, timeout=int(request.get("timeout_seconds") or 7200))
+        result = run(host, command, timeout=stated_seconds(request, "timeout_seconds",
+                                                            what="how long the rebuild may run"))
         if result["exit_code"] != 0:
             raise RestoreStepError(
                 f"{action} failed (exit {result['exit_code']}): "
@@ -467,12 +472,16 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
     if stopped["exit_code"] != 0:
         raise RestoreStepError(f"could not stop {host.container}: {stopped['stderr'][-200:]}")
     try:
-        combined = run(on_host, plan["combine"], timeout=int(request.get("timeout_seconds") or 7200))
+        combined = run(on_host, plan["combine"], timeout=stated_seconds(request, "timeout_seconds",
+                                                                        what="how long the combine may run"))
         if combined["exit_code"] != 0:
             raise RestoreStepError(
                 f"{action} failed (exit {combined['exit_code']}): "
                 f"{(combined['stderr'] or combined['stdout']).strip()[-400:]}")
-        swapped = run(on_host, plan["swap"], timeout=1800)
+        # The swap moves the combined cluster into place - under the step's stated limit (1.518 phase 4),
+        # not half an hour of this module's own.
+        swapped = run(on_host, plan["swap"], timeout=stated_seconds(request, "timeout_seconds",
+                                                                    what="how long the swap may run"))
         if swapped["exit_code"] != 0:
             raise RestoreStepError(
                 f"could not move the combined cluster into place: "
@@ -482,7 +491,8 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
         # incident on top of the first, and the caller can see what happened from the error.
         run(on_host, plan["start"], timeout=300)
     recovery = (_wait_for_recovery(on_host, host, run_as=run_as,
-                                   timeout=int(request.get("recovery_timeout_seconds") or 1800))
+                                   timeout=stated_seconds(request, "recovery_timeout_seconds",
+                                                          what="how long the WAL replay may take"))
                 if wal_dir else "no WAL given - started at the end of the backup")
 
     return {"db_type": "postgresql", "level": level, "applied": paths,

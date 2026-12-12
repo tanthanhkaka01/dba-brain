@@ -15,7 +15,7 @@ import shlex
 from typing import Any
 
 from dbabrain.common.backupfiles import (
-    DIFF, FULL, HOST_NOW, LOG, BackupListError, age_seconds, row)
+    DIFF, FULL, HOST_NOW, LOG, BackupListError, age_seconds, listing_timeout, row)
 from dbabrain.common.hostcmd import parse_host, run
 
 def _utc(modified: str) -> str | None:
@@ -75,8 +75,12 @@ def list_files(request: dict[str, Any]) -> list[dict[str, Any]]:
         # 000000010000000000000002)` in its backup_label - empty for wal/ and an older layout.
         f"s=$(sed -n 's/^START WAL LOCATION: .*(file \\([0-9A-F]*\\)).*/\\1/p' \"$d/backup_label\" 2>/dev/null | head -1); "
         # A TAR backup (0.37.0) has its backup_label inside base.tar: its manifest's WAL-Ranges instead,
-        # turned into the segment name here (lib.integrity.postgresql_start_wal_from_manifest).
-        f"[ -n \"$s\" ] || [ ! -f \"$d/backup_manifest\" ] || s=\"M:$(tr -d ' \\n\\r\\t' < \"$d/backup_manifest\" "
+        # turned into the segment name here (lib.integrity.postgresql_start_wal_from_manifest) by the
+        # cluster's own segment size - the size of a segment in the backup's pg_wal.tar, the WAL streamed
+        # during the copy (1.518: it was 16 MiB of the code's own). M:<bytes>:<ranges>.
+        f"[ -n \"$s\" ] || [ ! -f \"$d/backup_manifest\" ] || s=\"M:$(tar -tvf \"$d/pg_wal.tar\" 2>/dev/null "
+        f"| awk '{{n = $NF; sub(\".*/\", \"\", n); if (length(n) == 24 && n !~ /[^0-9A-F]/) {{ print $3; exit }}}}')"
+        f":$(tr -d ' \\n\\r\\t' < \"$d/backup_manifest\" "
         f"2>/dev/null | grep -o '\"WAL-Ranges\":\\[[^]]*\\]' | head -1)\"; "
         f"printf '%s|%s|%s|%s\\n' \"$d\" \"$(stat -c %s \"$d\")\" \"$(stat -c %y \"$m\")\" \"$s\"; "
         f"done 2>/dev/null; printf '{HOST_NOW}|%s\\n' \"$(date '+%Y-%m-%d %H:%M:%S')\""
@@ -86,7 +90,7 @@ def list_files(request: dict[str, Any]) -> list[dict[str, Any]]:
         # from. Asked for, not always sent - a cluster archives thousands.
         command += (f"; for f in {root}/wal/*; do n=${{f##*/}}; case \"$n\" in "
                     f"????????????????????????) printf '{WAL_SEGMENT}|%s\\n' \"$n\";; esac; done 2>/dev/null")
-    result = run(host, command, timeout=int(request.get("timeout_seconds") or 300))
+    result = run(host, command, timeout=listing_timeout(request, what="the directory walk"))
 
     lines = [line.strip() for line in result["stdout"].splitlines()]
     host_now = next((line.split("|", 1)[1] for line in lines if line.startswith(HOST_NOW + "|")), "")
@@ -113,7 +117,10 @@ def list_files(request: dict[str, Any]) -> list[dict[str, Any]]:
         if start_wal.startswith("M:"):
             from dbabrain.lib.integrity import postgresql_start_wal_from_manifest
 
-            start_wal = postgresql_start_wal_from_manifest(start_wal[2:])
+            # No segment in pg_wal.tar to measure: no start named, rather than one named by a guessed size.
+            segment, _, ranges = start_wal[2:].partition(":")
+            start_wal = (postgresql_start_wal_from_manifest(ranges, segment_bytes=int(segment))
+                         if segment.isdigit() else "")
         if kind != LOG and start_wal:
             extra["start_wal"] = start_wal.upper()
         rows.append(row(path=path, kind=kind, database=None,

@@ -15,6 +15,11 @@ directly, like petweb.* One run of ``python -m dbabrain.telegram.cli ai-assist``
    and run through :func:`dbabrain.telegram.ai_agent.run_agent`;
 4. queues the answer in ``telegram_send_messages`` (the bot's workflow sends it).
 
+The same run answers the report pages' corner box (2.1, 1.569; the operator, 2026-12-11: *attach petweb's
+AI Q&A to the report pages*): the console queues a signed-in reader's question in ``ai_web_questions``, the
+run takes it (one claim, as a Telegram message's), answers it as any question - its limits, conversation,
+tools and every row kept - and writes the answer back on that row, where the console is waiting for it.
+
 **Nothing comes in from the internet.** The model is reached with ``POST /v1/messages`` from here;
 the tools it asks for run here and their results go up in the next request.
 
@@ -76,9 +81,10 @@ def load_settings(data_dir: Path, *, need_chat: bool = True) -> tuple[A.AiAssist
         return None, f"{A.FILE_NAME}: enabled is false."
     if settings.provider == "anthropic" and not settings.api_key_ref:
         return None, f"{A.FILE_NAME}: api_key_ref is empty."
-    if need_chat and not settings.chat_levels and not settings.private_chat_enabled:
-        return None, (f"{A.FILE_NAME}: telegram_chat names no level and private_chat_enabled is false - "
-                      "no chat to answer in.")
+    if (need_chat and not settings.chat_levels and not settings.private_chat_enabled
+            and settings.web_min_level is None):
+        return None, (f"{A.FILE_NAME}: telegram_chat names no level, private_chat_enabled is false and "
+                      "web_min_level is null - no chat to answer in.")
     return settings, ""
 
 
@@ -385,6 +391,7 @@ class Runner:
         self.node = {"host": socket.gethostname(), "role": str(getattr(config, "node_role", "") or ""),
                      "backend": str(self.target.store.backend), "timezone": str(getattr(config, "timezone", ""))}
         self.redact = ai_tools.Redactor(secrets)
+        self.secrets = secrets
         self.tool_root = (tool_root or self.config_path.absolute().parent).resolve()
         # How this node runs, so a proposed command line is written for its shell and its install
         # (1.267). Stable for the node's life, so it sits in the cached system prompt.
@@ -394,6 +401,21 @@ class Runner:
         #: Where an answer goes instead of the Telegram queue - the command line's printer (``ai-ask``).
         self.deliver = deliver
         self.last_request_id: int | None = None
+        #: The last answer said to a reader of the report pages' box: written on its question's row, not queued.
+        self._web_said = ""
+        self._mcp_tools: Any = None
+
+    def mcp_tools(self) -> "ai_tools.McpReadTools | None":
+        """The MCP server's read-only tools on this node (2.1, 1.569), read when a question first needs them - a
+        run with nothing to answer does not read the reference. None when switched off or not readable here."""
+        if self._mcp_tools is None:
+            self._mcp_tools = False
+            if self.settings.mcp_read_tools_enabled and self.settings.tools_mode != "off":
+                try:
+                    self._mcp_tools = ai_tools.mcp_read_tools(self.data_dir)
+                except Exception:  # noqa: BLE001 - without its catalogue the assistant answers with its own tools
+                    self._mcp_tools = False
+        return self._mcp_tools or None
 
     def _now(self) -> datetime:
         return self.now or datetime.now(timezone.utc)
@@ -401,6 +423,11 @@ class Runner:
     def _queue(self, *, chat_id: str, text: str, reply_to: int | None, request_id: int, message_type: str = "plain",
                note: str = "") -> list[int]:
         note = f"{self.name} (AI assistant){' - ' + note if note else ''}"
+        if chat_id.startswith(A.WEB_PREFIX):
+            # The report pages' box: the console reads the answer off its question's row (web_question).
+            if message_type != "running":
+                self._web_said = text
+            return []
         if self.deliver is not None:
             # The command line: printed, never queued; a "working on it" line is the terminal's wait.
             if message_type != "running":
@@ -415,16 +442,18 @@ class Runner:
 
     # ------------------------------------------------------------------ #
     def run(self) -> dict[str, Any]:
+        closed = self.store.close_stale(
+            started_before=_utc_text(self._now() - timedelta(seconds=self.settings.stale_running_seconds)),
+            reason="the run that held it ended before it finished")
+        # The report pages' box first, and whatever Telegram's state: a node without a bot still has readers.
+        web = self.run_web()
         telegram = self.config.telegram
         if self.settings.require_mention and not (getattr(telegram, "telegram_bot_username", "")
                                                   or getattr(telegram, "telegram_bot_id", "")):
             # Without the bot's name no message can be seen to mention it: say so, never drop them all.
             return {"ok": True, "skipped": True,
                     "reason": "require_mention is on and this node does not know its bot's username or id "
-                              "(telegram_bot_username / telegram_bot_id in data/bot_telegram.json)."}
-        closed = self.store.close_stale(
-            started_before=_utc_text(self._now() - timedelta(seconds=self.settings.stale_running_seconds)),
-            reason="the run that held it ended before it finished")
+                              "(telegram_bot_username / telegram_bot_id in data/bot_telegram.json).", **web}
         since = int((self._now() - timedelta(seconds=self.settings.max_message_age_seconds)).timestamp())
         groups, unrouted = self.group_chats()
         private = list(self.settings.private_user_ids)
@@ -436,7 +465,7 @@ class Runner:
                       f"telegram_config.json level_chat_map.")
             if self.settings.private_chat_enabled:
                 reason += " private_chat_enabled is on, but no user in users[] is active."
-            return {"ok": True, "skipped": True, "reason": reason}
+            return {"ok": True, "skipped": True, "reason": reason, **web}
         rows = self.store.unclaimed_messages(chat_ids=chats, since_epoch=since,
                                              limit=int(self.settings.questions_per_run))
         for row in rows:
@@ -448,11 +477,72 @@ class Runner:
             except Exception as exc:  # noqa: BLE001 - one message must never stop the others.
                 self._failed(row, f"{type(exc).__name__}: {exc}")
         answer = {"ok": True, "chat_ids": groups, "private_chats": len(private), "closed_stale": closed,
-                  **self.counts}
+                  **self.counts, **web}
         if unrouted:
             # One level without a group does not stop the others; it is said, every run, until fixed.
             answer["levels_without_chat"] = unrouted
         return answer
+
+    # ------------------------------------------------------------------ #
+    # The report pages' corner box (2.1, 1.569)
+    # ------------------------------------------------------------------ #
+    def run_web(self) -> dict[str, Any]:
+        """Answer the box's queued questions, oldest first, within the run's time - ``{}`` with the box off."""
+        if self.settings.web_min_level is None:
+            return {}
+        stale = self.store.close_stale_web_questions(
+            taken_before=_utc_text(self._now() - timedelta(seconds=self.settings.stale_running_seconds)),
+            reason="the run that took it ended before it answered")
+        answered = 0
+        for row in self.store.queued_web_questions(limit=int(self.settings.questions_per_run)):
+            if self.clock() >= self.deadline:
+                break
+            if self.web_question(row):
+                answered += 1
+        return {"web_questions": answered, "web_closed_stale": stale}
+
+    def web_question(self, row: dict[str, Any]) -> bool:
+        """One question of the box: taken (once - the console may have withdrawn it), asked as the reader, and its
+        answer - or its refusal, said as the job says it - written back on the row. False when another run took it."""
+        question_id = int(row["ai_web_question_id"])
+        if not self.store.take_web_question(question_id):
+            return False
+        username = str(row["web_username"])
+        chat = A.WEB_PREFIX + username
+        who = str(row.get("web_user_name") or username)
+        if int(row.get("turn") or 1) <= 1:
+            # The box's "New chat" (its talk starts again): the reader's open conversation is closed, as /new does.
+            self.store.close_conversations(chat_id=chat, user_id=chat, reason="new")
+        base = {"chat_id": chat, "message_id": question_id, "telegram_message_id": None, "reply_to_message_id": None,
+                "user_id": chat, "user_name": who, "node_host": self.node["host"], "app_version": __version__,
+                "model": self.settings.model, "effort": self.settings.effort, "tools_mode": self.settings.tools_mode}
+        page = str(row.get("page") or "") or "a report page"
+        raw = {"chat": {"title": f"the corner box of dbabrain's report pages (plain text, no Markdown), on {page}",
+                        "id": chat}}
+        self._web_said = ""
+        self.last_request_id = None
+        try:
+            self.question(base=base, raw=raw, user=A.web_user(self.settings, username, who),
+                          text=self.redact(str(row.get("question") or "").strip()),
+                          asker_level=f"web console level {row.get('web_user_level')}")
+        except Exception as exc:  # noqa: BLE001 - the reader is told, never left waiting for the console to give up.
+            error = self.redact(f"{type(exc).__name__}: {exc}")[:1000]
+            self.counts["errors"] += 1
+            if self.last_request_id:
+                self.store.set_request(self.last_request_id, status="error", reason=error,
+                                       finished_at=_utc_text(self._now()))
+            self.store.finish_web_question(question_id, status="failed", answer_text=f"{self.name} failed: {error}",
+                                           reason=error, ai_request_id=self.last_request_id)
+            return True
+        request = self.store.request(self.last_request_id) if self.last_request_id else None
+        # Answered is the model's answer; a refusal (the reader's month, the node's, a limit) is said all the same.
+        failed = request is None or request["status"] != "done"
+        self.store.finish_web_question(
+            question_id, status="failed" if failed else "answered",
+            answer_text=self._web_said or str((request or {}).get("answer_text") or "") or "(no answer)",
+            reason=str((request or {}).get("reason") or ("the question was claimed already" if request is None else "")),
+            ai_request_id=self.last_request_id)
+        return True
 
     def group_chats(self) -> tuple[list[str], list[str]]:
         """The assistant's group chats, and the levels that resolved to none: each level of
@@ -628,7 +718,7 @@ class Runner:
         elif word == "/usage":
             answer = f"{self.name} (AI assistant) - usage\n" + "\n".join(self._usage_lines(user))
         else:
-            tools = [tool["name"] for tool in ai_tools.tool_definitions(self.settings)]
+            tools = [tool["name"] for tool in ai_tools.tool_definitions(self.settings, self.mcp_tools())]
             who = f"{self.name}, dbabrain's AI assistant"
             answer = "\n".join([
                 (f"{who} - write a question here; reply to an answer to continue it." if private
@@ -648,7 +738,8 @@ class Runner:
         self.counts["commands"] += 1
 
     # ------------------------------------------------------------------ #
-    def question(self, *, base: dict[str, Any], raw: dict[str, Any], user: A.AiUser, text: str) -> None:
+    def question(self, *, base: dict[str, Any], raw: dict[str, Any], user: A.AiUser, text: str,
+                 asker_level: Any = None) -> None:
         s = self.settings
         now = self._now()
         fingerprint = A.question_fingerprint(user.telegram_user_id, text)
@@ -692,7 +783,8 @@ class Runner:
 
         from dbabrain.telegram.command_permissions import telegram_user_type
 
-        level: Any = (telegram_user_type(self.data_dir / "telegram_users.json", user_id=user.telegram_user_id)
+        level: Any = (asker_level if asker_level is not None
+                      else telegram_user_type(self.data_dir / "telegram_users.json", user_id=user.telegram_user_id)
                       if user.telegram_user_id != CLI_CHAT_ID else "the node's operator, at its command line")
         blocks, notes = read_attachments(raw, s, download=self._download)
         context = self.redact(context_block(raw=raw, now=now, zone=self.zone, user_name=base["user_name"],
@@ -717,7 +809,8 @@ class Runner:
             # node's install and role, its clock, and whether the asker is the node's own operator
             # at its command line - who holds the passphrase already, and has no Telegram level.
             environment=self.environment, node_role=self.node["role"], now_local=now.astimezone(self.zone),
-            asker_is_operator=user.telegram_user_id == CLI_CHAT_ID)
+            asker_is_operator=user.telegram_user_id == CLI_CHAT_ID,
+            mcp=self.mcp_tools(), secrets=self.secrets)
 
         def record_call(turn: int, meta: dict[str, Any], response: dict[str, Any] | None, usage: A.Usage,
                         cost: float, known: bool, duration: int, error: str) -> int | None:
@@ -744,7 +837,7 @@ class Runner:
             return sent, output.is_error
 
         system = system_prompt(s, node=self.node)
-        tools = ai_tools.tool_definitions(s)
+        tools = ai_tools.tool_definitions(s, self.mcp_tools())
         limits = ai_agent.Limits(
             max_tokens=decision.tokens, max_cost=decision.cost_cap, max_tool_calls=int(s.max_tool_calls_question),
             max_turns=s.turns_for_a_question, max_output_tokens_turn=int(s.max_output_tokens_turn),

@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from dbabrain.common import field_migration
-from dbabrain.lib import config_references, earlier_defaults, package_rename, sealed_tree, shared_objects
+from dbabrain.lib import config_references, earlier_defaults, field_names, package_rename, sealed_tree, shared_objects
 from dbabrain.lib import integrity as restore_integrity
 from dbabrain.lib import offload as offload_rules
 from dbabrain.lib import backup_scope
@@ -40,6 +40,8 @@ from dbabrain.lib.restore import stated as restore_stated
 from dbabrain.lib import cleanup_retention
 from dbabrain.lib import ai_assist as ai_assist_rules
 from dbabrain.lib import mcp_tools as mcp_tools_rules
+from dbabrain.lib import sla_scope, sla_tiers
+from dbabrain.lib import metric_inputs_upgrade, store_reads_upgrade
 from dbabrain.lib.json_io import atomic_write_text, indent_of
 from dbabrain.lib.moved_commands import MOVED_COMMANDS
 from dbabrain.lib.paths import PACKAGED_CATALOGUE
@@ -70,7 +72,9 @@ Steps, in order (each one idempotent - a file already moved plans nothing):
                       database/db_name->database_name, sql_name->display_name, a restore's
                       databases->database_mappings, ... (the table: dbabrain/lib/field_names.py);
                       config_catalog.json's label_field / key_fields follow the same renames
-  restore-machine-ids a restore's source.id / target.id -> server_id / target_server_id on the entry
+  restore-machine-ids a restore's source.id (or source.server_id) / target.id -> server_id /
+                      target_server_id on the entry, and its blocks' other old spellings (password_env...)
+                      in the sources[] form too
   earlier-defaults    0.29.0 renamed a default: the name of the certificate a SQL Server backup is
                       encrypted with. A backup job or a restore that named none has been running
                       on the earlier name, so that name is written into the record - env
@@ -129,6 +133,12 @@ Steps, in order (each one idempotent - a file already moved plans nothing):
                       is (dbabrain/lib/ai_assist.py). 0.38.0: the assistant's name is one of
                       those fields (assistant_name, at the shipped name), and so is the switch of
                       its backup_runbook tool
+  one-place           1.518: each backup field in one place - an entry's field (backup_dir,
+                      cleanup_retention, env_secrets, server_metadata, ...) never on its job, a
+                      job's (notify, env, time_window, script, databases) never on its entry. A
+                      job's copy equal to its entry's is removed; one the entry lacks and every job
+                      agrees on is moved up; an entry's notify is written into each job that states
+                      none. Two values for one field are a conflict, named; the file is not written
   retention-per-type  0.35.0: each backup entry states cleanup_retention once, for the folder its
                       jobs write - the jobs' values moved onto the entry. Jobs that agree become
                       the integer (nothing changes); jobs that differ become the per-type object,
@@ -150,6 +160,35 @@ Steps, in order (each one idempotent - a file already moved plans nothing):
                       A command that states none is given the shipped catalogue's line for the
                       same command; a command the catalogue does not know is left for its owner
                       (dbabrain/lib/bot_menu.py)
+  sla-database-scope  2.1.0: an SLA policy that counts items (current_state, finding_inventory) states
+                      which databases it counts - "user" leaves the engine's system databases out
+                      of the count, "all" counts every item. A policy that states none is given
+                      "all", how it counted until then; choosing "user" is the operator's
+                      (dbabrain/lib/sla_scope.py)
+  sla-tiers           2.1.0: an SLA policy counted in minutes, or of restore drills, states
+                      objective_from_tier (grade each unit against its tier) and - minutes only -
+                      unreachable_is_down (a minute every connection was refused in, the collector
+                      working, is down). A policy that states none is given false, how it was judged
+                      until then; a file with no tiers is given the shipped ones, and one with no
+                      tier_assignments an empty list - which tier an instance is in is the
+                      operator's (dbabrain/lib/sla_tiers.py)
+  store-reads         2.1.0: a metric's change_alert is read by nothing - the comparison of two
+                      reads is a store metric of its own, <CODE>_CHANGE. Each change_alert is
+                      removed and its levels written into that metric's collector_env
+                      (CHANGE_ADDED_STATUS / CHANGE_REMOVED_STATUS / CHANGE_CHANGED_STATUS, NONE for
+                      a kind not stated); a source that stated none gets its change metric switched off, as
+                      no change was reported. A change metric the node has is left as it is, and
+                      collection.store_reads_max_reads is stated at the shipped cap once a metric
+                      reads the store (dbabrain/lib/store_reads_upgrade.py)
+  metric-inputs       2.1.0: the engine grades no row (R58). metric_definitions.json: a metric's
+                      report_policy.clock is read by nothing - its levels go into the metric's
+                      collector_env (CLOCK_WARNING_SECONDS / CLOCK_CRITICAL_SECONDS), its
+                      reference_timeout_seconds into the shipped grader, the shipped store_reads
+                      (an 8i reading's zone) beside them; POSTGRES_REPLICATION's variants state
+                      expected_replica_count as shipped. db_instances.json: a target's
+                      metrics.expected_replica_count moves to metrics.metric_overrides.
+                      POSTGRES_REPLICATION.sql_settings, where the SQL reads it. A node's own
+                      numbers move as they are (dbabrain/lib/metric_inputs_upgrade.py)
 
 A record whose two spellings DISAGREE is a conflict: its file is not written, and the answer names
 the record. After a write, check-objects and check-references are run and their counts reported -
@@ -163,8 +202,9 @@ Exit code 1 when a conflict left a file unwritten.
 
 STEPS = ("reference-files", "package-rename", "field-names", "restore-machine-ids", "earlier-defaults",
          "telegram-active", "inventory-into-reports", "moved-commands", "console-apps",
-         "unread-report-keys", "stated-integrity", "stated-ai-assist", "retention-per-type",
-         "stated-mcp-tools", "report-texts", "menu-descriptions")
+         "unread-report-keys", "one-place", "stated-integrity", "stated-ai-assist", "retention-per-type",
+         "stated-mcp-tools", "report-texts", "menu-descriptions", "sla-database-scope", "sla-tiers",
+         "store-reads", "metric-inputs")
 
 
 #: The app command that was a report (0.22.0), and the report it becomes.
@@ -588,13 +628,50 @@ def _reference_files(root: Path, *, dry_run: bool, before_write: Any) -> dict[st
                           "conflicts": [], "written": written})
     return {"files": files}
 
-#: Where a restore entry's machines live since 0.22.0, and the legacy key inside each block.
-_RESTORE_IDS = (("source", "server_id"), ("target", "target_server_id"))
+#: Where a restore entry's machines live since 0.22.0: (block, legacy key inside it, the entry's key). The
+#: parser refuses each legacy key by name since 1.518 phase 4, so this step is how a file written before reads.
+_RESTORE_IDS = (("source", "id", "server_id"), ("source", "server_id", "server_id"),
+                ("target", "id", "target_server_id"))
+_RESTORE_ENTRY_PATHS = ("backup_restore.restores[]", "backup_restore.sources[]", "backup_restore")
+
+
+def _rename_block_spellings(entry: dict[str, Any], *, label: str, changes: list[dict[str, Any]],
+                            conflicts: list[dict[str, Any]]) -> int:
+    """Rename the old spellings inside ``entry``'s ``source`` / ``target`` (lib.field_names.RENAMES), each key
+    in its place; a block holding both spellings with two values is a conflict and left as it is. 1 when the
+    entry changed."""
+    changed = 0
+    for block_name in ("source", "target"):
+        block = entry.get(block_name)
+        renames = field_names.RENAMES[f"restore_{block_name}"]
+        if not isinstance(block, dict) or not any(name in block for name in renames):
+            continue
+        clash = [name for name in renames if name in block and renames[name] in block
+                 and block[renames[name]] != block[name]]
+        if clash:
+            conflicts.extend({"where": label, "standard": f"{block_name}.{renames[name]}",
+                              "values": {f"{block_name}.{name}": block[name],
+                                         f"{block_name}.{renames[name]}": block[renames[name]]}} for name in clash)
+            continue
+        rebuilt: dict[str, Any] = {}
+        for key, value in block.items():
+            standard = renames.get(key, key)
+            if standard != key:
+                changes.append({"where": label, "field": f"{block_name}.{key}", "to": f"{block_name}.{standard}",
+                                "value": value})
+            rebuilt.setdefault(standard, block.get(standard, value))
+        entry[block_name] = rebuilt
+        changed = 1
+    return changed
 
 
 def _restore_machine_ids(root: Path, *, dry_run: bool,
                          before_write: Any) -> dict[str, Any]:
-    """Move ``source.id`` / ``target.id`` onto the restore entry as ``server_id`` / ``target_server_id``."""
+    """Move ``source.id`` (or ``source.server_id``) / ``target.id`` onto the restore entry as ``server_id`` /
+    ``target_server_id``, and write each block's other old spellings (``password_env``...) in the one read.
+
+    field-names renames those on ``restores[]`` from the reference's paths; the ``sources[]`` form is read
+    too, and a reference path no file holds is refused (its guard), so this step names the blocks itself."""
     files: list[dict[str, Any]] = []
     for name in ("restore_config.json", "restore_config.example.json"):
         path = root / name
@@ -604,35 +681,42 @@ def _restore_machine_ids(root: Path, *, dry_run: bool,
         changes: list[dict[str, Any]] = []
         conflicts: list[dict[str, Any]] = []
         records = 0
-        for label, entry in shared_objects.walk_records(document, "backup_restore.restores[]"):
+        # The sources[] form (each item inheriting the block's own source / target) is read too, so it is moved
+        # too: an entry the parser refuses by a field's name must be one this step writes.
+        entries = [found for where in _RESTORE_ENTRY_PATHS for found in shared_objects.walk_records(document, where)]
+        for label, entry in entries:
             if not isinstance(entry, dict):
                 continue
+            renamed = _rename_block_spellings(entry, label=label, changes=changes, conflicts=conflicts)
             moves = []
-            for block_name, standard in _RESTORE_IDS:
+            for block_name, legacy, standard in _RESTORE_IDS:
                 block = entry.get(block_name)
-                if not isinstance(block, dict) or "id" not in block:
+                if not isinstance(block, dict) or legacy not in block:
                     continue
-                if standard in entry and entry[standard] != block["id"]:
+                # The entry's own value, or one an earlier legacy key of this entry is moving there.
+                held = entry.get(standard, next((entry[b][k] for b, k, s in moves if s == standard), None))
+                if held is not None and held != block[legacy]:
                     conflicts.append({"where": label, "standard": standard,
-                                      "values": {f"{block_name}.id": block["id"],
-                                                 standard: entry[standard]}})
+                                      "values": {f"{block_name}.{legacy}": block[legacy], standard: held}})
                     continue
-                moves.append((block_name, standard))
+                moves.append((block_name, legacy, standard))
             if not moves:
+                records += renamed
                 continue
             records += 1
             rebuilt: dict[str, Any] = {}
             for key, value in entry.items():
-                if key in {block for block, _ in moves}:
-                    value = {k: v for k, v in value.items() if k != "id"}
+                gone = {legacy for block_name, legacy, _ in moves if block_name == key}
+                if gone:
+                    value = {k: v for k, v in value.items() if k not in gone}
                 rebuilt[key] = value
                 if key == "restore_id":
-                    for block_name, standard in moves:
-                        rebuilt[standard] = entry.get(standard, entry[block_name]["id"])
-            for block_name, standard in moves:
-                rebuilt.setdefault(standard, entry[block_name]["id"])
-                changes.append({"where": label, "field": f"{block_name}.id", "to": standard,
-                                "value": entry[block_name]["id"]})
+                    for block_name, legacy, standard in moves:
+                        rebuilt.setdefault(standard, entry.get(standard, entry[block_name][legacy]))
+            for block_name, legacy, standard in moves:
+                rebuilt.setdefault(standard, entry[block_name][legacy])
+                changes.append({"where": label, "field": f"{block_name}.{legacy}", "to": standard,
+                                "value": entry[block_name][legacy]})
             entry.clear()
             entry.update(rebuilt)
         written = bool(changes) and not conflicts and not dry_run
@@ -691,6 +775,26 @@ def _earlier_defaults(root: Path, *, dry_run: bool, before_write: Any) -> dict[s
             files.append({"file": path.name, "records_changed": 1, "conflicts": [], "written": not dry_run,
                           "changes": [{"where": path.name, "field": "(the file)",
                                        "value": "created from the shipped one, which states sre.docker_db"}]})
+    return {"files": files}
+
+
+def _one_place(root: Path, *, dry_run: bool, before_write: Any) -> dict[str, Any]:
+    """Each backup field in its one home (1.518): lib.restore.stated.place_fields. Before
+    stated-integrity, which would otherwise state an entry field the entry lacks while a job holds it."""
+    files: list[dict[str, Any]] = []
+    for name in ("restore_config.json", "restore_config.example.json"):
+        path = root / name
+        if not path.is_file():
+            continue
+        document = json.loads(path.read_bytes().decode("utf-8-sig"))
+        changes, conflicts = restore_stated.place_fields(document)
+        written = bool(changes) and not conflicts and not dry_run
+        if written:
+            before_write(path)
+            atomic_write_text(path, json.dumps(document, ensure_ascii=False,
+                                               indent=indent_of(path)) + "\n")
+        files.append({"file": name, "records_changed": len({change["where"] for change in changes}),
+                      "changes": changes, "conflicts": conflicts, "written": written})
     return {"files": files}
 
 
@@ -951,6 +1055,8 @@ def upgrade(request: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             files = _console_apps(root, dry_run=dry_run, before_write=before_write)["files"]
         elif step == "unread-report-keys":
             files = _unread_report_keys(root, dry_run=dry_run, before_write=before_write)["files"]
+        elif step == "one-place":
+            files = _one_place(root, dry_run=dry_run, before_write=before_write)["files"]
         elif step == "stated-integrity":
             files = _stated_integrity(root, dry_run=dry_run, before_write=before_write)["files"]
         elif step == "retention-per-type":
@@ -963,6 +1069,29 @@ def upgrade(request: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             files = _report_texts(root, dry_run=dry_run, before_write=before_write)["files"]
         elif step == "menu-descriptions":
             files = _menu_descriptions(root, dry_run=dry_run, before_write=before_write)["files"]
+        elif step == "sla-database-scope":
+            files = _state_shipped_texts(root, "sla_policies.json", None, sla_scope.state_database_scope,
+                                         dry_run=dry_run, before_write=before_write)
+        elif step == "sla-tiers":
+            from dbabrain.common import scaffold
+
+            files = _state_shipped_texts(root, "sla_policies.json",
+                                         scaffold.packaged_default("data/sla_policies.json") or {},
+                                         sla_tiers.state_tiers, dry_run=dry_run, before_write=before_write)
+        elif step == "store-reads":
+            from dbabrain.common import scaffold
+
+            files = _state_shipped_texts(root, "metric_definitions.json", scaffold.packaged_catalogue(),
+                                         store_reads_upgrade.state_store_reads, dry_run=dry_run,
+                                         before_write=before_write)
+        elif step == "metric-inputs":
+            from dbabrain.common import scaffold
+
+            files = _state_shipped_texts(root, "metric_definitions.json", scaffold.packaged_catalogue(),
+                                         metric_inputs_upgrade.state_metric_inputs, dry_run=dry_run,
+                                         before_write=before_write)
+            files += _state_shipped_texts(root, "db_instances.json", None, metric_inputs_upgrade.state_replica_counts,
+                                          dry_run=dry_run, before_write=before_write)
         else:
             files = _inventory_into_reports(root, dry_run=dry_run, before_write=before_write)["files"]
         results.append({

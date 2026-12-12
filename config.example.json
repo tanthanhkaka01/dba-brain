@@ -7,15 +7,20 @@
     "'timezone' is mandatory and is the clock this node SHOWS: every rendered time carries its offset (2026-09-07 07:32:56 +07), and a time_window's from_hour/to_hour mean hours in this zone on every node. Storage stays UTC regardless. Give an IANA name (Asia/Ho_Chi_Minh, America/New_York - follows daylight saving) or a fixed offset (UTC, +07:00, -03:30). DBABRAIN_TIMEZONE overrides it per node, so one config file can be copied to a worker in another zone.",
     "'console_level' and 'file_level' are the two logging thresholds: DEBUG, INFO, WARNING, ERROR.",
     "'master' and 'worker' are only read by the control app (docs/11_control_app.md), which builds an image on one machine and deploys it to another. A single-machine install can delete both lists.",
-    "A worker node's 'password_ref' names a key in data/encrypted_secret_text.json - never a password itself."
+    "A worker node's 'password_ref' names a key in data/encrypted_secret_text.json - never a password itself.",
+    "'clock.reference' (2.1.0) lists the NTP servers every instance's clock is judged against, nearest first - your domain controllers, then a public pool. Empty: each server's time is stored against this node's own clock and nothing is graded.",
+    "'sql_adhoc_archive_dir' (1.560) is the folder where sql_tasks run-sql-adhoc keeps one JSON file per run: the SQL sent and the answer, never the login. Relative to this file; empty keeps nothing. Not under runtime/output, whose files are swept by output_retention_days."
   ],
 
   "app_name": "dbabrain",
 
   "timezone": "UTC",
 
+  "clock": {"reference": []},
+
   "log_dir": "logs",
   "runtime_dir": "runtime",
+  "sql_adhoc_archive_dir": "",
 
   "console_level": "INFO",
   "file_level": "INFO",

@@ -93,8 +93,10 @@ HEALTH_CODES = [
     # its row on the page said "-" beside SQL Server's and PostgreSQL's gigabytes.
     "STORAGE_DATA_FILE_SPACE",
     # Who can take a database's files (0.38.0): each database's data-file encryption and the
-    # host's administrators - inventories, rendered as the protection block on both pages.
+    # host's administrators - inventories, rendered as the protection block on both pages - and,
+    # since 2.1.0, their change reports, store metrics of their own (reports/protection.py).
     "SECURITY_DATA_ENCRYPTION", "SECURITY_HOST_ADMINS",
+    "SECURITY_DATA_ENCRYPTION_CHANGE", "SECURITY_HOST_ADMINS_CHANGE",
 ]
 
 

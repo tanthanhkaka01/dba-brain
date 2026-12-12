@@ -24,22 +24,26 @@ the value it had been running on, so an upgraded node runs exactly as it did, wi
 on the page; ``restore-add`` and ``backup-add`` write them into a new record.
 
 ``time_window`` is the one shared object read here, and only on these records: its parsing is the
-same for every app (``lib.time_window``). A backup job or restore entry states three of its fields,
-because their ``null`` meant *the caller's default* - ``repeat_interval`` (300 s here),
-``retry_interval`` (the repeat interval, else 60 s) and ``timeout`` (no limit, never reaped: ``0``).
-The ten bounds and ``weekdays`` stay optional: a bound left out is the field's own meaning - no
-restriction on that dimension - not a default somebody chose.
+same for every app (``lib.time_window``). A backup job or restore entry states every field of it:
+``repeat_interval`` (300 s here), ``retry_interval`` (the repeat interval, else 60 s) and ``timeout``
+(no limit, never reaped: ``0``), whose ``null`` meant *the caller's default*; and since 1.518 (the
+operator 2026-12-09, *state it explicitly*) the ten bounds - a value or ``null``, no restriction on
+that dimension - and ``weekdays`` - a list, all seven for every day. Left out, a bound read as ``null``,
+and a reader could not tell *no restriction* from an omission.
 
 What stays optional, and why (docs/08_backup_restore_app.md says the same, one line each):
-``note`` (free text); a backup job's ``env_secrets``, ``backup_dir``, ``server_metadata`` and
-``cleanup_retention`` (each overrides the value its entry states); a backup entry's ``notify`` (only
-what a job that states none would inherit - every job states its own); the logins of a share-driven
-entry (which ones apply follows the platform and the certificate source it states); the legacy
-single-database spellings (the databases are stated by ``database_mappings`` or
-``restore_all_databases``); ``sqlcmd_path`` / ``robocopy_path`` (a program on the host's PATH -
-in a container ``sqlcmd_path`` is already required); the copy log's folders (where the copy writes its
-own log); ``space_check.measure_restore`` (an opt-in only the share-driven path offers);
-``server_metadata`` on an engine other than SQL Server (it cannot apply there).
+``note`` (free text); the logins of a share-driven entry (which ones apply follows the platform and the
+certificate source it states). Not optional but refused: the legacy single-database spellings (1.518 -
+the databases are stated by ``database_mappings`` of ``{source_database, target_database}`` or
+``restore_all_databases``, and nothing else). Each field in one place (1.518, :data:`HOME`): a
+backup job never states its entry's ``env_secrets``, ``backup_dir``, ``server_metadata`` or
+``cleanup_retention``, nor an entry its jobs' ``notify`` - refused where it is not its home, never read
+there. Since 1.518 a share-driven entry also states ``sqlcmd_path`` (``"sqlcmd"`` is the host's PATH,
+said) and ``space_check.measure_restore``, and on a Windows target ``robocopy_path`` and the copy log's
+folders; every backup entry states ``server_metadata.enabled``. And each entry states its tuning values
+(1.518 phase 3: ``size_anomaly_factor``, ``size_history_min``, ``backfill_settle_seconds``,
+``partial_settle_seconds``, ``staging_copy_timeout_seconds``) - ``lib.integrity``'s constants are only what
+``upgrade-config`` writes, never read by a run.
 
 Values and rules only: the loaders record what a record left out, the runs refuse it.
 """
@@ -48,22 +52,28 @@ from __future__ import annotations
 
 import copy
 import json
+from pathlib import PureWindowsPath
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from dbabrain.lib import cleanup_retention as _retention
 from dbabrain.lib import consistency_check, errors
 from dbabrain.lib import integrity as restore_integrity
 from dbabrain.lib.earlier_defaults import EARLIER_STAGING_MARKER
+from dbabrain.lib import integrity as _integrity
 from dbabrain.lib.integrity import SCRUB_FILES_PER_RUN
 from dbabrain.lib.restore.kind import is_script_restore
+from dbabrain.lib.restore import sql_runs_as as _sql_runs_as
 from dbabrain.lib.restore_space import DEFAULT_SAFETY_FACTOR, UNKNOWN_CHOICES
-from dbabrain.lib.time_window import LEGACY_TOP_LEVEL_FIELDS
+from dbabrain.lib.time_window import LEGACY_TOP_LEVEL_FIELDS, WEEKDAY_NAMES
 
 __all__ = [
-    "BACKUP_ENTRY", "BACKUP_JOB", "DEFAULT_REPEAT_SECONDS", "FIELDS", "NOTIFY_RAN_ON", "NOTIFY_RULES",
+    "BACKUP_ENTRY", "BACKUP_JOB", "DEFAULT_REPEAT_SECONDS", "FIELDS", "HOME", "MSSQL_USER_RAN_ON", "NOTIFY_RAN_ON",
+    "NOTIFY_RULES",
     "RESTORE_PARSER_DEFAULTS", "SCRIPT_RESTORE", "SHARE_RESTORE", "Stated", "StatedError", "kind_of",
-    "ran_on", "require_stated", "section_above", "state_record", "state_restore_fields", "unstated",
+    "misplaced", "place_fields", "ran_on", "require_in_place", "require_stated", "section_above",
+    "state_record", "state_restore_fields", "unstated",
 ]
 
 
@@ -94,6 +104,12 @@ NOTIFY_RAN_ON = {"enabled": True, "telegram_chat": "", "chat_id": ""}
 #: table under the ``backup_restore`` block and the entry, so the entry LOADS on it. Since 0.39.0
 #: (1.366) every one of these that decides the run is a field of :data:`SHARE_RESTORE_FIELDS`: the
 #: entry that leaves it here is refused inside its own run, and ``upgrade-config`` writes this value.
+#: What an entry that stated none of these ran on - one place for the stated table and the parsers that
+#: load an entry on it (1.518: the parsers had their own copy of each word).
+VM_PLATFORM_RAN_ON = "windows"
+METADATA_SOURCE_RAN_ON = "node"
+METADATA_ON_UNSUPPORTED_RAN_ON = "skip"
+
 RESTORE_PARSER_DEFAULTS = {
     "copy_file_patterns": ["*.bak", "*.trn"],
     "copy_recent_hours": 24,
@@ -158,6 +174,12 @@ class Stated:
     def value_for(self, record: dict[str, Any], above: dict[str, Any] | None = None,
                   parent: dict[str, Any] | None = None) -> Any:
         """What ``record`` ran on for this field - a fresh object each call."""
+        if above is not None:
+            # A share-driven entry read the block above it where it stated nothing (the loader's merge,
+            # until 1.518): that value is what it ran on, before any table's.
+            found, held = _value(record, self.name, above)
+            if found and _answers(self, held):
+                return copy.deepcopy(held)
         value = self.ran_on(record, above, parent) if callable(self.ran_on) else self.ran_on
         return value if value is _UNKNOWN else copy.deepcopy(value)
 
@@ -220,6 +242,17 @@ def _text(record: dict[str, Any], name: str) -> str:
 # --------------------------------------------------------------------------- #
 # Which records a field applies to, and what a record ran on
 # --------------------------------------------------------------------------- #
+_SQL_RUNS_AS = ("who the restore's SQL runs as - a SQL Server login over TCP, or the target host's OS account "
+                "by Windows authentication - and which user")
+
+
+def _sql_runs_as_ran_on(record: dict[str, Any], _above: Any, _parent: Any) -> Any:
+    env = record.get("env") if isinstance(record.get("env"), dict) else {}
+    secrets = record.get("env_secrets") if isinstance(record.get("env_secrets"), dict) else {}
+    value = _sql_runs_as.ran_on(env, secrets)
+    return _UNKNOWN if value is None else value
+
+
 def _sqlserver(record: dict[str, Any], _above: Any = None) -> bool:
     # The engine whose server-level state a backup exports and a restore replays
     # (backup_restore.server_metadata refuses the block on any other).
@@ -228,6 +261,16 @@ def _sqlserver(record: dict[str, Any], _above: Any = None) -> bool:
 
 def _oracle(record: dict[str, Any], _above: Any = None) -> bool:
     return _text(record, "db_type").lower() == "oracle"
+
+
+def _signs_in_with_a_password(_job: dict[str, Any], entry: Any = None) -> bool:
+    """A SQL Server backup job whose entry hands its script ``MSSQL_PASSWORD``: the script and the
+    prune sign in with a SQL login, and which login is the job's ``env.MSSQL_USER``. Without a password
+    the Windows script signs in as the WinRM account (Windows authentication) and needs no user."""
+    if not isinstance(entry, dict) or _text(entry, "db_type").lower() != "sqlserver":
+        return False
+    secrets = entry.get("env_secrets") if isinstance(entry.get("env_secrets"), dict) else {}
+    return bool(str(secrets.get("MSSQL_PASSWORD") or "").strip())
 
 
 def _offloaded(record: dict[str, Any], _above: Any = None, _parent: Any = None) -> bool:
@@ -249,6 +292,33 @@ def _metadata_source(*sources: str) -> Callable[[dict[str, Any], Any], bool]:
     return applies
 
 
+def _rebuilds(record: dict[str, Any], _above: Any = None) -> bool:
+    # A script-driven restore that RMAN (DUPLICATE) or the PostgreSQL steps carry - an imp entry has
+    # its own limit (IMP_TIMEOUT_SECONDS), a SQL Server one runs its RESTORE with no statement limit.
+    engine = _text(record, "db_type").lower()
+    return (engine == "oracle" and not _imports(record)) or engine in ("postgresql", "postgres")
+
+
+def _listed(record: dict[str, Any], _above: Any = None) -> bool:
+    # An entry whose backups are listed through a shell - RMAN's report, a PostgreSQL directory walk.
+    return bool(_integrity.listed_through_a_shell(record.get("db_type")))
+
+
+def _listing_ran_on(record: dict[str, Any], _above: Any = None, _parent: Any = None) -> int:
+    return _integrity.LISTING_TIMEOUT_SECONDS[_integrity.listed_through_a_shell(record.get("db_type"))]
+
+
+_LISTING = "how long one listing of its backup directory may run (RMAN's report, the directory walk)"
+
+
+def _postgresql(record: dict[str, Any], _above: Any = None) -> bool:
+    return _text(record, "db_type").lower() in ("postgresql", "postgres")
+
+
+def _imports(record: dict[str, Any], _above: Any = None) -> bool:
+    return _text(record, "oracle_restore_method").lower() == "imp"
+
+
 def _remote(record: dict[str, Any], _above: Any = None) -> bool:
     target = _text(record, "target_server_id")
     return bool(target) and target != _text(record, "server_id")
@@ -260,6 +330,36 @@ def _stages(record: dict[str, Any], _above: Any = None) -> bool:
 
 def _copies_a_window(record: dict[str, Any], _above: Any = None) -> bool:
     return _text(record, "copy_selection").lower() == "window"
+
+
+def _windows_target(record: dict[str, Any], above: Any = None) -> bool:
+    # The copy runs robocopy and writes its own log only onto a Windows target (copy_backup: a Linux
+    # target copies with cp and writes no copy log).
+    found, platform = _value(record, "target.vm_platform", above)
+    if not found:
+        found, platform = _value(record, "vm_platform", above)
+    return str(platform if found and platform else "windows").strip().lower() != "linux"
+
+
+def _first_text(record: dict[str, Any], above: Any, *paths: str) -> str:
+    for path in paths:
+        found, value = _value(record, path, above)
+        if found and str(value or "").strip():
+            return str(value).strip()
+    return ""
+
+
+def _log_unc_ran_on(record: dict[str, Any], above: Any = None, _parent: Any = None) -> Any:
+    # The parser's chain (config._with_legacy_keys): the folder of a legacy robocopy_log_path, else the
+    # import folder - the copy log went beside what was copied.
+    legacy = _first_text(record, above, "robocopy_log_path")
+    if legacy:
+        return str(PureWindowsPath(legacy).parent)
+    return _first_text(record, above, "target.vm_import_unc", "vm_import_unc") or _UNKNOWN
+
+
+def _log_local_ran_on(record: dict[str, Any], above: Any = None, parent: Any = None) -> Any:
+    return _first_text(record, above, "target.vm_log_unc", "vm_log_unc") or _log_unc_ran_on(record, above, parent)
 
 
 def _checks_space(record: dict[str, Any], above: Any = None) -> bool:
@@ -358,8 +458,17 @@ _TIMEOUT = ("how long a run may take before it is closed as abandoned - a backup
 #: (`timeout or 3600`) until the operator removed that fallback (2026-11-14: *remove it*), so 3600 is
 #: written - the bound it actually ran under - and a stated 0 now means no limit, as it says.
 BACKUP_SCRIPT_TIMEOUT_RAN_ON = 3600
+#: The login a SQL Server backup job that named none signed in as (the Linux script's and the prune's
+#: ``sa``, until 1.518 refused the default) - the value upgrade-config writes, never one the code uses.
+MSSQL_USER_RAN_ON = "sa"
 _NOTIFY_ENABLED = "whether the {rule} message is sent"
 _NOTIFY_CHAT = "which Telegram level the {rule} message goes to (\"\": the event's own severity)"
+
+
+_WINDOW_BOUNDS = ("from_year", "to_year", "from_month", "to_month", "from_day", "to_day",
+                  "from_hour", "to_hour", "from_minute", "to_minute")
+_BOUND = "the window's {bound} (null: no restriction on that dimension)"
+_WEEKDAYS = "the days of the week it may run on (ISO 1-7; all seven: every day)"
 
 
 def _schedule_and_notify(*, timeout_ran_on: int = 0) -> tuple[Stated, ...]:
@@ -370,6 +479,13 @@ def _schedule_and_notify(*, timeout_ran_on: int = 0) -> tuple[Stated, ...]:
         Stated("time_window.retry_interval", _retry_ran_on, _RETRY),
         Stated("time_window.timeout", timeout_ran_on, _TIMEOUT, spellings=_legacy("timeout")),
     ]
+    # 1.518 (choice 3): every bound stated - null is an answer, no restriction on that dimension - and the
+    # days, all seven for every day: a list every version reads (a word would stop an older node's loader).
+    # What a record left out it ran on as exactly that.
+    for bound in _WINDOW_BOUNDS:
+        rows.append(Stated(f"time_window.{bound}", None, _BOUND.format(bound=bound), null_states=True,
+                           spellings=_legacy(bound)))
+    rows.append(Stated("time_window.weekdays", list(WEEKDAY_NAMES), _WEEKDAYS, spellings=_legacy("weekdays")))
     for rule in NOTIFY_RULES:
         rows.append(Stated(f"notify.{rule}.enabled", _notify_ran_on(rule, "enabled"),
                            _NOTIFY_ENABLED.format(rule=rule)))
@@ -417,8 +533,15 @@ _METADATA_PATH = "the folder the metadata bundle is read from (it may differ fro
 _METADATA_CARRIED = "where the offload carries the metadata bundle on the repository, sealed (\"\": not carried)"
 _ORACLE_SID = ("the Oracle instance the entry backs up - its SID, held to the instance that answers; no default: "
                "a backup without it backed up whatever the container's profile exported")
+_ORACLE_BACKUP_METHOD = ("how the entry backs up - rman, exp or expdp; the script it runs refuses another "
+                         "method, and its files are catalogued by it")
+_ORACLE_RESTORE_METHOD = ("how the entry restores - rman (DUPLICATE of the recorded chain) or imp (an export's "
+                          "dump imported into a pluggable database)")
 _RECORD_CHAIN = ("whether the source's RMAN is asked for the restore chain after each backup, and its answer kept "
                  "- what a restore from the repository copies by")
+
+
+_METADATA_ON_UNSUPPORTED = "what an artifact this instance cannot carry does - skip it, or fail the run"
 
 
 def _metadata_rows() -> tuple[Stated, ...]:
@@ -426,12 +549,18 @@ def _metadata_rows() -> tuple[Stated, ...]:
     *a field of its own, required ... from the repository or a server_id, and from which path*). An
     entry that replayed one before read the node's own export: ``node`` is what it ran on."""
     return (
-        Stated("server_metadata.source", "node", _METADATA_SOURCE, applies=_metadata_on),
+        Stated("server_metadata.source", METADATA_SOURCE_RAN_ON, _METADATA_SOURCE, applies=_metadata_on),
+        Stated("server_metadata.on_unsupported", METADATA_ON_UNSUPPORTED_RAN_ON, _METADATA_ON_UNSUPPORTED,
+               applies=_metadata_on),
         Stated("server_metadata.server_id", _UNKNOWN, _METADATA_SERVER, applies=_metadata_source("server")),
         Stated("server_metadata.path", _UNKNOWN, _METADATA_PATH, applies=_metadata_source("server", "repository")),
+        # 1.518 phase 4: the server's folder is listed before its files are pulled (list-files states its limit).
+        Stated("server_metadata.listing_timeout_seconds", _integrity.BUNDLE_LISTING_TIMEOUT_SECONDS,
+               "how long one listing of the server's bundle folder may take", applies=_metadata_source("server")),
     )
 _HOURS = "how many hours back the copy reaches - a window's every file, a share's staged FULL"
 _ENV = "what its script is told beyond what the tool hands it"
+_HASH = "how long one hashing of files where they lie may take (common.cli file-checksum)"
 _ENV_SECRETS = "which secrets reach its script, by ref"
 
 #: A script-driven restore entry (Oracle, PostgreSQL, a container-to-container SQL Server drill).
@@ -447,7 +576,51 @@ SCRIPT_RESTORE_FIELDS: tuple[Stated, ...] = _RESTORE_COMMON + (
     Stated("copy_mode", "auto", "how the files cross to the target - auto, cat or sftp", applies=_remote),
     Stated("staging_marker", EARLIER_STAGING_MARKER,
            "the file that marks the target's staging folder as this tool's", applies=_stages),
+    # 1.518 phase 3: a staging copy was bounded by a day written in the code.
+    Stated("staging_copy_timeout_seconds", _integrity.STAGING_COPY_TIMEOUT_SECONDS,
+           "how long one round of the staging copy may run", applies=_stages),
+    # 1.518 phase 4: the staging folder is listed before its prune (list-files), which states its limit.
+    # 1.518 phase 4: each staged file's read or write that stops moving fails it (copy-files,
+    # fetch-decrypted-file), which states how long.
+    Stated("staging_stall_seconds", _integrity.STAGING_STALL_SECONDS,
+           "how long one read or write of the staging copy may stop moving before its file fails", applies=_stages),
+    Stated("staging_listing_timeout_seconds", _integrity.STAGING_LISTING_TIMEOUT_SECONDS,
+           "how long one listing of the staging folder may take before its prune", applies=_stages),
+    # 1.518 phase 4: the staged files are hashed where they lie (file-checksum), which states its limit.
+    Stated("hash_timeout_seconds", _integrity.HASH_TIMEOUT_SECONDS, _HASH, applies=_stages),
     Stated("copy_recent_hours", RESTORE_PARSER_DEFAULTS["copy_recent_hours"], _HOURS, applies=_copies_a_window),
+    # 1.510 (the operator, 2026-12-08: *say clearly whether the SQL runs as an OS user or a SQL Server user,
+    # and as which*): every SQL Server entry before it ran as env.MSSQL_USER, so that is what upgrade-config
+    # writes; one that does not state that either is refused, never given `sa`.
+    Stated("sql_runs_as", _sql_runs_as_ran_on, _SQL_RUNS_AS, applies=_sqlserver),
+    # 1.510, G-03 (the operator, 2026-12-08): onto the source instance only when stated - every entry before it
+    # was refused there, which is what false keeps.
+    Stated("restore_onto_source", False,
+           "whether it may land on its source instance itself - under new names only, nothing replaced"),
+    # 2.1, G-26 (the operator, 2026-12-09: *restore Oracle from the dump files*): every Oracle entry before it
+    # ran RMAN, so that is what upgrade-config writes.
+    Stated("oracle_restore_method", "rman", _ORACLE_RESTORE_METHOD, applies=_oracle),
+    # 1.518 phase 3: what the import step decided when its request stated none - written as the entry's.
+    Stated("env.IMP_DEFAULT_TABLESPACE", "USERS", "each schema the import creates gets this default tablespace",
+           applies=_imports),
+    Stated("env.IMP_LENGTH_SEMANTICS", "BYTE",
+           "BYTE (the dump's own columns) or CHAR (every character column CHAR-length first)", applies=_imports),
+    Stated("env.IMP_TIMEOUT_SECONDS", "7200", "how long the import may run, in seconds", applies=_imports),
+    # 1.518 phase 4: what restore-by-id read when the env said nothing - a SID and two folders written in
+    # the code. Every Oracle entry on the master states its SID; the PostgreSQL ones ran on the folders.
+    Stated("env.ORACLE_SID", "FREE", "the instance the restore lands in and is checked on", applies=_oracle),
+    Stated("env.PGDATA", "/var/lib/postgresql/18/docker", "the target's data directory the restore rebuilds",
+           applies=_postgresql),
+    Stated("env.PG_STAGING", "/var/lib/postgresql/dbabrain_staging",
+           "where the target combines the base backups before they become its data directory", applies=_postgresql),
+    # 1.518 phase 3b: the restore steps' own limits when the request stated none.
+    Stated("restore_timeout_seconds", 7200, "how long the restore itself may run (RMAN, the rebuild or combine)",
+           applies=_rebuilds),
+    Stated("recovery_timeout_seconds", 1800, "how long the WAL replay may take", applies=_postgresql),
+    Stated("verify_timeout_seconds", 300, "how long the restored database's state query may take",
+           applies=_rebuilds),
+    # 1.518 phase 4: the listing restore-by-id asks for the chain (PostgreSQL; an RMAN restore lists none).
+    Stated("listing_timeout_seconds", _listing_ran_on, _LISTING, applies=_postgresql),
 )
 
 #: A share-driven restore entry (SQL Server read from an SMB share). Each may be stated on the
@@ -456,6 +629,8 @@ SHARE_RESTORE_FIELDS: tuple[Stated, ...] = _RESTORE_COMMON + (
     Stated("server_metadata.enabled", False, _SERVER_METADATA),
     *_metadata_rows(),
     Stated("copy_file_patterns", RESTORE_PARSER_DEFAULTS["copy_file_patterns"], "which files of the share are copied"),
+    # 1.518 phase 4: a Linux target's copies are hashed on it (file-checksum), which states its limit.
+    Stated("hash_timeout_seconds", _integrity.HASH_TIMEOUT_SECONDS, _HASH),
     Stated("copy_recent_hours", RESTORE_PARSER_DEFAULTS["copy_recent_hours"], _HOURS),
     Stated("full_backup_subdir", RESTORE_PARSER_DEFAULTS["full_backup_subdir"],
            "the folder the FULL backups are found in"),
@@ -480,6 +655,20 @@ SHARE_RESTORE_FIELDS: tuple[Stated, ...] = _RESTORE_COMMON + (
     Stated("source.certificate_api_verify_tls", RESTORE_PARSER_DEFAULTS["certificate_api_verify_tls"],
            "whether the certificate API's TLS certificate is verified", applies=_certificate_api,
            spellings=("certificate_api_verify_tls",)),
+    # 1.518 (choice 3): the programs and folders a run used without saying - "sqlcmd" was a lookup on the
+    # host's PATH, now written where a reader sees it (a full path is the better answer, the operator's).
+    Stated("target.sqlcmd_path", RESTORE_PARSER_DEFAULTS["sqlcmd_path"],
+           "the sqlcmd the restore runs (\"sqlcmd\": found on the host's PATH)", spellings=("sqlcmd_path",)),
+    Stated("robocopy_path", RESTORE_PARSER_DEFAULTS["robocopy_path"],
+           "the robocopy the copy runs (\"robocopy\": found on the host's PATH)", applies=_windows_target,
+           spellings=("target.robocopy_path",)),
+    Stated("target.vm_log_unc", _log_unc_ran_on, "the folder the copy writes its log to, as the worker reaches it",
+           applies=_windows_target, spellings=("vm_log_unc",)),
+    Stated("target.vm_log_local", _log_local_ran_on, "the same folder as the target machine names it",
+           applies=_windows_target, spellings=("vm_log_local",)),
+    Stated("space_check.measure_restore", False,
+           "whether each database is measured for the room its RESTORE needs before it runs",
+           applies=_checks_space),
 )
 
 #: A backup entry - one machine's backup set. Its jobs carry the schedules.
@@ -487,20 +676,65 @@ BACKUP_ENTRY_FIELDS: tuple[Stated, ...] = (
     Stated("active", True, _ACTIVE),
     Stated("env_secrets", {}, _ENV_SECRETS),
     Stated("scrub_files_per_run", SCRUB_FILES_PER_RUN, "how many older files each run re-hashes where they lie"),
-    Stated("server_metadata.enabled", False, _SERVER_METADATA, applies=_sqlserver),
+    # 1.518 phase 3 (choice 2, *tuning values in each entry*): what the code decided, written at that value.
+    Stated("size_anomaly_factor", _integrity.SIZE_ANOMALY_FACTOR,
+           "how many times bigger or smaller than its history's median a new file is reported"),
+    Stated("size_history_min", _integrity.SIZE_HISTORY_MIN,
+           "how many earlier files of a database and type make a history to judge a size by"),
+    Stated("backfill_settle_seconds", _integrity.BACKFILL_SETTLE_SECONDS,
+           "how recently written a file catalog-backfill leaves alone - a backup running now"),
+    Stated("partial_settle_seconds", _integrity.PARTIAL_SETTLE_SECONDS,
+           "how long apart the repository encryption lists a partial to see whether it still grows",
+           applies=_offloaded),
+    # Every engine states it (1.518, choice 3), as a restore entry has since 0.40.0 (1.376): false where the
+    # engine carries its server-level state in its own backup (PostgreSQL, Oracle).
+    Stated("server_metadata.enabled", False, _SERVER_METADATA),
     Stated("server_metadata.repository_path", "", _METADATA_CARRIED, applies=_metadata_on, blank_states=True),
+    # 1.518 phase 4: what an artifact the instance cannot export does - skip it or fail the run.
+    Stated("server_metadata.on_unsupported", METADATA_ON_UNSUPPORTED_RAN_ON, _METADATA_ON_UNSUPPORTED,
+           applies=_metadata_on),
     # 0.40.0 (1.380): an Oracle entry states whether its RMAN chain is recorded after each backup.
     Stated("record_chain", _offloaded, _RECORD_CHAIN, applies=_oracle),
     # 0.40.0 (1.387; the operator: *Oracle must have its SID, missing is wrong*): stated, never guessed -
     # upgrade-config writes nothing for it, and an entry without one is refused inside its run.
     Stated("oracle_sid", _UNKNOWN, _ORACLE_SID, applies=_oracle),
+    # 2.88.28 (the operator: *distinguish RMAN from the export in the config*): every Oracle entry
+    # before it ran RMAN, so that is what upgrade-config writes.
+    Stated("oracle_backup_method", "rman", _ORACLE_BACKUP_METHOD, applies=_oracle),
+    # 1.518 phase 4: the listing a prune reads (Oracle, PostgreSQL - SQL Server is listed through the instance).
+    Stated("listing_timeout_seconds", _listing_ran_on, _LISTING, applies=_listed),
+    # 1.518 phase 4: what each hashing may take - the run's new files, the scrub, the backfill, the certificate.
+    Stated("hash_timeout_seconds", _integrity.HASH_TIMEOUT_SECONDS, _HASH),
+    # 1.518 phase 4: what backup-stop may take - a common.cli request states its own limits.
+    Stated("stop_timeout_seconds", _integrity.STOP_TIMEOUT_SECONDS,
+           "how long stopping a running backup may take - its process tree, then its sessions"),
 )
 
 #: Each job of a backup entry: when it runs, what its script is told, and who is told.
 BACKUP_JOB_FIELDS: tuple[Stated, ...] = (
     *_schedule_and_notify(timeout_ran_on=BACKUP_SCRIPT_TIMEOUT_RAN_ON),
     Stated("env", {}, _ENV),
+    # 1.518 (the operator, 2026-12-10: *sa must not be the default*): the Linux script and the prune signed
+    # in as sa when a job named no user. Stated now; upgrade-config writes the sa those jobs ran as, where
+    # a reader sees it and can name a login of its own.
+    Stated("env.MSSQL_USER", MSSQL_USER_RAN_ON,
+           "the SQL Server login the backup script and its prune sign in as, with the entry's "
+           "env_secrets.MSSQL_PASSWORD", applies=_signs_in_with_a_password),
 )
+
+#: Each field in one place (1.518, the operator 2026-12-09: *each field in one place*): a field of a
+#: backup entry is never stated on its job and a job's never on its entry. A job used to fall back to its
+#: entry's ``backup_dir``, ``env_secrets``, ``server_metadata``, ``cleanup_retention`` and ``notify``, and
+#: a value stated in both places was two answers for one run (the 1.247 entries' retention stopped the
+#: 2.88.85 deploy). The kind a field may NOT appear on, mapped to the fields and the kind that is their home.
+_ENTRY_ONLY = ("backup_dir", _retention.FIELD, *_retention.LEGACY_FIELDS, "env_secrets", "server_metadata",
+               "scrub_files_per_run", "record_chain", "oracle_sid", "oracle_backup_method")
+_JOB_ONLY = ("notify", "env", "time_window", "script", "databases", "all_databases")
+HOME: dict[str, tuple[str, tuple[str, ...]]] = {
+    BACKUP_JOB: (BACKUP_ENTRY, _ENTRY_ONLY),
+    BACKUP_ENTRY: (BACKUP_JOB, _JOB_ONLY),
+}
+
 
 FIELDS: dict[str, tuple[Stated, ...]] = {
     SCRIPT_RESTORE: SCRIPT_RESTORE_FIELDS, SHARE_RESTORE: SHARE_RESTORE_FIELDS,
@@ -533,15 +767,19 @@ def _applies(field: Stated, record: dict[str, Any], above: dict[str, Any] | None
     return field.applies is None or field.applies(record, above)
 
 
-def unstated(record: Any, *, kind: str | None = None, above: dict[str, Any] | None = None) -> tuple[str, ...]:
+def unstated(record: Any, *, kind: str | None = None, above: dict[str, Any] | None = None,
+             parent: dict[str, Any] | None = None) -> tuple[str, ...]:
     """The fields of ``kind`` (a restore entry's own, when not given) that ``record`` - a mapping, as
-    written - does not state. ``above`` is the block a share-driven entry inherits from."""
+    written - does not state. ``above`` is the block a share-driven entry inherits from; ``parent`` is a
+    backup job's entry, which decides whether some of the job's fields apply (``env.MSSQL_USER``)."""
     if not isinstance(record, dict):
         return ()
     kind = kind or kind_of(record)
     held = above if kind == SHARE_RESTORE else None
+    # A job's field that applies by its entry is asked with the entry; a restore's with the block above it.
+    context = parent if kind == BACKUP_JOB else held
     return tuple(field.name for field in FIELDS[kind]
-                 if _applies(field, record, held) and not _stated(field, record, held))
+                 if _applies(field, record, context) and not _stated(field, record, held))
 
 
 def ran_on(name: str, record: dict[str, Any] | None = None, *, kind: str | None = None,
@@ -551,6 +789,27 @@ def ran_on(name: str, record: dict[str, Any] | None = None, *, kind: str | None 
     kind = kind or kind_of(record)
     field = next(field for field in FIELDS[kind] if field.name == name)
     return field.value_for(record, above if kind == SHARE_RESTORE else None, parent)
+
+
+def misplaced(record: Any, *, kind: str) -> tuple[str, ...]:
+    """The fields ``record`` (a mapping, as written) states that belong to the other kind (1.518)."""
+    if not isinstance(record, dict) or kind not in HOME:
+        return ()
+    _home, names = HOME[kind]
+    return tuple(name for name in names if name in record)
+
+
+def require_in_place(names: Any, *, label: str, kind: str) -> None:
+    """Refuse a record that states a field whose home is the other kind - by name, saying where it goes."""
+    found = [name for name in (names or ()) if name]
+    if not found or kind not in HOME:
+        return
+    home, _names = HOME[kind]
+    raise StatedError(
+        f"{label} states {', '.join(found)}, which belong{'s' if len(found) == 1 else ''} on the {home}: each field "
+        f"is stated in one place, and a {kind} never falls back to its {home}'s value nor overrides it. Move "
+        f"{'it' if len(found) == 1 else 'them'} to the {home}, or run upgrade-config - it moves a value both "
+        "places agree on and names one they do not.")
 
 
 def require_stated(names: Any, *, label: str = "restore") -> None:
@@ -591,7 +850,9 @@ def state_record(record: dict[str, Any], *, kind: str | None = None, above: dict
     kind = kind or kind_of(record)
     held = above if kind == SHARE_RESTORE else None
     writes: list[tuple[str, Any]] = []
-    for name in unstated(record, kind=kind, above=held):
+    # Unstated as the loader reads it - the record alone, never the block above it (1.518, one place) -
+    # at the value it ran on, which the block's keys still decided.
+    for name in unstated(record, kind=kind, parent=parent):
         field = next(field for field in FIELDS[kind] if field.name == name)
         value = field.value_for(record, held, parent)
         if value is not _UNKNOWN:
@@ -651,6 +912,140 @@ def state_restore_fields(document: dict[str, Any]) -> list[dict[str, str]]:
                 note(BACKUP_JOB, job, job_index, state_record(job, kind=BACKUP_JOB, parent=entry), parent=entry)
         note(BACKUP_ENTRY, entry, index, state_record(entry, kind=BACKUP_ENTRY))
     return changes
+
+
+def _place_block_keys(section: dict[str, Any], changes: list[dict[str, str]]) -> None:
+    """The ``backup_restore`` block's own keys onto each share-driven entry, then off the block (1.518).
+
+    The share loader merged the block under every entry, so ``copy_file_patterns`` / ``copy_recent_hours``
+    on the block were each entry's that stated none. Each entry is given the value it ran on - its own where
+    it states one, ``source`` / ``target`` key by key - and the block keeps only its lists and its notes."""
+    keys = [key for key in section_above(section) if not str(key).startswith("_")]
+    if not keys:
+        return
+    for list_name in ("restores", "sources"):
+        items = section.get(list_name)
+        for index, entry in enumerate(items if isinstance(items, list) else []):
+            if not isinstance(entry, dict) or (list_name == "restores" and kind_of(entry) != SHARE_RESTORE):
+                continue
+            for key in keys:
+                value = section[key]
+                if key in ("source", "target") and isinstance(value, dict):
+                    own = entry.get(key) if isinstance(entry.get(key), dict) else {}
+                    merged = {**copy.deepcopy(value), **{k: v for k, v in own.items() if v not in (None, "")}}
+                    if merged != own:
+                        entry[key] = merged
+                        changes.append({"where": _where(SHARE_RESTORE, entry, index), "field": key,
+                                        "value": "the block's keys it read, written on the entry (one place, 1.518)"})
+                elif entry.get(key) is None:
+                    entry[key] = copy.deepcopy(value)
+                    changes.append({"where": _where(SHARE_RESTORE, entry, index), "field": key,
+                                    "value": f"{json_text(value)}, the block's, written on the entry (one place, 1.518)"})
+    for key in keys:
+        del section[key]
+        changes.append({"where": "backup_restore", "field": key,
+                        "value": "removed - each share-driven entry states its own (one place, 1.518)"})
+
+
+def place_fields(document: dict[str, Any]) -> tuple[list[dict[str, str]], list[str]]:
+    """Put every backup and restore field in its one home (1.518): ``(changes, conflicts)``.
+
+    The ``backup_restore`` block's own keys go onto each share-driven restore entry (``_place_block_keys``).
+
+    A job's copy of an entry field is removed when the entry states the same value, and moved to the entry
+    when the entry states none and every job of it agrees. An entry's ``notify`` - only ever the base its
+    jobs' rules fell back to - is written into each job rule by rule where the job states none, then
+    removed. Two different values for one field are a conflict: named, nothing written for that field.
+    The retention goes by its own fold (1.232): jobs that differ become the per-type object; a job's copy
+    equal to its entry's is removed first, as the fold refuses an entry and a job that both state one."""
+    changes: list[dict[str, str]] = []
+    section = document.get("backup_restore") if isinstance(document, dict) else None
+    backups = section.get("backups") if isinstance(section, dict) else None
+    retention_names = (_retention.FIELD, *_retention.LEGACY_FIELDS)
+    for entry in backups if isinstance(backups, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        jobs = [job for job in entry.get("jobs") or [] if isinstance(job, dict)]
+        if not _retention.states_it(entry):
+            stating = [json_text(job.get(_retention.FIELD)) for job in jobs]
+            if jobs and len(set(stating)) == 1 and _retention.FIELD in jobs[0] \
+                    and not any(name in job for job in jobs for name in _retention.LEGACY_FIELDS):
+                entry[_retention.FIELD] = copy.deepcopy(jobs[0][_retention.FIELD])
+                for job in jobs:
+                    del job[_retention.FIELD]
+                changes.append({"where": _where(BACKUP_ENTRY, entry, 0), "field": _retention.FIELD,
+                                "value": f"{stating[0]}, moved from its job(s) - stated alike on each (1.518)"})
+            continue
+        for job in jobs:
+            for name in retention_names:
+                if name in job and name in entry and json_text(job[name]) == json_text(entry[name]):
+                    del job[name]
+                    changes.append({"where": _where(BACKUP_JOB, job, 0, entry), "field": name,
+                                    "value": "removed - its entry states the same value (one place, 1.518)"})
+    folded, conflicts = _retention.fold_into_entries(document)
+    changes += [{"where": str(item.get("where") or ""), "field": _retention.FIELD,
+                 "value": f"{json_text(item.get('value'))}, folded from its jobs - {item.get('effect') or ''}".rstrip(" -")}
+                for item in folded]
+    for index, entry in enumerate(backups if isinstance(backups, list) else []):
+        if not isinstance(entry, dict):
+            continue
+        jobs = [job for job in entry.get("jobs") or [] if isinstance(job, dict)]
+        where = _where(BACKUP_ENTRY, entry, index)
+        for name in _ENTRY_ONLY:
+            if name in retention_names:
+                continue   # the fold's, above
+            holders = [job for job in jobs if name in job]
+            if not holders:
+                continue
+            values = [json_text(job[name]) for job in holders]
+            if name in entry:
+                if all(value == json_text(entry[name]) for value in values):
+                    for job in holders:
+                        del job[name]
+                        changes.append({"where": _where(BACKUP_JOB, job, 0, entry), "field": name,
+                                        "value": "removed - its entry states the same value (one place, 1.518)"})
+                else:
+                    conflicts.append(f"{where}: {name} on the entry and a different one on a job - state it once, "
+                                     "on the entry")
+            elif len(set(values)) == 1 and len(holders) == len(jobs):
+                entry[name] = copy.deepcopy(holders[0][name])
+                for job in holders:
+                    del job[name]
+                changes.append({"where": where, "field": name,
+                                "value": f"{values[0]}, moved from its job(s) - an entry field (one place, 1.518)"})
+            else:
+                conflicts.append(f"{where}: {name} stated on some jobs, or with different values - state it once, "
+                                 "on the entry")
+        if isinstance(entry.get("notify"), dict) and jobs:
+            for job in jobs:
+                own = job.get("notify") if isinstance(job.get("notify"), dict) else {}
+                written = []
+                for rule in NOTIFY_RULES:
+                    mine = own.get(rule)
+                    if rule not in entry["notify"] or (isinstance(mine, dict) and set(NOTIFY_RAN_ON) <= set(mine)):
+                        continue
+                    # The rule as the job ran on it - its own over its entry's - written whole.
+                    resolved = _rule_as_read(job, rule, _rule_as_read(entry, rule, NOTIFY_RAN_ON) or NOTIFY_RAN_ON)
+                    if resolved is None:
+                        conflicts.append(f"{_where(BACKUP_JOB, job, 0, entry)}: notify.{rule} has a shape the parser "
+                                         "refuses - state it as an object")
+                        continue
+                    own[rule] = resolved
+                    written.append(rule)
+                if written:
+                    job["notify"] = own
+                    changes.append({"where": _where(BACKUP_JOB, job, 0, entry), "field": "notify",
+                                    "value": f"{', '.join(written)} as it ran on, through its entry's (one place, 1.518)"})
+            del entry["notify"]
+            changes.append({"where": where, "field": "notify",
+                            "value": "removed - each job states its own (one place, 1.518)"})
+        for name in _JOB_ONLY:
+            if name != "notify" and name in entry:
+                conflicts.append(f"{where}: {name} is a job's field and is never read on the entry - move it "
+                                 "to the job(s) it is meant for")
+    if isinstance(section, dict):
+        _place_block_keys(section, changes)
+    return changes, conflicts
 
 
 def json_text(value: Any) -> str:

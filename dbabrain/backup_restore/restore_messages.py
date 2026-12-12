@@ -222,8 +222,12 @@ def plain_step(restore_id: str, *, target: str, cleaned: dict[str, Any]) -> dict
         whole = not plain.get("error") and int(plain.get("deleted", 0)) + int(plain.get("already_gone", 0))             >= int(plain.get("plain_files", 0))
         lines.append(f"{'✅' if whole else '❌'} {plain.get('deleted', 0)} of {plain.get('plain_files', 0)} plain file(s) "
                      f"deleted on {target} ({size_said(plain.get('bytes_deleted')) or '0 bytes'})"
+                     # What "deleted" was proven by (1.510, G-04), said where the count is.
+                     + (", each held to its catalogued size and sha256, then read back gone" if plain.get("deleted") else "")
                      + (f", {plain['earlier_runs']} of them left by an earlier run" if plain.get("earlier_runs") else "")
-                     + (f" - {plain['error']}"[:300] if plain.get("error") else ""))
+                     + (f" - {plain['error']}"[:600] if plain.get("error") else ""))
+        if plain.get("record_error"):
+            lines.append(f"❌ not recorded in the catalog - {plain['record_error']}"[:400])
     else:
         lines.append("- nothing was decrypted or staged plain for this restore")
     lines.append(f"{'❌' if pruned.get('error') else '-'} staged backups past retention: {pruned.get('pruned', 0)} removed"

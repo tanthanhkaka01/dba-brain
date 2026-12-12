@@ -141,3 +141,36 @@ def choose(runs: Iterable[ChainRun], *, point_in_time: datetime | None = None,
             + f", up to run {reaches.backup_run_id} ended {reaches.ended_at} - {len(pieces)} piece(s) for {asked}")
     return ChosenChain(pieces=tuple(pieces), level0_run_id=base.backup_run_id, recorded_run_id=recorded.backup_run_id,
                        reaches_run_id=reaches.backup_run_id, reaches_at=reaches.ended_at, said=said)
+
+
+#: How an Oracle restore entry restores (2.1, G-26): RMAN ``DUPLICATE`` of a level 0 chain, or ``imp`` of an
+#: export's dump. Every entry before it ran RMAN, so that is what ``upgrade-config`` writes.
+ORACLE_RESTORE_METHODS = ("rman", "imp")
+#: The dump an ``imp`` restore reads - the ``exp`` backup's file type (1.513).
+EXPORT_DUMP_TYPE = "EXP_DUMP"
+
+
+def choose_export(runs: Iterable[dict[str, Any]], files: Iterable[dict[str, Any]], *,
+                  point_in_time: datetime | None = None, server_id: str = "") -> ChosenChain:
+    """The one dump an ``imp`` restore of ``server_id`` copies: the newest export that had ended by
+    ``point_in_time`` (naive UTC; ``None``: the newest). An export is one whole point in time - no level 0
+    to start from, no log to reach a moment with - so a moment picks the newest dump already taken."""
+    who = server_id or "the source"
+    dumps: dict[int, str] = {}
+    for row in files:
+        if str(row.get("file_type") or "").upper() == EXPORT_DUMP_TYPE:
+            dumps.setdefault(int(row["backup_run_id"]), str(row["file_name"]))
+    finished = sorted((row for row in runs if row.get("ended_at") and int(row["backup_run_id"]) in dumps),
+                      key=lambda row: (_at(str(row["ended_at"])), int(row["backup_run_id"])))
+    if point_in_time is not None:
+        finished = [row for row in finished if _at(str(row["ended_at"])) <= point_in_time]
+    asked = "the newest export" if point_in_time is None else f"{point_in_time:%Y-%m-%d %H:%M:%S} UTC"
+    if not finished:
+        raise ChainNotRecorded(f"{who} has no finished export ({EXPORT_DUMP_TYPE}) in the catalog"
+                               + ("" if point_in_time is None else f" that had ended by {asked}") + ".")
+    run = finished[-1]
+    run_id = int(run["backup_run_id"])
+    said = (f"the export of backup run {run_id}, ended {run['ended_at']} - {dumps[run_id]}, one whole dump "
+            f"for {asked}")
+    return ChosenChain(pieces=(dumps[run_id],), level0_run_id=run_id, recorded_run_id=run_id,
+                       reaches_run_id=run_id, reaches_at=str(run["ended_at"]), said=said)

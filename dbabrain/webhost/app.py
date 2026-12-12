@@ -301,6 +301,9 @@ class WebApp:
         #: same rule this file already states two lines up.
         self.reports_root = None
         self._now = now or (lambda: datetime.now(timezone.utc))
+        #: How the box's question waits for its answer (2.1, 1.569) - a test stands its own in, and waits for nothing.
+        self._sleep = time.sleep
+        self._clock = time.monotonic
 
     # ------------------------------------------------------------------ #
     # Routing
@@ -428,6 +431,8 @@ class WebApp:
             return Response.json({"apps": self.app_blocks()})
         if name == "config":
             return Response.json(self._api_config(request))
+        if name == "assist":
+            return self._route_assist(rest[1:], request, session)
         if name == "logs":
             # Logs carry what every app printed - hosts, errors, at worst a secret an app let slip.
             # Admin only (review 0.25.0, F2.1 / B6.3).
@@ -541,7 +546,9 @@ class WebApp:
             client_ip=request.client_ip,
             user_agent=request.headers.get("user-agent", ""),
         )
-        target = safe_next(form.get("next") or "", default=f"{self.prefix}/")
+        # A sign-in that names no page lands on the reports when this listener serves them (2.1, 1.523): what
+        # people come for; the console is one link away, at the reports' menu foot.
+        target = safe_next(form.get("next") or "", default=f"{self.reports_prefix or self.prefix}/")
         return Response.redirect(target).with_cookie(
             self.settings.cookie_name, issued["token"],
             max_age=issued["max_age_seconds"],
@@ -842,6 +849,121 @@ class WebApp:
             return ""
         return ai_assist_rules.stated_name(document)
 
+    # ------------------------------------------------------------------ #
+    # The report pages' corner box (2.1, 1.569)
+    # ------------------------------------------------------------------ #
+    #: How often a question in the box looks for its answer while it waits.
+    ASSIST_POLL_SECONDS = 1.0
+
+    def assist_settings(self) -> Any:
+        """The assistant's settings as this node's ``data/ai_assist.json`` states them, or ``None``: no file, one the
+        assistant could not run on, or ``enabled`` false - the box is then *not configured*, a state."""
+        if self.data_dir is None:
+            return None
+        from dbabrain.lib import ai_assist as ai_assist_rules
+
+        try:
+            document = json.loads((self.data_dir / ai_assist_rules.FILE_NAME).read_bytes().decode("utf-8-sig"))
+            settings = ai_assist_rules.parse_ai_assist(document)
+        except (OSError, ValueError, errors.DbaBrainError):
+            return None
+        return settings if settings.enabled else None
+
+    def corner_box(self, session: dict[str, Any] | None) -> dict[str, Any] | None:
+        """What the web host adds to a report page it serves this reader (``lib.corner_box.with_corner_box``), or
+        ``None``: no box for a reader who is not signed in, has a password to change, or is below ``web_min_level`` -
+        and none on a node whose assistant is not configured or whose console has no store for it."""
+        if session is None or session.get("must_change_password") or self.ai is None:
+            return None
+        settings = self.assist_settings()
+        if settings is None or settings.web_min_level is None:
+            return None
+        if int(session.get("user_level") or 0) < int(settings.web_min_level):
+            return None
+        return {"api": f"{self.prefix}/api/assist/", "name": settings.assistant_name,
+                "contact": [{"icon": "arrow-up-right", "label": "The web console",
+                             "text": "Runs, logs, configuration - and every question asked here, for an admin",
+                             "href": f"{self.prefix}/"}]}
+
+    def _route_assist(self, rest: list[str], request: Request, session: dict[str, Any]) -> Response:
+        """``POST api/assist/chat`` and ``api/assist/feedback`` - the kit's corner box on the report pages.
+
+        The kit reads ``{text}`` or ``{reason}`` (``client``, ``rate``, ``spent``, ``off``, ``bad``) from the first and
+        ``{state}`` (``ok``, ``busy``, ``off``) from the second, so every refusal here answers in those words, with
+        ``error`` saying why for a person reading the response."""
+        from dbabrain.lib import corner_box as box
+
+        name = rest[0] if len(rest) == 1 else ""
+        feedback = name == "feedback"
+        refused = "state" if feedback else "reason"
+        if name not in ("chat", "feedback"):
+            return Response.json({"error": f"no api endpoint /assist/{'/'.join(rest)}"}, status=404)
+        if request.method != "POST":
+            return Response.json({refused: "bad", "error": "POST only"}, status=405)
+        settings = self.assist_settings()
+        if self.ai is None or settings is None or settings.web_min_level is None:
+            return Response.json({refused: "off", "error": "the assistant's box is not configured on this node"},
+                                 status=404)
+        if int(session["user_level"]) < int(settings.web_min_level):
+            return Response.json({refused: "off", "error": f"the box needs level {settings.web_min_level}; "
+                                                         f"{session['username']} is level {session['user_level']}"},
+                                 status=403)
+        if not box.same_origin(request.headers):
+            return Response.json({refused: "bad", "error": "a JSON request from a page of this listener"}, status=403)
+        try:
+            asked = box.feedback_of(request.json_body) if feedback else box.question_of(request.json_body)
+        except box.BoxRequestRefused as exc:
+            return Response.json({refused: "bad", "error": str(exc)}, status=400)
+        reader = {"web_username": str(session["username"]), "web_user_name": str(session.get("display_name") or ""),
+                  "web_user_level": int(session["user_level"]), "client_ip": request.client_ip,
+                  "user_agent": str(request.headers.get("user-agent") or "")[:400]}
+        if feedback:
+            return self._assist_feedback(asked, reader, settings)
+        return self._assist_question(asked, reader, settings)
+
+    def _assist_feedback(self, asked: dict[str, Any], reader: dict[str, Any], settings: Any) -> Response:
+        import socket
+
+        from dbabrain.lib.version import __version__
+
+        if asked.pop("website"):
+            # A field no person sees, filled: a script. Answered as kept, kept nowhere (dbabrain.dev's rule).
+            return Response.json({"state": "ok"})
+        state = self.ai.leave_feedback(per_hour=int(settings.web_feedback_per_hour), **asked, **reader,
+                                       node_host=socket.gethostname(), app_version=__version__)
+        if state == "busy":
+            return Response.json({"state": "busy", "error": f"{settings.web_feedback_per_hour} messages an hour"},
+                                 status=429)
+        return Response.json({"state": "ok"})
+
+    def _assist_question(self, asked: dict[str, Any], reader: dict[str, Any], settings: Any) -> Response:
+        """Queue the question for the assistant's job and wait for its answer on the row - never run the assistant
+        here: the job holds the limits, the key and the tools, and the console never starts a process."""
+        name = settings.assistant_name
+        if self.ai.open_web_question(reader["web_username"]) is not None:
+            return Response.json({"reason": "rate", "error": f"{name} is still answering your last question"},
+                                 status=429)
+        question_id = self.ai.ask_on_the_web(**asked, **reader)
+        deadline = self._clock() + int(settings.web_answer_wait_seconds)
+        while True:
+            row = self.ai.web_question(question_id) or {}
+            if row.get("status") in ("answered", "failed"):
+                return Response.json({"text": str(row.get("answer_text") or "") or "(no answer)",
+                                      "question_id": question_id})
+            if self._clock() >= deadline:
+                break
+            self._sleep(self.ASSIST_POLL_SECONDS)
+        wait = int(settings.web_answer_wait_seconds)
+        if self.ai.withdraw_web_question(question_id, reason=f"not taken within {wait} s"):
+            return Response.json({"text": (
+                f"{name} did not take this question within {wait} s, so it was withdrawn and nothing was spent on "
+                "it. The assistant's job (APP-TELEGRAM-AI) may be stopped, or busy with other questions - ask "
+                "again in a minute."), "question_id": question_id})
+        return Response.json({"text": (
+            f"{name} is still working on this question after {wait} s. Its answer is kept (question "
+            f"{question_id}): ask again in a minute, or read it on the console's AI page."),
+            "question_id": question_id})
+
     def _route_ai(self, rest: list[str], request: Request, session: dict[str, Any]) -> Response:
         """The AI assistant: what it cost, and every question it was asked (0.35.0, 1.266).
 
@@ -878,7 +1000,7 @@ class WebApp:
         return Response.html(pages.ai_page(
             **common, usage=self.ai.usage_since(days=days, group_by=by, now=self._now()),
             requests=rows[:self.AI_PAGE_ROWS], days=days, by=by, page=page,
-            has_more=len(rows) > self.AI_PAGE_ROWS))
+            has_more=len(rows) > self.AI_PAGE_ROWS, feedback=self.ai.recent_feedback(limit=self.AI_PAGE_ROWS)))
 
     def _users_page(self, request: Request, session: dict[str, Any], *, error: str = "",
                     status: int = 200) -> Response:

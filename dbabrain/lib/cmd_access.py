@@ -17,6 +17,8 @@ an OS login is never guessed at.
 
 from __future__ import annotations
 
+import re
+
 from dbabrain.lib import errors
 from pathlib import PurePath
 from typing import Any
@@ -30,7 +32,9 @@ SUPPORTED_PLATFORMS = {PLATFORM_WINDOWS, PLATFORM_LINUX}
 #: ``local`` runs inside the dbabrain container. With a *remote* host that silently reports the
 #: container's own CPU and disk under that host's name, which is why
 #: ``remote_exec.assert_local_host`` refuses the combination — see ``docs/04_metrics_engine.md``.
-SUPPORTED_CMD_ACCESS_METHODS = {"local", "ssh", "winrm"}
+#: ``wmi`` (2026-12-07) is for a Windows host with neither SSH nor WinRM - Windows Server 2003;
+#: ``common.wmi`` carries it and runs ``cmd.exe`` there.
+SUPPORTED_CMD_ACCESS_METHODS = {"local", "ssh", "winrm", "wmi"}
 
 #: Every key a ``cmd_access`` block may carry, declared rather than scattered across the two
 #: resolvers below — the shared-object reference (``data/shared_config_objects.json``) is checked
@@ -46,9 +50,15 @@ CMD_ACCESS_FIELDS: tuple[str, ...] = (
     "host",
     "port",
     "shell",
+    # 2.88.81 (ORD 518): the version of that shell on the host - "3.0" for Windows PowerShell 3.0. A script
+    # that states a higher minimum (`#Requires -Version`) is refused before it is shipped, instead of
+    # failing on the host at 01:00 with a message about something else.
+    "shell_version",
     "auth_type",
     "key_file",
     "ssl",
+    # 2.88.28: the oldest SMB dialect the host's drive shares are read with (NT1 for Server 2003).
+    "smb_min_protocol",
     "credential_name",
     "username",
     "password",
@@ -66,7 +76,68 @@ __all__ = [
     "resolve_cmd_access",
     "resolve_cmd_credential",
     "resolve_platform",
+    "script_refusal",
+    "script_shell",
+    "script_minimum_version",
+    "version_tuple",
 ]
+
+#: The shell each kind of script is written for, by its extension.
+SCRIPT_SHELLS = {".ps1": "powershell", ".sh": "bash", ".cmd": "cmd", ".bat": "cmd"}
+
+#: PowerShell's own statement of the version a script needs - the host's PowerShell refuses the script
+#: below it too, so dbabrain reads the same line rather than a second declaration that could disagree.
+_REQUIRES_VERSION = re.compile(r"^\s*#requires\s+-version\s+(\d+(?:\.\d+)*)\b", re.IGNORECASE | re.MULTILINE)
+_VERSION = re.compile(r"^\d+(?:\.\d+)*$")
+
+
+def version_tuple(text: Any) -> tuple[int, ...] | None:
+    """``"3.0"`` as ``(3, 0)``; ``None`` for anything that is not dotted numbers."""
+    value = str(text or "").strip()
+    if not _VERSION.match(value):
+        return None
+    return tuple(int(part) for part in value.split("."))
+
+
+def script_shell(script_name: str) -> str:
+    """The shell a script runs in, from its extension - empty when the extension says none."""
+    return SCRIPT_SHELLS.get(PurePath(str(script_name or "")).suffix.lower(), "")
+
+
+def script_minimum_version(script_text: str, shell: str) -> str:
+    """The shell version the script states it needs (PowerShell's ``#Requires -Version``), or empty."""
+    if shell != "powershell":
+        return ""
+    found = _REQUIRES_VERSION.search(str(script_text or ""))
+    return found.group(1) if found else ""
+
+
+def script_refusal(script_name: str, script_text: str, *, shell: str, shell_version: str) -> str:
+    """Why this script cannot run in the host's stated shell, or ``""`` when nothing says it cannot.
+
+    ``shell`` and ``shell_version`` are the host's ``cmd_access`` (ORD 518, 2026-12-09: the owner - *the
+    config should say plainly what runs there, PowerShell or SSH, and which version*). A host that states
+    no version is not refused - not stated is a state - and a script that states no minimum fits any.
+    """
+    needs_shell = script_shell(script_name)
+    stated_shell = str(shell or "").strip().lower()
+    name = PurePath(str(script_name or "")).name
+    # sh and bash both run a .sh script here: the scripts are written for POSIX sh with bash's extras.
+    family = {"sh": "bash"}
+    if needs_shell and stated_shell and family.get(needs_shell, needs_shell) != family.get(stated_shell, stated_shell):
+        return (f"{name} is a {needs_shell} script, and the host's cmd_access.shell is {stated_shell}: it "
+                "would be run by the wrong interpreter.")
+    minimum = script_minimum_version(script_text, needs_shell or stated_shell)
+    stated = version_tuple(shell_version)
+    needed = version_tuple(minimum)
+    if stated is not None and needed is not None:
+        # "3" is 3.0, not older than it: a tuple compares (3,) below (3, 0).
+        width = max(len(stated), len(needed))
+        stated, needed = stated + (0,) * (width - len(stated)), needed + (0,) * (width - len(needed))
+    if minimum and stated is not None and needed is not None and stated < needed:
+        return (f"{name} needs {needs_shell or stated_shell} {minimum} (its #Requires -Version), and the host "
+                f"states {stated_shell or needs_shell} {str(shell_version).strip()} (cmd_access.shell_version).")
+    return ""
 
 
 #: Beside the SSH keys: which secret ref opens each sealed key (1.0.0, 1.410) - ``{"<key file name>":
@@ -134,10 +205,24 @@ def resolve_cmd_access(item: dict[str, Any], *, platform: str, host: str) -> dic
     resolved["method"] = method
     resolved["host"] = str(raw.get("host") or host or "").strip()
     resolved["shell"] = str(raw.get("shell") or "").strip().lower()
+    if str(raw.get("shell_version") or "").strip():
+        if version_tuple(raw.get("shell_version")) is None:
+            raise errors.InvalidConfig(
+                f"cmd_access.shell_version must be dotted numbers such as 3.0 or 5.1, got "
+                f"{raw.get('shell_version')!r} for db instance {item.get('ip') or item.get('target_id')}."
+            )
+        if not resolved["shell"]:
+            raise errors.InvalidConfig(
+                "cmd_access.shell_version says the version of cmd_access.shell, which is not stated, for db "
+                f"instance {item.get('ip') or item.get('target_id')}."
+            )
+        resolved["shell_version"] = str(raw.get("shell_version")).strip()
     resolved["platform"] = platform
     if method == "winrm":
         resolved["port"] = int(raw.get("port") or 5985)
         resolved["ssl"] = as_bool(raw.get("ssl"), default=False)
+    elif method == "wmi":
+        resolved["port"] = 135
     elif method == "ssh":
         resolved["port"] = int(raw.get("port") or 22)
         resolved["auth_type"] = str(raw.get("auth_type") or "key").strip().lower()

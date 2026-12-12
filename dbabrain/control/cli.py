@@ -93,7 +93,9 @@ def _add_drift_argument(parser) -> None:
         choices=list(config_gate.DRIFT_CHOICES),
         help="What to do when the runtime store and this master's data/ disagree: "
              "ask (default, needs a terminal), adopt (rebuild data/ from the store), "
-             "keep (ship data/ and re-sync the store from it), abort.")
+             "keep (ship data/ and re-sync the store from it), keep-own (keep only when the "
+             "store equals the committed file - the drift is this master's own edit - else "
+             "stop), abort.")
 
 
 def _gate_config_drift(args, *, files: tuple[str, ...] | list[str] = (),
@@ -123,7 +125,7 @@ def _gate_config_drift(args, *, files: tuple[str, ...] | list[str] = (),
               file=sys.stderr)
         return
     if report_only:
-        drifted = config_gate.check(store, files=files)
+        drifted = config_gate.attribute(store, config_gate.check(store, files=files))
         if drifted:
             print(config_gate.describe(drifted), file=sys.stderr)
             print("  --dry-run: not resolved. A real push asks this before it uploads.",
@@ -260,7 +262,7 @@ def _request_types_command(args) -> int:
 
     Master-side tooling, like ``bump-version``: the two files are part of the source tree, so the
     command that writes them runs where the source is. Without ``--write`` it only says whether they
-    are current - the guard in ``tests/test_cli_types_match_the_reference.py`` asks the same question.
+    are current - the guard in ``tests/control/test_cli_types_match_the_reference.py`` asks the same question.
     It reads the packaged copy of the reference (R18 holds the three copies equal), so the answer
     does not depend on the directory it is run from.
     """
@@ -392,7 +394,8 @@ def parse_args(argv):
     dep.add_argument("--type", dest="push_type", default=None,
                      help="Push only part of the tree instead of building and restarting: "
                           "'config' (the catalogued data/*.json), 'assets', a subtree such as "
-                          "'assets/tasks' (backslashes are fine), or 'data/ssh_keys'.")
+                          "'assets/tasks' (backslashes are fine), 'data/ssh_keys', or 'config.json' "
+                          "(the tool root's, alone; read at the worker's next unlock).")
     # --file_name too: it is what the runbook line says, and an operator who typed the underscore
     # form should not get 'unrecognized arguments' for a spelling.
     dep.add_argument("--file-name", "--file_name", dest="file_names", action="append", default=[],
@@ -518,6 +521,19 @@ def parse_args(argv):
     wu.add_argument("--wait-seconds", type=int, default=90,
                     help="How long to wait for the daemon to take it; a file not taken is removed again.")
 
+    cr = sub.add_parser("capture-reports",
+                        help="Copy the worker's published report pages down over its web host, signed in as a console "
+                             "account (its password from the secret store, WEB_CONSOLE_<USERNAME>): the source "
+                             "build-showcase reads (data/showcase.json). A link outside the report root is never "
+                             "fetched; a capture folder already holding files is moved to runtime/archive/ first.")
+    cr.add_argument("--username", required=True, help="The console account to sign in as.")
+    cr.add_argument("--url", default=None,
+                    help="The web host, http://host:port (default: the first worker in config.json on this node's "
+                         "web host port).")
+    cr.add_argument("--output", default=None, help="Where to write the pages (default runtime/reports_capture).")
+    cr.add_argument("--key-base64", dest="key_base64", default=None, help="Base64 secret passphrase.")
+    cr.add_argument("--key", default=None, help="Secret passphrase (prefer --key-base64 or DBABRAIN_SECRET_KEY).")
+
     wp = sub.add_parser("worker-prune",
                         help="The worker holds one dbabrain: list (or with --apply remove) every other dbabrain "
                              "image and what deploys left behind (pre_deploy_*, image tars, config_upgrade/). "
@@ -558,7 +574,22 @@ def parse_args(argv):
                          "app_commands.json) with overwrite so the master picks up runtime edits.")
     pp.add_argument("--include-sql", dest="include_sql", action="store_true",
                     help="Also mirror the worker's sql/ tree (*.sql task scripts) back to the master.")
+    pp.add_argument("--root-config", dest="root_config", nargs="?", default=None,
+                    const=_wd.DEFAULT_WORKER_ROOT_CONFIG_COPY, metavar="TO_PATH",
+                    help="Pull only the worker's tool-root config.json (opened here on a sealed worker - "
+                         "give --key-base64), to TO_PATH (default "
+                         f"{_wd.DEFAULT_WORKER_ROOT_CONFIG_COPY}); never onto the master's own config.json.")
     pp.add_argument("--dry-run", action="store_true", help="Print what would be copied without copying.")
+
+    cc = sub.add_parser("worker-config-compare",
+                        help="Is every data/*.json the same on the master and the worker? Reads both, changes nothing.")
+    _add_target(cc)
+    cc.add_argument("--from-worker-path", dest="from_worker_path", default=_wd.DEFAULT_WORKER_DATA_PATH,
+                    help=f"Worker data dir on the host (default {_wd.DEFAULT_WORKER_DATA_PATH}).")
+    cc.add_argument("--master-path", dest="master_path", default=_wd.DEFAULT_MASTER_DATA_PATH,
+                    help="Master data dir (default the repo's data/).")
+    cc.add_argument("--files", nargs="+", default=None,
+                    help="Only these file names (default: every file the manifest lets travel, the secret store left out).")
 
     wc = sub.add_parser("worker-create-db-docker",
                         help="Build a lab database on the worker's host (common.cli create-db-docker "
@@ -784,6 +815,50 @@ def _lockdown_command(args) -> int:
     return 0
 
 
+def _capture_reports_command(args) -> int:
+    """1.523 S8: the worker's pages, signed in; the password decrypted here and never shown."""
+    import json as _json
+
+    from dbabrain.control import capture_reports
+    from dbabrain.lib import data_sources
+    from dbabrain.lib.secret_text import resolve_cli_key
+
+    try:
+        key = resolve_cli_key(args.key, args.key_base64) or _secret_key_from_env()
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    if not key:
+        print("ERROR: no passphrase. Pass --key-base64 or set DBABRAIN_SECRET_KEY.", file=sys.stderr)
+        return 2
+    name = capture_reports.secret_name(args.username)
+    password = data_sources.load_secret_text(key=key).get(name) or ""
+    if not password:
+        print(f"ERROR: the secret store holds no {name}: add the account with webhost user-add "
+              "(it keeps the readable copy), or read its password back with webhost user-password-show.",
+              file=sys.stderr)
+        return 2
+    endpoints = data_sources.webhost_endpoints()
+    url = args.url
+    if not url:
+        host = default_worker_host()
+        if not host:
+            print("ERROR: no --url and no worker in config.json.", file=sys.stderr)
+            return 2
+        url = f"http://{host}:{endpoints['port']}"
+    try:
+        answer = capture_reports.capture(
+            base_url=url, reports_mount=endpoints["reports_mount"], console_mount=endpoints["console_mount"],
+            username=args.username, password=password,
+            output=Path(args.output) if args.output else capture_reports.DEFAULT_OUTPUT)
+    except capture_reports.CaptureError as exc:
+        print(_json.dumps({"success": False, "operation": "capture-reports", "error": str(exc)}, indent=1))
+        return 1
+    answer.pop("written", None)
+    print(_json.dumps(answer, indent=1))
+    return 0 if not answer["failed"] else 1
+
+
 def _run(args) -> int:
 
     if args.command == "export-public":
@@ -799,6 +874,8 @@ def _run(args) -> int:
         return _request_types_command(args)
     if args.command == "lockdown":
         return _lockdown_command(args)
+    if args.command == "capture-reports":
+        return _capture_reports_command(args)
     if args.command == "build-image":
         # Before the bundle is staged, not after: the bundle is a copy of data/, so a check that
         # ran later would be checking something already committed to.
@@ -929,8 +1006,20 @@ def _run(args) -> int:
             return prune_worker(client, remote_dir=args.remote_dir, container=args.container, apply=args.apply)
         finally:
             client.close()
+    elif args.command == "worker-config-compare":
+        from dbabrain.control import worker_data
+        return worker_data.compare_data_config(
+            host=host, user=args.user, password=password, port=args.port,
+            from_worker_path=args.from_worker_path, master_path=args.master_path, files=args.files,
+            secret_key=resolve_cli_key(args.key, args.key_base64) or None)
     elif args.command == "worker-pull-data-config":
         from dbabrain.control import worker_data
+        if args.root_config:
+            return worker_data.pull_root_config(
+                host=host, user=args.user, password=password, port=args.port,
+                from_worker_path=args.from_worker_path, to_path=args.root_config,
+                secret_key=resolve_cli_key(args.key, args.key_base64) or None,
+                overwrite=args.overwrite, dry_run=args.dry_run)
         files = args.files
         all_json = args.all_json
         overwrite = args.overwrite

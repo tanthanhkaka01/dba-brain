@@ -18,7 +18,10 @@
 # Prints STOP<TAB>key=value lines, then RESULT=ok.
 
 function Die($reason) {
-    $Host.UI.WriteErrorLine("RESULT=error reason=$reason")
+    # Off the console (WinRM) WriteErrorLine goes nowhere and `exit 2` arrives as 0: the refusal is
+    # an error record there, which the caller reads as stderr (see mssql_backup_database.ps1).
+    if ($Host.Name -eq 'ConsoleHost') { $Host.UI.WriteErrorLine("RESULT=error reason=$reason") }
+    else { Write-Error -Message "RESULT=error reason=$reason" -ErrorAction Continue }
     exit 2
 }
 

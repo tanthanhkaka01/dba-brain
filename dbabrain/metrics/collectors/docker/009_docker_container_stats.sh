@@ -10,6 +10,12 @@
 # restarting=WARNING, a restart in the last DOCKER_RESTART_WARN_MINUTES (default 60)=WARNING,
 # memory>=90%=WARNING, CPU share of the CPUs it may use >=80% WARNING / >=90% CRITICAL, a mounted
 # volume >=85% WARNING / >=95% CRITICAL; everything else OK/LOGGING.
+# Since 2.1.0 (audit 20261211, Linux 3 #4; Docker Engine API ContainerState, Dockerfile HEALTHCHECK):
+# - oom_killed: a process in the container was killed for memory since it last started - WARNING,
+#   CRITICAL when the container is also restarting (exit 137 alone does not prove it, this field does);
+# - health: the image's HEALTHCHECK - unhealthy (3 failures in a row) CRITICAL, starting and healthy
+#   OK; no row for an image without one;
+# - a stopped container's exit code and error are in its status message.
 set -u
 
 container="${DOCKER_CONTAINER:-}"
@@ -47,15 +53,16 @@ if [ -z "$container" ]; then
     exit 0
 fi
 
-inspect=$(docker inspect "$container" --format '{{.State.Status}}|{{.State.Running}}|{{.State.Restarting}}|{{.RestartCount}}|{{.State.StartedAt}}' 2>/dev/null)
+inspect=$(docker inspect "$container" --format '{{.State.Status}}|{{.State.Running}}|{{.State.Restarting}}|{{.RestartCount}}|{{.State.StartedAt}}|{{.State.OOMKilled}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.State.ExitCode}}|{{.State.Error}}' 2>/dev/null)
 if [ -z "$inspect" ]; then
     add_row "${container}:status" "not_found" "null" "CRITICAL" "docker inspect failed (container not found, renamed, or docker unavailable)."
     emit
     exit 0
 fi
 
-IFS='|' read -r status running restarting restart_count started_at <<< "$inspect"
+IFS='|' read -r status running restarting restart_count started_at oom_killed health exit_code state_error <<< "$inspect"
 restart_count="${restart_count:-0}"
+oom_killed="${oom_killed:-}"; health="${health:-}"; exit_code="${exit_code:-}"; state_error="${state_error:-}"
 
 if [ "$running" = "true" ] && [ "$restarting" != "true" ]; then
     state_status="OK"
@@ -64,8 +71,28 @@ elif [ "$restarting" = "true" ]; then
 else
     state_status="CRITICAL"
 fi
+stopped_note=""
+if [ "$running" != "true" ] && [ -n "$exit_code" ]; then
+    stopped_note=" exit_code=${exit_code}${state_error:+ error=${state_error}}"
+fi
 add_row "${container}:status" "$status" "null" "$state_status" \
-    "container status=${status} running=${running} restart_count=${restart_count} started_at=${started_at}"
+    "container status=${status} running=${running} restart_count=${restart_count} started_at=${started_at}${stopped_note}"
+
+case "$oom_killed" in
+    true)
+        if [ "$restarting" = "true" ]; then oom_status="CRITICAL"; else oom_status="WARNING"; fi
+        add_row "${container}:oom_killed" "true" "status" "$oom_status" \
+            "a process in the container was killed for memory since it last started (State.OOMKilled) - raise its memory limit or find what grew. restarting=${restarting}" ;;
+    false)
+        add_row "${container}:oom_killed" "false" "status" "OK" "no process in the container was killed for memory since it last started" ;;
+esac
+case "$health" in
+    unhealthy)
+        add_row "${container}:health" "unhealthy" "status" "CRITICAL" \
+            "the image's HEALTHCHECK failed its retries in a row: docker inspect --format '{{json .State.Health}}' ${container} shows the probe's output" ;;
+    healthy|starting)
+        add_row "${container}:health" "$health" "status" "OK" "HEALTHCHECK status=${health}" ;;
+esac
 
 restart_note="container has restarted ${restart_count} time(s)."
 case "$restart_warn_minutes" in

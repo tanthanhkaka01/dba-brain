@@ -234,8 +234,12 @@ def compose_service(text: str) -> str:
     raise DeployCodeError("the compose file names no service")
 
 
-def switch_script(remote_dir: str, service: str, *, sealed: bool = False) -> str:
-    """Stop the old container, upgrade the configuration in the new image, start the new one.
+def switch_script(remote_dir: str, service: str, *, before_compose: str, sealed: bool = False) -> str:
+    """Plan the configuration's upgrade in the new image, then stop the old container, upgrade, start the new one.
+
+    The plan runs **first, beside the running container** (1.517): on 2026-12-09 it ran after ``stop`` and
+    ``rm``, met two conflicts, and left the worker with no container for 2.5 minutes. A plan that fails now
+    puts the compose file back from ``before_compose`` and exits 3 - the running container never stopped.
 
     Run with :func:`~dbabrain.control.worker_unlock.key_stdin` as its stdin: the passphrase is not in
     the script, which is a file on the host while it runs. The first line is ``cd`` - the remote gate
@@ -246,10 +250,15 @@ def switch_script(remote_dir: str, service: str, *, sealed: bool = False) -> str
     return "\n".join([
         f"cd {shlex.quote(remote_dir)} || exit 1",
         READ_KEY_LINE,
+        "if ! " + keyed_compose_run(service, "common upgrade-config '{}'", sealed=sealed) + "; then",
+        f"  cp -p {shlex.quote(before_compose)} docker-compose.yml",
+        "  echo 'REFUSED: the configuration does not upgrade cleanly in the new image (its plan above) - the "
+        "compose file is put back and the running container was never stopped'",
+        "  exit 3",
+        "fi",
         "set -e",
         "docker compose stop -t 120",
         "docker compose rm -f",
-        keyed_compose_run(service, "common upgrade-config '{}'", sealed=sealed),
         keyed_compose_run(service, "common upgrade-config '{\"dry_run\": false}'", sealed=sealed),
         keyed_compose_run(service, "db --config config.json sync-config '{}'", sealed=sealed),
         "docker compose up -d",
@@ -320,8 +329,11 @@ def deploy_code(*, host: str, user: str, password: str, port: int = 22, secret_k
                   "build the image here" if not skip_build else "use the image already built here"),
                  "save it to a tar and send it", "docker load, and compare the image id",
                  "keep the compose file and a tar of data/, assets/, config.json",
-                 "write the compose file", "stop and remove the running container",
-                 "upgrade-config (plan, then apply) and sync-config in the new image",
+                 "write the compose file",
+                 "plan upgrade-config in the new image beside the running container - a plan that fails "
+                 "puts the compose file back and stops nothing",
+                 "stop and remove the running container",
+                 "upgrade-config (apply) and sync-config in the new image",
                  "start (locked), then hand the daemon its passphrase (unlock-worker)",
                  "read the container and its version back",
                  "remove every other dbabrain image, the tar and the way back (worker_prune)"]
@@ -357,7 +369,8 @@ def deploy_code(*, host: str, user: str, password: str, port: int = 22, secret_k
                         f"tar czf {backup}/data.tgz {'sealed' if sealed else 'data assets config.json'}")
         client.put_bytes(plan.text.encode("utf-8"), compose_path)
 
-        _remote_script(client, switch_script(remote_dir, service, sealed=sealed), "the switch",
+        _remote_script(client, switch_script(remote_dir, service, sealed=sealed,
+                                             before_compose=f"{backup}/docker-compose.yml.before"), "the switch",
                        stdin=key_stdin(secret_key))
         # The new daemon waits locked; the predecessor's state may still be on the tmpfs, hence force.
         if unlock_worker(client, container=container, secret_key=secret_key, force=True) != 0:

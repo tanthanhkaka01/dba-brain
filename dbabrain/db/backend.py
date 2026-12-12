@@ -67,13 +67,17 @@ _SQLITE_TYPES: tuple[tuple[re.Pattern[str], str], ...] = (
 _TYPED_DDL = re.compile(r"\b(CREATE\s+TABLE|ALTER\s+TABLE)\b", re.IGNORECASE)
 
 
-def render_sqlite_ddl(sql: str) -> str:
-    """A typed DDL statement or script as SQLite stores it; anything that is not DDL unchanged."""
+def render_sqlite_ddl(sql: str, existing_tables: Sequence[str] = ()) -> str:
+    """A typed DDL statement or script as SQLite stores it - its type words, and a child table's foreign
+    keys whose parent the script makes or ``existing_tables`` holds (``store_keys.with_sqlite_keys``,
+    1.536); anything that is not DDL unchanged."""
     if not sql or not _TYPED_DDL.search(sql):
         return sql
     for pattern, replacement in _SQLITE_TYPES:
         sql = pattern.sub(replacement, sql)
-    return sql
+    from dbabrain.db.store_keys import with_sqlite_keys
+
+    return with_sqlite_keys(sql, existing_tables)
 
 
 class SqliteConnection(sqlite3.Connection):
@@ -82,15 +86,22 @@ class SqliteConnection(sqlite3.Connection):
     Only ``CREATE TABLE`` / ``ALTER TABLE`` text changes, and only its type words; every other
     statement reaches SQLite as it was written."""
 
+    def _render(self, sql: str) -> str:
+        if not sql or not _TYPED_DDL.search(sql):
+            return sql
+        # The tables already in the file: a key's parent made by another store's script (1.536).
+        tables = [row[0] for row in super().execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        return render_sqlite_ddl(sql, tables)
+
     def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:  # type: ignore[override]
-        return super().execute(render_sqlite_ddl(sql), parameters)
+        return super().execute(self._render(sql), parameters)
 
     def executescript(self, sql_script: str, /) -> sqlite3.Cursor:  # type: ignore[override]
-        return super().executescript(render_sqlite_ddl(sql_script))
+        return super().executescript(self._render(sql_script))
 
 
 #: Every column the store declares ``BOOLEAN`` (1.504) - no other column of the store has one of these
-#: names (``tests/test_every_store_column_has_its_type.py`` holds both to the DDL).
+#: names (``tests/db/test_every_store_column_has_its_type.py`` holds both to the DDL).
 BOOLEAN_COLUMNS = frozenset({
     "active", "checksum_matches", "daily_report_created", "encrypted", "is_active", "is_error", "is_secret",
     "latest", "must_change_password", "no_data", "on_disk", "price_known", "source_checksum_matches",
@@ -830,15 +841,37 @@ def record_schema_version(conn: Any, owner: str, version: int) -> None:
     """Mark this owner's schema as built, for :func:`remote_schema_is_current`.
 
     ``ON CONFLICT ... DO UPDATE`` is supported by both engines, so the upsert needs no translation.
+
+    G-09 (2.1): the estate's ``schema_meta`` read ``MetricStore 4`` "since 2026-12-03T06:03:07Z" while no
+    code had said 4 before 2026-12-05 - the upsert changed the version and left ``updated_at`` at the row's
+    first insert, so the date named the wrong moment and the writer (d1cdce5d's code, run from the master)
+    looked unknown. The date now moves with the version. And an older tree no longer lowers the marker: a
+    worker on version 3 beside a master on 4 wrote them over each other, each run of either redoing its DDL
+    and the row saying whichever ran last. The marker is the newest schema built; ``db.cli check`` says
+    where the code is behind it or ahead.
     """
     # Raw SQLite SQL: PostgresConnection.execute translates it, and a real sqlite3 connection wants
     # it untouched. Translating here would have handed SQLite the PostgreSQL to_char() form.
     conn.execute(SCHEMA_META_DDL)
     conn.execute(
         "INSERT INTO schema_meta (schema_name, schema_version) VALUES (?, ?) "
-        "ON CONFLICT(schema_name) DO UPDATE SET schema_version = excluded.schema_version",
+        "ON CONFLICT(schema_name) DO UPDATE SET schema_version = excluded.schema_version, "
+        "updated_at = excluded.updated_at WHERE schema_meta.schema_version < excluded.schema_version",
         (owner, int(version)),
     )
+
+
+def schema_versions_against_code(stored: dict[str, int], code: dict[str, int]) -> list[dict[str, Any]]:
+    """Each owner's marker beside the version this code builds: ``current``, ``code behind`` (a newer tree
+    built it - this one redoes its own DDL each process, harmless with ``IF NOT EXISTS``, and is stale),
+    ``code ahead`` (the next ``initialize`` builds and raises it), or ``not built``."""
+    rows = []
+    for owner in sorted(set(stored) | set(code)):
+        have, want = stored.get(owner), code.get(owner)
+        state = ("not built" if have is None else "not this code's" if want is None
+                 else "current" if have == want else "code behind" if have > want else "code ahead")
+        rows.append({"owner": owner, "stored": have, "code": want, "state": state})
+    return rows
 
 
 class StoreTarget:

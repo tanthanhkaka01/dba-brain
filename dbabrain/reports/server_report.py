@@ -47,6 +47,8 @@ from dbabrain.reports import workload as workload_block
 from dbabrain.reports import workload_attribution
 from dbabrain.lib.paths import DEFAULT_DATA_DIR
 from dbabrain.lib import page_banner, page_kit
+from dbabrain.lib import target_flags
+from dbabrain.db import lockdown_store, restart_notice
 from dbabrain.lib.timezone import format_offset, offset_minutes
 from dbabrain.lib.time_window import window_of
 from dbabrain.reports.server_series import (  # noqa: F401 - re-exported: every name kept its address
@@ -221,6 +223,81 @@ def page_href(server_id: str) -> str:
     return f"{PAGE_NAME}?server={_slug(server_id)}"
 
 
+def collection_state(record: dict | None) -> dict:
+    """Whether metrics are collected from this server, and if not, since when and why.
+
+    G-14 (2.1): ``server-metrics.html?server=acme-192-0-2-197`` showed only inventory fields and the
+    operator asked why so little - its ``metrics.enabled`` was false, and nothing on the page said so.
+    The reason and the date are what ``metric-toggle`` keeps in ``metrics.off_notes`` (G-15); a record
+    switched off by hand before that has neither, and the page says the switch alone. ``{}`` when
+    everything is collected, so a collecting server's page is exactly as it was.
+    """
+    if not isinstance(record, dict):
+        return {}
+    metrics = record.get("metrics") if isinstance(record.get("metrics"), dict) else {}
+    notes = metrics.get("off_notes") if isinstance(metrics.get("off_notes"), dict) else {}
+
+    def noted(scope: str) -> dict:
+        note = notes.get(scope) if isinstance(notes.get(scope), dict) else {}
+        return {"since": str(note.get("at") or ""), "reason": str(note.get("reason") or "")}
+
+    if not target_flags.is_target_enabled(record):
+        return {"off": True, "scope": "server", "since": "", "reason": ""}
+    if not target_flags.is_metrics_enabled(record):
+        return {"off": True, "scope": "all", **noted("all")}
+    classes = [str(item or "").strip().lower() for item in (metrics.get("disabled_collector_types") or [])
+               if str(item or "").strip()]
+    if classes:
+        return {"off": False, "collectorsOff": [{"collector": name, **noted(f"collector:{name}")}
+                                                for name in classes]}
+    return {}
+
+
+_REFERENCE = re.compile(r"reference [^(]*\(([^)]+)\)")
+_UNCERTAINTY = re.compile(r"\(\+/- ([0-9.]+) s")
+
+
+def build_clock(series: list[dict]) -> dict:
+    """The server's clock in one line (1.505; the operator, 2026-12-09: *where is it on the report?* - it was
+    two charts folded under the detailed metrics, seen only by opening them): the newest INSTANCE_CLOCK
+    offset against the reference and its zone, and OS_TIME_SYNC, each with the collector's own status and
+    words. Empty when neither is collected here - no line, rather than a line saying nothing."""
+    def newest(code: str, item: str) -> dict | None:
+        found = [s for s in series if s.get("code") == code and (not item or s.get("item") == item)]
+        return max(found, key=lambda s: s.get("lastAt") or 0) if found else None
+
+    offset = newest("INSTANCE_CLOCK", "clock_offset")
+    zone = newest("INSTANCE_CLOCK", "time_zone") or newest("OS_CLOCK", "time_zone")
+    sync = newest("OS_TIME_SYNC", "")
+    # The same clock read by the host's OS (OS_CLOCK, 2026-12-09: *by SQL and by the OS*), beside SQL's.
+    os_offset = newest("OS_CLOCK", "clock_offset")
+    if not (offset or zone or sync or os_offset):
+        return {}
+    clock: dict = {}
+    if offset:
+        message = offset.get("message") or ""
+        reference = _REFERENCE.search(message)
+        within = _UNCERTAINTY.search(message)
+        clock.update(offset=offset.get("last"), offsetStatus=offset.get("status") or "", offsetMessage=message,
+                     offsetAt=offset.get("lastAt"), reference=reference.group(1) if reference else "",
+                     uncertainty=float(within.group(1)) if within else None)
+    if os_offset:
+        message = os_offset.get("message") or ""
+        within = _UNCERTAINTY.search(message)
+        clock.update(osOffset=os_offset.get("last"), osOffsetStatus=os_offset.get("status") or "",
+                     osOffsetMessage=message, osUncertainty=float(within.group(1)) if within else None)
+        clock.setdefault("offsetAt", os_offset.get("lastAt"))
+        if "reference" not in clock:
+            reference = _REFERENCE.search(message)
+            clock["reference"] = reference.group(1) if reference else ""
+    if zone:
+        clock.update(zone=zone.get("last"), zoneStatus=zone.get("status") or "", zoneMessage=zone.get("message") or "")
+    if sync:
+        clock.update(sync=sync.get("lastText") or "", syncStatus=sync.get("status") or "",
+                     syncMessage=sync.get("message") or "", syncAt=sync.get("lastAt"))
+    return clock
+
+
 def build_payload(series: list[dict], omitted: list[dict], *, now: int | None = None,
                   backup: dict | None = None, freshness: dict | None = None,
                   linked_rows: list[dict] | None = None,
@@ -244,6 +321,7 @@ def build_payload(series: list[dict], omitted: list[dict], *, now: int | None = 
                   backup_repository: dict[int, dict] | None = None,
                   backup_chains: dict[int, dict] | None = None,
                   restore_runs: list[dict] | None = None,
+                  collection: dict | None = None,
                   platform: str = "", db_type: str = "") -> dict:
     """Everything the page renders for one server.
 
@@ -275,6 +353,7 @@ def build_payload(series: list[dict], omitted: list[dict], *, now: int | None = 
         "areas": build_areas(series, backup=backup, freshness=freshness, workload=workload,
                              db_type=db_type, platform=platform),
         "problems": problems,
+        "clock": build_clock(series),
         "timeline": build_timeline(series),
         "cards": cards,
         "linkedServers": build_linked_servers(linked_rows or []),
@@ -287,6 +366,8 @@ def build_payload(series: list[dict], omitted: list[dict], *, now: int | None = 
         # configuration, the host, security, findings - built by the caller from the inventory's
         # own record (server_sections.build_server_detail). Never less than the inventory.
         "serverDetail": server_detail or {},
+        # Whether this server is collected at all (G-14): see collection_state.
+        "collection": collection or {},
         # The backup catalog, file by file, in ONE section (0.34.0; the operator: backup and restore
         # need not be two reports): what each backup wrote and every restore or copy that used it -
         # newest first, filterable on the page by file type and by whether it was used for a restore.
@@ -382,7 +463,7 @@ def render_page(*, servers: list[dict], snapshot_date: str, stamp: str,
         # publish one per server every night with nothing linking to any of them. `report_dir` is
         # optional: without one there is nothing to filter against, and the three stable siblings
         # are offered exactly as before.
-        "__PAGE_BANNER__": page_banner.render(
+        "__PAGE_BANNER__": page_banner.render(alert=lockdown_store.page_notice(), console=data_sources.console_href(),
             title="Server metrics", snapshot_at=snapshot_date,
             here="server-metrics.html",
             links=None if report_dir is None else page_banner.siblings_present(
@@ -530,7 +611,17 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
         except Exception:  # noqa: BLE001 - the page is still built, without the two sections
             catalog = None
 
+    # The switches are today's (db_instances.json): a page rebuilt for a past day (as_of) says none.
+    records: dict[str, dict] = {}
+    if not as_of:
+        try:
+            records = {str(item.get("server_id") or "").lower(): item for item in data_sources.load_db_instances()
+                       if isinstance(item, dict)}
+        except Exception:  # noqa: BLE001 - the page is still built, without the note
+            records = {}
+
     index: list[dict] = []
+    restart_blocks = restart_notice.server_restart_blocks()
     links: dict[str, str] = {}
     for model in models:
         server_id = str(model.get("server_id") or "")
@@ -587,6 +678,7 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
                                 # and one that failed before its first file would be missing.
                                 restore_runs=(catalog.restore_history(
                                     server_id=server_id, limit=restores_table.RESTORE_ROWS) if catalog else []),
+                                collection=collection_state(records.get(server_id.lower())),
                                 platform=str(model.get("osFamily") or ""), db_type=str(model.get("dbType") or ""))
         file_name = series_file_name(server_id)
         # archive_only is a backfill: it produces the dated copy of a past day and must leave the
@@ -622,6 +714,10 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
             # Only advertise the page when it is actually on disk. The index report is published
             # by the same workflow, but a server whose index metric has not run yet has no page,
             # and a link to a 404 is worse than no link at all.
+            # The restart block of this server alone (1.562): the page shows it when the server is
+            # picked - the operator, 2026-12-11: *on the inventory and the server_id of that critical
+            # only*, not on every page.
+            "restart": restart_blocks.get(server_id, ""),
             "index_usage_file": (
                 index_usage_file_name(server_id)
                 if (out_dir / index_usage_file_name(server_id)).exists() else ""

@@ -41,7 +41,7 @@ try {
 
     $rows = @()
     foreach ($sample in ($samples | Sort-Object CpuPercent -Descending | Select-Object -First $topN)) {
-        $status = if ($sample.CpuPercent -ge 90) { 'WARN' } else { 'OK' }
+        $status = if ($sample.CpuPercent -ge 90) { 'WARNING' } else { 'OK' }
         $rows += New-MetricRow $sample.Name $sample.CpuPercent 'percent' $status ("process=" + $sample.Name + ", pid=" + $sample.Id + ", cpu_percent=" + $sample.CpuPercent + ", memory_mb=" + $sample.MemoryMb + ", logical_cpus=$logical")
     }
     if (-not $rows) { $rows = @(New-MetricRow 'top_cpu' '0' 'percent' 'OK' 'No process is consuming CPU.') }

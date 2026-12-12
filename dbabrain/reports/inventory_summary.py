@@ -116,13 +116,18 @@ def build_inventory_workflow(*, sqlite_path, config=None, days=2, date=None,
     # merge only updates servers the file already lists - so without this an instance registered
     # after the seed never reaches the fleet page, however much it is collected from. See
     # `adopt_new_servers` for why adoption is add-only.
-    adopted = adopt_new_servers(data, seed_inventory(reportable_servers(load_inventory())))
+    reportable = reportable_servers(load_inventory())
+    adopted = adopt_new_servers(data, seed_inventory(reportable))
     updated = _merge_overlay(overlay, data)
     _write_inventory(inv_path, data)
     untouched = len(data.get("servers", [])) - updated
+    # The file keeps every server it ever held; the pages show the ones the register still reports
+    # (`on_the_report`): metrics or reports switched off, or the record removed, and it is off them.
+    reportable_ids = {str(server.get("server_id") or "").strip() for server in reportable}
 
     summary = build_inventory_summary(inventory=inv_path, output_dir=out_dir, date=stamp,
-                                      exclude_ip_prefixes=inventory_exclude_ip_prefixes())
+                                      exclude_ip_prefixes=inventory_exclude_ip_prefixes(),
+                                      reportable_ids=reportable_ids)
     result = {"status": "SUCCESS", "stamp": stamp, "health": health,
               "merged": updated, "untouched": untouched, "summary": summary,
               # Said in the result, because the file is now the operator's to enrich and they
@@ -130,7 +135,11 @@ def build_inventory_workflow(*, sqlite_path, config=None, days=2, date=None,
               "seeded_from_db_instances": len(data.get("servers", [])) if seeded else 0,
               # Named rather than silent: the canonical inventory is the operator's file, and it
               # has just grown. They should read that it happened, not discover it.
-              "adopted_from_db_instances": adopted}
+              "adopted_from_db_instances": adopted,
+              # The rows the file keeps that no page shows, named for the same reason.
+              "kept_off_the_pages": sorted(
+                  str(server.get("server_id") or "") for server in data.get("servers", [])
+                  if str(server.get("server_id") or "").strip() not in reportable_ids)}
     if int(beauty or 0):
         # Index pages FIRST. The server page only advertises a link when the target file is
         # already on disk, so building them the other way round hides the link on every run that
@@ -144,7 +153,8 @@ def build_inventory_workflow(*, sqlite_path, config=None, days=2, date=None,
         # sqlite_path also gives the report the metric history behind each server, so every
         # server row links to its own page of charts over the same window.
         result["report"] = build_inventory_report(inventory=inv_path, output_dir=out_dir, date=stamp,
-                                                  sqlite_path=sqlite_path, days=int(days))
+                                                  sqlite_path=sqlite_path, days=int(days),
+                                                  reportable_ids=reportable_ids)
     return result
 
 

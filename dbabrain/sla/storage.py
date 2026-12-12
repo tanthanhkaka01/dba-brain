@@ -4,7 +4,7 @@ It moved on 2026-08-11, for the reason ``metrics/storage.py`` moved before it: a
 an app is shared API in a place nothing else may import from. This one was doing measurable damage
 rather than just looking wrong — ``db/cli.py`` had to reach *up* into `sla` and `backup_restore` to
 build the runtime store's schema, because two of the four classes that define it lived in apps.
-That upward import was the standing exception in ``tests/test_import_boundaries.py``; moving the
+That upward import was the standing exception in ``tests/tree/test_import_boundaries.py``; moving the
 two stores down retired it.
 
 Nothing about the schema or the tables changed in the move — same DDL, same

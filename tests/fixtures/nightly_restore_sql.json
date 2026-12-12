@@ -1,5 +1,5 @@
 {
-  "note": "The SQL the nightly SMB restore (backup_restore restore-latest) sent for each step on 0.23.0, captured on 2026-09-26 from its own builders before they moved into common/restorestep/sqlserver.py (rules R43). tests/test_one_sqlserver_restore_statement.py holds the one composer to it, byte for byte.",
+  "note": "The SQL the nightly SMB restore (backup_restore restore-latest) sent for each step on 0.23.0, captured on 2026-09-26 from its own builders before they moved into common/restorestep/sqlserver.py (rules R43). tests/common/test_one_sqlserver_restore_statement.py holds the one composer to it, byte for byte.",
   "cases": {
     "windows": {
       "inputs": {

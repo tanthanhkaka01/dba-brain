@@ -1,8 +1,11 @@
 -- MAINTENANCE_INDEX_FRAGMENTATION (SQL Server): significantly fragmented indexes per database.
 -- Uses sys.dm_db_index_physical_stats in LIMITED mode (cheap - reads allocation/parent level
 -- only) and reports only indexes with > 1000 pages and >= 30% average fragmentation, so tiny
--- indexes (where fragmentation is irrelevant) are ignored. Status: WARNING at >= 60% (rebuild
--- territory) on the SUMMARY row only; the per-index rows are LOGGING detail. A summary row is always emitted so a clean instance
+-- indexes (where fragmentation is irrelevant) are ignored. Status: LOGGING at >= 60% (rebuild
+-- territory) on the SUMMARY row only - WARNING until 2.1.0, which matched Redgate's default but not
+-- Microsoft's current guidance that maintenance "shouldn't be based on fixed fragmentation or page
+-- density thresholds alone" ("Maintain indexes optimally"), and LIMITED mode reads no page density
+-- (the 2026-12-11 SQL Server audit, (d) 8); the per-index rows are LOGGING detail. A summary row is always emitted so a clean instance
 -- reads OK rather than NO_DATA. Scheduled nightly inside the 01-06 window because it walks every
 -- database: on the ERP instance (SALESDB ~1.66 TB) one pass measured 749s, seconds everywhere else.
 --
@@ -98,7 +101,7 @@ FROM (
         CAST('index_fragmentation :: summary' AS varchar(400)) AS metric_item,
         CAST(CAST((SELECT COUNT(*) FROM #frag) AS varchar(12)) AS varchar(64)) AS metric_value,
         CAST('count' AS varchar(32)) AS metric_unit,
-        CAST(CASE WHEN EXISTS (SELECT 1 FROM #frag WHERE frag >= 60) THEN 'WARNING' ELSE 'OK' END AS varchar(16)) AS status,
+        CAST(CASE WHEN EXISTS (SELECT 1 FROM #frag WHERE frag >= 60) THEN 'LOGGING' ELSE 'OK' END AS varchar(16)) AS status,
         -- The partitioned count is here because "227 fragmented indexes" and "227 fragmented
         -- partitions of 40 indexes" are different findings and the first one is the wrong one.
         CAST(N'fragmented_indexes(>=30%,>1000pg)=' + CAST((SELECT COUNT(*) FROM #frag) AS nvarchar(12))

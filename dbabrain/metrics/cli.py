@@ -81,6 +81,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     health_latest.add_argument("--db-type", choices=["sqlserver", "oracle", "mysql", "postgresql", "postgres"])
     health_latest.add_argument("--target-id")
 
+    # 2.1 (G-16): one call switches a definition's `active` in every copy that is in step.
+    switch = subparsers.add_parser(
+        "definition-active",
+        help="Switch metric definitions on or off: this node's file, and the example and shipped catalogue "
+             "where they are in step (see --help).")
+    switch.add_argument("request", nargs="?",
+                        help="A JSON object, @path/to/file.json, or - to read stdin. Omit for the full help.")
+
     alert = subparsers.add_parser("alert-summary", help="Generate Telegram-ready alert summary.")
     alert.add_argument("--run-id", type=int)
     alert.add_argument("--importance-min", type=int, default=4)
@@ -90,9 +98,37 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _definition_active(args) -> int:
+    """``definition-active`` - a config write, so no store, no logger: the answer is the envelope."""
+    import json
+
+    from dbabrain.lib import response
+    from dbabrain.lib.json_io import read_json_request
+    from dbabrain.metrics import definition_active
+
+    if not args.request:
+        sys.stdout.write(definition_active.USAGE)
+        return 2
+    try:
+        outcome = definition_active.set_definitions_active(read_json_request(args.request))
+    except ValueError as exc:      # DefinitionActiveError, or a request that is not JSON
+        result = response.fail(args.command, str(exc))
+    else:
+        state = "on" if outcome["active"] else "off"
+        result = response.ok(
+            args.command, data=outcome,
+            message=(f"switched {state}: {', '.join(outcome['changed'])} in {', '.join(outcome['in_step'])}"
+                     if outcome["changed"] else f"already {state}: nothing changed")
+            + (f"; left: {', '.join(item['copy'] for item in outcome['left'])}" if outcome["left"] else ""))
+    sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+    return response.exit_code(result)
+
+
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     set_key_env(args.key, args.key_base64)
+    if args.command == "definition-active":
+        return _definition_active(args)
     logger = None
     try:
         config = load_config(resolve_config_path("metrics", args.config))

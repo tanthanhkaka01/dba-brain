@@ -26,11 +26,18 @@ DECLARE @critical_recent_minutes int = 120;
 
 -- The critical class: what pages (inside the window above). Listed once; both counts below
 -- read it, so a type added here is critical in both.
+-- 9002 (a transaction log full) and 1105 (a filegroup full) joined it in 2.1.0 (the 2026-12-11 SQL
+-- Server audit, (d) 10): both are severity 17, so they fell into the generic WARNING with every other
+-- matched line, while each means writes are failing in that database now. LOG_FILE_SPACE sees 9002
+-- coming only for a log that cannot grow; a log or a file that could grow and found its volume full
+-- was seen by nothing else.
 DECLARE @critical_types TABLE (error_type varchar(32) PRIMARY KEY);
 INSERT INTO @critical_types (error_type) VALUES
     ('ERROR_823_IO'),
     ('ERROR_824_LOGICAL_IO'),
     ('ERROR_825_RETRY_IO'),
+    ('ERROR_9002_LOG_FULL'),
+    ('ERROR_1105_FILEGROUP_FULL'),
     ('STACK_DUMP'),
     ('CORRUPTION'),
     ('OUT_OF_MEMORY'),
@@ -97,6 +104,9 @@ INSERT INTO #matched (LogDate, ProcessInfo, [Text], error_type)
                 WHEN [Text] LIKE N'%Error: 823%' THEN 'ERROR_823_IO'
                 WHEN [Text] LIKE N'%Error: 824%' THEN 'ERROR_824_LOGICAL_IO'
                 WHEN [Text] LIKE N'%Error: 825%' THEN 'ERROR_825_RETRY_IO'
+                -- Ahead of the severity tests: both are severity 17.
+                WHEN [Text] LIKE N'%Error: 9002,%' THEN 'ERROR_9002_LOG_FULL'
+                WHEN [Text] LIKE N'%Error: 1105,%' THEN 'ERROR_1105_FILEGROUP_FULL'
                 WHEN [Text] LIKE N'%Error: 17886%' THEN 'ERROR_17886_CONNECTION_SESSION'
                 -- Severity 20, but a pooled session the engine could not reset for its next user -
                 -- the client had gone or cancelled. Its own type, outside @critical_types, ahead of

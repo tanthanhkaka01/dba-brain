@@ -4,7 +4,7 @@ Running a metric is an operation and belongs to ``common`` (rules R03, R10); dec
 and what the answer means is this app's. So a metric is *prepared* here - the item ``common`` runs,
 and how its answer turns back into rows or the same exception the in-process code raised - and a
 target's prepared items go out in one process: one per target per pass, not one per metric, which
-was measured at 43-138 s of interpreter start-up a pass (``tests/test_app_common_imports.py``).
+was measured at 43-138 s of interpreter start-up a pass (``tests/tree/test_app_common_imports.py``).
 """
 
 from __future__ import annotations
@@ -27,11 +27,20 @@ class Prepared:
 
     ``interpret`` returns what the in-process runner returned, or raises what it raised - the
     grading downstream (severity, overrides, the stored row) cannot tell the two paths apart, and
-    ``tests/test_metric_outcomes_survive_the_batch.py`` holds it to that.
+    ``tests/metrics/test_metric_outcomes_survive_the_batch.py`` holds it to that.
     """
 
     item: dict[str, Any]
     interpret: Callable[[dict[str, Any]], Any]
+    #: What runs on this node once ``item`` has answered, built from that answer - a metric's grader (2.1.0,
+    #: R58): a clock is graded against the window ``metric-batch`` measured around the item, which exists
+    #: only after it ran. ``None`` from it runs nothing (the item failed, or read no row); its answer reaches
+    #: ``interpret`` under :data:`THEN_KEY`.
+    then: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None
+
+
+#: Where a follow-up item's answer is put in the first item's answer.
+THEN_KEY = "then"
 
 
 def run(target: MetricTarget | None, secrets: dict[str, str], items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -53,9 +62,36 @@ def run(target: MetricTarget | None, secrets: dict[str, str], items: list[dict[s
     return answers
 
 
+def run_prepared(target: MetricTarget | None, secrets: dict[str, str],
+                 prepared: list[Prepared]) -> list[dict[str, Any]]:
+    """One answer per prepared metric, in order - each with its follow-up's answer under :data:`THEN_KEY`.
+
+    The follow-ups of one batch go out together, in one more process: they run on this node and reach no
+    host, so that process is handed no connection and no secret. One that cannot be built is its metric's
+    failure, as data, never the batch's.
+    """
+    answers = run(target, secrets, [entry.item for entry in prepared])
+    follow: list[tuple[int, dict[str, Any]]] = []
+    for index, (entry, answer) in enumerate(zip(prepared, answers)):
+        if entry.then is None:
+            continue
+        try:
+            item = entry.then(answer)
+        except Exception as exc:  # noqa: BLE001 - this metric's failure is its result.
+            answers[index] = {**answer, THEN_KEY: _failed({}, f"its follow-up could not be built: "
+                                                              f"{type(exc).__name__}: {exc}")}
+            continue
+        if item is not None:
+            follow.append((index, item))
+    if follow:
+        for (index, _item), second in zip(follow, run(None, {}, [item for _index, item in follow])):
+            answers[index] = {**answers[index], THEN_KEY: second}
+    return answers
+
+
 def run_one(target: MetricTarget | None, secrets: dict[str, str], prepared: Prepared) -> Any:
     """A single prepared metric, run and read - for the callers that hold one metric, not a target."""
-    [answer] = run(target, secrets, [prepared.item])
+    [answer] = run_prepared(target, secrets, [prepared])
     return prepared.interpret(answer)
 
 

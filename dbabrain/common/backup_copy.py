@@ -242,6 +242,18 @@ def _not_a_staging_dir(target_dir: str, marker: str = STAGING_MARKER, *, windows
         f"its own, empty target_backup_dir.")
 
 
+def _is_winrm(session: Any) -> bool:
+    """Was ``session`` opened over WinRM (1.510)? Its login said so; read off the session the command opened."""
+    access = getattr(session, "access", None)
+    return str(getattr(access, "method", "") or "").strip().lower() == "winrm"
+
+
+def _files(session: Any):
+    """The SFTP calls of a staging: SFTP itself over SSH, :class:`remote_exec.WinrmFiles` over WinRM (1.510) -
+    a Windows host reached by WinRM alone has no SFTP, and its staging is walked, made and marked the same way."""
+    return session.staging_files() if _is_winrm(session) else session.sftp()
+
+
 def _is_windows(session: Any) -> bool:
     """Is ``session`` a Windows host's (its login said ``platform: windows``)? Read off the session the
     command opened, so every step below asks the one statement the request made."""
@@ -256,6 +268,13 @@ def _target_free_bytes(target_session, directory: str) -> int | None:
     where ``df`` answered nothing, and the check then refused every copy as unmeasured.
     """
     windows = _is_windows(target_session)
+    if _is_winrm(target_session):
+        # PowerShell already: the script goes as it is, and the session answers whole.
+        try:
+            result = target_session.run(restore_space.windows_free_space_script(directory))
+        except Exception:  # noqa: BLE001 - whatever stopped the reading, the free space is not known.
+            return None
+        return restore_space.parse_windows_free_bytes(result.stdout or "")
     if windows:
         from dbabrain.common.hostcmd import WINDOWS, Host, wrap
 
@@ -408,7 +427,7 @@ def prepare_staging(
     result = TransferResult()
     # The sessions own their SFTP channels and close them with themselves.
     source_sftp = source_session.sftp()
-    target_sftp = target_session.sftp()
+    target_sftp = _files(target_session)
     source_mtimes: dict[str, int] = {}
     files, dirs = _walk_remote(source_sftp, source_dir, source_mtimes)
     at_source = {rel.replace("\\", "/") for rel, _size in files}
@@ -503,7 +522,7 @@ def prepare_target(*, target_session, target_dir: str, incoming: list[tuple[str,
     result = TransferResult()
     names = {rel.replace("\\", "/"): int(size) for rel, size in incoming}
     result.files = sorted(names.items())
-    target_sftp = target_session.sftp()
+    target_sftp = _files(target_session)
     _mkdirs(target_sftp, target_dir)
     _assert_writable(target_sftp, target_dir)
     existing_files, _dirs = _walk_remote(target_sftp, target_dir)
@@ -533,7 +552,7 @@ def measure_target(*, target_session, target_dir: str, incoming: list[tuple[str,
     verdict, not an exception, so the dry run can say every one of them.
     """
     names = {rel.replace("\\", "/"): int(size) for rel, size in incoming}
-    sftp = target_session.sftp()
+    sftp = _files(target_session)
     try:
         existing_files, _dirs = _walk_remote(sftp, target_dir)
         there = True
@@ -577,7 +596,7 @@ def finish_staging(target_session, target_dir: str, times: list[tuple[str, int |
     A file that is not there to be timed is an answer, not an exception: the caller's checksum gate
     is what says whether the copy stands.
     """
-    sftp = target_session.sftp()
+    sftp = _files(target_session)
     timed = 0
     not_timed: list[dict[str, str]] = []
     for rel, mtime in times:

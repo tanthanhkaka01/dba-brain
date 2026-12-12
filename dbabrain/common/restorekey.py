@@ -1,5 +1,9 @@
 """Importing the certificate an encrypted backup set can only be read with.
 
+On Oracle the same step places the source's TDE keystore and opens it (``db_type`` ``oracle``,
+:mod:`dbabrain.common.restorekey_oracle`, ORD 516 E7); PostgreSQL and MySQL have no engine key and
+are refused, saying so.
+
 A backup written ``WITH ENCRYPTION (... SERVER CERTIFICATE = ...)`` is readable **only** by an
 instance holding that certificate. The backup job exports the pair beside the backups
 (``<backup_dir>/_cert/<name>.cer`` + ``.pvk``) for exactly this reason: an encrypted backup that
@@ -56,8 +60,30 @@ def build_statements(request: dict[str, Any]) -> list[str]:
     return [sqlserver_certificate.import_batch(name=name, cer_path=cer, pvk_path=pvk, password=password)]
 
 
+#: The engines whose backups need no key from here, and why - said, never a silent SQL Server attempt.
+NO_KEY = {
+    "postgresql": "a PostgreSQL base backup is not encrypted by the engine - the repository's own encryption "
+                  "is opened when the files are fetched, before the restore",
+    "mysql": "a MySQL dump is not encrypted by the engine - the repository's own encryption is opened when the "
+             "files are fetched, before the restore",
+}
+
+
 def import_key(request: dict[str, Any]) -> dict[str, Any]:
-    """Import the backup certificate onto the target instance."""
+    """Import the backup certificate onto the target instance - or, on Oracle, its TDE keystore."""
+    db_type = str(request.get("db_type") or "sqlserver").strip().lower()
+    db_type = "postgresql" if db_type == "postgres" else db_type
+    if db_type == "oracle":
+        from dbabrain.common import restorekey_oracle
+
+        try:
+            return restorekey_oracle.import_keystore(request)
+        except restorekey_oracle.OracleKeyError as exc:
+            raise RestoreKeyError(str(exc)) from exc
+    if db_type in NO_KEY:
+        raise RestoreKeyError(f"restore-key has nothing to do on {db_type}: {NO_KEY[db_type]}.")
+    if db_type != "sqlserver":
+        raise RestoreKeyError(f"db_type must be sqlserver (the default) or oracle; got {db_type!r}.")
     name = str(request.get("certificate_name") or DEFAULT_CERT_NAME).strip()
     statements = build_statements(request)
     if request.get("dry_run"):
@@ -69,13 +95,10 @@ def import_key(request: dict[str, Any]) -> dict[str, Any]:
         raise RestoreKeyError('target.host is required (or "sqlcmd": run it where the SQL Server is).')
 
     from dbabrain.common import sql_run
-    from dbabrain.common.db_connect import connect_engine
+    from dbabrain.common import hostsql
 
-    connection = connect_engine(
-        db_type="sqlserver", host=str(target["host"]), port=int(target.get("port") or 1433),
-        database="master", username=str(target.get("username") or ""),
-        password=str(target.get("password") or ""), autocommit=True,
-        statement_timeout_seconds=0,
+    connection = hostsql.connect(
+        target, statement_timeout_seconds=0,
     )
     try:
         # The batch's one result set comes after the statements that return none; `query_rows`

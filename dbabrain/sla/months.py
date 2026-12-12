@@ -26,6 +26,7 @@ from typing import Any
 
 from dbabrain.lib import sealed_tree as _sealed
 from dbabrain.lib.timezone import display_zone
+from dbabrain.sla import availability
 from dbabrain.sla.compliance import COLLECTION_FAILURE_TYPES, _expected_scope
 from dbabrain.sla.models import SlaPolicy
 from dbabrain.sla.storage import SlaStore
@@ -115,7 +116,12 @@ def get_month_availability(
     window_end: datetime | str | None = None,
     data_dir: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Compute or load availability stats for this month to date and the previous month."""
+    """Compute or load availability stats for this month to date and the previous month.
+
+    With ``unreachable_is_down`` (2.1.0) the minutes proven down (``dbabrain.sla.availability``) are
+    counted observed and bad here as in the rolling windows. A cached closed month records which rule
+    counted it; one counted by the other rule is counted again rather than shown under the wrong one.
+    """
     utc_prev_start, utc_this_start, utc_now = month_boundaries(window_end)
     tz = display_zone()
     local_ref = utc_now.astimezone(tz)
@@ -129,6 +135,7 @@ def get_month_availability(
     this_elapsed_minutes = max(1, int((utc_now - utc_this_start).total_seconds() / 60))
 
     expected_targets, expected_servers = _expected_scope(policy, data_dir=data_dir)
+    routes = availability.routes_by_target(data_dir) if policy.unreachable_is_down else {}
 
     # 1. Previous month: read from cache or compute once with include_archive=True
     cache_path = previous_month_cache_path(runtime_dir, policy.policy_id, prev_month_label)
@@ -139,7 +146,9 @@ def get_month_availability(
             # On a sealed worker the month is sealed where it is by the daemon's pass (plan S9): opened here,
             # a clear file read as it is.
             raw_cache = json.loads(_sealed.read_text_opened(cache_path))
-            if isinstance(raw_cache, dict):
+            # A month cached before 2.1.0 says nothing of the rule: it was counted with unreachable
+            # minutes left out, which is the rule false.
+            if isinstance(raw_cache, dict) and bool(raw_cache.get("unreachable_is_down", False)) == policy.unreachable_is_down:
                 prev_targets_data = raw_cache.get("targets", raw_cache)
                 loaded_from_cache = True
         except Exception:
@@ -160,9 +169,13 @@ def get_month_availability(
             maintenance_windows=policy.maintenance_windows,
             include_archive=True,
         )
+        prev_outages = availability.outages(
+            store, policy, expected_servers=expected_servers, window_start=_format_time(utc_prev_start),
+            window_end=_format_time(utc_this_start), routes=routes, include_archive=True)
         prev_targets_data = {}
-        for target_id, t_counts in prev_counts.items():
-            obs, good = t_counts.get("prev", (0, 0))
+        for target_id in sorted(set(prev_counts) | set(prev_outages)):
+            obs, good = prev_counts.get(target_id, {}).get("prev", (0, 0))
+            obs += len(prev_outages[target_id].down) if target_id in prev_outages else 0
             prev_targets_data[target_id] = {
                 "observed": obs,
                 "good": good,
@@ -177,6 +190,7 @@ def get_month_availability(
                     "policy_id": policy.policy_id,
                     "month": prev_month_label,
                     "month_minutes": prev_month_minutes,
+                    "unreachable_is_down": policy.unreachable_is_down,
                     "targets": prev_targets_data,
                 }
                 cache_path.write_text(json.dumps(cache_payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -197,11 +211,18 @@ def get_month_availability(
         include_archive=False,
     )
 
-    all_targets = sorted(set(expected_targets) | set(prev_targets_data.keys()) | set(this_counts.keys()))
+    this_outages = availability.outages(
+        store, policy, expected_servers=expected_servers, window_start=_format_time(utc_this_start),
+        window_end=_format_time(utc_now), routes=routes)
+
+    all_targets = sorted(set(expected_targets) | set(prev_targets_data.keys()) | set(this_counts.keys())
+                         | set(this_outages.keys()))
 
     target_stats: dict[str, dict[str, TargetMonthStats]] = {}
     for target_id in all_targets:
         t_this = this_counts.get(target_id, {}).get("this", (0, 0))
+        if target_id in this_outages:
+            t_this = (t_this[0] + len(this_outages[target_id].down), t_this[1])
         t_prev_entry = prev_targets_data.get(target_id, {})
         if isinstance(t_prev_entry, dict):
             p_obs = int(t_prev_entry.get("observed", 0))
@@ -244,8 +265,12 @@ def render_calendar_month_section(
     runtime_dir: Path | str | None = None,
     window_end: datetime | str | None = None,
     data_dir: Path | str | None = None,
+    tiers: Any = None,
 ) -> str:
     """Render the 'Availability by calendar month' HTML section.
+
+    A policy that grades by tier shows each instance's tier and whether each month met its objective -
+    the calendar month is how every cloud database SLA is judged (2.1.0).
 
     Returns an empty string if no policy in ``policies`` has ``calendar_month_report=True``.
     """
@@ -270,18 +295,22 @@ def render_calendar_month_section(
         for target_id, stats in sorted(target_stats.items()):
             t_this = stats["this_month"]
             t_prev = stats["prev_month"]
+            tier_cell, verdict = _tier_cell(policy, tiers, target_id)
 
-            this_avail = f"{t_this.availability_percent:.2f}%" if t_this.observed_minutes > 0 else "—"
+            this_avail = (f"{t_this.availability_percent:.2f}%{verdict(t_this)}"
+                          if t_this.observed_minutes > 0 else "—")
             this_down = f"{t_this.down_minutes} min"
             this_cov = f"{t_this.coverage_percent:.2f}%"
 
-            prev_avail = f"{t_prev.availability_percent:.2f}%" if t_prev.observed_minutes > 0 else "—"
+            prev_avail = (f"{t_prev.availability_percent:.2f}%{verdict(t_prev)}"
+                          if t_prev.observed_minutes > 0 else "—")
             prev_down = f"{t_prev.down_minutes} min"
             prev_cov = f"{t_prev.coverage_percent:.2f}%"
 
             rows.append(
                 "<tr>"
                 f'<td class="srv"><code>{html.escape(target_id)}</code></td>'
+                f"<td>{tier_cell}</td>"
                 f'<td class="num-cell">{this_avail}</td>'
                 f'<td class="num-cell">{this_down}</td>'
                 f'<td class="num-cell">{this_cov}</td>'
@@ -291,7 +320,7 @@ def render_calendar_month_section(
                 "</tr>"
             )
 
-        tbody = "".join(rows) if rows else '<tr><td colspan="7" class="muted">No targets evaluated.</td></tr>'
+        tbody = "".join(rows) if rows else '<tr><td colspan="8" class="muted">No targets evaluated.</td></tr>'
         sections.append(
             '<section>'
             '<div class="sec-head"><h2>Availability by calendar month</h2>'
@@ -302,6 +331,7 @@ def render_calendar_month_section(
             '<thead>'
             '<tr>'
             '<th rowspan="2">Instance</th>'
+            '<th rowspan="2">Tier · objective</th>'
             f'<th colspan="3" class="center">{html.escape(this_month_name)} (to date)</th>'
             f'<th colspan="3" class="center">{html.escape(prev_month_name)}</th>'
             '</tr>'
@@ -321,3 +351,25 @@ def render_calendar_month_section(
         )
 
     return "\n".join(sections)
+
+
+def _tier_cell(policy: SlaPolicy, tiers: Any, target_id: str):
+    """``(cell, verdict)``: the instance's tier and objective, and a function marking a month that missed it.
+
+    Only for a policy that grades by tier; any other keeps its one objective, which its own row states."""
+    def no_mark(_stats: TargetMonthStats) -> str:
+        return ""
+
+    if not policy.objective_from_tier:
+        return f"{policy.objective_percent:g}%", no_mark
+    tier = tiers.tier_of(target_id.split("/", 1)[0]) if tiers is not None else None
+    if tier is None:
+        return '<span class="muted">no tier - not judged</span>', no_mark
+    if tier.report_only:
+        return f"{html.escape(tier.name)} · report only", no_mark
+    objective = float(tier.availability_objective_percent)
+
+    def mark(stats: TargetMonthStats) -> str:
+        return "" if stats.availability_percent >= objective else ' <span class="badge b-crit">missed</span>'
+
+    return f"{html.escape(tier.name)} · {objective:g}%", mark

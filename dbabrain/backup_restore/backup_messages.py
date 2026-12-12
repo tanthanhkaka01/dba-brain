@@ -36,6 +36,7 @@ fail a backup.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from dbabrain.backup_restore.restore_messages import flow, size_said
@@ -82,9 +83,21 @@ _METADATA_INSIDE = {
     "postgresql": "pg_basebackup copies the whole cluster, its roles included",
     "oracle": "RMAN takes the controlfile and the spfile with it",
 }
+#: A script may say what server-level state its backup holds: one ``INSTANCE_METADATA=<text>`` line
+#: (2.88.28). It is the script that knows - an Oracle export holds users and grants and no
+#: controlfile - and the line it prints wins over the engine's line below.
+_METADATA_LINE = "INSTANCE_METADATA="
 
 
-def metadata_line(item: Any, *, done: bool, server_metadata: Any) -> str:
+def _script_said_metadata(stdout: Any) -> str:
+    for line in str(stdout or "").splitlines():
+        line = line.strip()
+        if line.startswith(_METADATA_LINE):
+            return " ".join(line[len(_METADATA_LINE):].split())[:300]
+    return ""
+
+
+def metadata_line(item: Any, *, done: bool, server_metadata: Any, stdout: Any = "") -> str:
     """Step 3's line on the instance's metadata - always one (1.5.0, 1.451).
 
     The operator, 2026-11-15: metadata and certificate steps are always said, a message even when there
@@ -93,6 +106,13 @@ def metadata_line(item: Any, *, done: bool, server_metadata: Any) -> str:
     2026-11-30 nobody could tell from the chat which servers had a bundle at all.
     """
     db_type = str(getattr(item, "db_type", "") or "").lower()
+    said = _script_said_metadata(stdout)
+    if said:
+        return f"- instance metadata: inside the backup - {said}"
+    if db_type == "oracle" and str(getattr(item, "oracle_backup_method", "") or "") in ("exp", "expdp"):
+        # RMAN's line below would claim a controlfile and an spfile an export does not hold.
+        return ("- instance metadata: inside the export - the users, roles and grants it took; "
+                "no controlfile, spfile or password file")
     if db_type in _METADATA_INSIDE:
         return f"- instance metadata: inside the backup - {_METADATA_INSIDE[db_type]}"
     plan = getattr(item, "server_metadata", None)
@@ -117,9 +137,10 @@ def metadata_line(item: Any, *, done: bool, server_metadata: Any) -> str:
 def backup_done(item: Any, *, result: Any, started_at: str, finished_at: str | None,
                 catalog_summary: dict[str, Any] | None, scrub: dict[str, Any] | None,
                 anomalies: list[str], markers: list[str], server_metadata: Any,
-                chain: dict[str, Any] | None = None) -> dict[str, Any]:
+                chain: dict[str, Any] | None = None, lockdown: dict[str, Any] | None = None) -> dict[str, Any]:
     """Step 3: when, how many files, verified - and each finding on a line of its own; an Oracle entry
-    that records its RMAN chain says whether it was kept (1.380)."""
+    that records its RMAN chain says whether it was kept (1.380); a lockdown this run engaged, or found
+    on, said in the word itself (1.509) - lockdown 3's alert said "gone: 3" and never "lockdown"."""
     done = result.status == "done"
     files = (catalog_summary or {}).get("files") or 0
     summary = [_span(started_at, finished_at)] + (
@@ -130,6 +151,10 @@ def backup_done(item: Any, *, result: Any, started_at: str, finished_at: str | N
         lines.append(f"❌ {' '.join(str(result.error_text or 'failed').split())[:300]}")
     if markers:
         lines.append(f"❌ RANSOM MARKERS in {item.backup_dir}: {', '.join(markers[:5])}")
+    if lockdown:
+        lines.append(f"❌ LOCKDOWN ON (lockdown {lockdown.get('lockdown_id')}"
+                     + (", already on" if lockdown.get("already_on") else ", engaged by this run")
+                     + ") - no prune, delete at source, overwrite restore or writing SQL until it is turned off")
     if anomalies:
         lines.append("⚠ size far from its history: " + "; ".join(anomalies[:3]))
     if scrub:
@@ -139,7 +164,8 @@ def backup_done(item: Any, *, result: Any, started_at: str, finished_at: str | N
             lines.append(f"❌ stored backups changed: {len(changed)}, gone: {len(gone)} - {names}")
         elif scrub.get("unreadable"):
             lines.append(f"⚠ {len(scrub['unreadable'])} stored file(s) could not be re-read")
-    lines.append(metadata_line(item, done=done, server_metadata=server_metadata))
+    lines.append(metadata_line(item, done=done, server_metadata=server_metadata,
+                               stdout=getattr(result, "stdout", "")))
     if chain and chain.get("error"):
         # A warning, not a failure (the operator, 2026-11-16: the backup stands): ⚠, as every warning here.
         lines.append(f"⚠ RMAN chain not recorded - {str(chain['error'])[:240]} (a restore from the repository "

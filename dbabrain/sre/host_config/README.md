@@ -47,7 +47,7 @@ there is now a third guard that does not depend on anyone remembering:
    (`dbabrain.lib.network_policy`). On a host where guard 1 was never applied it reports
    `UNCONFINED` **before** anything breaks, and once something is inside the range it names the
    network, the address and the instance in one line. This file and that declaration are two
-   statements of one decision; `tests/test_network_reservations.py` is what stops them drifting.
+   statements of one decision; `tests/lib/test_network_reservations.py` is what stops them drifting.
 
 Apply it (worker host, needs root; **restarts the Docker daemon**, which bounces every container —
 the labs and `dbabrain_daemon` all carry `restart: unless-stopped` and come back on their own):

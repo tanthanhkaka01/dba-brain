@@ -265,7 +265,8 @@ def _restore_config_target(base: Path, ref: str, remotes: list[dict[str, Any]]) 
                 engine = _engine_from_name(ref)
                 return {"kind": "db", "source": f"restore_config.json {side}", "db_type": engine,
                         "ip": str(block.get("host") or ""), "port": block.get("sql_port"),
-                        "username": str(block.get("sql_username") or "sa"),
+                        "username": str(block.get("sql_username")
+                                         or (job.get("sql_runs_as") or {}).get("username") or ""),
                         "database_name": db_connect.default_database(engine),
                         "service_name": "", "sqlserver_driver": "", "server_id": job.get("restore_id")}
     return None

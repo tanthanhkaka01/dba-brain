@@ -8,6 +8,11 @@
 # Runs ON the Windows host, reached over WinRM (dbabrain.common.hostcmd with access=winrm). There is
 # no container here: the instance is local to the machine the script runs on.
 #
+# The oldest PowerShell it is written for (ORD 518: a Windows Server 2012 host runs 3.0). dbabrain reads
+# this same line against the host's cmd_access.shell_version and refuses below it before shipping; the
+# host's PowerShell refuses it too. Raise it only with every host that runs this script.
+#Requires -Version 3.0
+#
 # THIS SCRIPT OWNS THE BACKUP CHAIN. It writes ordinary FULL/DIFF/LOG backups, not COPY_ONLY, so a
 # FULL taken here resets the differential base for the whole instance. On an instance that still
 # has its own Agent backup jobs that splits the chain across two locations, and a restore then
@@ -53,7 +58,19 @@ $ErrorActionPreference = 'Stop'
 # terminating error, so `Write-Error ...; $failed = 1; continue` would abandon the loop instead of
 # recording one failed database and going on to the next. That is the difference between "one
 # database could not be backed up" and "the other eleven were never attempted".
-function Write-Stderr($text) { $Host.UI.WriteErrorLine($text) }
+#
+# Over WinRM there is no console: the run is a remoting pipeline (pypsrp, no client host), where
+# $Host.UI.WriteErrorLine goes nowhere and `exit 1` reaches the caller as 0. A failed database
+# vanished there - a production server's DIFF of one database, 2026-12-10, retried every 30 minutes as
+# "exited 0 without printing RESULT=ok" with nothing said. So off the console the line is a
+# NON-terminating error record (-ErrorAction Continue overrides the Stop above for this one call):
+# the pipeline's error stream carries it to the caller as stderr, marks the run as failed, and the
+# loop still goes on to the next database. Never written to stdout: Die may be reached inside a
+# function whose output is captured into a variable, and the line would be lost with it.
+function Write-Stderr($text) {
+    if ($Host.Name -eq 'ConsoleHost') { $Host.UI.WriteErrorLine($text) }
+    else { Write-Error -Message $text -ErrorAction Continue }
+}
 
 function Die($reason) {
     Write-Stderr "RESULT=error reason=$reason"
@@ -137,7 +154,9 @@ $backupDir = $backupDir.TrimEnd('\', '/')
 # sqlcmd.exe rather than Invoke-Sqlcmd: the cmdlet lives in the SqlServer/SQLPS module, which is
 # not installed on every SQL Server host, and discovering that on a backup night is not the moment.
 # sqlcmd ships with the engine.
-$sqlcmd = (Get-Command sqlcmd.exe -ErrorAction SilentlyContinue)
+# The first one on PATH, as a single object: a host can hold several (ORD 518, 2026-12-09: ODBC 130 x64,
+# ODBC 130 x86 and SQL 2008's 100), and Get-Command then answers an array whose path is no command.
+$sqlcmd = @(Get-Command sqlcmd.exe -CommandType Application -ErrorAction SilentlyContinue)[0]
 if (-not $sqlcmd) {
     foreach ($candidate in @(
         "$env:ProgramFiles\Microsoft SQL Server\Client SDK\ODBC\170\Tools\Binn\sqlcmd.exe",
@@ -147,9 +166,17 @@ if (-not $sqlcmd) {
     }
 }
 if (-not $sqlcmd) { Die 'sqlcmd.exe not found on this host.' }
-# Not `??`: null-coalescing is PowerShell 7+ and these hosts run Windows PowerShell 5.1, where it
-# is a parser error that kills the whole script before a single line of it runs.
-$sqlcmdPath = if ($sqlcmd.Source) { $sqlcmd.Source } else { $sqlcmd.FullName }
+# Not `??`: null-coalescing is PowerShell 7+, a parser error that kills the whole script before a single
+# line of it runs. And not `.Source` alone: the hosts run Windows PowerShell 3.0 to 5.1, and on 3.0 an
+# ApplicationInfo has `.Path` but neither `.Source` nor `.FullName` (ORD 518, a Windows Server 2012 host:
+# "The expression after '&' ... produced a object that was not valid"). A file found by
+# Test-Path is a FileInfo, which has `.FullName`.
+$sqlcmdPath = $null
+foreach ($name in @('Path', 'Source', 'FullName')) {
+    $property = $sqlcmd.PSObject.Properties[$name]
+    if ($property -and $property.Value) { $sqlcmdPath = [string]$property.Value; break }
+}
+if (-not $sqlcmdPath) { Die 'sqlcmd.exe was found but its path could not be read.' }
 
 # `-C` (trust the server certificate) exists in sqlcmd 18+ and is REQUIRED there, because 18
 # defaults to Encrypt=yes and a local instance usually has a self-signed certificate. Older
@@ -177,7 +204,8 @@ function Invoke-Sql($query) {
 # A batch that carries a secret (the encryption password) is read from a file only this account can
 # read, deleted at once - never `-Q`, which is sqlcmd's command line (review 0.25.0, F10.4).
 function Invoke-SqlSecret($query) {
-    $file = New-TemporaryFile
+    # Not New-TemporaryFile: that cmdlet is PowerShell 5.0 and up (ORD 518 - a 3.0 host).
+    $file = Get-Item -LiteralPath ([System.IO.Path]::GetTempFileName())
     try {
         Set-Content -LiteralPath $file.FullName -Value $query -Encoding UTF8
         $sqlArgs = @('-S', $server, '-b', '-i', $file.FullName) + (Get-TrustFlag) + $runHost

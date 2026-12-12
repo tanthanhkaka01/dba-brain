@@ -43,6 +43,10 @@ logical=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 0)
 host_busy_ms=$(awk -v t="$busy_ticks" -v hz="$hz" 'BEGIN { printf "%.0f", t * 1000 / hz }')
 host_idle_ms=$(awk -v t="$idle_ticks" -v hz="$hz" 'BEGIN { printf "%.0f", t * 1000 / hz }')
 since=$(stamp "$btime")
+# boot_id names this boot and nothing else. btime is the wall clock less the up time, so a clock set
+# back moves it - the worker's steps back a minute every day - and one boot read twice looked like two.
+boot_id=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+[ -n "$boot_id" ] || boot_id=unknown
 
 # Every process as "pid ppid comm ticks starttime", ticks = utime + stime + cutime + cstime. The
 # command name is parsed between the first ( and the last ), because it may hold spaces.
@@ -142,7 +146,7 @@ if [ -n "$root" ]; then
   fi
 fi
 
-tail="counters_since=$since, logical_cpus=$logical, process_since=${process_since:-none}, db_process=$db_process, source=/proc/stat, note=cumulative_since_boot_subtract_two_collections"
+tail="counters_since=$since, boot_id=$boot_id, logical_cpus=$logical, process_since=${process_since:-none}, db_process=$db_process, source=/proc/stat, note=cumulative_since_boot_subtract_two_collections"
 first=1
 printf '['
 emit "host_busy_ms" "$host_busy_ms" "ms" "OK" "value=$host_busy_ms, $tail"

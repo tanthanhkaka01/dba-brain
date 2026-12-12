@@ -17,12 +17,20 @@ The answer is ``run-sql``'s own: the rendering the request asked for in ``format
 envelope with the rows once and without how the connection was opened (``verbose`` keeps all of it) - on one
 line when no terminal reads it (:func:`answer_text`). Nothing is written to the runtime store - this is not a
 task run.
+
+**check, expect, archive** (1.560). On 10-11/12 about 37 runs against production and UAT went through four
+runner scripts in dba-runbooks with their own login, for three things this command lacked: ``check`` compiles
+the SQL under ``SET NOEXEC ON`` and runs none of it (SQL Server); ``expect`` reads ``@@SERVERNAME`` and
+``DB_NAME()`` first and refuses on a mismatch - two instances hold a database called ``SALES_Prod``, so the name
+of the database alone is not proof of where the SQL lands; and with ``sql_adhoc_archive_dir`` in config.json
+every run leaves its SQL and its answer in one file there.
 """
 
 from __future__ import annotations
 
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -40,9 +48,20 @@ RUN_SQL_OPTIONS = ("format", "output_path", "max_rows", "capture", "timeout_seco
                    "connect_timeout_seconds", "max_result_sets")
 #: What this command reads itself.
 OWN_FIELDS = ("server_id", "database", "credential_name", "sql_text", "sql_file",
-              "commit", "autocommit", "confirm", "confirm_target", "assume_yes", "reason", "verbose")
+              "commit", "autocommit", "confirm", "confirm_target", "assume_yes", "reason", "verbose",
+              "login", "run_as", "check", "expect")
+#: What ``expect`` may name: what ``@@SERVERNAME`` and ``DB_NAME()`` must read, compared without case.
+EXPECT_FIELDS = ("server_name", "database")
+#: ``check`` and ``expect`` speak SQL Server: NOEXEC and @@SERVERNAME are its words.
+CHECK_ENGINES = ("sqlserver",)
+EXPECT_SQL = "SELECT @@SERVERNAME AS server_name, DB_NAME() AS database_name;"
+#: ``login`` (G-19, 2.1): ``database`` - the stored login, through a driver from this node (the default) - or ``os`` -
+#: on the database's own host, signed in as its operating-system user (``run-sql``'s ``sql_access`` ``host``, 1.517).
+#: ORD 504 ran every step that needed rights as ``sqlcmd -E`` inside ``run-cmd-adhoc``, because the stored SQL login
+#: was not sysadmin on the host and the host's login was.
+LOGINS = ("database", "os")
 ACCEPTED = OWN_FIELDS + RUN_SQL_OPTIONS
-_FLAGS = ("commit", "autocommit", "assume_yes", "verbose")
+_FLAGS = ("commit", "autocommit", "assume_yes", "verbose", "check")
 
 USAGE = (
     'run-sql-adhoc {"server_id": "<server_id>", "database": "master", "sql_file": "q.sql"}\n'
@@ -64,8 +83,16 @@ USAGE = (
     "                   Omitted, everything is rolled back.\n"
     "  confirm \"yes\", assume_yes, reason   the answer to that question, when not at a terminal\n"
     "  confirm_target   the target's id typed back, where the write costs two answers\n"
+    "  login            database (the stored login, the default) or os: on the database's own host over its\n"
+    "                   cmd_access, signed in as its OS user (Windows authentication, / AS SYSDBA, peer)\n"
+    "  run_as           with login os: the OS user to become there (oracle, postgres)\n"
     "  verbose          true to keep how the connection was opened (login, driver, engine) in the answer;\n"
     "                   omitted, the answer is the rows once, the counts and whether it committed\n"
+    "  check            true: compile the SQL under SET NOEXEC ON and run none of it (SQL Server; not with\n"
+    "                   commit or autocommit)\n"
+    '  expect           {"server_name": "HOST\\\\INSTANCE", "database": "<db>"}: @@SERVERNAME and DB_NAME()\n'
+    "                   are read first and a mismatch runs nothing (SQL Server; either key or both)\n"
+    "  The SQL and the answer of every run go to one file in config.json's sql_adhoc_archive_dir, when set.\n"
     "  " + ", ".join(RUN_SQL_OPTIONS) + "   passed to run-sql as they are\n"
 )
 
@@ -100,6 +127,24 @@ def checked(request: dict[str, Any], *, cwd: Path | None = None,
     for name in _FLAGS:
         if name in request and not isinstance(request[name], bool):
             raise AdhocRequestError(f"{COMMAND}: {name} must be true or false.")
+    if request.get("check") is True and writes(request):
+        # A rehearsal that keeps what it changed is not one: refused rather than one of the two dropped.
+        raise AdhocRequestError(f"{COMMAND}: check compiles and runs nothing - it cannot commit or autocommit.")
+    if "expect" in request:
+        expect = request["expect"]
+        if (not isinstance(expect, dict) or not expect or set(expect) - set(EXPECT_FIELDS)
+                or not all(isinstance(value, str) and value.strip() for value in expect.values())):
+            raise AdhocRequestError(f"{COMMAND}: expect is an object of {' and/or '.join(EXPECT_FIELDS)}, each a "
+                                    f"non-empty string; got {expect!r}.")
+    login = request.get("login", "database")
+    if login not in LOGINS:
+        raise AdhocRequestError(f"{COMMAND}: login is {' or '.join(LOGINS)}; got {login!r}.")
+    if "run_as" in request and (login != "os" or not isinstance(request["run_as"], str)
+                                or not request["run_as"].strip()):
+        raise AdhocRequestError(f"{COMMAND}: run_as names the OS user to become, and only with login os.")
+    if login == "os" and request.get("credential_name"):
+        raise AdhocRequestError(f"{COMMAND}: login os signs in as the host's OS user - no credential_name is used; "
+                                "leave it out, or use login database.")
 
     has_text = bool(str(request.get("sql_text") or "").strip())
     has_file = bool(str(request.get("sql_file") or "").strip())
@@ -180,6 +225,10 @@ def run_sql_request(request: dict[str, Any]) -> dict[str, Any]:
     built["commit"] = request.get("commit") is True
     built["autocommit"] = request.get("autocommit") is True
     built.update({name: request[name] for name in RUN_SQL_OPTIONS if name in request})
+    if request.get("login") == "os":
+        # The route only: the host and its login are the inventory's (request_fill), never the request's.
+        built["sql_access"] = {"method": "host", "login": "os",
+                               **({"run_as": request["run_as"].strip()} if request.get("run_as") else {})}
     return built
 
 
@@ -202,6 +251,73 @@ def masked(request: dict[str, Any]) -> dict[str, Any]:
     if isinstance(shown.get("secrets"), dict):
         shown["secrets"] = {name: "***" for name in shown["secrets"]}
     return shown
+
+
+def engine(built: dict[str, Any]) -> str:
+    """The engine of the filled request's connection, lower case; empty when the node states none."""
+    connection = built.get("connection")
+    return str(connection.get("db_type") or "").strip().lower() if isinstance(connection, dict) else ""
+
+
+def rehearsal_sql(sql_text: str) -> str:
+    """``sql_text`` compiled and not run. NOEXEC holds for the session, so it spans every GO batch; each is its own
+    batch, so a CREATE PROCEDURE that opens the script is still the first statement of one."""
+    return f"SET NOEXEC ON;\nGO\n{sql_text}\nGO\nSET NOEXEC OFF;\n"
+
+
+def where_it_lands(built: dict[str, Any]) -> tuple[dict[str, str] | None, str]:
+    """``@@SERVERNAME`` and ``DB_NAME()`` read through the same connection, rolled back: (what was read, error)."""
+    probe = {name: value for name, value in built.items()
+             if name not in RUN_SQL_OPTIONS and name not in ("sql_text", "commit", "autocommit")}
+    probe.update(sql_text=EXPECT_SQL, commit=False, autocommit=False)
+    result, error = common_cli.spawn("run-sql", probe)
+    if result is None:
+        return None, error
+    envelope: Any = None
+    try:
+        envelope = json.loads(result.stdout)
+        data = envelope.get("data") or {}
+        row = data["rows"][0]
+        found = dict(zip(data["columns"], row)) if isinstance(row, (list, tuple)) else dict(row)
+        return {"server_name": str(found["server_name"]), "database": str(found["database_name"])}, ""
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        said = envelope.get("error") if isinstance(envelope, dict) else ""
+        return None, said or f"could not read @@SERVERNAME and DB_NAME(): {result.stdout.strip()[:300]}"
+
+
+def mismatches(expect: dict[str, str], found: dict[str, str]) -> list[str]:
+    return [f"{name} is {found[name]!r}, expected {wanted.strip()!r}" for name, wanted in expect.items()
+            if found[name].strip().lower() != wanted.strip().lower()]
+
+
+def archive(archive_dir: Path | None, request: dict[str, Any], *, ran_sql: str, answer: str = "",
+            stderr: str = "", returncode: int | None = None, found: dict[str, str] | None = None,
+            refused: str = "") -> Path | None:
+    """One JSON file per run in ``archive_dir`` (config.json ``sql_adhoc_archive_dir``): what was asked, the SQL that
+    was sent, and the answer. Never the login - the request is this command's own fields, before the fill."""
+    if archive_dir is None:
+        return None
+    now = datetime.now(timezone.utc)
+    mode = ("check" if request.get("check") else "autocommit" if request.get("autocommit")
+            else "commit" if request.get("commit") else "rollback")
+    safe_id = "".join(c if c.isalnum() or c in "-_." else "_" for c in request["server_id"])
+    path = Path(archive_dir) / f"{now:%Y%m%dT%H%M%S%fZ}_{safe_id}_{mode}.json"
+    record = {
+        "at": now.isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "server_id": request["server_id"], "database": request.get("database"), "mode": mode,
+        "reason": request.get("reason"), "expect": request.get("expect"), "found": found,
+        "refused": refused or None, "returncode": returncode,
+        "sql_text": request["sql_text"], "sql_sent": ran_sql if ran_sql != request["sql_text"] else None,
+        "answer": answer, "stderr": stderr or None,
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    except OSError as exc:
+        # The run happened; a full disk must not turn its answer into a failure.
+        print(f"WARNING: {COMMAND}: not archived in {archive_dir}: {exc}", file=sys.stderr, flush=True)
+        return None
+    return path
 
 
 def authorize_write(request: dict[str, Any], *, data_dir: Path | None = None,
@@ -250,8 +366,9 @@ def _read_stdin() -> str:
 
 
 def main(source: str, *, data_dir: Path, dry_run: bool = False, logger: Any = None,
-         log: Callable[..., Any] | None = None) -> int:
-    """Run the request in ``source`` (inline JSON, ``@file`` or ``-``); the exit code of the answer."""
+         log: Callable[..., Any] | None = None, archive_dir: Path | None = None) -> int:
+    """Run the request in ``source`` (inline JSON, ``@file`` or ``-``); the exit code of the answer. ``archive_dir``
+    (config.json ``sql_adhoc_archive_dir``) keeps each run's SQL and answer; None keeps nothing."""
     def note(level: str, message: str) -> None:
         if logger is not None and log is not None:
             log(logger, level=level, message=message)
@@ -266,8 +383,13 @@ def main(source: str, *, data_dir: Path, dry_run: bool = False, logger: Any = No
         request = checked(raw, cwd=Path.cwd(),
                           read_stdin=None if source.strip() == "-" else _read_stdin)
         built = finished(run_sql_request(request), data_dir=data_dir)
+        if (request.get("check") or "expect" in request) and engine(built) not in CHECK_ENGINES:
+            raise AdhocRequestError(f"{COMMAND}: check and expect are SQL Server's (NOEXEC, @@SERVERNAME); "
+                                    f"{request['server_id']} is {engine(built) or 'an engine this node does not state'}.")
     except (errors.InvalidRequest, errors.NotConfigured) as exc:
         return response.emit(response.fail(COMMAND, str(exc), kind=exc.kind))
+    if request.get("check"):
+        built["sql_text"] = rehearsal_sql(request["sql_text"])
 
     if dry_run:
         # A rehearsal asks nobody and runs nothing: it shows the request run-sql would receive,
@@ -277,6 +399,17 @@ def main(source: str, *, data_dir: Path, dry_run: bool = False, logger: Any = No
         return 0
 
     where = f"server_id={request['server_id']}|database={request.get('database') or ''}"
+    found = None
+    if "expect" in request:
+        # Read before anything is asked or run: a wrong instance must never get as far as the confirmation.
+        found, error = where_it_lands(built)
+        wrong = mismatches(request["expect"], found) if found else []
+        if found is None or wrong:
+            refused = "; ".join(wrong) or error
+            note("logging", f"sql_tasks.adhoc.refused|{where}|reason=expect|{refused}")
+            archive(archive_dir, request, ran_sql="", found=found, refused=refused)
+            return response.emit(response.fail(
+                COMMAND, f"{COMMAND} on {request['server_id']}: {refused}. Nothing ran.", kind=errors.KIND_REFUSED))
     if writes(request):
         # No SQL that writes while a lockdown is on (1.220).
         from dbabrain.db.lockdown_store import lockdown_on
@@ -297,7 +430,10 @@ def main(source: str, *, data_dir: Path, dry_run: bool = False, logger: Any = No
     result, error = common_cli.spawn("run-sql", built)
     if result is None:
         note("error", f"sql_tasks.adhoc.failed|{where}|error={error}")
+        archive(archive_dir, request, ran_sql=built["sql_text"], found=found, refused=error)
         return response.emit(response.fail(COMMAND, error))
+    archive(archive_dir, request, ran_sql=built["sql_text"], answer=result.stdout, stderr=result.stderr,
+            returncode=result.returncode, found=found)
     # run-sql's answer - the rendering `format` asked for as it is; the JSON envelope with the rows once and not how
     # the connection was opened (`verbose` keeps all of it), on one line when no terminal reads it.
     sys.stdout.write(answer_text(result.stdout, request))

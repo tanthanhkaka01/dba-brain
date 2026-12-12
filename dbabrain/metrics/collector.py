@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dbabrain.lib import errors
+from dbabrain.lib.rights_gaps import rights_gap
 from dbabrain.lib.coerce import as_optional_int as _optional_int, as_text
 from dbabrain.lib.text_format import format_utc as _format_utc  # noqa: F401 - one definition, see that module
 
@@ -10,14 +11,16 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as dataclass_replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from dbabrain.lib import change_alert
+from dbabrain.lib import metric_status
+from dbabrain.lib.interval_rates import message_fields
 from dbabrain.lib import data_sources
 from dbabrain.lib.shell import SHELL_BASH, SHELL_POWERSHELL, powershell_executable
+from dbabrain.lib.wmi_run import SCRIPT_VBSCRIPT as SHELL_VBSCRIPT
 from dbabrain.lib.event_policy import (
     PHASE_CONNECT,
     PHASE_EXECUTE,
@@ -28,10 +31,15 @@ from dbabrain.lib.event_policy import (
 from dbabrain.lib.sql_text import apply_sql_settings
 from dbabrain.lib.target_profile import TargetProfile, candidate_variants, select_variant, version_matches
 from dbabrain.lib.time_window import is_time_window_open, job_due
-from dbabrain.lib.timezone import to_display
+from dbabrain.lib.timezone import display_declaration, to_display
 from dbabrain.lib.config import DbaBrainConfig
 from dbabrain.lib.file_lock import FileLock, LockHeld
-from dbabrain.metrics.definitions import DEFAULT_DEFINITIONS_PATH, load_max_parallel_servers, load_metric_definitions
+from dbabrain.metrics.definitions import (
+    DEFAULT_DEFINITIONS_PATH,
+    STORE_READS_COLUMNS,
+    load_max_parallel_servers,
+    load_metric_definitions,
+)
 from dbabrain.metrics import batch
 from dbabrain.metrics.batch import Prepared
 from dbabrain.metrics.executor import prepare_sql
@@ -43,7 +51,9 @@ from dbabrain.metrics.targets import DEFAULT_DATA_DIR, explain_no_targets, load_
 
 NORMALIZED_RESULT_FIELDS = ("metric_item", "metric_value", "metric_unit", "status", "message")
 SUPPORTED_CMD_PLATFORMS = {"windows", "linux"}
-SUPPORTED_RESULT_STATUSES = {"OK", "WARN", "WARNING", "CRITICAL", "UNKNOWN", "ERROR", "NO_DATA", "LOGGING"}
+# What a collector row may carry (WARN and the scripts' UNKNOWN among them); what is stored is narrower,
+# metric_status.RESULT_STATUSES - see _row_to_result and _metric_result.
+SUPPORTED_RESULT_STATUSES = set(metric_status.ACCEPTED)
 
 
 class UnsupportedCollectorType(errors.DbaBrainError, RuntimeError):
@@ -145,12 +155,19 @@ def _collect_target(
     steps for one target, kept for a caller that holds exactly one.
     """
     due: list[tuple[MetricDefinition, int]] = []
+    ran: set[str] = set()
     for metric, importance in _plan_target(target=target, definitions=definitions, overrides=overrides,
                                            started=started, dry_run=dry_run,
                                            include_windowed=include_windowed, tally=tally):
-        if not force and store is not None and not _metric_due(store=store, target=target, metric=metric, now=started):
+        source = _follows_source(metric)
+        if not force and store is not None and source and source not in ran:
+            _skip_follower(target=target, metric=metric, source=source, tally=tally)
+            continue
+        if not force and store is not None and not source \
+                and not _metric_due(store=store, target=target, metric=metric, now=started):
             _skip_interval(target=target, metric=metric, tally=tally)
             continue
+        ran.add(metric.metric_code)
         due.append((metric, importance))
     if not dry_run:
         _run_target_items(target=target, items=due, secrets=secrets, store=store, run_id=run_id,
@@ -167,6 +184,7 @@ def _plan_target(
     include_windowed: bool,
     tally: _Tally,
     quiet: bool = False,
+    catalog: dict[str, MetricDefinition] | None = None,
 ) -> list[tuple[MetricDefinition, int]]:
     """The metrics this target may run now, with their importance - every check but the interval.
 
@@ -180,9 +198,10 @@ def _plan_target(
             _print_metric_skip(target=target, metric=metric, reason=reason, dry_run=dry)
 
     target_metrics = [item for item in definitions if _metric_supports_db_type(item, target.db_type, include_unsupported=True)]
+    known = catalog if catalog is not None else {item.metric_code: item for item in definitions}
     planned: list[tuple[MetricDefinition, int]] = []
     for metric in target_metrics:
-        unsupported_reason = _metric_unsupported_reason(metric, target)
+        unsupported_reason = _metric_unsupported_reason(metric, target) or _source_reason(metric, target, known)
         if unsupported_reason:
             tally.disabled_count += 1
             tally.messages.append(f"SKIP unsupported {metric.metric_code} target={target.target_id}: {unsupported_reason}")
@@ -234,6 +253,45 @@ def _skip_interval(*, target: MetricTarget, metric: MetricDefinition, tally: _Ta
     )
 
 
+def _follows_source(metric: MetricDefinition) -> str:
+    """The metric a ``store`` metric reading its own target runs right after, or ``''``.
+
+    Such a metric computes from its source's reads - the interval of two counter reads, the change between
+    two inventory reads - so it runs in the pass its source ran, after that read is stored, and never on
+    its own interval: run when the source did not, it would grade the same pair again, and its due time
+    (always a moment after the source's) would never meet the source's in one pass.
+    """
+    reads = metric.store_reads or {}
+    if metric.collector_type == "store" and reads.get("target") == "same" \
+            and reads.get("metric_code") != metric.metric_code:
+        return str(reads.get("metric_code") or "")
+    return ""
+
+
+def _source_reason(metric: MetricDefinition, target: MetricTarget, catalog: dict[str, MetricDefinition]) -> str:
+    """Why a ``store`` metric does not apply to this target: its source does not run here - or ``''``."""
+    source_code = _follows_source(metric)
+    if not source_code:
+        return ""
+    source = catalog.get(source_code)
+    if source is None:
+        return f"its source {source_code} is not an active metric"
+    if (not _metric_supports_db_type(source, target.db_type or "", include_unsupported=True)
+            or _metric_unsupported_reason(source, target) or not _metric_enabled_for_target(source, target)):
+        return f"its source {source_code} does not run on this target"
+    return ""
+
+
+def _skip_follower(*, target: MetricTarget, metric: MetricDefinition, source: str, tally: _Tally,
+                   quiet: bool = False) -> None:
+    """Count a store metric left out because its source was not read in this pass, and say so unless ``quiet``."""
+    tally.skipped_interval_count += 1
+    tally.messages.append(f"SKIP source {metric.metric_code} target={target.target_id}")
+    if not quiet:
+        _print_metric_skip(target=target, metric=metric, reason=f"its source {source} was not read in this pass",
+                           dry_run=False)
+
+
 def _run_target_items(
     *,
     target: MetricTarget,
@@ -254,8 +312,9 @@ def _run_target_items(
     # target's later SQL metrics are not asked. A windowed metric runs in a batch of its own, so the merge of
     # one batch's refusals never saw them: a server that answered nothing still gave INSTANCE_STATUS CRITICAL
     # and four WARNING rows (DATABASE_STATUS, AVAILABILITY_DATABASE_HEALTH, LINKED_SERVER_STATUS,
-    # SERVER_DIAGNOSTICS) on its first pass - found writing the guide from a real run.
-    items = sorted(items, key=lambda item: item[0].metric_code != "INSTANCE_STATUS")
+    # SERVER_DIAGNOSTICS) on its first pass - found writing the guide from a real run. Which metric goes
+    # first is the catalog's word (gates_the_batch), not a code in the engine (plan 20261211 6a, row 6).
+    items = sorted(items, key=lambda item: not item[0].gates_the_batch)
     skipped = 0
 
     def refused(metric: MetricDefinition) -> bool:
@@ -266,6 +325,13 @@ def _run_target_items(
             skipped += 1
             continue
         tally.executed_count += 1
+        if metric.collector_type == "store":
+            # Read from the store, so after what is pending is stored: a store metric reads this pass's
+            # read of its source, which runs before it in the catalog (2.1.0).
+            _flush(pending, target=target, secrets=secrets, store=store, run_id=run_id, tally=tally)
+            _flush([(metric, importance)], target=target, secrets=secrets, store=store, run_id=run_id,
+                   tally=tally)
+            continue
         if metric.schedule_window is not None:
             # A windowed metric is one of the expensive ones - DBCC CHECKDB, an index scan, a
             # restore validation - and runs in a batch of its own, so the minutes it takes never
@@ -289,6 +355,25 @@ def _run_target_items(
 #: The batch of a server that runs before its others in a pass (1.5.0, 1.457): INSTANCE_STATUS is in it, and a
 #: server it cannot connect to is not asked by the server's other SQL metrics in the same pass.
 GATE_CATEGORY = "availability"
+
+#: The NTP servers this pass hands a grader that reads ``reference`` (``config.json`` ``clock.reference``,
+#: 1.505), set by :func:`collect_metrics` from its config: the item builder below has no config of its own.
+_CLOCK_REFERENCE: list[tuple[str, ...]] = [()]
+#: The variable a grader reads its hand-over from, one JSON value: the collector's rows and what this node
+#: measured around the item, as the catalog's ``grader.node_reads`` declares (2.1.0, R58).
+GRADER_READING_ENV = "DBABRAIN_READING"
+#: The store a ``store_reads`` hand-over reads from, set by :func:`collect_metrics`: the pass's own store, or
+#: for a test run - which writes nothing - the same store opened to read only (plan 20261211, section 7).
+#: ``None``: none this pass (a dry run, or a metric run by a caller with no store), and the hand-over says so.
+_STORE_READER: list[Any] = [None]
+#: The variable a collector reads its store reads from, one JSON value (plan 20261211, section 3).
+STORE_READS_ENV = "DBABRAIN_STORE_READS"
+#: The ``key=value`` pairs a row made from stored results names its sources by, in its own message (3a).
+SOURCE_PAIRS = ("source_metric", "source_ids", "source_at")
+
+#: A test run's rights gaps, ``(target, metric, item, right)`` in the order met (G-13, 2.1): said together at its
+#: end, the list to grant before the target is switched on. Batches of one test run share one thread.
+_TEST_GAPS: list[tuple[str, str, str, str]] = []
 
 
 def _connect_refused(metric: MetricDefinition, results: list[MetricResult]) -> str:
@@ -363,12 +448,7 @@ def _flush(
         tally.messages.append(f"SKIP unreachable server={server} sql_metrics={len(dropped)}: "
                               f"{answered[keep][1][0].message[:200]}")
         answered = [entry for index, entry in enumerate(answered) if index not in set(dropped)]
-    for (metric, importance), results in answered:
-        if store is not None and metric.change_alert:
-            # After the rows are graded and before they are stored: a change is one more row of
-            # this same read, so the level reports deliver it once, like any finding.
-            results = results + _change_results(metric=metric, target=target, importance=importance,
-                                                results=results, store=store)
+    for (metric, _importance), results in answered:
         refused = _connect_refused(metric, results)
         if refused:
             tally.unreachable.setdefault(str(target.server_id or target.target_id), refused)
@@ -381,6 +461,10 @@ def _flush(
         tally.no_data_count += sum(1 for item in results if item.status.upper() == "NO_DATA")
         if store is None:
             _print_test_rows(target=target, metric=metric, results=results)
+            for item in results:
+                gap = rights_gap(str(item.message or "")) if item.status.upper() in {"ERROR", "WARNING", "UNKNOWN"} else ""
+                if gap:
+                    _TEST_GAPS.append((target.target_id, metric.metric_code, str(item.metric_item or ""), gap))
             continue
         _print_metric_progress(
             run_id=run_id,
@@ -414,15 +498,19 @@ def collect_metrics(
     """
     if test_run and not target_id:
         raise errors.InvalidRequest("a test run names its one target: --target-id or --target-ip.")
+    _TEST_GAPS.clear()
     started = datetime.now(timezone.utc)
     started_at = _format_utc(started)
     definitions = load_metric_definitions(DEFAULT_DEFINITIONS_PATH, active_only=True)
+    # A store metric applies where its source runs (_source_reason), also when the pass names only it.
+    catalog = {item.metric_code: item for item in definitions}
     if metric_code:
         definitions = [item for item in definitions if item.metric_code == metric_code]
     if db_type:
         definitions = [item for item in definitions if _metric_supports_db_type(item, db_type.lower(), include_unsupported=True)]
     if metric_code and not definitions:
         raise errors.InvalidRequest(f"metric_code not found or inactive: {metric_code}")
+    _CLOCK_REFERENCE[0] = tuple(getattr(config, "clock_reference", ()) or ())
 
     overrides = load_metric_importance_overrides(
         DEFAULT_OVERRIDES_PATH,
@@ -446,6 +534,10 @@ def collect_metrics(
                 f"{', '.join(unversioned)} states none, and every variant would match it.")
     secrets = {} if dry_run else data_sources.load_secret_text(DEFAULT_DATA_DIR)
     store = None if dry_run or test_run else MetricStore.from_config(config)
+    # A test run inserts nothing, and still reads what store_reads declare: its figure is compared with the
+    # pages' for the same hour (plan 20261211, section 7). A dry run connects to nothing.
+    _STORE_READER[0] = store if store is not None else (
+        MetricStore.from_config(config) if test_run and any(item.store_reads for item in definitions) else None)
 
     tally = _Tally()
     if not targets:
@@ -472,7 +564,8 @@ def collect_metrics(
         try:
             planned = _plan_target(target=target, definitions=definitions, overrides=overrides,
                                    started=started, dry_run=dry_run,
-                                   include_windowed=include_windowed, tally=tally, quiet=quiet)
+                                   include_windowed=include_windowed, tally=tally, quiet=quiet,
+                                   catalog=catalog)
         except Exception as exc:  # noqa: BLE001 - one target must not end the pass (F3.1).
             _target_failed(target, exc, tally)
             continue
@@ -622,6 +715,8 @@ def collect_metrics(
 
     finished = datetime.now(timezone.utc)
     message = _summary_message(tally.messages)
+    if test_run:
+        _print_readiness()
     if store is not None and run_id is not None:
         store.finish_run(
             run_id=run_id,
@@ -639,50 +734,6 @@ def collect_metrics(
         # no index on run_id - unbounded, the read was a scan of ~15 million rows every pass.
         store.rebuild_target_health(run_id=run_id, since=started_at)
     return summary(run_id, finished, message)
-
-
-def _change_results(
-    *,
-    metric: MetricDefinition,
-    target: MetricTarget,
-    importance: int,
-    results: list[MetricResult],
-    store: MetricStore,
-) -> list[MetricResult]:
-    """One row per change between this read of an inventory metric and the read before it (1.324).
-
-    The first read is the baseline: with no earlier read there is nothing to hold it to. A read
-    that **failed** - its one row has no item and is not OK - reports nothing and is never a
-    baseline: "could not read the host" is the collector's own failure row, not "every
-    administrator was removed". A change of a kind the metric does not state is not reported.
-    """
-    if any(item.metric_item is None and item.status.upper() not in {"OK", "LOGGING"} for item in results):
-        return []
-    collected_at = results[0].collected_at if results else ""
-    try:
-        previous = store.fetch_previous_read(target_id=target.target_id, metric_code=metric.metric_code,
-                                             before=collected_at)
-    except Exception as exc:  # noqa: BLE001 - the read itself is good; a store hiccup must not lose it.
-        _print_line(f"[METRIC][CHANGE] {target.target_id} {metric.metric_code}: the read before this one "
-                    f"could not be fetched, so no change is reported this time: {exc}")
-        return []
-    if not previous:
-        return []
-    previous_at = as_text(previous[0]["collected_at"])
-    rows: list[MetricResult] = []
-    for found in change_alert.changes(previous, results):
-        status = metric.change_alert.get(found["kind"])
-        if not status:
-            continue
-        item = change_alert.change_item(found)
-        status, message = _apply_metric_result_overrides(
-            metric=metric, target=target, metric_item=item,
-            metric_value=found["after"] or found["before"], status=status,
-            message=change_alert.change_message(found, previous_at=previous_at, current_at=collected_at))
-        rows.append(_metric_result(metric, target, importance, collected_at, metric_item=item,
-                                   metric_value=found["after"] or found["before"],
-                                   metric_unit=change_alert.CHANGE_UNIT, status=status, message=message))
-    return rows
 
 
 def _target_failed(target: MetricTarget, exc: Exception, tally: _Tally) -> None:
@@ -708,14 +759,28 @@ def _still_due(
     tally: _Tally,
     quiet: bool,
 ) -> list[tuple[MetricTarget, MetricDefinition, int]]:
-    """The items whose interval has elapsed, read for all of them in one store query."""
-    times = store.latest_result_times(pairs=[(target.target_id, metric.metric_code) for target, metric, _ in items])
+    """The items whose interval has elapsed, read for all of them in one store query.
+
+    A store metric reading its own target has no interval of its own: it is due when its source is, in the
+    same pass (:func:`_follows_source`) - the source comes before it in the catalog, so in ``items``.
+    """
+    times = store.latest_result_times(pairs=[(target.target_id, metric.metric_code) for target, metric, _ in items
+                                             if not _follows_source(metric)])
     due = []
+    ran: set[tuple[str, str]] = set()
     for target, metric, importance in items:
+        source = _follows_source(metric)
+        if source:
+            if (target.target_id, source) not in ran:
+                _skip_follower(target=target, metric=metric, source=source, tally=tally, quiet=quiet)
+                continue
+            due.append((target, metric, importance))
+            continue
         last, success = times.get((target.target_id, metric.metric_code), (None, None))
         if not _is_metric_due(last=last, success=success, metric=metric, target=target, now=now):
             _skip_interval(target=target, metric=metric, tally=tally, quiet=quiet)
             continue
+        ran.add((target.target_id, metric.metric_code))
         due.append((target, metric, importance))
     return due
 
@@ -756,9 +821,8 @@ def _collect_one_metric(
         if metric.collector_type == "cmd":
             command_meta = _run_command_file(metric=metric, target=target, secrets=secrets)
             return command_meta.rows, command_meta
-        if metric.collector_type == "docker":
-            command_meta = _run_docker_metric(metric=metric, target=target, secrets=secrets)
-            return command_meta.rows, command_meta
+        if metric.collector_type in {"docker", "store"}:
+            return batch.run_one(target, secrets, _prepare(metric, target, secrets))
         raise UnsupportedCollectorType(f"Unsupported collector_type: {metric.collector_type}")
 
     return _results(metric, target, importance, collected_at, produce)
@@ -782,8 +846,8 @@ def _collect_metric_batch(
             prepared.append(_prepare(metric, target, secrets))
         except Exception as exc:  # noqa: BLE001 - this metric's failure is its result.
             prepared.append(exc)
-    items = [entry.item for entry in prepared if isinstance(entry, Prepared)]
-    answers = iter(batch.run(target, secrets, items) if items else [])
+    runnable = [entry for entry in prepared if isinstance(entry, Prepared)]
+    answers = iter(batch.run_prepared(target, secrets, runnable) if runnable else [])
     outcomes: list[list[MetricResult]] = []
     for (metric, importance), entry in zip(planned, prepared):
         if isinstance(entry, Exception):
@@ -807,18 +871,167 @@ def _prepare(metric: MetricDefinition, target: MetricTarget, secrets: dict[str, 
     """The item for one metric, whose ``interpret`` answers ``(rows, command_meta)``."""
     if metric.collector_type == "sql":
         sql = _prepare_sql_file(metric=metric, target=target, secrets=secrets)
-        return Prepared(item=sql.item, interpret=lambda answer: (
-            sql.interpret(answer), SqlExecution(execution_time=_optional_float(answer.get("duration_seconds")))))
-    if metric.collector_type in {"cmd", "docker"}:
-        prepare = _prepare_command_file if metric.collector_type == "cmd" else _prepare_docker_metric
-        command = prepare(metric=metric, target=target, secrets=secrets)
 
-        def interpret(answer: dict[str, Any]) -> tuple[list[dict[str, Any]], CommandExecution]:
+        def read_sql(answer: dict[str, Any]) -> tuple[list[dict[str, Any]], SqlExecution]:
+            return sql.interpret(answer), SqlExecution(execution_time=_optional_float(answer.get("duration_seconds")))
+
+        if metric.grader is not None:
+            return _graded(metric, target, sql.item, read_sql)
+        return Prepared(item=sql.item, interpret=read_sql)
+    if metric.collector_type in {"cmd", "docker", "store"}:
+        prepare = {"cmd": _prepare_command_file, "docker": _prepare_docker_metric,
+                   "store": _prepare_store_file}[metric.collector_type]
+        # A graded metric's store reads go to its grader, the file that compares (2.1.0).
+        handover, handed = (_store_handover(metric, target) if metric.store_reads and metric.grader is None
+                            else (None, set()))
+        command = prepare(metric=metric, target=target, secrets=secrets, store_reads=handover)
+
+        def read_command(answer: dict[str, Any]) -> tuple[list[dict[str, Any]], CommandExecution]:
             meta = command.interpret(answer)
-            return meta.rows, meta
+            rows = meta.rows
+            if handover is not None:
+                rows = _checked_sources(rows, handed=handed, metric=metric, target=target)
+            return rows, meta
 
-        return Prepared(item=command.item, interpret=interpret)
+        if metric.grader is not None:
+            return _graded(metric, target, command.item, read_command)
+        return Prepared(item=command.item, interpret=read_command)
     raise UnsupportedCollectorType(f"Unsupported collector_type: {metric.collector_type}")
+
+
+def _graded(metric: MetricDefinition, target: MetricTarget, item: dict[str, Any],
+            read: Callable[[dict[str, Any]], tuple[list[dict[str, Any]], Any]]) -> Prepared:
+    """A metric whose rows its grader file grades on this node, once its collector has answered (R58).
+
+    The engine hands over what the catalog's ``grader`` declares and grades nothing: the collector's rows
+    and, of this node's own reading (``node_reads``), the window ``metric-batch`` measured around the item
+    and what it was around, this node's offset from ``config.json`` ``clock.reference`` and the zone
+    dbabrain shows - one JSON value in :data:`GRADER_READING_ENV` - beside the metric's ``collector_env``
+    (a target's own written over it) and, when declared, its ``store_reads`` in ``DBABRAIN_STORE_READS``.
+    All of it rides in the grader's own ``metric-batch`` item (R09). A collector that failed or read no row
+    is not graded: its failure, or the engine's NO_DATA, is the result as for any metric.
+    """
+    grader = metric.grader
+    assert grader is not None
+    reads = set(grader.node_reads)
+    reference = list(_CLOCK_REFERENCE[0]) if "reference" in reads else []
+    if "window" in reads:
+        # metric-batch's clock request: it times the item and, given servers, asks them right after.
+        item = {**item, "clock": {"reference": reference, "timeout_seconds": grader.reference_timeout_seconds or 0}}
+    handover, handed = _store_handover(metric, target) if metric.store_reads else (None, set())
+    env = _collector_env(metric=metric, target=target, store_reads=handover, env_secrets=False)
+
+    def then(answer: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            rows, _meta = read(answer)
+        except Exception:  # noqa: BLE001 - the collector's own failure is its result, read by interpret
+            return None
+        if not rows:
+            return None
+        measured = answer.get("clock") if isinstance(answer.get("clock"), dict) else {}
+        reading: dict[str, Any] = {"rows": rows}
+        if "window" in reads:
+            reading["window"] = {name: measured.get(name) for name in ("sent_at", "received_at", "around")}
+        if "reference" in reads:
+            reading["reference"] = {"servers": reference, "answer": measured.get("reference")}
+        if "display_zone" in reads:
+            reading["display_zone"] = display_declaration()
+        return _prepare_local(grader.path, timeout_seconds=metric.default_timeout,
+                              collector_env={**env, GRADER_READING_ENV: json.dumps(reading, default=str)},
+                              item_id=f"{metric.metric_code}:grader").item
+
+    def interpret(answer: dict[str, Any]) -> tuple[list[dict[str, Any]], Any]:
+        rows, meta = read(answer)
+        if not rows:
+            return rows, meta
+        followed = answer.get(batch.THEN_KEY)
+        if not isinstance(followed, dict):
+            raise MetricCommandError(f"its grader {grader.file} was not run.")
+        graded = _command_execution(followed).rows
+        if handover is not None:
+            graded = _checked_sources(graded, handed=handed, metric=metric, target=target)
+        return graded, (dataclass_replace(meta, rows=graded) if isinstance(meta, CommandExecution) else meta)
+
+    return Prepared(item=item, interpret=interpret, then=then)
+
+
+def _store_handover(metric: MetricDefinition, target: MetricTarget) -> tuple[str, set[str]]:
+    """What ``store_reads`` declares, read from the store and serialised for ``DBABRAIN_STORE_READS`` - and
+    the result ids it carries, the only ones a row of this run may name as its source (plan 20261211, 3/3a).
+
+    ``state`` is ``ok`` (reads found), ``none`` (no read in ``max_age_seconds``: a first read, or a
+    source that has not run) or ``store_error`` (the store could not answer, or this pass has none) - never
+    silently empty, so the collector's row can say which. Each read is ``{collected_at, items: {item:
+    {result_id, metric_code, <field>...}}}``, newest first; only the declared fields travel, a message
+    field parsed by the parser the pages use (``lib.interval_rates.message_fields``), ``null`` when the row
+    does not carry it. A read whose rows have no item (an empty read that was OK) is a read with no items.
+    """
+    declared = metric.store_reads or {}
+    now = datetime.now(timezone.utc)
+    body: dict[str, Any] = {"state": "none", "metric_code": declared["metric_code"], "target": declared["target"],
+                            "as_of": _format_utc(now), "reads": []}
+    reader = _STORE_READER[0]
+    if reader is None:
+        body.update(state="store_error", error="no store is open in this pass")
+        return json.dumps(body, ensure_ascii=False), set()
+    server = str(target.server_id or "").strip()
+    scope = ({"server_id": server} if declared["target"] == "same_server" and server
+             else {"target_id": target.target_id})
+    try:
+        rows = reader.fetch_reads(metric_code=declared["metric_code"], items=declared["items"],
+                                  statuses=declared["statuses"], reads=declared["reads"],
+                                  newer_than=_format_utc(now - timedelta(seconds=declared["max_age_seconds"])),
+                                  **scope)
+    except Exception as exc:  # noqa: BLE001 - the collector says the store could not answer, in its row
+        body.update(state="store_error", error=" ".join(f"{type(exc).__name__}: {exc}".split())[:500])
+        return json.dumps(body, ensure_ascii=False), set()
+    reads: dict[str, dict[str, Any]] = {}
+    handed: set[str] = set()
+    for row in rows:
+        at = as_text(row["collected_at"])
+        entry = reads.setdefault(at, {"collected_at": at, "items": {}})
+        if row["metric_item"] is None:
+            continue
+        fields = message_fields(row["message"])
+        values: dict[str, Any] = {"result_id": int(row["result_id"]), "metric_code": as_text(row["metric_code"])}
+        if declared["target"] == "same_server":
+            values["target_id"] = as_text(row["target_id"])
+        for name in declared["fields"]:
+            values[name] = _optional_text(row[name]) if name in STORE_READS_COLUMNS else fields.get(name)
+        entry["items"][as_text(row["metric_item"])] = values
+        handed.add(str(int(row["result_id"])))
+    body.update(state="ok" if reads else "none", reads=list(reads.values()))
+    return json.dumps(body, ensure_ascii=False), handed
+
+
+#: ``source_metric=... , source_ids=... , source_at=...`` - each pair with the comma before it, as a
+#: collector writes them into its message.
+_SOURCE_PAIR_RE = re.compile(r"(?:,\s*|^\s*)(?:" + "|".join(SOURCE_PAIRS) + r")=[^,]*", re.IGNORECASE)
+
+
+def _checked_sources(rows: list[dict[str, Any]], *, handed: set[str], metric: MetricDefinition,
+                     target: MetricTarget) -> list[dict[str, Any]]:
+    """Each row's ``source_ids`` held to the ids this run was handed (plan 20261211, 3a).
+
+    A collector cannot cite a row it was never given: such a row is kept, its source pairs are cut from its
+    message, and the run line names the mistake - the collector's, to fix in its file. Read back with the
+    parser that reads them on the pages, so what is checked is what a page will read.
+    """
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        cited = message_fields(row.get("message")).get("source_ids")
+        if cited is None:
+            continue
+        ids = [part.strip() for part in cited.split("|") if part.strip()]
+        foreign = [value for value in ids if value not in handed]
+        if not foreign and ids:
+            continue
+        row["message"] = _SOURCE_PAIR_RE.sub("", str(row.get("message") or "")).strip().lstrip(",").strip()
+        _print_line(f"[METRIC][SOURCES] {target.target_id} {metric.metric_code}: the collector named result "
+                    f"id(s) {', '.join(foreign) or '<none>'} it was not handed in {STORE_READS_ENV}; "
+                    "its source pairs were cut from the row.")
+    return rows
 
 
 def _results(
@@ -835,7 +1048,6 @@ def _results(
             if metric.empty_result_is_ok:
                 return [_metric_result(metric, target, importance, collected_at, status="OK", message="SQL returned no rows.")]
             return [_metric_result(metric, target, importance, collected_at, status="NO_DATA", message="Collector returned no rows.")]
-        rows = _apply_postgresql_collection_policy(metric=metric, target=target, rows=rows)
         _validate_normalized_rows(rows, context=metric.metric_code)
         return [
             _row_to_result(
@@ -911,7 +1123,7 @@ def _prepare_sql_file(*, metric: MetricDefinition, target: MetricTarget, secrets
     # The numbers configuration states for this metric, written into the DECLAREs that carry
     # their defaults. A setting the file does not declare raises - and is recorded on this
     # metric for this target, like any other failure to prepare it.
-    sql_text = apply_sql_settings(sql_text, _sql_settings_for(metric, path))
+    sql_text = apply_sql_settings(sql_text, _sql_settings_for(metric, path, target))
     sql = prepare_sql(
         target=target,
         sql_text=sql_text,
@@ -931,40 +1143,12 @@ def _prepare_sql_file(*, metric: MetricDefinition, target: MetricTarget, secrets
     return Prepared(item=sql.item, interpret=interpret)
 
 
-def _apply_postgresql_collection_policy(
-    *, metric: MetricDefinition, target: MetricTarget, rows: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """Apply role-aware expectations that SQL cannot safely infer from the cluster."""
-    if target.db_type not in {"postgresql", "postgres"} or metric.metric_code != "POSTGRES_REPLICATION":
-        return rows
-    expected = int((target.metrics_config or {}).get("expected_replica_count", 0))
-    primary_rows = [row for row in rows if "role=primary" in str(row.get("message") or "")]
-    no_replica_rows = [row for row in rows if str(row.get("metric_item") or "") == "replication"]
-    connected = len(primary_rows)
-    if no_replica_rows and expected == 0:
-        for row in no_replica_rows:
-            row.update(
-                metric_value="0",
-                metric_unit="replicas",
-                status="OK",
-                message="role=primary, connected_replicas=0, expected_replicas=0; standalone primary is healthy.",
-            )
-    elif primary_rows and connected < expected:
-        for row in primary_rows:
-            row["status"] = "CRITICAL"
-            row["message"] = f"{row.get('message')}; connected_replicas={connected}, expected_replicas={expected}"
-    elif no_replica_rows and expected > 0:
-        for row in no_replica_rows:
-            row["status"] = "CRITICAL"
-            row["message"] = f"role=primary, connected_replicas=0, expected_replicas={expected}"
-    return rows
-
-
 def _run_docker_metric(*, metric: MetricDefinition, target: MetricTarget, secrets: dict[str, str]) -> CommandExecution:
     return batch.run_one(target, secrets, _prepare_docker_metric(metric=metric, target=target, secrets=secrets))
 
 
-def _prepare_docker_metric(*, metric: MetricDefinition, target: MetricTarget, secrets: dict[str, str]) -> Prepared:
+def _prepare_docker_metric(*, metric: MetricDefinition, target: MetricTarget, secrets: dict[str, str],
+                           store_reads: str | None = None) -> Prepared:
     """Collect one container's stats/state by running the metric's docker script with the
     target's container name in ``DOCKER_CONTAINER``.
 
@@ -986,7 +1170,7 @@ def _prepare_docker_metric(*, metric: MetricDefinition, target: MetricTarget, se
     path = _resolve_metric_file_path(metric, target)
     if path is None:
         raise errors.InvalidConfig(f"Docker metric script is not resolved: {metric.metric_code}")
-    collector_env = _collector_env(metric=metric, target=target, secrets=secrets)
+    collector_env = _collector_env(metric=metric, target=target, secrets=secrets, store_reads=store_reads)
     if not container:
         # The host-install half of a ``host_fallback`` metric: the same script, no DOCKER_CONTAINER,
         # run on the host the target's cmd_access logs into - never on the worker, whose files are
@@ -1007,7 +1191,8 @@ def _run_command_file(*, metric: MetricDefinition, target: MetricTarget, secrets
     return batch.run_one(target, secrets, _prepare_command_file(metric=metric, target=target, secrets=secrets))
 
 
-def _prepare_command_file(*, metric: MetricDefinition, target: MetricTarget, secrets: dict[str, str]) -> Prepared:
+def _prepare_command_file(*, metric: MetricDefinition, target: MetricTarget, secrets: dict[str, str],
+                          store_reads: str | None = None) -> Prepared:
     path = _resolve_metric_file_path(metric, target)
     if path is None:
         raise errors.InvalidConfig(f"Metric command path is not resolved: {metric.metric_code}")
@@ -1019,7 +1204,7 @@ def _prepare_command_file(*, metric: MetricDefinition, target: MetricTarget, sec
     if cmd_access.get("error"):
         raise errors.InvalidConfig(str(cmd_access["error"]))
     method = str(cmd_access.get("method") or "").strip().lower()
-    collector_env = _collector_env(metric=metric, target=target, secrets=secrets)
+    collector_env = _collector_env(metric=metric, target=target, secrets=secrets, store_reads=store_reads)
     if method == "local":
         # `local` runs the script inside the collector (the worker container). Pointed at another
         # machine it does not fail — it succeeds and files THIS host's numbers under that host's
@@ -1036,15 +1221,22 @@ def _prepare_command_file(*, metric: MetricDefinition, target: MetricTarget, sec
         return _prepare_remote(Path(path), target=target, timeout_seconds=metric.default_timeout,
                                collector_env=collector_env, shell=SHELL_POWERSHELL,
                                item_id=metric.metric_code)
+    if method == "wmi":
+        # The variant chosen for a WMI host is VBScript (_variants_for_transport); cmd otherwise.
+        return _prepare_remote(Path(path), target=target, timeout_seconds=metric.default_timeout,
+                               collector_env=collector_env, shell=_remote_shell_for(Path(path), target),
+                               item_id=metric.metric_code)
     raise UnsupportedExecutionMethod(f"Unsupported cmd_access.method: {method or '<missing>'}")
 
 
 def _collector_env(
-    *, metric: MetricDefinition, target: MetricTarget, secrets: dict[str, str] | None = None
+    *, metric: MetricDefinition, target: MetricTarget, secrets: dict[str, str] | None = None,
+    store_reads: str | None = None, env_secrets: bool = True,
 ) -> dict[str, str]:
     """Per-target inputs for a cmd collector, as environment variables the script reads.
 
-    Declared in db_instances.json, target-wide and/or per metric (the per-metric block wins)::
+    The metric states its defaults in metric_definitions.json (``collector_env``, 1.552); a target
+    writes over them in db_instances.json, target-wide and/or per metric (the per-metric block wins)::
 
         "metrics": {
           "collector_env": {"OS_SERVICE_NAMES": "W32Time"},
@@ -1080,7 +1272,8 @@ def _collector_env(
         for name in metric.target_env:
             if identity.get(name):
                 resolved[name] = identity[name]
-    for source in (metrics_cfg.get("collector_env"), override_cfg.get("collector_env")):
+    # The metric's own defaults first (metric_definitions.json, 1.552), so a target's word wins.
+    for source in (metric.collector_env, metrics_cfg.get("collector_env"), override_cfg.get("collector_env")):
         if not isinstance(source, dict):
             continue
         for key, value in source.items():
@@ -1093,7 +1286,8 @@ def _collector_env(
                     "Use env_secrets, which takes a ref into the encrypted store instead of a value."
                 )
             resolved[name] = str(value)
-    for source in (metrics_cfg.get("env_secrets"), override_cfg.get("env_secrets")):
+    # A grader runs on this node and reads the reading it is handed, never a secret: none is resolved for it.
+    for source in ((metrics_cfg.get("env_secrets"), override_cfg.get("env_secrets")) if env_secrets else ()):
         if not isinstance(source, dict):
             continue
         for key, ref in source.items():
@@ -1110,7 +1304,27 @@ def _collector_env(
                     "--key/--key-base64 so the store can be read."
                 )
             resolved[name] = value
+    # Earlier results of dbabrain's own store, as the catalog declares them (store_reads, 2.1.0). Last, so
+    # nothing a target states can stand in for it: a DBABRAIN_* name is refused in collector_env.
+    if store_reads is not None:
+        resolved[STORE_READS_ENV] = store_reads
     return resolved
+
+
+def _prepare_store_file(*, metric: MetricDefinition, target: MetricTarget, secrets: dict[str, str],
+                        store_reads: str | None = None) -> Prepared:
+    """A ``store`` metric (2.1.0): its Python file run on this node, like a ``local`` cmd collector.
+
+    It reaches no host and no database - its input is ``DBABRAIN_STORE_READS`` and its ``collector_env`` -
+    and answers the five normalized columns like every collector. So it runs for every engine and every
+    host the same way, and offline from a JSON fixture.
+    """
+    path = _resolve_metric_file_path(metric, target)
+    if path is None:
+        raise errors.InvalidConfig(f"Metric store file is not resolved: {metric.metric_code}")
+    collector_env = _collector_env(metric=metric, target=target, secrets=secrets, store_reads=store_reads)
+    return _prepare_local(Path(path), timeout_seconds=metric.default_timeout, collector_env=collector_env,
+                          item_id=metric.metric_code)
 
 
 def _target_identity(target: MetricTarget) -> dict[str, str]:
@@ -1203,6 +1417,8 @@ def _remote_shell_for(path: Path, target: MetricTarget) -> str:
     ``cmd_access.shell`` was left unset."""
     if path.suffix.lower() == ".ps1":
         return SHELL_POWERSHELL
+    if path.suffix.lower() == ".vbs":
+        return SHELL_VBSCRIPT
     declared = str((target.cmd_access or {}).get("shell") or "").strip().lower()
     return declared or SHELL_BASH
 
@@ -1333,8 +1549,16 @@ def _row_to_result(
     metric_item = _optional_text(row.get("metric_item"))
     metric_value = _optional_text(row.get("metric_value"))
     metric_unit = _optional_text(row.get("metric_unit"))
-    status = str(row.get("status") or "OK").upper()
+    status = metric_status.normalize(row.get("status") or "OK")
     message = _optional_text(row.get("message"))
+    # A script that caught its own failure prints UNKNOWN (the output contract). That is a failed
+    # collection, not a reading: graded as the metric grades one - OS_SERVICE_INVENTORY's LOGGING,
+    # most metrics' WARNING - exactly as when the engine catches the failure itself, and filed as
+    # the monitoring failing. It used to be stored as UNKNOWN, which the readers took for a warning
+    # even on a metric the operator had asked never to alert.
+    collector_failed = status == metric_status.COLLECTION_FAILED
+    if collector_failed:
+        status = metric_status.normalize(metric.execution_error_severity)
     status, message = _apply_threshold_override(
         metric=metric, target=target, metric_value=metric_value, status=status, message=message
     )
@@ -1346,7 +1570,6 @@ def _row_to_result(
         status=status,
         message=message,
     )
-    status, message = _apply_data_validity_policy(metric=metric, metric_item=metric_item, metric_value=metric_value, status=status, message=message)
     return _metric_result(
         metric,
         target,
@@ -1361,6 +1584,7 @@ def _row_to_result(
         raw_stderr=command_meta.raw_stderr if command_meta else None,
         exit_code=command_meta.exit_code if command_meta else None,
         execution_time=command_meta.execution_time if command_meta else None,
+        collector_failed=collector_failed,
     )
 
 
@@ -1394,7 +1618,14 @@ def _metric_result(
     # `MetricStore.fetch_metric_freshness`, so those rows made the Metric coverage panel report
     # healthy metrics as failing — the monitoring lying about itself, which is the one thing it
     # may never do.
-    is_finding = str(status or "").upper() in {"ERROR", "WARNING", "WARN", "NO_DATA", "CRITICAL"}
+    # Stored in one spelling: the store's CHECK takes metric_status.RESULT_STATUSES only, and a row
+    # outside it would fail its whole batch - so a status nothing here knows is kept as ERROR with
+    # the word it came with, never dropped and never written as it came.
+    status = metric_status.normalize(status)
+    if not metric_status.is_stored(status):
+        message = _append_policy_note(message, f"status {status or '<empty>'} is not a metric status, stored as ERROR")
+        status = "ERROR"
+    is_finding = status in {"ERROR", "WARNING", "NO_DATA", "CRITICAL"}
     if not is_finding:
         error_type = None
     elif collector_failed:
@@ -1468,6 +1699,25 @@ def _print_metric_progress(
     )
 
 
+def _print_readiness() -> None:
+    """The rights the login lacks, one per line with the metrics that need it - what to grant before the target is
+    switched on (G-13). ``READINESS ... none`` when no error was about rights."""
+    gaps: dict[str, list[str]] = {}
+    for target_id, metric_code, item, right in _TEST_GAPS:
+        gaps.setdefault(right, [])
+        label = f"{metric_code}{'/' + item if item else ''}"
+        if label not in gaps[right]:
+            gaps[right].append(label)
+    targets = sorted({entry[0] for entry in _TEST_GAPS})
+    if not gaps:
+        _print_line("READINESS rights the login lacks: none (no error of this trial was about rights)")
+    else:
+        lines = [f"READINESS target={','.join(targets)} rights the login lacks: {len(gaps)}"]
+        lines += [f"  {right} <- {', '.join(metrics)}" for right, metrics in sorted(gaps.items())]
+        _print_line("\n".join(lines))
+    _TEST_GAPS.clear()
+
+
 def _print_test_rows(*, target: MetricTarget, metric: MetricDefinition, results: list[MetricResult]) -> None:
     """A test run's answer: every row, as the metric graded it - what the store would have kept."""
     lines = [f"TEST target={target.target_id} metric={metric.metric_code} "
@@ -1526,26 +1776,6 @@ def _exception_status(exc: Exception, metric: MetricDefinition) -> str:
     if resolve_failure_phase(exc) == PHASE_CONNECT:
         return metric.connection_error_severity
     return metric.execution_error_severity
-
-
-def _apply_data_validity_policy(
-    *,
-    metric: MetricDefinition,
-    metric_item: str | None,
-    metric_value: str | None,
-    status: str,
-    message: str | None,
-) -> tuple[str, str | None]:
-    if metric.metric_code != "SYSTEM_CPU_MEMORY":
-        return status, message
-    item = str(metric_item or "").lower()
-    if "memory" not in item:
-        return status, message
-    value = _optional_float(metric_value)
-    if value is not None and value > 100:
-        detail = f"METRIC_DATA_INVALID: physical memory percent is {value:g}, expected <= 100."
-        return "WARNING", _append_policy_note(message, detail) if message else detail
-    return status, message
 
 
 SUPPORTED_COLLECTOR_TYPES_FOR_TARGET = ("sql", "cmd", "docker", "k8s")
@@ -1708,7 +1938,7 @@ def _metric_item_override_config(metric_cfg: dict[str, Any], metric_item: str | 
 
 
 # Statuses a severity_map remap may use as a source or destination.
-_OVERRIDE_STATUSES = {"OK", "LOGGING", "WARNING", "CRITICAL", "ERROR", "NO_DATA"}
+_OVERRIDE_STATUSES = set(metric_status.RESULT_STATUSES)
 
 
 def _resolve_severity_map(
@@ -1845,8 +2075,10 @@ def _repeat_interval_for(metric: MetricDefinition, target: MetricTarget) -> int:
 
 
 
-def _sql_settings_for(metric: MetricDefinition, path: Path | None) -> dict[str, Any]:
-    """The metric's ``sql_settings`` with those of the variant that runs ``path`` written over them.
+def _sql_settings_for(metric: MetricDefinition, path: Path | None,
+                      target: MetricTarget | None = None) -> dict[str, Any]:
+    """The metric's ``sql_settings`` with those of the variant that runs ``path`` written over them, and
+    the target's own (``metrics.metric_overrides.<CODE>.sql_settings`` in db_instances.json) over both.
 
     A metric-wide setting is applied to every variant, and a variant that does not declare it fails,
     which is the point of the rule. A number that is one engine's goes on that engine's variants:
@@ -1859,6 +2091,14 @@ def _sql_settings_for(metric: MetricDefinition, path: Path | None) -> dict[str, 
         if path is not None and variant.path == path:
             settings.update(variant.sql_settings)
             break
+    # A fact of one target - how many standbys a primary is meant to have (2.1.0) - is that target's word,
+    # per metric: a setting the file does not declare fails that metric on that target, as any does.
+    if target is not None:
+        stated = _metric_override_config(target, metric.metric_code).get("sql_settings")
+        if stated is not None and not isinstance(stated, dict):
+            raise errors.InvalidConfig(f"metric_overrides.{metric.metric_code}.sql_settings on {target.target_id} "
+                                       "must be an object of name: number.")
+        settings.update(stated or {})
     return settings
 
 
@@ -1899,7 +2139,8 @@ def _resolve_metric_file_path(metric: MetricDefinition, target: MetricTarget) ->
             )
         if profile.platform not in SUPPORTED_CMD_PLATFORMS:
             raise errors.InvalidConfig(f"Unsupported target platform for cmd metric: {profile.platform}")
-        variants = candidate_variants(metric.variants, profile, match_platform=True)
+        variants = _variants_for_transport(
+            candidate_variants(metric.variants, profile, match_platform=True), target)
     else:
         variants = candidate_variants(metric.variants, profile)
     if not variants:
@@ -1920,6 +2161,18 @@ def _metric_supports_db_type(metric: MetricDefinition, db_type: str, *, include_
             for variant in metric.variants
         )
     return metric.db_type in {normalized, "all", "multi", "*"}
+
+
+def _cmd_method(target: MetricTarget) -> str:
+    return str((target.cmd_access or {}).get("method") or "").strip().lower()
+
+
+def _variants_for_transport(variants: list[Any], target: MetricTarget) -> list[Any]:
+    """The cmd variants this target's way in can run: a host reached over WMI runs its ``method:
+    wmi`` variants (VBScript) and nothing else; every other host runs every variant but those."""
+    if _cmd_method(target) == "wmi":
+        return [variant for variant in variants if getattr(variant, "method", "") == "wmi"]
+    return [variant for variant in variants if not getattr(variant, "method", "")]
 
 
 def _metric_unsupported_reason(metric: MetricDefinition, target: MetricTarget) -> str:
@@ -1951,7 +2204,22 @@ def _metric_unsupported_reason(metric: MetricDefinition, target: MetricTarget) -
         if variant.db_type in {target.db_type, "all", "multi", "*", ""}
     ]
     if metric.collector_type == "cmd" and target.platform:
-        variants = [variant for variant in variants if not variant.platform or variant.platform == target.platform]
+        on_platform = [variant for variant in variants if not variant.platform or variant.platform == target.platform]
+        if variants and not on_platform:
+            # A host metric written for one OS only (2.1.0: the Linux USE checklist's - steal, run
+            # queue, inodes - have no Windows counterpart) is not applicable on the other, rather
+            # than an error on every Windows host every cycle; no cmd metric has a top-level path.
+            platforms = ", ".join(sorted({str(variant.platform) for variant in variants if variant.platform}))
+            return f"no {target.platform} variant: this metric reads {platforms} hosts only"
+        variants = on_platform
+    if metric.collector_type == "cmd":
+        by_transport = _variants_for_transport(variants, target)
+        if _cmd_method(target) == "wmi" and not by_transport:
+            # Not applicable rather than failing every cycle: the host has no PowerShell, and a
+            # metric with no VBScript has nothing it can run there.
+            return ("no WMI variant: this host is reached over cmd_access method wmi (cmd.exe and "
+                    "cscript, no PowerShell) and this metric has no VBScript")
+        variants = by_transport
     if not variants:
         if metric.db_type in {target.db_type, "all", "multi", "*"}:
             return ""

@@ -46,7 +46,7 @@ alias of it.
 directory, its own CLI and its own doc. There is no component that quietly is neither.
 
 > **Every component has a doc, and every doc has a component** — both directions, enforced by
-> `tests/test_docs_cover_every_component.py`. A component is not finished until its doc exists.
+> `tests/tree/test_docs_cover_every_component.py`. A component is not finished until its doc exists.
 >
 > That guard exists because of `lib`. It was split out of `common`, grew to 46 modules and roughly
 > 6,500 lines — the second-largest thing in the tree — and stayed undocumented for two days with a
@@ -96,7 +96,7 @@ shaped as they are.
 
 ### An app never imports another app
 
-`tests/test_import_boundaries.py::test_an_app_never_imports_another_app`
+`tests/tree/test_import_boundaries.py::test_an_app_never_imports_another_app`
 
 Nor does it run another app's CLI (R42, empty since 0.24.0): what two apps share is a rule in
 `lib` - reading a piece of configuration included - or an operation in `common`, reached through
@@ -105,7 +105,7 @@ function that owns their shape.
 
 ### A shared layer never imports an app
 
-`tests/test_import_boundaries.py::test_a_shared_layer_never_imports_an_app`
+`tests/tree/test_import_boundaries.py::test_a_shared_layer_never_imports_an_app`
 
 `common`, `db`, `logging_ops`, `lib` and `transport` sit *below* every app, so an import pointing back up
 inverts the layering. This one is checked because it is invisible at run time: Python resolves the
@@ -120,7 +120,7 @@ one deletes an allowance whose module is gone, one deletes an allowance nobody u
 
 ### An app does not import `common`
 
-`tests/test_app_common_imports.py::test_an_app_imports_no_common_module_outside_the_baseline`
+`tests/tree/test_app_common_imports.py::test_an_app_imports_no_common_module_outside_the_baseline`
 
 It runs `python -m dbabrain.common.cli <command> '<json>'` instead, through `transport`. The
 baseline was a shrinking allow-list with a per-entry reason, and a second test fails when an entry
@@ -138,7 +138,7 @@ stops being used, so the list could only get smaller - and it is empty now.
 
 ### `common` starts no processes
 
-`tests/test_import_boundaries.py::test_common_never_launches_a_dbabrain_cli`
+`tests/tree/test_import_boundaries.py::test_common_never_launches_a_dbabrain_cli`
 
 A shared library that shells out to a CLI has taken a dependency on everything that CLI imports —
 invisible to an import checker and just as binding. Notification routing is the worked example: the
@@ -155,8 +155,8 @@ against a machine that is in no inventory, which is exactly the machine you need
 
 ### `lib` imports nothing from `dbabrain`, and runs no CLI
 
-`tests/test_lib_is_pure.py::test_a_lib_module_imports_nothing_from_dbabrain`
-`tests/test_lib_is_pure.py::test_a_lib_module_does_not_run_a_cli`
+`tests/lib/test_lib_is_pure.py::test_a_lib_module_imports_nothing_from_dbabrain`
+`tests/lib/test_lib_is_pure.py::test_a_lib_module_does_not_run_a_cli`
 
 The failure mode is undramatic: someone needs one helper, adds one import, and the layer every
 component imports in-process quietly starts pulling configuration, a store connection, or an app
@@ -191,7 +191,7 @@ store, and the password is in the payload, which is why every consumer takes its
 
 ### The row shapes
 
-`tests/test_import_boundaries.py::test_a_shape_module_imports_nothing_at_all`
+`tests/tree/test_import_boundaries.py::test_a_shape_module_imports_nothing_at_all`
 
 The four shapes the store persists live beside the store that writes them, and import nothing at
 all — not even from `lib`. A shape with a dependency stops being a shape.
@@ -311,8 +311,8 @@ Two boundaries in that picture are load-bearing:
 ## 8. Where the configuration comes from
 
 Not from where the code sits. `DBABRAIN_HOME`, then the working directory if it holds `data/` or
-`config.json`, then the package location — guarded by `tests/test_tool_root_resolution.py`, with
-`tests/test_no_self_derived_project_root.py` refusing the `Path(__file__).parents[n]` idiom
+`config.json`, then the package location — guarded by `tests/lib/test_tool_root_resolution.py`, with
+`tests/tree/test_no_self_derived_project_root.py` refusing the `Path(__file__).parents[n]` idiom
 everywhere except the one module allowed to ask where its own code lives.
 
 Full detail in [`docs/configuration.md`](./configuration.md).

@@ -273,9 +273,11 @@ take_backup() {
     # An incremental chains onto its parent's backup_manifest, which sits beside the tars as it sat
     # in the plain directory - so a tar incremental chains onto a plain parent as well.
     if [ "$level" = "FULL" ]; then
+        parent_manifest=""
         bb_args="-D '${target}' ${bb_format} -X stream -c fast --manifest-checksums=CRC32C"
     else
         printf 'incremental_parent=%s\n' "$latest"
+        parent_manifest="${latest}/backup_manifest"
         bb_args="-D '${target}' ${bb_format} -X stream -c fast --manifest-checksums=CRC32C --incremental='${latest}/backup_manifest'"
     fi
     printf 'backup_level=%s where=%s target=%s retention_days=%s\n' \
@@ -405,14 +407,24 @@ fi
 members="$(run_db "cd '${target}' && find . -type f -printf '%P\n' | LC_ALL=C sort | while IFS= read -r f; do printf '%s\t%s\t%s\n' \"\$f\" \"\$(stat -c %s \"\$f\" 2>/dev/null)\" \"\$(sha256sum \"\$f\" 2>/dev/null | cut -d' ' -f1)\"; done")"
 [ -n "$members" ] || die "no file in '${target}' to record."
 host_dir="$(host_path_of "$target")"
+# Where the backup sits in the WAL (2.1.0, 1.570): its manifest's WAL-Ranges - start and end LSN, timeline - and,
+# for an incremental, its parent's, whose earliest start is the INCREMENTAL FROM LSN it was taken from. What the
+# catalog reads a chain by (lib.chain_coordinates) instead of by the order of the backups. Empty when unreadable:
+# the chain is then read by order, as before.
+wal_ranges_of() {
+    run_db "tr -d ' \n\r\t' < '$1' 2>/dev/null | grep -o '\"WAL-Ranges\":\[[^]]*\]' | head -1" 2>/dev/null | tr -d '\t\r\n'
+}
+wal_ranges="$(wal_ranges_of "${target}/backup_manifest")"
+parent_wal_ranges=""
+[ -n "${parent_manifest:-}" ] && parent_wal_ranges="$(wal_ranges_of "$parent_manifest")"
 printf '%s\n' "$members" | while IFS="$(printf '\t')" read -r rel m_size m_sha; do
     [ -n "$rel" ] || continue
     # backup_manifest is a file of this backup, of its level, as every other file of it: retention and
     # the chain of incrementals hold it with them. Known as the manifest by its name.
     m_type="$file_type"
     [ "${#m_sha}" -eq 64 ] || { printf 'warning: could not hash %s/%s\n' "$target" "$rel" >&2; m_sha=""; }
-    printf 'FILE\tdb=%s\ttype=%s\tsize=%s\tsha256=%s\tverify=%s\tencrypted=no\tstart=%s\tnote=%s\thost_path=%s\tcontainer=%s\tpath=%s\n' \
-        "cluster" "$m_type" "${m_size:-}" "$m_sha" "$verify" "${started:-}" "$verify_note" \
+    printf 'FILE\tdb=%s\ttype=%s\tsize=%s\tsha256=%s\tverify=%s\tencrypted=no\tstart=%s\tnote=%s\twal_ranges=%s\tparent_wal_ranges=%s\thost_path=%s\tcontainer=%s\tpath=%s\n' \
+        "cluster" "$m_type" "${m_size:-}" "$m_sha" "$verify" "${started:-}" "$verify_note" "$wal_ranges" "$parent_wal_ranges" \
         "${host_dir:+${host_dir}/${rel}}" "$container" "${target}/${rel}"
 done
 [ "$verify" = "failed" ] && die "pg_verifybackup found the backup in '${target}' does not match its manifest."

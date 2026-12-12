@@ -19,7 +19,7 @@ from dbabrain.logging_ops import (
     setup_app_logger,
 )
 from dbabrain.logging_ops.runtime_stdout import patch_stdout
-from dbabrain.sre import adhoc_cmd
+from dbabrain.sre import adhoc_cmd, run_filled
 from dbabrain.sre.automation import list_known_workflows
 from dbabrain.sre.config import SreOperationalConfig, load_sre_operational_config
 from dbabrain.lib.docker_db_spec import (
@@ -479,6 +479,21 @@ def build_parser() -> argparse.ArgumentParser:
                           "asks nothing, runs nothing.")
     rca.set_defaults(handler=None)
 
+    rfl = subparsers.add_parser(
+        "run-filled",
+        help="Run one common.cli command, its login and policy filled from this node's inventory.",
+        description=run_filled.USAGE,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    rfl.add_argument("filled_command", metavar="COMMAND", help="The common.cli command to run.")
+    rfl.add_argument("request", metavar="REQUEST", help="Its JSON request: inline, @file or -.")
+    rfl.add_argument("--data-dir", default=None, help="Override data/ directory.")
+    rfl.add_argument("--key", default=None, help="Secret passphrase (resolves the login).")
+    rfl.add_argument("--key-base64", dest="key_base64", default=None, help="Base64 secret passphrase.")
+    rfl.add_argument("--dry-run", action="store_true",
+                     help="Print the filled request, every password masked; runs nothing.")
+    rfl.set_defaults(handler=None)
+
     return parser
 
 
@@ -488,7 +503,7 @@ def main(argv: list[str] | None = None) -> int:
     if not hasattr(args, "handler"):
         parser.print_help()
         return 0
-    if args.command == "run-cmd-adhoc":
+    if args.command in ("run-cmd-adhoc", "run-filled"):
         return _run_cmd_adhoc(args)  # it takes its key, then asks the gate below itself
     # 1.0.0 (K4): the SRE commands need a dbabrain key (D2). The passphrase first - the key is in the store.
     from dbabrain.lib.secret_text import set_key_env
@@ -1095,6 +1110,13 @@ def _run_cmd_adhoc(args: argparse.Namespace) -> int:
                                   log_scope=os.getenv(LOG_SCOPE_ENV_VAR) or "sre")
     except Exception as exc:  # noqa: BLE001 - the run does not depend on its log line.
         print(f"WARNING: no log for this run: {exc}", file=sys.stderr)
+    if args.command == "run-filled":
+        def note(level: str, message: str) -> None:
+            if logger is not None:
+                log_event(logger, level=level, message=message)
+
+        return run_filled.main(args.filled_command, args.request, data_dir=data_dir.resolve(),
+                               dry_run=bool(args.dry_run), note=note)
     return adhoc_cmd.main(args.request, data_dir=data_dir.resolve(), dry_run=bool(args.dry_run),
                           logger=logger, log=log_event)
 

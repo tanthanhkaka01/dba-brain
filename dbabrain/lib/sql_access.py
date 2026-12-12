@@ -17,13 +17,15 @@ from typing import Any
 
 
 #: What ``sql_access.method`` may say. ``direct`` is not handled here — it means "not legacy".
-SUPPORTED_SQL_ACCESS_METHODS = {"direct", "api", "subprocess"}
+#: ``host`` is ``run-sql`` on the database's own host, with the engine's client there
+#: (``common.sql_on_host``): how SQL signs in as the operating system's user.
+SUPPORTED_SQL_ACCESS_METHODS = {"direct", "api", "subprocess", "host"}
 
 #: Every key a ``sql_access`` block may carry. Declared for the same reason as
 #: ``cmd_access.CMD_ACCESS_FIELDS``: ``mode`` and ``timeout_seconds`` are read by
 #: ``common.oracle_bridge`` and ``metrics.executor`` and were in no list at all, so the shared-object
 #: reference described four fields while the estate was using six. The guard that compares the two
-#: is ``tests/test_shared_config_objects_reference.py``.
+#: is ``tests/lib/test_shared_config_objects_reference.py``.
 SQL_ACCESS_FIELDS: tuple[str, ...] = (
     "method",
     "bridge_url",
@@ -31,6 +33,13 @@ SQL_ACCESS_FIELDS: tuple[str, ...] = (
     "timeout_seconds",
     "secret_ref",
     "connect_ref",
+    # method "host" (common.sql_on_host)
+    "login",
+    "container",
+    "run_as",
+    "client_path",
+    "oracle_sid",
+    "role",
 )
 
 #: The engines a **configured target** may declare, canonically spelled. Distinct from
@@ -142,6 +151,16 @@ def secret_refs(raw: Any) -> dict[str, str]:
         if ref:
             found[field] = ref
     return found
+
+
+def runs_on_host(sql_access: Any) -> bool:
+    """True when ``run-sql`` runs this target's SQL on its host, with the engine's own client there.
+
+    Only ``run-sql`` takes that route; metrics, SQL tasks and the other commands still open a driver,
+    so a target set to ``host`` in the inventory needs a database login for them as before."""
+    if not isinstance(sql_access, dict):
+        return False
+    return str(sql_access.get("method") or "direct").strip().lower() == "host"
 
 
 def is_legacy(sql_access: Any) -> bool:

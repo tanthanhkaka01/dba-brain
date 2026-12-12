@@ -263,7 +263,7 @@ fi
 # The oldest base backup's START WAL is the cut line. pg_archivecleanup deletes everything
 # strictly older and nothing that is still required.
 oldest_base="$(run_db "ls -1d ${base_dir}/*_FULL 2>/dev/null | sort | head -1" | tr -d '\r')"
-# >>> wal floor (1.229; tests/test_postgresql_wal_and_bases_keep_their_own_windows.py runs this block)
+# >>> wal floor (1.229; tests/lib/test_postgresql_wal_and_bases_keep_their_own_windows.py runs this block)
 if [ -n "$wal_window" ] && [ "$wal_window" != keep ] && [ -n "$oldest_base" ]; then
     wal_cutoff="$(date -u -d "${wal_window} seconds ago" +%Y%m%dT%H%M%SZ)"
     floor_base="$(run_db "ls -1d ${base_dir}/*_FULL 2>/dev/null | sort" | tr -d '\r' \
@@ -277,17 +277,19 @@ if [ "$wal_window" = keep ]; then
     printf 'wal_cleanup: kept (keep)\n'
 elif [ -n "$oldest_base" ]; then
     start_wal="$(run_db "grep -m1 -o '[0-9A-F]\{24\}' '${oldest_base}/backup_label' 2>/dev/null" | tr -d '\r')"
-    # >>> start wal from manifest (tests/test_a_postgresql_backup_is_tar_compressed_and_restores.py runs this block)
+    # >>> start wal from manifest (tests/common/test_a_postgresql_backup_is_tar_compressed_and_restores.py runs this block)
     if [ -z "$start_wal" ]; then
         # A TAR backup (0.37.0): backup_label is inside base.tar, so the start comes from the
         # manifest beside it - "WAL-Ranges": [{"Timeline": n, "Start-LSN": "hi/lo"}] - named the way
-        # PostgreSQL names the segment, with the cluster's own segment size (16 MB unless initdb
-        # chose otherwise). The earliest range when there are several.
+        # PostgreSQL names the segment, with the cluster's own segment size, asked of the cluster
+        # (1.518: an answer it could not read was taken as 16 MB, which cuts at the wrong segment on a
+        # cluster initdb gave another size). The earliest range when there are several.
         seg_text="$(run_db "psql ${pg_conn:-} -tAc 'show wal_segment_size'" 2>/dev/null | tr -d '[:space:]')"
         case "$seg_text" in
             *GB) seg_bytes=$(( ${seg_text%GB} * 1024 * 1024 * 1024 )) ;;
             *MB) seg_bytes=$(( ${seg_text%MB} * 1024 * 1024 )) ;;
-            *) seg_bytes=16777216 ;;
+            *kB) seg_bytes=$(( ${seg_text%kB} * 1024 )) ;;
+            *) die "the cluster's wal_segment_size could not be read (it answered '${seg_text}'): the WAL cleanup's floor is named by it, never by an assumed 16 MB." ;;
         esac
         ranges="$(run_db "tr -d ' \n\r\t' < '${oldest_base}/backup_manifest' 2>/dev/null" | grep -o '"WAL-Ranges":\[[^]]*\]' | head -1)"
         start_wal="$(printf '%s' "$ranges" | grep -o '{[^}]*}' | while read -r one; do

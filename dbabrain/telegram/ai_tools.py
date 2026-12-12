@@ -17,6 +17,14 @@ call the page's own GET routes as the asker; dbabrain's is to let it call what a
   lines for this node, the master's ``worker-run`` form and the Telegram command, built by
   ``lib.backup_runbook`` from what the entry states; a step that changes something keeps its line
   only for an asker whose Telegram level may run the bot command that does the same.
+* **the MCP server's tools that only read** (2.1, 1.569; the operator, 2026-12-11: *give it the full set
+  of tools, read-only*) - ``list-targets``, ``list-objects``, ``list-files``, ``read-instance``,
+  ``read-object``, ``read-query-plan``, ``read-file``, ``read-host``, ``read-node``,
+  ``read-config-reference``, ``read-guide``, ``check-config``, ``check-instance``: each one the node's
+  ``data/mcp_tools.json`` offers and marks read-only, decided and run by ``lib.mcp_calls`` exactly as the
+  MCP server runs it (its refusals: no secret in or out, no route stated, a read writes only under its
+  output folders). ``read-store`` is left out - ``store_query`` is that read. A tool that changes
+  something is never offered, and one called by name anyway is refused before anything runs.
 
 Three rules hold for every tool: **the output is redacted** of every value in the encrypted secret
 store before it goes to the model or into the store; **it is cut** to ``tool_result_max_chars`` and
@@ -67,6 +75,10 @@ class ToolContext:
     node_role: str = ""
     now_local: Any = None
     asker_is_operator: bool = False
+    #: The MCP server's read-only tools on this node (:func:`mcp_read_tools`); None - not offered.
+    mcp: "McpReadTools | None" = None
+    #: The node's secret store, for a tool that completes a login from it (an MCP command tool).
+    secrets: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -455,6 +467,78 @@ def _backup_runbook(context: ToolContext, args: dict[str, Any]) -> ToolOutput:
 
 
 # --------------------------------------------------------------------------- #
+# The MCP server's tools that only read (2.1, 1.569)
+# --------------------------------------------------------------------------- #
+#: The read-only MCP tool the assistant does not take: ``read-store`` is ``store_schema`` / ``store_query``, held to
+#: ``store_query_blocked_tables`` - a second door to the same rows under another list would be a hole.
+MCP_LEFT_OUT = ("read-store",)
+
+
+@dataclass(frozen=True)
+class McpReadTools:
+    """What the node's MCP server offers that only reads, and what a call is decided against."""
+
+    settings: Any  # lib.mcp_tools.McpSettings
+    entries: dict[str, dict[str, Any]]
+    operations: frozenset[str]
+    offered: tuple[dict[str, Any], ...]
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return tuple(tool["name"] for tool in self.offered)
+
+    def definitions(self) -> list[dict[str, Any]]:
+        """Each as a tool of the Messages API: the MCP tool's name, description and request, as a client is sent them."""
+        tools = []
+        for tool in self.offered:
+            request = {**tool["request_schema"], "description": "The command's request."}
+            tools.append({"name": tool["name"], "description": tool["description"],
+                          "input_schema": {"type": "object", "properties": {"request": request},
+                                           "required": ["request"], "additionalProperties": False}})
+        return tools
+
+
+def mcp_read_tools(data_dir: Path) -> McpReadTools:
+    """The read-only MCP tools ``data/mcp_tools.json`` offers on this node, in the server's order - the same list
+    ``dbabrain mcp tools`` prints, kept to those marked read-only (``lib.mcp_calls.offered_tools``)."""
+    from dbabrain.lib import mcp_calls
+    from dbabrain.lib import mcp_tools as M
+
+    settings, reference, operations = mcp_calls.load_catalog(data_dir=data_dir)
+    entries = M.command_entries(reference)
+    offered = tuple(tool for tool in mcp_calls.offered_tools(settings, entries, operations)
+                    if tool["read_only"] and tool["kind"] == "command" and tool["name"] not in MCP_LEFT_OUT)
+    return McpReadTools(settings=settings, entries=entries, operations=frozenset(operations), offered=offered)
+
+
+def _mcp_tool(context: ToolContext, name: str, args: dict[str, Any]) -> ToolOutput:
+    """One read-only MCP tool, decided and run by ``lib.mcp_calls`` as the MCP server runs it."""
+    from dbabrain.lib import mcp_calls
+    from dbabrain.lib import mcp_tools as M
+    from dbabrain.lib import result_format
+    from dbabrain.transport import common_cli
+
+    tools = context.mcp
+    if tools is None or name not in tools.names:
+        return _error(f"no tool {name} is available.")
+    request = args.get("request") if isinstance(args.get("request"), dict) else {}
+    try:
+        _spec, operation, request, _server = mcp_calls.resolve(tools.settings, tools.entries, name,
+                                                                {"request": request})
+        if not M.operation_read_only(operation, set(tools.operations)):
+            # The offered list holds only tools that read; held here as well, per operation, whatever is asked.
+            return _error(f"{name} {operation.command} changes something - the assistant only reads.")
+        envelope, ok = mcp_calls.command_call(
+            tools.settings, tools.entries, set(tools.operations), operation.command, request,
+            data_dir=context.data_dir or context.commands_path.parent, secrets=lambda: context.secrets,
+            spawn=common_cli.spawn)
+    except (mcp_calls.McpToolError, errors.DbaBrainError) as exc:
+        return _error(str(exc))
+    text = result_format.compact_json(envelope)
+    return ToolOutput(text if ok else f"ERROR: {text}", not ok, None)
+
+
+# --------------------------------------------------------------------------- #
 # Definitions and dispatch
 # --------------------------------------------------------------------------- #
 def _schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
@@ -538,23 +622,30 @@ TOOLS: dict[str, dict[str, Any]] = {
 }
 
 
-def tool_definitions(settings: A.AiAssistSettings) -> list[dict[str, Any]]:
+def tool_definitions(settings: A.AiAssistSettings, mcp: McpReadTools | None = None) -> list[dict[str, Any]]:
     """The tools the model is offered: none when ``tools_mode`` is off, else every switched-on one,
-    in a fixed order - the list is part of the cached prefix, so it never changes between questions."""
+    in a fixed order - the list is part of the cached prefix, so it never changes between questions.
+    The MCP server's read-only tools (``mcp``, the node's) come after the assistant's own (2.1)."""
     if settings.tools_mode == "off":
         return []
-    return [{"name": name, "description": spec["description"], "input_schema": spec["input_schema"]}
-            for name, spec in TOOLS.items() if getattr(settings, spec["switch"])]
+    tools = [{"name": name, "description": spec["description"], "input_schema": spec["input_schema"]}
+             for name, spec in TOOLS.items() if getattr(settings, spec["switch"])]
+    if mcp is not None and settings.mcp_read_tools_enabled:
+        tools.extend(mcp.definitions())
+    return tools
 
 
 def run_tool(context: ToolContext, name: str, raw_input: Any) -> ToolOutput:
     """Run one tool by name; anything that goes wrong is a result, and every result is redacted."""
     spec = TOOLS.get(name)
-    if spec is None or context.settings.tools_mode == "off" or not getattr(context.settings, spec["switch"]):
+    is_mcp = spec is None and context.mcp is not None and name in context.mcp.names
+    if context.settings.tools_mode == "off" or (spec is None and not is_mcp) or (
+            spec is not None and not getattr(context.settings, spec["switch"])) or (
+            is_mcp and not context.settings.mcp_read_tools_enabled):
         return ToolOutput(f"ERROR: no tool {name} is available.", True)
     args = raw_input if isinstance(raw_input, dict) else {}
     try:
-        output = spec["run"](context, args)
+        output = _mcp_tool(context, name, args) if is_mcp else spec["run"](context, args)
     except Exception as exc:  # noqa: BLE001 - a tool's failure is the model's to read, not the loop's to die of.
         output = _error(f"{type(exc).__name__}: {exc}")
     output.content = context.redact(output.content)

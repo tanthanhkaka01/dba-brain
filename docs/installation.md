@@ -52,9 +52,10 @@ why every driver is an extra.
 | `[mssql]` | `pyodbc`, `pymssql` | SQL Server. **Also needs a system ODBC driver** — see below. |
 | `[ssh]` | `paramiko` | OS-level metrics and backup scripts on Linux targets. |
 | `[winrm]` | `pypsrp` | OS-level metrics and maintenance on Windows targets. |
+| `[wmi]` | `impacket` | Old Windows hosts with neither SSH nor WinRM (Windows Server 2003), over WMI: `cmd_access.method: "wmi"`. A Linux node only - a Windows node drives WMI through its own PowerShell, and `[all]` leaves it out. |
 | `[ai]` | `anthropic` | The AI assistant. |
 | `[mcp]` | `mcp`, `websockets` | `dbabrain mcp serve` and `dbabrain mcp connect`. |
-| `[all]` | all of the above | |
+| `[all]` | all of the above but `[wmi]` | |
 | `[dev]` | `pytest`, `mypy` | Running the test suite. |
 
 Combine them: `pip install 'dbabrain[postgres,mssql,ssh,winrm]'`.

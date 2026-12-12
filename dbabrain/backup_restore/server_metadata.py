@@ -104,6 +104,8 @@ class ServerMetadataPlan:
     source: str = "node"
     server_id: str = ""
     path: str = ""
+    #: How long listing a ``server`` source's folder may take (1.518 phase 4) - stated with that source.
+    listing_timeout_seconds: int = 0
     #: A backup's: where its offload carries the bundle on the repository - ``""``: not carried.
     repository_path: str = ""
 
@@ -185,7 +187,11 @@ def parse_server_metadata(
     # resolve_replay_target. Stated only to override a chain that cannot resolve.
     target = str(raw.get("target") or "").strip()
 
-    on_unsupported = str(raw.get("on_unsupported") or "skip").strip().lower()
+    # Stated since 1.518 (lib.restore.stated); left out, the block loads on what it ran on and its run is
+    # refused by name.
+    from dbabrain.lib.restore import stated as record_stated
+
+    on_unsupported = str(raw.get("on_unsupported") or record_stated.METADATA_ON_UNSUPPORTED_RAN_ON).strip().lower()
     if on_unsupported not in {"skip", "fail"}:
         raise ServerMetadataConfigError(
             f"{label}: server_metadata.on_unsupported must be 'skip' or 'fail'."
@@ -194,24 +200,30 @@ def parse_server_metadata(
     # Where the bundle is read from, or carried to (0.40.0, 1.376 - the operator, 2026-11-16): stated
     # when the block is on, never a default - a restore that read the wrong bundle replays another
     # instance's logins.
-    source, server_id, path, repository_path = "node", "", "", ""
+    source, server_id, path, repository_path, listing_timeout = "node", "", "", "", 0
     if for_restore:
         # Left out, the entry still loads - one entry must not stop its file - and is refused inside its
         # own run (lib.restore.stated: source, server_id, path). A value that is not one of them is a typo.
-        source = str(raw.get("source") or "node").strip().lower()
+        source = str(raw.get("source") or record_stated.METADATA_SOURCE_RAN_ON).strip().lower()
         if source not in _SOURCES:
             raise ServerMetadataConfigError(
                 f"{label}: server_metadata.source must be one of {', '.join(_SOURCES)} "
                 f"(where the bundle is read from), got {raw.get('source')!r}.")
         server_id = str(raw.get("server_id") or "").strip()
         path = str(raw.get("path") or "").strip()
+        if source == "server":
+            from dbabrain.lib import integrity
+
+            listing_timeout = integrity.tuning_value(
+                raw, "listing_timeout_seconds", ran_on=integrity.BUNDLE_LISTING_TIMEOUT_SECONDS, low=10,
+                high=86400, label=f"{label}: server_metadata")
     else:
         repository_path = str(raw.get("repository_path") or "").strip()
 
     extras = {
         key: value for key, value in raw.items()
         if key not in {"enabled", "artifacts", "target", "phases", "on_unsupported", "source", "server_id", "path",
-                       "repository_path"}
+                       "repository_path", "listing_timeout_seconds"}
     }
     return ServerMetadataPlan(
         enabled=True,
@@ -224,6 +236,7 @@ def parse_server_metadata(
         server_id=server_id,
         path=path,
         repository_path=repository_path,
+        listing_timeout_seconds=listing_timeout,
     )
 
 

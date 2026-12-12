@@ -70,6 +70,12 @@ _INSTANCE_SQL = {
         "select i.version as version, i.status as status, d.open_mode as state "
         "from v$instance i, v$database d"
     ),
+    # ORD 516, E1: MySQL has no recovery mode a server answers from - a replica or a server set aside is
+    # `read_only`, so that is the state worth saying. Not `super_read_only`: MariaDB (served as mysql) has none.
+    "mysql": (
+        "SELECT VERSION() AS version, "
+        "CASE WHEN @@global.read_only = 1 THEN 'READ ONLY' ELSE 'ACCEPTING' END AS state"
+    ),
 }
 
 #: What counts as an instance that can be used, per engine. Anything else is reported with the
@@ -78,6 +84,8 @@ _INSTANCE_OK = {
     "sqlserver": {"ONLINE"},
     "postgresql": {"ACCEPTING"},
     "oracle": {"READ WRITE", "READ ONLY"},
+    # A read-only MySQL answers every query, as Oracle's READ ONLY does; the state says which it is.
+    "mysql": {"ACCEPTING", "READ ONLY"},
 }
 
 #: A database SQL Server will let a query through. `RESTORING` is the one this project keeps
@@ -86,6 +94,8 @@ _DATABASE_OK = {
     "sqlserver": {"ONLINE"},
     "postgresql": {"ACCEPTING", "ONLINE", ""},
     "oracle": {"READ WRITE", "READ ONLY", "OPEN"},
+    # list-databases states every MySQL schema ONLINE: a schema has no state of its own there.
+    "mysql": {"ONLINE"},
 }
 
 
@@ -209,6 +219,8 @@ def _answers(parsed: dict[str, Any], engine: str, *, database: str,
         "sqlserver": "SELECT COUNT(*) AS n FROM sys.tables",
         "postgresql": "select count(*) as n from information_schema.tables",
         "oracle": "select count(*) as n from all_tables",
+        # Connected with that schema as the default one, so `database()` is the schema being proven.
+        "mysql": "select count(*) as n from information_schema.tables where table_schema = database()",
     }[engine]
     try:
         rows = db_catalog._lower_keys(db_catalog._query(parsed, sql, database=database))

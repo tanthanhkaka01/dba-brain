@@ -7,12 +7,47 @@
     "'minimum_sample_count' refuses to state a verdict on too little data. Without it, one successful sample in a fresh window reads as 100%, which is the most confident wrong answer the system can give.",
     "'expected_collection_interval_seconds' and 'freshness_threshold_seconds' turn 'we stopped measuring' into a visible outcome rather than a silent gap. 'missing_data_policy': 'unknown' records the gap as unknown instead of quietly counting it as success.",
     "'required' false marks an objective as tracked but not committed to - useful while an objective is being calibrated against a few weeks of real data.",
-    "'notification.reminder_after_seconds' is the ceiling on re-stating a finding that has not moved. The hourly run only messages when state changes; this stops a standing problem being silently forgotten without turning the channel back into noise."
+    "'notification.reminder_after_seconds' is the ceiling on re-stating a finding that has not moved. The hourly run only messages when state changes; this stops a standing problem being silently forgotten without turning the channel back into noise.",
+    "'tiers' (2.1.0) are the objectives by business impact - availability, RPO, RTO, drill age, burn alerts - and 'tier_assignments' says which tier each instance (server_id) is in; nothing is assigned for you. A policy with 'objective_from_tier': true grades each unit against its tier and reads 'no tier - not judged' for a unit nobody assigned; 'unreachable_is_down': true counts a minute the instance refused every connection in as down when the collector reached another target the same way (docs/09_sla_slo_compliance_app.md)."
   ],
 
   "notification": {
     "reminder_after_seconds": 86400
   },
+
+  "tiers": {
+    "T1": {
+      "display_name": "Tier 1 - business critical",
+      "availability_objective_percent": 99.9,
+      "rpo_objective_minutes": 30,
+      "rto_objective_seconds": 7200,
+      "restore_drill_max_age_hours": 168,
+      "burn_rate_alerts": "page",
+      "note": "A production database a business process stops without. 99.9 % of a calendar month is 43 minutes down (Aurora single-AZ, Azure SQL Hyperscale with no replica); 99.95 % only with an AG / Data Guard / standby and a tested failover. RTO 2 h is the 7,200 s set on 2026-12-11; weekly drills are today's 168 h. Proposal of audits/20261211_audit_sla_standards_gap.md section (c), to be confirmed by the operator."
+    },
+    "T2": {
+      "display_name": "Tier 2 - production standard",
+      "availability_objective_percent": 99.5,
+      "rpo_objective_minutes": 120,
+      "rto_objective_seconds": 28800,
+      "restore_drill_max_age_hours": 720,
+      "burn_rate_alerts": "ticket",
+      "note": "Every other production database. 99.5 % is 3 h 36 min down a month (RDS single instance). RPO 2 h is backup_policy.json's LOG critical limit; RTO 8 h; a drill a month; a burn raises a ticket, never a page. Proposal of the 2026-12-11 audit, to be confirmed by the operator."
+    },
+    "T3": {
+      "display_name": "Tier 3 - non-production",
+      "availability_objective_percent": null,
+      "rpo_objective_minutes": 2880,
+      "rto_objective_seconds": 86400,
+      "restore_drill_max_age_hours": 2160,
+      "burn_rate_alerts": "none",
+      "note": "dev, test and lab. Availability is measured and shown, never judged (null objective): lab noise on the page teaches its reader to ignore red. RPO 48 h is backup_policy.json's no-log critical limit; RTO 24 h; a drill a quarter. Proposal of the 2026-12-11 audit, to be confirmed by the operator."
+    }
+  },
+  "tier_assignments": [
+    {"server_id": "ACME-192-0-2-10", "tier": "T1", "note": "the production SQL Server a business process stops without"},
+    {"server_id": "ACME-192-0-2-20-PG-5432", "tier": "T2", "note": "production, with a standby"}
+  ],
 
   "sla_policies": [
     {
@@ -46,6 +81,8 @@
       "metric_codes": ["INSTANCE_STATUS"],
       "aggregation": "minutes",
       "objective_percent": 99.9,
+      "objective_from_tier": true,
+      "unreachable_is_down": true,
       "window_hours": 24,
       "at_risk_budget_percent": 25.0,
       "good_statuses": ["OK", "LOGGING"],
@@ -69,6 +106,8 @@
       ],
       "aggregation": "minutes",
       "objective_percent": 99.9,
+      "objective_from_tier": true,
+      "unreachable_is_down": true,
       "window_hours": 720,
       "at_risk_budget_percent": 25.0,
       "good_statuses": [
@@ -205,7 +244,8 @@
       "comparison_operator": "<=",
       "target_value": 0,
       "window_hours": 720,
-      "rto_target_seconds": 7200
+      "rto_target_seconds": 7200,
+      "objective_from_tier": true
     },
     {
       "policy_id": "SQLSERVER_IO_LATENCY_24H",

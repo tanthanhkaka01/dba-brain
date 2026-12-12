@@ -104,6 +104,11 @@ class _Entry:
         return self.jobs[0]
 
     @property
+    def partial_settle_seconds(self) -> int:
+        """How long apart the encryption lists a partial - the entry's own (1.518), on every job of it."""
+        return int(self.jobs[0].partial_settle_seconds)
+
+    @property
     def retry_seconds(self) -> int:
         return int(self.offload.retry_interval_seconds)
 
@@ -251,6 +256,14 @@ class _Hosts:
         self.source_host = host_block(source, secrets=secrets, data_dir=data_dir)
         self.repository_host = host_block(repository, secrets=secrets, data_dir=data_dir)
         self.share = _share_request(entry, secrets) if entry.offload.source_share else None
+        dialect = str(getattr(source, "smb_min_protocol", "") or "")
+        if self.share is not None and dialect:
+            # The source's own cmd_access.smb_min_protocol - NT1 for Windows Server 2003 (2.88.28).
+            self.share["min_protocol"] = dialect
+        if self.share is not None:
+            # smbclient's wait for each SMB request, as the entry states it (1.532): its own 20 s failed
+            # a 14 GB file over a slow link eight times with NT_STATUS_IO_TIMEOUT.
+            self.share["io_timeout_seconds"] = int(entry.offload.smb_timeout_seconds)
         login = {k: self.source_host[k] for k in ("host", "port", "username", "password", "key_file",
                                                   "key_passphrase") if k in self.source_host}
         # A backup the database wrote inside its container (0.37.0): on the host it may sit in a
@@ -1306,6 +1319,10 @@ def open_hosts(entry: _Entry, *, data_dir: Any, key: str | None, key_base64: str
         # the file's bytes. Its OpenSSH serves SFTP, which reads the bytes as they are.
         raise OffloadRefused(f"{entry.backup_id}: {entry.server_id} is a Windows server read over SSH - "
                              "state offload_transfer: sftp.")
+    if entry.offload.source_share and source.access == "wmi" and not getattr(source, "smb_min_protocol", ""):
+        raise OffloadRefused(f"{entry.backup_id}: {entry.server_id} is reached over wmi - state "
+                             "cmd_access.smb_min_protocol on its instance (NT1 for Windows Server 2003), the "
+                             "dialect its share is read with.")
     secrets = _load_secrets(data_dir=data_dir, key=key, key_base64=key_base64)
     return _Hosts(entry, source=source, repository=repository, secrets=secrets, data_dir=data_dir), secrets
 

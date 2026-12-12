@@ -446,7 +446,12 @@ def pack_files(request: dict[str, Any], *, data_dir=None, secrets=None) -> dict[
     files = [str(item) for item in (request.get("files") or []) if str(item).strip()]
     folder = str(request.get("folder") or "").strip()
     if bool(files) == bool(folder):
-        raise FileTransferError('give exactly one of "files" (an array) or "folder".')
+        # G-07 (2.1): after ORD 504's 58 decrypted files the old sentence did not say which to drop, nor that
+        # "files" are whole paths and "folder" a directory a glob may narrow.
+        raise FileTransferError(
+            'give exactly one of "files" or "folder"' + (" - this request gives both" if files else " - it gives neither")
+            + ': "files" is an array of whole paths, each file named; "folder" is one directory, every file under it'
+            ' (narrowed by an "include" glob such as "*.bak").')
     include = str(request.get("include") or "").strip()
     if include and not folder:
         raise FileTransferError('"include" filters a "folder"; it does nothing with "files".')

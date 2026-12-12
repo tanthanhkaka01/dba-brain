@@ -11,7 +11,7 @@ function New-MetricRow($Item, $Value, $Unit, $Status, $Message) {
 try {
     $samples = (Get-Counter '\Processor(_Total)\% Processor Time' -SampleInterval 1 -MaxSamples 3).CounterSamples
     $cpuUsage = [math]::Round((($samples | Measure-Object CookedValue -Average).Average), 2)
-    $status = if ($cpuUsage -ge 90) { 'CRITICAL' } elseif ($cpuUsage -ge 80) { 'WARN' } else { 'OK' }
+    $status = if ($cpuUsage -ge 90) { 'CRITICAL' } elseif ($cpuUsage -ge 80) { 'WARNING' } else { 'OK' }
 
     # One Win32_Processor per socket, each with its own counts. A virtual machine can present
     # sockets of different sizes (8 + 6 + 3 cores on one guest of the estate, 2026-10-26), so the
@@ -30,7 +30,7 @@ try {
     # logical CPU means runnable threads are waiting on the scheduler.
     try {
         $queue = [math]::Round([double]((Get-Counter '\System\Processor Queue Length').CounterSamples[0].CookedValue), 2)
-        $queueStatus = if ($logical -gt 0 -and $queue -ge (2 * $logical)) { 'WARN' } else { 'OK' }
+        $queueStatus = if ($logical -gt 0 -and $queue -ge (2 * $logical)) { 'WARNING' } else { 'OK' }
         $rows += New-MetricRow 'processor_queue_length' $queue 'threads' $queueStatus "Processor queue length is $queue over $logical logical CPUs."
     }
     catch {

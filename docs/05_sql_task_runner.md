@@ -788,12 +788,16 @@ stdin. Global options (`--key`, `--key-base64`, `--data-dir`, `--dry-run`) go be
 | `server_id` | required |
 | `database` | where it runs; omitted, `run-sql`'s own choice (`master` on SQL Server) |
 | `credential_name` | the login; omitted, the instance's `default_credential_name` |
+| `login` | `database` (the default: the stored login, through a driver from this node) or `os` - on the database's own host, in over its `cmd_access`, signed in as its operating-system user: Windows authentication on SQL Server (WinRM), `/ AS SYSDBA` on Oracle, peer on PostgreSQL (2.1, G-19; `run-sql`'s `sql_access` `host`, [13](./13_common.md)). The host and its login are the inventory's; the inventory's facts of that host (a container, a client path, a SID) are kept. No `credential_name` with it |
+| `run_as` | with `login` `os`: the OS user to become there (`oracle`, `postgres`) |
 | `sql_text` / `sql_file` | exactly one. `sql_file` is read **here** (a leading `@` is allowed), so the request `run-sql` receives is the whole of what runs; `"sql_file": "-"` reads the SQL from stdin as it is (`... '{"server_id": ..., "sql_file": "-"}' < q.sql`) - no JSON escaping, and no Git Bash `/tmp` path that Windows Python cannot open |
 | `commit` / `autocommit` | `true` keeps what the SQL changed. **Omitted, everything is rolled back** - `run-sql`'s contract, and what it does not undo is in `dbabrain/common/sql_run.py` |
 | `confirm`, `assume_yes`, `reason` | the answer to the write's question, when nobody is at a terminal |
 | `confirm_target` | the second answer - the target's `server_id` typed back - where the node's ladder prices the write at two (0.41.0, 1.403; refused as unknown before, so such a write could never be answered off a terminal) |
 | `format`, `output_path`, `max_rows`, `capture`, `timeout_seconds`, `connect_timeout_seconds`, `max_result_sets` | passed to `run-sql` as they are |
 | `verbose` | `true` keeps all of `run-sql`'s answer - the login, the driver it chose, the engine's profile |
+| `check` | `true` compiles the SQL under `SET NOEXEC ON` and runs none of it (2.89.59, SQL Server). Not with `commit` / `autocommit` |
+| `expect` | `{"server_name": "SALES-DB\\SALES", "database": "SALES_Prod"}`, either key or both: `@@SERVERNAME` and `DB_NAME()` are read first through the same login, rolled back, and a mismatch (case ignored) answers `refused` before anything runs or is asked (2.89.59, SQL Server) |
 
 Any other field is refused: a misspelt `comit` read as "not asked" would roll back what the operator
 meant to keep, and still say success.
@@ -815,6 +819,15 @@ the rendering `format` asked for. Nothing is written to the runtime store, which
 an operator reading a server must not be blocked by the store being down; the start and the end are
 lines in the app's log file. `--dry-run` resolves the login and prints the request with the password
 masked, runs nothing and asks nothing.
+
+**check, expect, archive** (2.89.59). Runs against production went through runner scripts with their own login
+for three things this command lacked. `check` wraps the SQL as `SET NOEXEC ON; GO <sql> GO SET NOEXEC OFF;`:
+every batch is parsed and its names bound, nothing executes, and a `CREATE PROCEDURE` that opens the script is
+still first in its batch. `expect` exists because two instances here hold a database called `SALES_Prod`: the
+database's name alone does not prove where the SQL lands. With `sql_adhoc_archive_dir` in `config.json`
+(relative to it; unset keeps nothing) each run that reached a server - a check, a read, a write, an `expect`
+refusal - leaves one file `<UTC>_<server_id>_<check|rollback|commit|autocommit>.json`: the request's own
+fields, the SQL as given and as sent, what `expect` read, the answer and the exit code; never the login.
 
 ### Oracle 8i targets (`sql_access`)
 
@@ -935,7 +948,7 @@ A block that is *present* and leaves `format` empty still means `none`. That inf
 because the operator wrote the block: the silence inside it is theirs, not the file's.
 
 `add-sql` has always asked for `output` and marked it required, so a task registered through the
-documented path is unaffected. `tests/test_sql_target_output_is_declared.py` holds both halves —
+documented path is unaffected. `tests/sql_tasks/test_sql_target_output_is_declared.py` holds both halves —
 the shipped configuration declares one everywhere, and the loader refuses an entry that does not.
 
 **The rows go to whoever asked**, in whatever form the target produces. A file always did;

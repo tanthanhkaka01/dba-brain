@@ -80,6 +80,9 @@ DEFAULT_PORTS: tuple[int, ...] = (22, 135, 445, 1433, 1521, 3306, 3389, 5432, 59
 #: Ports that mean "a script can get in".
 MANAGEMENT_PORTS = (22, 5985, 5986)
 
+#: DCOM's endpoint mapper: a Windows host that answers here can be reached over WMI (2026-12-07).
+WMI_PORT = 135
+
 _MAX_PARALLEL = 16
 
 
@@ -177,12 +180,23 @@ def _verdict(
         names = ", ".join(f"{PORT_NAMES.get(port, port)}:{port}" for port in management)
         return "manageable", f"a script can reach this host over {names}"
 
+    if WMI_PORT in open_ports:
+        # Since 2026-12-07 a Windows host with neither SSH nor WinRM - Windows Server 2003 among
+        # them - is reached over WMI. 135 is the DCOM endpoint mapper: necessary, not sufficient,
+        # because the call then moves to a dynamic RPC port and needs a local administrator.
+        return "manageable", (
+            "neither SSH nor WinRM answers, but msrpc:135 does: a script can reach this Windows "
+            "host over WMI (cmd_access method wmi, cmd.exe, a local administrator named "
+            "MACHINE\\user) if its dynamic RPC ports are open too"
+        )
+
     if 3389 in open_ports:
         if profile.platform == PLATFORM_WINDOWS and not windows_management_transport_available(profile):
             return "interactive_only", (
                 f"answers on RDP 3389 and no management port, and none is possible: "
                 f"{profile.os_text or 'this Windows release'} ships no WinRM and cannot run the "
-                "OpenSSH server. Automating it needs a different transport, not a service enabled."
+                "OpenSSH server, and the one transport left - WMI over DCOM 135 (cmd_access method "
+                "wmi) - does not answer either. Enabling a service will not change that."
             )
         return "interactive_only", (
             "answers on RDP 3389 but neither SSH nor WinRM is listening — it is administered "

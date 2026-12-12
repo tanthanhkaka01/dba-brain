@@ -16,6 +16,11 @@ this file, this session's login and transaction, this job's current run state �
 that says "kill 723?" when 723 is already gone teaches the operator that the prompt is noise. The
 pre-checks run first, the confirmation second, the change third.
 
+**Other engines (ORD 516, E4, 2026-12-08).** ``kill-spid`` reaches PostgreSQL, Oracle and MySQL too
+(``session_id``: the pid, the SID, the connection id), with the same look-first banner and gate, and refuses
+the engine's own sessions. ``shrink-log`` stays SQL Server's and ``start-job`` SQL Server's and Oracle's (E5, in ``job_control``); each
+says so naming the engine - before, their T-SQL went to any engine, which answered with its own syntax error.
+
 **Why the operations take a JSON object.** Same contract as ``run-sql`` and ``host-restart``: one
 shape that a config file, a Telegram action and a shell caller all pass through untranslated.
 """
@@ -28,8 +33,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 
-from dbabrain.common import confirm, sql_run
+from dbabrain.common import confirm, job_control, sql_run
 from dbabrain.common.evidence import FAIL, OK, WARN, GateReport
+from dbabrain.lib.sql_access import normalize_db_type
 
 __all__ = ["EmergencyError", "kill_spid", "shrink_log", "start_job"]
 
@@ -63,6 +69,36 @@ def _require_name(value: Any, field: str) -> str:
             "_ . $ # - only, up to 128 characters."
         )
     return text
+
+
+def _engine(request: dict[str, Any]) -> str:
+    """The engine the request's login names - read before anything connects, so a refusal costs no connection."""
+    return normalize_db_type(str((request.get("connection") or {}).get("db_type") or "sqlserver"))
+
+
+#: Why an engine has no counterpart to a SQL Server operation - said instead of sending it T-SQL.
+_NO_COUNTERPART = {
+    "shrink-log": {
+        "postgresql": "PostgreSQL's WAL belongs to the instance, not to a database, and is recycled at checkpoint: a "
+                      "full pg_wal is a failing archive_command or a replication slot holding it back",
+        "oracle": "Oracle's redo log groups are fixed in size: a full archive destination is freed by backing up "
+                  "and deleting archived logs (RMAN)",
+        "mysql": "MySQL's redo log has a fixed capacity, and binary logs are purged (PURGE BINARY LOGS), not shrunk",
+    },
+    "start-job": {
+        "postgresql": "pg_cron has no run-now: a job runs on its schedule, or its command is run by hand",
+        "mysql": "a MySQL event has no run-now: it runs on its schedule, or its body is run by hand",
+    },
+}
+
+
+def _sqlserver_only(request: dict[str, Any], operation: str, what: str, *, served: str = "SQL Server") -> None:
+    engine = _engine(request)
+    if engine == "sqlserver":
+        return
+    why = _NO_COUNTERPART[operation].get(engine)
+    raise EmergencyError(f"{operation} {what} on {served}; this target is {engine or 'of no known engine'}"
+                         + (f" - {why}." if why else ". Nothing was sent to it."))
 
 
 def _connect(request: dict[str, Any], *, database: str = ""):
@@ -147,6 +183,7 @@ def shrink_log(
     point-in-time restore at all. If the log will not shrink because it is waiting on
     ``LOG_BACKUP``, the fix is a log backup, not a smaller file.
     """
+    _sqlserver_only(request, "shrink-log", "shrinks a database's transaction log file")
     database = _require_name(request.get("database_name") or request.get("database"), "database_name")
     if request.get("size_mb") in (None, ""):
         raise EmergencyError('size_mb is required (target size of the log file in MB).')
@@ -231,12 +268,72 @@ def shrink_log(
 # --------------------------------------------------------------------------- #
 # kill-spid
 # --------------------------------------------------------------------------- #
+#: Each engine's look at one session, in one column order: login, host, program, status, open transaction (0/1),
+#: idle seconds, database, sessions it blocks, transaction age (-1 none), its kind, and Oracle's serial#. Proven on
+#: PostgreSQL 16, Oracle 23ai Free and MySQL 8.4 labs (2026-12-08). The session asking is never one it finds.
+_LOOK = {
+    "postgresql": """
+SELECT a.usename, coalesce(host(a.client_addr), ''), coalesce(a.application_name, ''), coalesce(a.state, ''),
+       CASE WHEN a.xact_start IS NULL THEN 0 ELSE 1 END,
+       coalesce(extract(epoch FROM now() - a.state_change)::int, 0), coalesce(a.datname, ''),
+       (SELECT count(*) FROM pg_stat_activity w WHERE a.pid = ANY (pg_blocking_pids(w.pid))),
+       coalesce(extract(epoch FROM now() - a.xact_start)::int, -1), a.backend_type, 0
+FROM pg_stat_activity a WHERE a.pid = {id} AND a.pid <> pg_backend_pid()""",
+    "oracle": """
+SELECT s.username, s.machine, s.program, s.status, CASE WHEN s.taddr IS NULL THEN 0 ELSE 1 END, s.last_call_et,
+       s.schemaname, (SELECT COUNT(*) FROM v$session w WHERE w.blocking_session = s.sid),
+       NVL((SELECT ROUND((SYSDATE - t.start_date) * 86400) FROM v$transaction t WHERE t.addr = s.taddr), -1),
+       s.type, s.serial#
+FROM v$session s WHERE s.sid = {id} AND s.sid <> TO_NUMBER(SYS_CONTEXT('USERENV', 'SID'))""",
+    "mysql": """
+SELECT p.user, IFNULL(p.host, ''),
+       IFNULL((SELECT c.attr_value FROM performance_schema.session_connect_attrs c
+               WHERE c.processlist_id = p.id AND c.attr_name = 'program_name' LIMIT 1), ''),
+       p.command, IF(t.trx_id IS NULL, 0, 1), p.time, IFNULL(p.db, ''),
+       (SELECT COUNT(*) FROM information_schema.innodb_trx w
+        JOIN performance_schema.data_lock_waits l ON l.requesting_engine_transaction_id = w.trx_id
+        WHERE l.blocking_engine_transaction_id = t.trx_id),
+       IFNULL(TIMESTAMPDIFF(SECOND, t.trx_started, NOW()), -1), p.user, 0
+FROM information_schema.processlist p LEFT JOIN information_schema.innodb_trx t ON t.trx_mysql_thread_id = p.id
+WHERE p.id = {id} AND p.id <> CONNECTION_ID()""",
+}
+#: What each engine calls the id, for the banner.
+_ID_NAME = {"sqlserver": "SPID", "postgresql": "pid", "oracle": "SID", "mysql": "connection"}
+
+
+def _engines_own(engine: str, kind: str) -> bool:
+    """A session the engine runs for itself: killing it stops part of the server, not a client."""
+    kind = str(kind or "")
+    return {"postgresql": kind != "client backend", "oracle": kind.upper() != "USER",
+            "mysql": kind in ("system user", "event_scheduler")}.get(engine, False)
+
+
+def _session_id(request: dict[str, Any]) -> int:
+    """``session_id``, or ``spid`` - its former name, still answered. Both, naming two sessions, is refused."""
+    given = {name: request.get(name) for name in ("session_id", "spid") if request.get(name) not in (None, "")}
+    if not given:
+        raise EmergencyError("session_id is required: the session to kill (SQL Server's spid, PostgreSQL's pid, "
+                             "Oracle's SID, MySQL's connection id).")
+    values = set()
+    for name, value in given.items():
+        if isinstance(value, bool):
+            raise EmergencyError(f"{name} is a whole number; got {value!r}.")
+        try:
+            values.add(int(value))
+        except (TypeError, ValueError):
+            raise EmergencyError(f"{name} is a whole number; got {value!r}.") from None
+    if len(values) > 1:
+        raise EmergencyError(f"session_id and spid (its former name) name two sessions: {sorted(values)}. "
+                             "Give one.")
+    return values.pop()
+
+
 def kill_spid(
     request: dict[str, Any],
     *,
     echo: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """``KILL`` one session, after showing whose it is and what it is holding.
+    """Kill one session, after showing whose it is and what it is holding.
 
     The banner carries the login, host, program, transaction age and how many sessions are blocked
     behind it, because "kill 723" is not a decision anyone can make — "kill the RPA connection
@@ -245,21 +342,32 @@ def kill_spid(
     Rollback is the part that surprises people: killing a session that has written for an hour
     starts an hour of rollback during which nothing is released. The estimate SQL Server offers is
     reported when there is one.
+
+    SQL Server ``KILL``; PostgreSQL ``pg_terminate_backend``; Oracle ``ALTER SYSTEM KILL SESSION 'sid,serial#'
+    IMMEDIATE`` with the serial# the look read - a SID is reused, the pair is not, so what is killed is what the
+    banner showed; MySQL ``KILL CONNECTION`` (ORD 516, E4).
     """
-    if request.get("spid") in (None, ""):
-        raise EmergencyError("spid is required.")
-    spid = int(request["spid"])
-    if spid <= 50:
-        raise EmergencyError(f"spid={spid} is a system session; refusing.")
+    session = _session_id(request)
+    engine = _engine(request)
+    if engine not in _ID_NAME:
+        raise EmergencyError(f"kill-spid kills a session on SQL Server, PostgreSQL, Oracle and MySQL; this target is "
+                             f"{engine or 'of no known engine'}. Nothing was sent to it.")
+    if engine == "sqlserver" and session <= 50:
+        raise EmergencyError(f"spid={session} is a system session; refusing.")
+    if session < 1:
+        raise EmergencyError(f"session_id={session} names no session; refusing.")
+    label = f"{_ID_NAME[engine]} {session}"
 
     resolved, connection = _connect(request)
     target_id = str(resolved.get("server_id") or request.get("target"))
-    report = GateReport("kill-spid", target=f"{target_id}/SPID={spid}", echo=echo)
-    report.note("target", {"server_id": target_id, "ip": resolved.get("ip"), "spid": spid})
+    report = GateReport("kill-spid", target=f"{target_id}/{_ID_NAME[engine]}={session}", echo=echo)
+    report.note("target", {"server_id": target_id, "ip": resolved.get("ip"), "db_type": engine,
+                           "session_id": session})
     try:
         with _closing(connection):
             cursor = connection.cursor()
-            found = _rows(cursor, f"""
+            if engine == "sqlserver":
+                found = _rows(cursor, f"""
                 SELECT s.login_name, ISNULL(s.host_name, ''), ISNULL(s.program_name, ''),
                        s.status, s.open_transaction_count,
                        DATEDIFF(SECOND, s.last_request_end_time, GETDATE()),
@@ -273,32 +381,43 @@ def kill_spid(
                                ON tat.transaction_id = tst.transaction_id
                              WHERE tst.session_id = s.session_id), GETDATE()), -1)
                 FROM sys.dm_exec_sessions AS s
-                WHERE s.session_id = {spid} AND s.is_user_process = 1;
+                WHERE s.session_id = {session} AND s.is_user_process = 1;
             """)
+            else:
+                found = _rows(cursor, _LOOK[engine].format(id=session).strip())
             if not found:
                 # Not a failure of the operator's intent, but nothing must be killed: session ids
                 # are reused, so a stale one now belongs to somebody else.
                 report.add("session", FAIL,
-                           f"SPID {spid} is not an active user session on {target_id}. It has "
+                           f"{label} is not an active user session on {target_id}. It has "
                            "already ended, or the id now belongs to a different connection. "
                            "Nothing was killed.")
                 return _finish(report, request)
 
-            login, host, program, status, open_tran, idle_s, dbname, blocking, tran_age = found[0]
+            row = list(found[0]) + [None, None]
+            login, host, program, status, open_tran, idle_s, dbname, blocking, tran_age, kind, serial = row[:11]
+            if engine != "sqlserver" and _engines_own(engine, kind):
+                report.add("session", FAIL, f"{label} is the engine's own ({kind}), not a client's session: "
+                                            "killing it stops part of the server. Nothing was killed.")
+                return _finish(report, request)
             facts = {"login": login, "host": host, "program": program, "status": status,
                      "open_transactions": int(open_tran or 0), "idle_seconds": int(idle_s or 0),
                      "database": dbname, "blocking_sessions": int(blocking or 0),
-                     "transaction_age_seconds": int(tran_age or -1)}
+                     "transaction_age_seconds": int(-1 if tran_age is None else tran_age)}
             report.note("session", facts)
             report.add("session", OK,
-                       f"SPID {spid}: {login}@{host} ({program or 'no program'}), {status}, "
+                       f"{label}: {login}@{host} ({program or 'no program'}), {status}, "
                        f"db={dbname or 'n/a'}, open_tran={facts['open_transactions']}, "
                        f"idle={facts['idle_seconds']}s, "
                        f"tran_age={facts['transaction_age_seconds']}s, "
                        f"blocking={facts['blocking_sessions']} session(s)")
 
+            statement = {"sqlserver": f"KILL {session};",
+                         "postgresql": f"SELECT pg_terminate_backend({session})",
+                         "oracle": f"ALTER SYSTEM KILL SESSION '{session},{int(serial or 0)}' IMMEDIATE",
+                         "mysql": f"KILL CONNECTION {session}"}[engine]
             if request.get("dry_run"):
-                report.add("dry-run", OK, f"would run KILL {spid} — nothing executed.")
+                report.add("dry-run", OK, f"would run {statement} — nothing executed.")
                 return _finish(report, request)
 
             effects = [f"{login}@{host} loses its connection"]
@@ -310,15 +429,23 @@ def kill_spid(
             if facts["blocking_sessions"]:
                 effects.append(f"{facts['blocking_sessions']} blocked session(s) should resume")
             if not _authorize(report, request, operation="kill-spid", target_id=target_id,
-                              target_label=f"{target_id} — SPID {spid}, {login}@{host}",
+                              target_label=f"{target_id} — {label}, {login}@{host}",
                               extra_effects=effects):
                 return _finish(report, request)
 
-            cursor.execute(f"KILL {spid};")
-            report.add("kill", OK, f"KILL {spid} issued.", blocking=False)
+            if engine == "postgresql":
+                # pg_terminate_backend answers false, not an error, when the signal was not sent.
+                answer = _rows(cursor, statement)
+                if not (answer and answer[0] and answer[0][0] is True):
+                    report.add("kill", FAIL, f"{statement} answered false: the session ended first, or this "
+                                             "login may not signal it (pg_signal_backend, or a superuser).")
+                    return _finish(report, request)
+            else:
+                cursor.execute(statement)
+            report.add("kill", OK, f"{statement} issued.", blocking=False)
 
-            status_rows = _rows(cursor, f"KILL {spid} WITH STATUSONLY;") if request.get(
-                "report_rollback", True) else []
+            status_rows = _rows(cursor, f"KILL {session} WITH STATUSONLY;") if engine == "sqlserver" and \
+                request.get("report_rollback", True) else []
             if status_rows:
                 report.note("rollback", [list(map(str, row)) for row in status_rows])
                 report.add("rollback", OK, "; ".join(str(cell) for cell in status_rows[0]),
@@ -327,10 +454,14 @@ def kill_spid(
         raise
     except Exception as exc:  # noqa: BLE001
         # `KILL ... WITH STATUSONLY` raises when there is no rollback to report, which is the
-        # ordinary case for a sleeping session. That must not read as a failed kill.
+        # ordinary case for a sleeping session. That must not read as a failed kill. Oracle answers
+        # ORA-00031 when the session is marked and goes once its call returns: killed, not failed.
         if "STATUSONLY" in str(exc) or "6118" in str(exc):
             report.add("rollback", OK, "no rollback in progress (nothing to estimate).",
                        blocking=False)
+        elif "ORA-00031" in str(exc):
+            report.add("kill", OK, f"{label} marked for kill: it ends when its current call returns "
+                                   "(ORA-00031).", blocking=False)
         else:
             report.add("kill", FAIL, f"failed: {exc}")
     return _finish(report, request)
@@ -353,6 +484,12 @@ def start_job(
     Refuses a job that is already running. Starting a second instance of a maintenance job is not
     possible in Agent anyway, and the error it returns is less clear than saying so up front.
     """
+    if _engine(request) == "oracle":
+        try:
+            return job_control.start_job(request, echo=echo)
+        except job_control.JobControlError as exc:
+            raise EmergencyError(str(exc)) from exc
+    _sqlserver_only(request, "start-job", "starts a job", served="SQL Server (its Agent) and Oracle (its scheduler)")
     job = _require_name(request.get("job_name") or request.get("job"), "job_name")
 
     resolved, connection = _connect(request, database="msdb")

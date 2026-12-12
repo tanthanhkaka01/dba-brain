@@ -10,6 +10,6 @@ elif command -v needs-restarting >/dev/null 2>&1; then
   rc=$?
   if [ "$rc" -ne 0 ]; then pending=true; message="needs-restarting reports that reboot is required."; fi
 fi
-status=$([ "$pending" = true ] && echo "WARN" || echo "OK")
+status=$([ "$pending" = true ] && echo "WARNING" || echo "OK")
 printf '[{"metric_item":"reboot_pending","metric_value":"%s","metric_unit":"boolean","status":"%s","message":"%s"}]\n' \
   "$pending" "$status" "$(json_escape "$message")"

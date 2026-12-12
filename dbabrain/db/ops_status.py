@@ -231,6 +231,7 @@ def build_ops_status(
     now: datetime | None = None,
     alerted_since: datetime | None = None,
     alert_lookback_seconds: int = 3600,
+    metrics_silent_after_seconds: int = 600,
 ) -> dict[str, Any]:
     """One row per configured app command, with what the store says about how it has been going.
 
@@ -321,7 +322,106 @@ def build_ops_status(
         "overdue": [item for item in apps if item["overdue"] and not item["failing"]],
         "waiting_for_key": [item for item in apps if item["waiting_for_key"]],
         "just_failed": [item for item in apps if item["just_failed"]],
+        "lockdown": active_lockdown(store),
+        "metrics_silent": metrics_silence(store, now=now, after_seconds=metrics_silent_after_seconds,
+                                          scheduled=_metrics_scheduled(commands)),
     }
+
+
+def _metrics_scheduled(commands: list[dict[str, Any]]) -> bool:
+    """An active app command runs the metrics app: with none, silence is the configuration, not a stop."""
+    return any("dbabrain.metrics" in str(item.get("command_text") or item.get("command") or "")
+               for item in commands)
+
+
+def metrics_silence(store: Any, *, now: datetime, after_seconds: int, scheduled: bool) -> dict[str, Any] | None:
+    """``{newest, seconds}`` when no metric row has been written for ``after_seconds``, else ``None`` (G-12, 2.1).
+
+    2026-12-08 04:41-04:56Z every metric stopped for 15 minutes and it was found by reading the store after a
+    deploy, not from an alert: the four passes were *running* - held, not failing - so no run failed and none
+    was overdue, and this watcher said all OK. The rows themselves are the signal: INSTANCE_STATUS alone
+    lands every 30 s on every collected target, so ten minutes with no row of any metric is a stop. One
+    indexed read (``ix_metric_results_collected_at``, newest first). A store with no metric row yet - a new
+    install - and a node that schedules no metrics are not silent; they have nothing to say.
+    """
+    if not scheduled:
+        return None
+    try:
+        with store.connect() as conn:
+            row = conn.execute("SELECT MAX(collected_at) AS newest FROM metric_results").fetchone()
+    except Exception:  # noqa: BLE001 - no table yet: nothing ever collected here
+        return None
+    newest = _parse_time(row["newest"] if row is not None else None)
+    if newest is None:
+        return None
+    if newest.tzinfo is None:
+        newest = newest.replace(tzinfo=timezone.utc)
+    seconds = int((now - newest).total_seconds())
+    if seconds <= max(60, int(after_seconds)):
+        return None
+    return {"newest": newest.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "seconds": seconds}
+
+
+def metrics_silent_lines(silent: dict[str, Any]) -> list[str]:
+    """The silence said in a message: the CRITICAL header, and where to look."""
+    return [
+        f"dbabrain control: CRITICAL - no metric collected for {_age_text(silent['seconds']).replace(' ago', '')}"
+        f" (newest row {silent['newest']})",
+        "every target's INSTANCE_STATUS lands every 30 s: a pass is held or the metrics app is not running - "
+        "look at the running metrics passes and their store sessions on the worker",
+    ]
+
+
+def format_metrics_silent_alert(status: dict[str, Any]) -> str:
+    """The silence's own message, repeated while it lasts (G-12)."""
+    return "\n".join(metrics_silent_lines(status["metrics_silent"]))
+
+
+def active_lockdown(store: Any) -> dict[str, Any] | None:
+    """The open lockdown (1.220), or ``None`` - read here so the watcher says it (2.1.0, 1.509).
+
+    Lockdown 3 (2026-12-03 17:29Z) held for 34 hours and the operator never knew: the one backup
+    alert that engaged it said "gone: 3" and not the word lockdown, and every control summary in
+    those 34 hours said *all 10 app(s) OK*. A store with no ``lockdowns`` table has never had one.
+    """
+    try:
+        with store.connect() as conn:
+            row = conn.execute("SELECT lockdown_id, started_at, started_by, reason FROM lockdowns "
+                               "WHERE ended_at IS NULL ORDER BY lockdown_id DESC LIMIT 1").fetchone()
+    except Exception:  # noqa: BLE001 - no table: never engaged on this store
+        return None
+    return dict(row) if row is not None else None
+
+
+def lockdown_lines(lockdown: dict[str, Any], *, now: datetime | None = None) -> list[str]:
+    """The lockdown said in a message: the CRITICAL header, why, and how it ends."""
+    started = _parse_time(lockdown.get("started_at"))
+    age = ""
+    if started is not None:
+        seconds = int(((now or datetime.now(timezone.utc)) - started).total_seconds())
+        age = f" ({_age_text(max(seconds, 0)).replace(' ago', '')})"
+    return [
+        f"dbabrain control: CRITICAL - LOCKDOWN ON since {lockdown.get('started_at')}{age}",
+        f"why: {str(lockdown.get('reason') or '')[:300]} (by {lockdown.get('started_by')})",
+        "held: every prune, delete at source, overwrite restore and writing SQL - backups, the scrub and "
+        "alerts still run",
+        "off, once the estate is checked: dbabrain control lockdown off --note \"<why it is safe>\" --confirm yes",
+    ]
+
+
+def format_lockdown_alert(status: dict[str, Any]) -> str:
+    """The lockdown's own message, repeated while it is on (1.509)."""
+    return "\n".join(lockdown_lines(status["lockdown"]))
+
+
+def lockdown_alert_is_due(*, last_sent: datetime | None, now: datetime | None = None,
+                          interval_seconds: int = 1800) -> bool:
+    """At any hour, every ``interval_seconds`` while a lockdown is on: an attack does not keep office hours,
+    and a lockdown nobody hears of is the 34 hours of 2026-12-03."""
+    if last_sent is None:
+        return True
+    elapsed = ((now or datetime.now(timezone.utc)) - last_sent).total_seconds()
+    return elapsed >= max(60, int(interval_seconds))
 
 
 def _key_standing(data_dir: Path, now: datetime) -> Any:
@@ -382,6 +482,12 @@ def format_summary(status: dict[str, Any]) -> str:
     """
     apps = status.get("apps") or []
     failing, overdue = status.get("failing") or [], status.get("overdue") or []
+    # A lockdown heads the summary, above the apps' verdict (1.509): "all OK" was the only thing said
+    # for the 34 hours of lockdown 3.
+    locked = lockdown_lines(status["lockdown"]) if status.get("lockdown") else []
+    # A metrics stop heads it too (G-12): on 2026-12-08 it said all OK over 15 minutes with no metric.
+    if status.get("metrics_silent"):
+        locked = [*locked, *([""] if locked else []), *metrics_silent_lines(status["metrics_silent"])]
     if failing:
         head = f"dbabrain control: {len(failing)} app(s) FAILED"
     elif overdue:
@@ -389,7 +495,8 @@ def format_summary(status: dict[str, Any]) -> str:
     else:
         head = f"dbabrain control: all {len(apps)} app(s) OK"
 
-    lines = [head, f"window={status.get('window_hours')}h  at {status.get('generated_at')}", ""]
+    lines = [*locked, *([""] if locked else []), head,
+             f"window={status.get('window_hours')}h  at {status.get('generated_at')}", ""]
     for item in apps:
         marks = []
         if item["failing"]:
@@ -443,6 +550,10 @@ SUMMARY_NOTE = "control-summary"
 #: constant both the sender and the reader use — a mismatch here would look exactly like the bug
 #: this replaced: no alerts, ever, and nothing to show why.
 FAILURE_NOTE = "control-failure"
+#: The lockdown alert's note (1.509): its own watermark, apart from the summary's schedule.
+LOCKDOWN_NOTE = "control-lockdown"
+#: The metrics-silence alert's note (G-12): its own watermark, as the lockdown's.
+METRICS_SILENT_NOTE = "control-metrics-silent"
 
 
 def _last_queued_at(*, store: Any, chat_id: str, note: str) -> datetime | None:
@@ -458,6 +569,16 @@ def _last_queued_at(*, store: Any, chat_id: str, note: str) -> datetime | None:
 def last_summary_sent_at(*, store: Any, chat_id: str) -> datetime | None:
     """When the last hourly summary was queued for this chat, or ``None`` if never."""
     return _last_queued_at(store=store, chat_id=chat_id, note=SUMMARY_NOTE)
+
+
+def last_lockdown_alert_at(*, store: Any, chat_id: str) -> datetime | None:
+    """When the last lockdown alert was queued for this chat (1.509)."""
+    return _last_queued_at(store=store, chat_id=chat_id, note=LOCKDOWN_NOTE)
+
+
+def last_metrics_silent_alert_at(*, store: Any, chat_id: str) -> datetime | None:
+    """When the last metrics-silence alert was queued for this chat (G-12)."""
+    return _last_queued_at(store=store, chat_id=chat_id, note=METRICS_SILENT_NOTE)
 
 
 def last_failure_alert_at(*, store: Any, chat_id: str) -> datetime | None:

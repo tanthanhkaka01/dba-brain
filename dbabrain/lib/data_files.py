@@ -35,7 +35,7 @@ value               what it means
 The merge *rules* — which key identifies a record, which leaves the worker owns — stay in
 ``control.worker_data`` where the merging happens. What lives here is the decision that a file
 merges at all, so the two can be checked against each other rather than drifting; that is
-``tests/test_data_files_manifest.py``.
+``tests/control/test_data_files_manifest.py``.
 """
 
 from __future__ import annotations

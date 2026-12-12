@@ -1,3 +1,10 @@
+-- QUERY_LONG_RUNNING: user requests running 300 s and longer, one row per database.
+--
+-- The engine's own maintenance - DBCC, BACKUP, RESTORE - is reported on an item of its own,
+-- 'maintenance | <database>', at LOGGING (1.525). Counted with the queries, a nightly DBCC on a
+-- production server was the only long-running query of a day and put its SLO at risk, and every
+-- FULL backup longer than five minutes did the same; neither is a query that is stuck. The command
+-- names are SQL Server's own, which is why they are written here and not in configuration.
 ;WITH long_requests AS
 (
     SELECT
@@ -15,7 +22,9 @@
         s.login_name,
         s.host_name,
         c.client_net_address AS client_ip,
-        s.program_name
+        s.program_name,
+        CASE WHEN r.command LIKE 'DBCC%' OR r.command LIKE 'BACKUP%' OR r.command LIKE 'RESTORE%'
+             THEN 1 ELSE 0 END AS is_maintenance
     FROM sys.dm_exec_requests AS r
     JOIN sys.dm_exec_sessions AS s
         ON r.session_id = s.session_id
@@ -40,16 +49,18 @@ ranked AS
         *,
         ROW_NUMBER() OVER
         (
-            PARTITION BY database_name
+            PARTITION BY database_name, is_maintenance
             ORDER BY elapsed_seconds DESC, cpu_seconds DESC, logical_reads DESC
         ) AS rn
     FROM long_requests
 )
 SELECT
-    CAST(database_name AS varchar(256)) AS metric_item,
+    CAST(CASE WHEN is_maintenance = 1 THEN 'maintenance | ' + database_name ELSE database_name END
+         AS varchar(256)) AS metric_item,
     CAST(MAX(elapsed_seconds) AS varchar(32)) AS metric_value,
     CAST('seconds' AS varchar(32)) AS metric_unit,
     CASE
+        WHEN is_maintenance = 1 THEN 'LOGGING'
         WHEN MAX(elapsed_seconds) >= 3600 THEN 'CRITICAL'
         WHEN MAX(elapsed_seconds) >= 900 THEN 'WARNING'
         ELSE 'OK'
@@ -70,7 +81,7 @@ SELECT
         + ', client_ip=' + ISNULL(CAST(MAX(CASE WHEN rn = 1 THEN client_ip END) AS varchar(48)), '')
         + ', app=' + ISNULL(MAX(CASE WHEN rn = 1 THEN program_name END), '') AS message
 FROM ranked
-GROUP BY database_name
+GROUP BY database_name, is_maintenance
 
 UNION ALL
 
@@ -84,6 +95,7 @@ WHERE NOT EXISTS
 (
     SELECT 1
     FROM long_requests
+    WHERE is_maintenance = 0
 );
 
 -- -- if have critical then check detail

@@ -55,6 +55,34 @@ _MISSING_STATUS_MODULE = (
 )
 
 
+#: The container's own services: always running, never a job.
+_SERVICES = ("dbabrain.jobs.daemon", "dbabrain.webhost.cli", "dbabrain.mcp.cli", "docker-init")
+#: What a job starts besides Python: the tools a backup, an offload or a restore runs.
+_JOB_TOOLS = ("smbclient", "ssh ", "scp ", "age ", "sqlcmd", "pg_dump", "pg_basebackup", "rman", "rsync", "tar ")
+
+
+def running_jobs(ps_output: str) -> list[tuple[int, str]]:
+    """``(seconds running, command)`` of each job in ``ps -eo pid,etimes,args`` - the services and the
+    ``sh -c`` wrappers left out. Asked by hand in the container (``ps | grep``) to see whether a backup,
+    an offload or a restore was still going before touching it (sessions of 12-10 and 12-11)."""
+    jobs: list[tuple[int, str]] = []
+    for line in (ps_output or "").splitlines():
+        parts = line.split(None, 2)
+        if len(parts) < 3 or not parts[1].isdigit():
+            continue
+        args = parts[2]
+        if args.startswith(("/bin/sh -c", "[")) or any(name in args for name in _SERVICES):
+            continue
+        if "-m dbabrain." in args or any(args.startswith(tool) or f"/{tool}" in args for tool in _JOB_TOOLS):
+            jobs.append((int(parts[1]), args[:160]))
+    return sorted(jobs, reverse=True)
+
+
+def _elapsed(seconds: int) -> str:
+    hours, rest = divmod(seconds, 3600)
+    return f"{hours}h{rest // 60:02d}m" if hours else f"{rest // 60}m{rest % 60:02d}s"
+
+
 def run_worker_status(*, host: str, user: str, password: str | None, port: int = 22,
                       container: str = DEFAULT_CONTAINER, remote_dir: str = DEFAULT_REMOTE_DIR,
                       as_json: bool = False, no_metrics: bool = False,
@@ -81,6 +109,12 @@ def run_worker_status(*, host: str, user: str, password: str | None, port: int =
         print(f"lock:      {worker_unlock.describe(lock)}")
         if lock.get("state") in {"locked", "stopped"}:
             print("           -> python -m dbabrain.control.cli unlock-worker --key-base64 <key>")
+
+        _, ps_out, _ = ssh_capture(client, f"docker exec {shlex.quote(container)} ps -eo pid,etimes,args --no-headers")
+        jobs = running_jobs(ps_out)
+        print(f"running:   {len(jobs)} job process(es)" + (" - none" if not jobs else ""))
+        for seconds, args in jobs:
+            print(f"  {_elapsed(seconds):>8}  {args}")
 
         flags: list[str] = []
         if as_json:

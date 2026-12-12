@@ -9,7 +9,7 @@ operation costs. This module reads ``db_instances.json``, ``users.json``, the se
 policy files to do that - it is part of ``lib.data_sources``, the one reader of ``data/``. It is
 imported by the apps, and in ``common`` only by a module whose job is the configuration itself
 (R09's other kind - ``rotate-password`` and ``check-secret`` find a ref's server this way); an
-operation in ``common`` never imports it, which ``tests/test_common_layers.py`` holds by name.
+operation in ``common`` never imports it, which ``tests/tree/test_common_layers.py`` holds by name.
 
 The requests it builds carry passwords, so they go to ``common.cli`` on stdin, which is how
 ``dbabrain.transport.common_cli`` sends every request.
@@ -61,12 +61,15 @@ class RequestFillError(errors.NotConfigured):
 # The pieces
 # --------------------------------------------------------------------------- #
 def sql_connection(target: str, *, credential_name: str = "", data_dir: str | Path | None = None,
-                   secrets: Mapping[str, str] | None = None) -> dict[str, Any]:
+                   secrets: Mapping[str, str] | None = None, os_login: bool = False) -> dict[str, Any]:
     """The ``connection`` block for a database named by ``server_id`` (or ``<db_type> <ip>``).
 
     The login is ``credential_name`` when the caller names one, else the instance's
     ``default_credential_name`` - the same choice ``run-sql`` made when it looked targets up
     itself. The password is resolved here, from the environment or the secret store.
+
+    ``os_login``: ``run-sql`` signs in on the database's host as its operating-system user
+    (``sql_access`` ``{"method": "host", "login": "os"}``), so no credential is looked up or sent.
     """
     try:
         instance = resolve_target_instance(str(target), data_dir=data_dir)
@@ -78,6 +81,8 @@ def sql_connection(target: str, *, credential_name: str = "", data_dir: str | Pa
         stated_facts.require_instance_facts(instance, facts=stated_facts.SQL_FACTS)
     except stated_facts.FactNotStated as exc:
         raise RequestFillError(str(exc)) from exc
+    if os_login:
+        return connection_from(instance, {}, "", server_id=server_id)
     try:
         credential = find_database_credential(
             load_credentials(db_type, data_dir), server_id=server_id,
@@ -269,9 +274,9 @@ FILLS: dict[str, tuple[str, ...]] = {
     "disable-job": (_SQL, _RULES),
     "list-databases": (_SQL,), "list-schemas": (_SQL,), "list-jobs": (_SQL,), "db-status": (_SQL,),
     "table-info": (_SQL,), "object-source": (_SQL,), "db-activity": (_SQL,), "query-plan": (_SQL,),
-    "create-table-from-xlsx": (_SQL,), "trace-session": (_SQL,), "copy-schema": (_SQL,),
+    "create-table-from-xlsx": (_SQL,), "trace-session": (_SQL,), "copy-schema": (_SQL,), "compare-databases": (_SQL,),
     "host-facts": (_HOST, _HOST_POLICY), "host-service": (_HOST, _HOST_POLICY, _RULES),
-    "host-restart": (_HOST, _HOST_POLICY, _RULES),
+    "host-restart": (_HOST, _HOST_POLICY, _RULES), "host-updates": (_HOST, _HOST_POLICY, _RULES),
     "sqlserver-precheck": (_HOST, _SQL, _HOST_POLICY),
     "sqlserver-apply-cu": (_HOST, _SQL, _HOST_POLICY, _RULES),
     "sqlserver-verify-build": (_HOST, _SQL, _HOST_POLICY),
@@ -312,7 +317,8 @@ def fill_request(command: str, request: Mapping[str, Any], *, data_dir: str | Pa
                 endpoint["access"] = host_access(str(endpoint["target"]), data_dir=data_dir, secrets=secrets)
             filled[side] = endpoint
         return filled
-    if command == "copy-schema":
+    if command in {"copy-schema", "compare-databases"}:
+        # compare-databases: a destination naming no target is the source's instance - left as sent.
         for side in ("source", "destination"):
             endpoint = dict(filled.get(side) or {})
             if "connection" not in endpoint and endpoint.get("target"):
@@ -323,6 +329,10 @@ def fill_request(command: str, request: Mapping[str, Any], *, data_dir: str | Pa
         return filled
     if command == "metric-batch":
         return _metric_batch(filled, data_dir=data_dir, secrets=secrets)
+    if command == "run-sql" and "connection" not in filled:
+        route = _run_sql_route(filled, target, data_dir=data_dir)
+        if sql_access_rules.runs_on_host(route):
+            return _run_sql_on_host(filled, route, target, data_dir=data_dir, secrets=secrets)
     ours = _SQL in needs and "connection" not in filled
     if ours:
         filled["connection"] = sql_connection(
@@ -337,9 +347,11 @@ def fill_request(command: str, request: Mapping[str, Any], *, data_dir: str | Pa
         filled["policy"] = instance_policy(data_dir=data_dir)
     if _RULES in needs and "rules" not in filled:
         filled["rules"] = operation_rules(_operation(command, filled), data_dir=data_dir)
-    if _BRIDGE_SECRETS in needs and ours and "secrets" not in filled:
-        # An 8i target is reached through a bridge whose token is signed with a stored secret;
-        # run-sql opens no store, so the refs its inventory record names travel with the request.
+    if ours and "secrets" not in filled:
+        # An 8i target is reached through a bridge whose token is signed with a stored secret; a
+        # common.cli command opens no store, so the refs its inventory record names travel with the
+        # request - for every command that runs SQL on it, not run-sql alone (2026-12-09: read-instance
+        # on every 8i target answered that the bridge's secret was not stated, run-select the same minute ran).
         block = filled["connection"].get("sql_access") or {}
         if sql_access_rules.secret_refs(dict(block)):
             filled["secrets"] = bridge_secrets(block, secrets if secrets is not None else _secrets_once(data_dir))
@@ -347,6 +359,44 @@ def fill_request(command: str, request: Mapping[str, Any], *, data_dir: str | Pa
         filled.update(probe_address(_need(target, command), data_dir=data_dir))
     if _BUNDLE_SECRETS in needs and "secrets" not in filled and filled.get("bundle_dir"):
         filled["secrets"] = bundle_secrets(str(filled["bundle_dir"]), secrets=secrets or {})
+    return filled
+
+
+def _run_sql_route(filled: Mapping[str, Any], target: str, *, data_dir: str | Path | None) -> dict[str, Any]:
+    """The ``sql_access`` a ``run-sql`` takes: the request's, else the instance's own. A request that chooses the host
+    route for a server the inventory already runs there keeps the inventory's facts of that host (its container, its
+    client, its SID) under what the request states - ``login`` ``os`` for one run, say (G-19)."""
+    stated = filled.get("sql_access")
+    if isinstance(stated, dict) and stated and not sql_access_rules.runs_on_host(stated):
+        return dict(stated)
+    try:
+        instance = resolve_target_instance(_need(target, "run-sql"), data_dir=data_dir)
+    except TargetResolveError as exc:
+        raise RequestFillError(str(exc)) from exc
+    own = dict(instance.get("sql_access") or {})
+    if isinstance(stated, dict) and stated:
+        return {**own, **stated} if sql_access_rules.runs_on_host(own) else dict(stated)
+    return own
+
+
+def _run_sql_on_host(filled: dict[str, Any], route: Mapping[str, Any], target: str, *,
+                     data_dir: str | Path | None, secrets: Mapping[str, str] | None) -> dict[str, Any]:
+    """``run-sql`` on the database's own host: its connection, and the host's login from its ``cmd_access``.
+
+    The request may choose this route over the inventory's ``direct``: the login - the database's, or
+    none for the operating system's - goes to the very host the inventory records for this server_id,
+    through the login the inventory gives that host. A ``container`` on this machine needs no host:
+    the caller says so with ``access`` ``{"method": "local"}``.
+    """
+    os_login = str(route.get("login") or "").strip().lower() == "os"
+    filled["connection"] = sql_connection(
+        _need(target, "run-sql"), credential_name=str(filled.get("credential_name") or filled.get("user_ref") or ""),
+        data_dir=data_dir, secrets=secrets, os_login=os_login)
+    if "access" not in filled:
+        filled["access"] = host_access(_need(target, "run-sql"), data_dir=data_dir, secrets=secrets)
+    if filled.get("sql_access"):
+        # run-sql takes the request's sql_access over the connection's: the route as merged is the one it runs.
+        filled["sql_access"] = dict(route)
     return filled
 
 

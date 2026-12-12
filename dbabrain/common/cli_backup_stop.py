@@ -23,7 +23,7 @@ config: the request is the run's host and env, as backup-database took them, and
             "username": "...", "password": "..."},
    "env": {"MSSQL_SERVER": ".", "MSSQL_USER": "...", "MSSQL_PASSWORD": "...",
            "DOCKER_CONTAINER": "..."},      // RESOLVED values; only these four are sent
-   "timeout": 120}                          // seconds; default 120
+   "timeout_seconds": 120}                  // required, 10-3600: the entry's stop_timeout_seconds
 
 Killing the engine session first is the mistake this exists for: on a production SQL Server (2026-10-29) the
 script reconnected a second later and backed up the next database, 548 GB, for another hour.

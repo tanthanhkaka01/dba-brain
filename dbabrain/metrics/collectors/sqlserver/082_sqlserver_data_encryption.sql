@@ -11,7 +11,7 @@
 --
 -- STATUS IS ALWAYS OK, DELIBERATELY. This is a reading, not a grade: with TDE off everywhere, a
 -- WARNING here would be one per database, on every collection, for ever. The page names a
--- database without encryption as a finding, and the metric's `change_alert` raises an event when
+-- database without encryption as a finding, and SECURITY_DATA_ENCRYPTION_CHANGE raises an event when
 -- a database's state changes (encryption turned off) - the one moment somebody has to look.
 --
 -- metric_value is one of: encrypted | not encrypted | encrypting | decrypting | key change |

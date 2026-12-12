@@ -13,7 +13,7 @@ does not undo, and it is why this is a command rather than a longer section in t
 **It lives here rather than in ``common`` because this app owns the file.** ``docs/08`` says so, and
 the layering makes it the only workable home anyway: validating an entry means loading it with
 :func:`load_backup_jobs` / :func:`load_restore_configs`, and ``common`` may not import an app
-(``tests/test_import_boundaries.py``). ``instance-add`` is in ``common`` for the mirror-image
+(``tests/tree/test_import_boundaries.py``). ``instance-add`` is in ``common`` for the mirror-image
 reason — ``db_instances.json`` is ``common``'s to read.
 
 **What is written is validated by this app's own loader, not by a schema kept here.** Those two
@@ -67,16 +67,19 @@ scripts read as an environment variable. The secret never reaches the disk in th
   server_id      required. The machine it runs on - transport, address and credential
                  all come from db_instances.json through this
   db_type        optional; taken from that server_id's record when absent
-  backup_dir     required, unless every job carries its own
+  backup_dir     required, on the entry: the folder every job of it writes
   jobs           required, non-empty. One object per level:
                    job                 database | log | archivelog | wal | ...
                    script              e.g. assets/backup/sqlserver/mssql_backup_database.sh
-                   cleanup_retention   REQUIRED, in SECONDS - how long that directory
-                                       keeps what this job wrote. 691200 = 8 days
+                   cleanup_retention   REQUIRED on the entry, in SECONDS or per file type -
+                                       how long the folder keeps what its jobs wrote.
+                                       691200 = 8 days. Given alike on every job it is
+                                       moved to the entry; different values are refused
                    time_window         REQUIRED {from_hour,to_hour,repeat_interval,...}.
                                        Absent is not 'unscheduled': a job with no window
                                        repeats every 300s inside an always-open one
-                   notify              REQUIRED here or on the entry: {logging_on_run,
+                   notify              REQUIRED, per job (one given on the entry is written
+                                       into each job that states none): {logging_on_run,
                                        alert_on_error}, each {enabled, telegram_chat,
                                        chat_id}. Absent it still notifies, but to the
                                        NEUTRAL 'logging'/'error' levels and not this
@@ -429,9 +432,15 @@ def add_backup(request: dict[str, Any] | None = None, *,
     env_secrets.update(stored)
     if env_secrets:
         entry["env_secrets"] = env_secrets
+    # Each field in one place (1.518): an entry field given alike on every job is moved to the entry,
+    # an entry notify written into each job, and two different values for one field are refused - the
+    # loader reads no field through the other record.
+    _placed, conflicts = restore_stated.place_fields({"backup_restore": {"backups": [entry]}})
+    if conflicts:
+        raise RegistrationError("; ".join(conflicts))
     # Every field that decides its runs (0.39.0, 1.366), at the value a record that says nothing had
-    # run on: each job's switch, window, notify rules and env - its notify read through the entry's,
-    # as the loader reads it - and the entry's switch, secrets, scrub and server metadata.
+    # run on: each job's switch, window, notify rules and env, and the entry's switch, secrets, scrub
+    # and server metadata.
     for job in entry.get("jobs") or []:
         if isinstance(job, dict):
             restore_stated.state_record(job, kind=restore_stated.BACKUP_JOB, parent=entry)
@@ -454,11 +463,6 @@ def add_backup(request: dict[str, Any] | None = None, *,
             why = cleanup_retention.registrar_refusal(job, context=name, engine=db_type)
             if why:
                 raise RegistrationError(why)
-        # Stated twice for one folder is refused when it is written (1.232).
-        if isinstance(job, dict):
-            disagreement = cleanup_retention.job_entry_disagreement(job, entry)
-            if disagreement:
-                raise RegistrationError(f"{name}: {disagreement}")
     if isinstance(entry.get("cleanup_retention"), dict):
         why = cleanup_retention.registrar_refusal(entry, context=backup_id, engine=db_type)
         if why:

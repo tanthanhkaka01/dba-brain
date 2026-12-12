@@ -714,8 +714,13 @@ def _ai_block(block: Any) -> str:
 
 def ai_page(*, prefix: str, session: dict[str, Any], blocks: list[dict[str, Any]],
             report_links: list[tuple[str, str]] | tuple = (), usage: dict[str, Any] | None,
-            requests: list[dict[str, Any]], days: int, by: str, page: int, has_more: bool) -> str:
+            requests: list[dict[str, Any]], days: int, by: str, page: int, has_more: bool,
+            feedback: list[dict[str, Any]] | tuple = ()) -> str:
     """The AI assistant: what it cost, and every question it was asked (0.35.0, 1.266).
+
+    And what readers left in the report pages' corner box (2.1, 1.569): feedback, a page's bug, a question for a
+    person - newest first, with who left it. A question asked there is a request like any other, by
+    ``web:<username>``.
 
     petweb's admin page is the model (0.34.0 D-AI8): usage by day, user or model over a window,
     then the questions newest first - refusals included, since a refusal is the row an operator
@@ -763,6 +768,14 @@ def ai_page(*, prefix: str, session: dict[str, Any], blocks: list[dict[str, Any]
             f"<td class='num'>{int(item.get('tool_calls') or 0)}</td>"
             f"<td class='num'>{int(item.get('total_tokens') or 0):,}</td>"
             f"<td class='num'>{_money(item.get('cost_usd'))}</td></tr>")
+    feedback_rows = "".join(
+        f"<tr><td class='num'>{int(item.get('web_feedback_id') or 0)}</td><td>{_utc_text(item.get('created_at'))}</td>"
+        f"<td>{escape(item.get('web_user_name') or item.get('web_username') or '')}"
+        f"<div class='sub'>level {escape(item.get('web_user_level'))}</div></td>"
+        f"<td>{escape(item.get('kind'))}</td><td class='q'>{escape(item.get('message'))}</td>"
+        f"<td>{escape(item.get('page') or '')}</td><td>{escape(item.get('email') or '')}</td>"
+        f"<td>{escape(item.get('state') or '')}</td></tr>"
+        for item in feedback) or '<tr><td colspan="8" class="none">Nothing left in the report pages\' box.</td></tr>'
     pager = []
     if page > 1:
         pager.append(f'<a href="{escape(prefix)}/ai?days={days}&amp;by={by}&amp;page={page - 1}">&larr; newer</a>')
@@ -796,6 +809,11 @@ def ai_page(*, prefix: str, session: dict[str, Any], blocks: list[dict[str, Any]
 </table></div>
 <p class="hint">{" &middot; ".join(pager)}</p>
 <p class="hint">The same figures on the command line: <code>python -m dbabrain.telegram.cli ai-usage --days {days} --by {by}</code>.</p>
+<h3 class="block">Left in the report pages' box, newest first</h3>
+<div class="card"><table class="records">
+  <thead><tr><th>#</th><th>When</th><th>Who</th><th>Kind</th><th>Message</th><th>Page</th><th>Email</th><th>State</th></tr></thead>
+  <tbody>{feedback_rows}</tbody>
+</table></div>
 """
     return _shell(prefix=prefix, session=session, nav=nav_items(blocks), active=ADMIN_AI,
                   detail=detail, title=f"{label} — dbabrain", report_links=report_links)

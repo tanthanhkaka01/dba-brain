@@ -309,6 +309,14 @@ def run_scheduled_restores(
             **{job.job_code: job.notify for job in script_jobs},
         },
     )
+    # And the catalog's own row of a run that ended without writing its end (1.506).
+    try:
+        from dbabrain.db.backup_catalog import BackupCatalogStore
+
+        schedule.close_ended_restore_runs(catalog=BackupCatalogStore.from_config(app_config), store=store,
+                                          logger=logger)
+    except Exception:  # noqa: BLE001 - bookkeeping; the scan goes on
+        pass
     listed_at = utc_now_text()
     latest_runs = store.fetch_latest_job_runs_by_job_code()
     # --force skips the schedule, never a restore already in flight - two restores into one
@@ -488,7 +496,8 @@ def run_scheduled_restores(
         # Every step said here, as the workflow calls it (0.40.0, 1.375): 1 now, 2-10 as each runs, 11 below.
         say = _RestoreSay(app_config=app_config, logger=logger, notify=job.notify, metadata=metadata,
                           restore_id=job.restore_id, engine=str(job.db_type or "").lower(),
-                          target=str(job.target_server_id or job.server_id), source=str(job.server_id))
+                          target=str(job.target_server_id or job.server_id), source=str(job.server_id),
+                          method=str(getattr(job, "oracle_restore_method", "") or ""))
         say.started(source=str(job.server_id), moment=point_in_time, copy_only=is_copy,
                     from_repository=getattr(job, "restore_from", None) == "repository",
                     remote=bool(getattr(job, "is_remote", False)))
@@ -771,7 +780,8 @@ def run_backup(
              said=BM.backup_done(item, result=result, started_at=started_at, finished_at=outcome.finished_at,
                                  catalog_summary=outcome.catalog_summary, scrub=outcome.scrub,
                                  anomalies=outcome.anomalies, markers=outcome.markers,
-                                 server_metadata=outcome.metadata.get("server_metadata"), chain=chain),
+                                 server_metadata=outcome.metadata.get("server_metadata"), chain=chain,
+                                 lockdown=outcome.metadata.get("lockdown")),
              notify=item.notify, metadata=outcome.metadata, level=level, message=outcome.message,
              duration_ms=result.duration_ms, error_text=result.error_text, **times)
         entry = entries.get(item.backup_id)
@@ -844,6 +854,8 @@ def run_offloads(
         store=store, app_config=app_config, logger=logger,
         timeouts={schedule.offload_job_code(e.backup_id): e.timeout_seconds for e in entries},
         notify={schedule.offload_job_code(e.backup_id): e.first.notify for e in entries})
+    # Runs whose process ended without writing their end - a replaced container's (1.506).
+    schedule.close_ended_restore_runs(catalog=catalog, store=store, logger=logger)
     ctx = _Pass(app_config=app_config, store=store, catalog=catalog, logger=logger, data_dir=data_dir, key=key,
                 key_base64=key_base64, sleep=sleep, locked=lockdown_on(app_config))
     running = O.backup_runs_still_running(store)
@@ -1143,6 +1155,12 @@ _NOT_APPLIED_BY_ENGINE = {
     ("oracle", 6): "inside the RMAN duplicate",
     ("oracle", 7): "the archived logs are applied inside the RMAN duplicate",
 }
+#: An Oracle entry restoring an export's dump with imp (2.1, G-26) - said instead of the RMAN reasons above.
+_NOT_APPLIED_BY_METHOD = {
+    ("imp", 6): "an export is one whole dump - nothing incremental",
+    ("imp", 7): "an export is one point in time - no logs to apply",
+    ("imp", 8): "the import counted every table's rows against imp's own report",
+}
 
 
 def restored_said(outcome: dict[str, Any]) -> dict[str, str]:
@@ -1174,10 +1192,12 @@ class _RestoreSay:
     step a failure stopped at."""
 
     def __init__(self, *, app_config: Any, logger: Any, notify: Any, metadata: dict[str, Any], restore_id: str,
-                 engine: str, target: str, source: str = "", command: str = "restore-workflow") -> None:
+                 engine: str, target: str, source: str = "", command: str = "restore-workflow",
+                 method: str = "") -> None:
         self.app_config, self.logger, self.notify = app_config, logger, notify
         self.metadata, self.restore_id, self.command = metadata, restore_id, command
         self.engine = "postgresql" if engine == "postgres" else engine
+        self.method = method
         self.target = target
         self.source = source
         self.remote = False  # set by started(): whether anything is copied onto the target
@@ -1203,6 +1223,7 @@ class _RestoreSay:
         for step in range(self.at + 1, number):
             # Nothing copied and nothing staged only in place: a restore onto another machine says 2 and 10 itself.
             reason = ((_NOT_APPLIED.get(step) if not self.remote else None)
+                      or _NOT_APPLIED_BY_METHOD.get((self.method, step))
                       or _NOT_APPLIED_BY_ENGINE.get((self.engine, step)))
             if reason:
                 self._emit("STEP_SKIP", restore_messages.none(self.restore_id, step, reason))

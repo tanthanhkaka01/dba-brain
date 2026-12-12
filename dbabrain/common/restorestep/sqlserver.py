@@ -361,15 +361,12 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
         raise RestoreStepError('target.host is required for sqlserver (or "sqlcmd", to run it '
                                "where the SQL Server is).")
 
-    from dbabrain.common.db_connect import connect_engine
+    from dbabrain.common import hostsql
 
-    connection = connect_engine(
-        db_type="sqlserver", host=str(target["host"]), port=int(target.get("port") or 1433),
-        database="master", username=str(target.get("username") or ""),
-        password=str(target.get("password") or ""), autocommit=True,
+    connection = hostsql.connect(
         # No statement timeout: a restore runs for minutes, and the connection layer reads None as
         # "reuse the connect timeout" - which cut the first real restore off at 30s, mid-chain.
-        statement_timeout_seconds=0,
+        target, statement_timeout_seconds=0,
     )
     try:
         cursor = connection.cursor()

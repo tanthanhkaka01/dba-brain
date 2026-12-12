@@ -22,7 +22,7 @@
 # rebuilt from the chain. The source is never connected to.
 #
 # Env: TARGET_CONTAINER (required), BACKUP_DIR (required, as seen inside the target),
-#      MSSQL_USER (default sa), MSSQL_PASSWORD (required, from env_secrets),
+#      MSSQL_USER (required: the SQL login, no default - 1.518), MSSQL_PASSWORD (required, from env_secrets),
 #      BACKUP_ENCRYPTION_PASSWORD (from env_secrets; needed for encrypted backups),
 #      BACKUP_CERT_NAME (default dbabrain_backup_cert), RESTORE_ID,
 #      MSSQL_DATABASES (optional comma list; default = every database found in the backup set).
@@ -32,7 +32,7 @@ set -u
 target_container="${TARGET_CONTAINER:-}"
 backup_dir="${BACKUP_DIR:-}"
 restore_id="${RESTORE_ID:-mssql-restore}"
-mssql_user="${MSSQL_USER:-sa}"
+mssql_user="${MSSQL_USER:-}"
 mssql_password="${MSSQL_PASSWORD:-}"
 export SQLCMDPASSWORD="$mssql_password"
 enc_password="${BACKUP_ENCRYPTION_PASSWORD:-}"
@@ -45,6 +45,7 @@ phase() { PHASE="$1"; printf '\nPHASE=%s %s\n' "$1" "${2:-}"; }
 
 [ -n "$backup_dir" ]     || die "BACKUP_DIR is not set."
 [ -n "$mssql_password" ] || die "MSSQL_PASSWORD is not set (declare it in the entry's env_secrets)."
+[ -n "$mssql_user" ]     || die "MSSQL_USER is not set (state the SQL login in the entry's env - there is no default)."
 [ "$target_mode" = "docker" ] || die "only TARGET_MODE=docker is supported for SQL Server drills."
 [ -n "$target_container" ] || die "TARGET_CONTAINER is not set."
 

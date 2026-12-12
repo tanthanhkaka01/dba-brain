@@ -49,6 +49,13 @@ CONFIG_TYPES: frozenset[str] = frozenset({"config", "data"})
 #: (:data:`dbabrain.lib.config_bundle.ESTATE_ASSET_DIRS` says the same thing for a config bundle).
 PUSHABLE_DIRS: tuple[str, ...] = ("assets", "data/ssh_keys")
 
+#: Files at the tool root a push may carry, each its own ``--type`` (2.1.0). ``config.json`` had no way
+#: to the worker but a full deploy, which ships every ``data/`` file with it: so a new key in it - the
+#: clock reference of 1.505 - could not go out one file at a time like every other configuration. A
+#: sealed worker seals it on the way (``control.sealed_worker``, ``config.json`` is in its tree); it is
+#: read when the daemon opens its tree, at the next unlock - a ``deploy-code`` restarts and unlocks.
+ROOT_FILES: tuple[str, ...] = ("config.json",)
+
 #: Never uploaded, whatever a pattern matches. Build litter and editor droppings.
 SKIP_NAMES: frozenset[str] = frozenset({".DS_Store", "Thumbs.db"})
 SKIP_DIRS: frozenset[str] = frozenset({"__pycache__"})
@@ -96,6 +103,8 @@ def normalise_type(value: str) -> str:
         raise PushSelectionError(_type_help("--type was empty."))
     if raw.lower() in CONFIG_TYPES:
         return "config"
+    if raw in ROOT_FILES:
+        return raw
     for allowed in PUSHABLE_DIRS:
         if raw == allowed or raw.startswith(f"{allowed}/"):
             return raw
@@ -108,6 +117,7 @@ def _type_help(problem: str) -> str:
             f"  --type assets            the whole operator SQL tree\n"
             f"  --type assets/tasks      one subtree of it (assets\\tasks also works)\n"
             f"  --type data/ssh_keys     the keys config files point at\n"
+            f"  --type config.json       the tool root's config.json alone\n"
             "Anything else - logs/, runtime/, the package itself - needs a full deploy.")
 
 
@@ -124,11 +134,15 @@ def select_push_files(*, tool_root: str | Path, push_type: str,
     root = Path(tool_root)
     kind = normalise_type(push_type)
     candidates = (_config_candidates(root, data_dir=data_dir) if kind == "config"
+                  else [(kind, kind, root / kind)] if kind in ROOT_FILES and (root / kind).is_file()
+                  else [] if kind in ROOT_FILES
                   else _directory_candidates(root, kind))
     if not candidates:
         raise PushSelectionError(
             f"Nothing to push: {kind} holds no file this master can ship."
             if kind == "config" else
+            f"Nothing to push: {root / kind} does not exist on this master."
+            if kind in ROOT_FILES else
             f"Nothing to push: {root / kind} is empty or does not exist on this master.")
 
     patterns = [str(name).strip().replace("\\", "/").strip("/") for name in names if str(name).strip()]

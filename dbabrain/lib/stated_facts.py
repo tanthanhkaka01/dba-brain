@@ -127,7 +127,10 @@ def restore_gaps(block: dict[str, Any], record: dict[str, Any]) -> list[dict[str
     found: list[dict[str, str]] = []
     if record.get("script"):
         env = record.get("env") if isinstance(record.get("env"), dict) else {}
+        runs_as = record.get("sql_runs_as") if isinstance(record.get("sql_runs_as"), dict) else {}
+        # An entry whose SQL runs as the host's OS account (1.510) names no SQL Server login at all.
         if str(record.get("db_type") or "").lower() == "sqlserver" \
+                and str(runs_as.get("login") or "").strip().lower() != "os" \
                 and not str(env.get("MSSQL_USER") or "").strip():
             found.append(_gap("restore_config.json", label, "env.MSSQL_USER",
                               "the restore would log in as sa"))

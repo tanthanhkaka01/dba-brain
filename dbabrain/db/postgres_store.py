@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from dbabrain.lib.packaging import install_hint
+from dbabrain.db.store_sessions import session_name as _session_name
 from dbabrain.lib.config import PostgresStoreConfig
 
 # A maintenance database always exists and is never the one being created, so CREATE DATABASE
@@ -162,7 +163,9 @@ def connect(
             password=resolve_store_password(postgres, key=key, password=password),
             database=target_database,
             timeout=int(postgres.connect_timeout_seconds or 10),
-            application_name=postgres.application_name or "dbabrain",
+            # <name>:<app>:<pid> (G-11, 2.1): every process connected under one name, so nothing on the store
+            # said which backend was which metrics pass when four of them hung (2026-12-08).
+            application_name=_session_name(postgres.application_name or "dbabrain"),
             ssl_context=ssl_context,
         )
     except Exception as exc:  # noqa: BLE001 - driver raises a wide range of connect errors.

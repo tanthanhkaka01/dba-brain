@@ -17,6 +17,13 @@
 -- Only a job that still exists and is disabled: a one-off job created with auto_drop is gone from
 -- dba_scheduler_jobs once it has run, and its failure is exactly the one-off load somebody needs to
 -- hear about.
+-- DBMS_JOB too (2.1.0, gap 4 of audits/20261211_audit_metrics_oracle_gap.md): a database that still
+-- schedules with DBMS_JOB - every one upgraded from 9i, and 19c turns DBMS_JOB into scheduler jobs
+-- under the hood but keeps dba_jobs - had its job failures read by nothing. dba_jobs.failures is the
+-- consecutive failures since the last success; after 16 Oracle marks the job broken. A failing job,
+-- broken or not, is WARNING (Enterprise Manager's Failed / Broken Job Count, W > 0); a job broken
+-- with no failures was switched off by hand (DBMS_JOB.BROKEN): LOGGING. The same rows as the 8i/9i
+-- file legacy_8i/010_oracle_dbms_job_failed.sql.
 WITH params AS (
     SELECT 24 AS window_hours, 70 AS critical_fail_pct, 50 AS warning_fail_pct FROM dual
 ),
@@ -73,3 +80,23 @@ SELECT
     'No scheduler job failures in the last 24 hours (owners Oracle maintains left out).'
 FROM dual
 WHERE NOT EXISTS (SELECT 1 FROM failed)
+UNION ALL
+SELECT
+    CAST('dbms_job:' || TO_CHAR(j.job) AS varchar2(256)),
+    TO_CHAR(NVL(j.failures, 0)),
+    CAST('consecutive_failures' AS varchar2(64)),
+    CASE WHEN NVL(j.failures, 0) > 0 THEN 'WARNING' ELSE 'LOGGING' END,
+    'job=' || TO_CHAR(j.job)
+        || ', broken=' || j.broken
+        || ', consecutive_failures=' || TO_CHAR(NVL(j.failures, 0))
+        || ', owner=' || j.log_user
+        || ', schema=' || j.schema_user
+        || ', last_run=' || NVL(TO_CHAR(j.last_date, 'YYYY-MM-DD HH24:MI:SS'), 'never')
+        || ', next_run=' || NVL(TO_CHAR(j.next_date, 'YYYY-MM-DD HH24:MI:SS'), 'none')
+        || CASE WHEN j.broken = 'Y' AND NVL(j.failures, 0) > 0 THEN ', broken after failing: Oracle no longer runs it'
+                WHEN j.broken = 'Y' THEN ', broken by hand: switched off' END
+        -- the command last: PL/SQL is full of commas, and a reader parses the keys before it
+        || ', command=' || SUBSTR(j.what, 1, 200)
+FROM dba_jobs j
+WHERE (NVL(j.failures, 0) > 0 OR j.broken = 'Y')
+  AND j.log_user NOT IN ('SYS', 'SYSTEM', 'ORACLE_OCM', 'EXFSYS', 'WMSYS', 'DBSNMP', 'APPQOSSYS', 'CTXSYS')

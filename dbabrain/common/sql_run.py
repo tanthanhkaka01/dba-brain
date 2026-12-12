@@ -28,6 +28,7 @@ Telegram command, or the CLI into the API untranslated, and the result is JSON-s
       "max_result_sets": 20,            // capture: all only; 0 = no cap
       "define": {"JOB_NO": "AA2503/00818"},  // optional SQL*Plus &substitutions (see below)
       "sql_access": {...},              // optional transport override; see below
+      "access": {...},                  // sql_access.method "host": the host's login (cmd_access)
       "secrets": {"<ref>": "..."}       // optional; the refs that sql_access names (an 8i bridge)
     }
 
@@ -121,6 +122,15 @@ same escape hatch ``run-cmd`` gives for ``cmd_access``, and what lets one run be
 on this machine without editing the deployed inventory. Everything else about the run is unchanged,
 including the result shape, so an export does not care which transport answered it.
 
+``sql_access.method = "host"`` runs the request **on the database's own host** instead - in over
+SSH or WinRM (``access``: the host's login, which a node fills from the instance's ``cmd_access``)
+or into its container, with the engine's own client there, the rows read back in this shape
+(:mod:`dbabrain.common.sql_on_host`). It is how SQL signs in as the **operating system's user** -
+``login: "os"``: SQL Server's Windows authentication, Oracle's ``/ AS SYSDBA``, PostgreSQL's peer,
+MySQL's auth socket - and how a database whose port this node cannot reach is still read. The
+connection then needs no username or password. ``params``, ``prelude`` and ``named_params`` are
+refused there, as on the bridge.
+
 ``define`` expands SQL*Plus substitution variables. A saved ``.sql`` from a DBA's SQL*Plus session
 opens with ``DEFINE JOB_NO = '...'`` and refers to it as ``&JOB_NO``; both are *client* syntax that
 SQL*Plus resolves before the server ever sees the statement, so passing such a file to any driver
@@ -150,6 +160,7 @@ from dbabrain.common import db_connect
 from dbabrain.common import oracle_bridge
 from dbabrain.common import sql_execution
 from dbabrain.lib.connection_spec import ConnectionSpec, ConnectionSpecError
+from dbabrain.lib import sql_access as sql_access_rules
 from dbabrain.lib import sql_task_target
 from dbabrain.lib.driver_warnings import read_next_set
 from dbabrain.lib.target_profile import SOURCE_REQUEST, TargetProfile, ToolChoice
@@ -213,6 +224,8 @@ class SqlRunRequest:
     #: The complete connection - required since 0.24.0 (rules R09): no inventory file is read, and
     #: a `target` alongside it is only the label in the answer. See :mod:`dbabrain.lib.connection_spec`.
     connection: ConnectionSpec | None = None
+    #: The host's login for ``sql_access.method`` ``"host"`` - a ``remote_exec`` access block.
+    access: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_json(cls, payload: Any) -> SqlRunRequest:
@@ -236,7 +249,8 @@ class SqlRunRequest:
         connection = None
         if raw_connection:
             try:
-                connection = ConnectionSpec.from_json(raw_connection)
+                connection = ConnectionSpec.from_json(
+                    raw_connection, os_login=_signs_in_as_the_os(payload.get("sql_access"), raw_connection))
             except ConnectionSpecError as exc:
                 raise SqlRunError(str(exc)) from exc
 
@@ -304,7 +318,20 @@ class SqlRunRequest:
             driver=str(payload.get("driver") or "").strip(),
             oracle_client_mode=str(payload.get("oracle_client_mode") or "").strip(),
             connection=connection,
+            access=dict(payload.get("access") or {}),
         )
+
+
+def _signs_in_as_the_os(stated: Any, raw_connection: Any) -> bool:
+    """Does this run sign in as the host's operating-system user - so no database login is needed?
+
+    The request's ``sql_access`` overrides the connection's own, as it does for the route itself."""
+    block = stated if isinstance(stated, dict) and stated else (
+        raw_connection.get("sql_access") if isinstance(raw_connection, dict) else None)
+    if not isinstance(block, dict) or str(block.get("method") or "").strip().lower() != "host":
+        return False
+    login = str(block.get("login") or "").strip().lower()
+    return login == "os" or (not login and not str((raw_connection or {}).get("username") or "").strip())
 
 
 
@@ -359,6 +386,8 @@ def run_sql(request: Any) -> dict[str, Any]:
         driver=parsed.driver, oracle_client_mode=parsed.oracle_client_mode, profile=parsed.profile)
     if oracle_bridge.is_legacy(resolved.get("sql_access")):
         return _run_legacy_oracle(parsed, resolved)
+    if sql_access_rules.runs_on_host(resolved.get("sql_access")):
+        return _run_on_host(parsed, resolved)
     # Before connecting: a value meant for a :name the SQL never says is a request error, and a
     # connection opened only to refuse it is a login the server's audit shows for nothing.
     check_named_params(parsed.sql, str(resolved.get("db_type") or ""), parsed.named_params)
@@ -569,6 +598,52 @@ def _run_legacy_oracle(parsed: SqlRunRequest, resolved: dict[str, Any]) -> dict[
     }
 
 
+def _run_on_host(parsed: SqlRunRequest, resolved: dict[str, Any]) -> dict[str, Any]:
+    """Run this request on the database's host with its own client, answered in :func:`run_sql`'s shape."""
+    from dbabrain.common import sql_on_host
+
+    if parsed.params or parsed.prelude or parsed.named_params:
+        # Refused rather than dropped, as on the bridge: the clients there bind nothing.
+        raise SqlRunError(
+            f"{resolved['server_id']}: sql_access.method host runs the SQL with the engine's own client, "
+            "which binds no parameters. Inline the values, or use the direct path.")
+    try:
+        answer = sql_on_host.run(
+            sql=parsed.sql, resolved=resolved, access=parsed.access, database=parsed.database,
+            commit=parsed.commit, autocommit=parsed.autocommit, timeout_seconds=parsed.timeout_seconds,
+            max_rows=parsed.max_rows, capture_all=parsed.capture == CAPTURE_ALL,
+            max_result_sets=parsed.max_result_sets)
+    except sql_on_host.HostSqlError as exc:
+        raise SqlRunError(f"{resolved['server_id']}: {exc}") from exc
+    sets = answer["result_sets"]
+    first = sets[0] if sets else {"columns": [], "rows": [], "truncated": False}
+    committed = answer["committed"] if answer["committed"] is not None else bool(parsed.commit or parsed.autocommit)
+    login_name = answer.get("login_name") or ""
+    return {
+        "ok": True,
+        "server_id": resolved["server_id"],
+        "database_name": parsed.database or resolved["database_name"],
+        "credential_name": resolved.get("credential_name", "") if answer["login"] == "database" else "os",
+        # Who the SQL ran as: the database login, or - signed in by the OS - what SQL Server reports.
+        "username": resolved.get("username", "") if answer["login"] == "database" else login_name,
+        "target_profile": resolved["profile"].to_dict(),
+        "tool": resolved["tool"],
+        "columns": first["columns"],
+        "rows": first["rows"],
+        "row_count": len(first["rows"]),
+        "affected_rows": answer["affected_rows"],
+        "truncated": first["truncated"],
+        "result_sets": sets,
+        "result_sets_truncated": answer["result_sets_truncated"],
+        "committed": committed,
+        "warnings": [],
+        "transport": "host",
+        "via": answer["via"],
+        "login": answer["login"],
+        "client": answer["client"],
+    }
+
+
 #: What a command below says when its request states no database to reach. The fix is the
 #: caller's, and the message says whose: common.cli reads no configuration (rules R09).
 NO_CONNECTION = (
@@ -655,6 +730,11 @@ def resolve_connection_spec(
         resolved["tool"] = ToolChoice(
             str(resolved["sql_access"].get("method") or "api"), SOURCE_REQUEST,
             "the request routes this connection through the legacy bridge, so no driver is opened",
+        ).to_dict()
+    elif sql_access_rules.runs_on_host(resolved["sql_access"]):
+        resolved["tool"] = ToolChoice(
+            "host", SOURCE_REQUEST,
+            "sql_access.method host: the engine's own client runs on the database's host, so no driver is opened",
         ).to_dict()
     else:
         try:

@@ -21,7 +21,7 @@ id = "generic-api-key"
   that says otherwise, which is the rule doing what it is for on a string that is not one.
 
   The test that trips it lowers the KDF cost so the console suite does not spend a second per
-  sign-in; the real cost is asserted in `tests/test_web_auth.py`. It began failing when `webhost`
+  sign-in; the real cost is asserted in `tests/lib/test_web_auth.py`. It began failing when `webhost`
   joined the distribution in v0.2.0 and its tests were scanned for the first time.
 
   Scoped to the constant's own name, so a real secret anywhere in the same file is still found.
@@ -40,7 +40,7 @@ id = "generic-api-key"
   It went red on 2026-08-24 after the repository's history was rewritten (to strip a commit
   trailer). That reset the action's incremental baseline, so gitleaks re-scanned commits it had
   already passed and found the literal in an *older* version of
-  `tests/test_first_run_reports_what_it_did.py`. The current file does not contain it — the test
+  `tests/common/test_first_run_reports_what_it_did.py`. The current file does not contain it — the test
   was changed to `not-a-key` when this first came up, because a value that only looks realistic
   costs something and buys nothing. History keeps the old commits, and rewriting history again to
   launder a placeholder would be a far worse trade than one allowlist entry.

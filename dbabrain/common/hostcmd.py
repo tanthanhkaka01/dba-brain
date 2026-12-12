@@ -46,11 +46,24 @@ RUNTIMES = (WINDOWS, LINUX, DOCKER, K8S)
 #: all along. A backup command that can only speak SSH cannot back any of them up.
 SSH = "ssh"
 WINRM = "winrm"
-ACCESSES = (SSH, WINRM)
+#: A Windows host with no PowerShell (Server 2003), reached over DCOM - :mod:`dbabrain.common.wmi`.
+#: Its commands and scripts run under ``cmd.exe`` (2026-12-07: the Oracle 8i hosts' export backup).
+WMI = "wmi"
+ACCESSES = (SSH, WINRM, WMI)
 
 
 class HostCommandError(errors.OperationFailed):
     """The command could not be run at all — not the same as running and failing."""
+
+
+class HostCommandTimeout(HostCommandError):
+    """The command **started** and was cut off at its deadline - its process may still be running.
+
+    Distinct from a connect that never happened: the transport only stops *waiting*, and a script
+    started over WinRM or SSH goes on where it runs. 50.253's first LOG backup (2026-12-10) was cut at
+    1800 s and its script backed up eight more databases beside the next run - files no catalog held.
+    A caller that owns such a run stops it on the host (``backup-stop``); this is how it knows to.
+    """
 
 
 @dataclass(frozen=True)
@@ -80,6 +93,10 @@ class Host:
     #: WinRM only.
     ssl: bool = False
     winrm_auth: str = "negotiate"
+    #: The oldest SMB dialect its drive shares are read with (``smb`` ``min_protocol``), from the
+    #: instance's ``cmd_access.smb_min_protocol`` - ``NT1`` for Windows Server 2003. Read where a file
+    #: of a host reached over WMI is hashed over its share; stated, never assumed from the transport.
+    smb_min_protocol: str = ""
 
     @property
     def is_local(self) -> bool:
@@ -92,6 +109,10 @@ class Host:
     @property
     def is_winrm(self) -> bool:
         return self.access == WINRM and not self.is_local
+
+    @property
+    def is_wmi(self) -> bool:
+        return self.access == WMI and not self.is_local
 
 
 def parse_host(raw: Any, *, where: str = "host") -> Host:
@@ -116,7 +137,7 @@ def parse_host(raw: Any, *, where: str = "host") -> Host:
             f"{where}.access must be one of {', '.join(ACCESSES)}; got {access!r}."
         )
     ssl = bool(raw.get("ssl", False))
-    default_port = (5986 if ssl else 5985) if access == WINRM else 22
+    default_port = (5986 if ssl else 5985) if access == WINRM else 135 if access == WMI else 22
     host = Host(
         runtime=runtime,
         host=str(raw.get("host") or "").strip(),
@@ -133,6 +154,7 @@ def parse_host(raw: Any, *, where: str = "host") -> Host:
         access=access,
         ssl=ssl,
         winrm_auth=str(raw.get("auth") or raw.get("winrm_auth") or "negotiate").strip() or "negotiate",
+        smb_min_protocol=str(raw.get("smb_min_protocol") or "").strip().upper(),
     )
     # Each runtime names its own thing. Missing it is refused here rather than becoming a command
     # that runs on the host and reports, quite truthfully, that the database is not there.
@@ -182,6 +204,10 @@ def access_for(host: Host) -> dict[str, Any]:
     shell = "powershell" if host.is_windows else "bash"
     if host.is_local:
         return {"method": "local", "shell": shell}
+    if host.access == WMI:
+        # cmd.exe, and a password always: a key is an SSH idea, and NT 5 has no PowerShell.
+        return {"method": WMI, "host": host.host, "port": host.port, "username": host.username,
+                "password": host.password, "shell": "cmd", "platform": "windows", "auth_type": "password"}
     access: dict[str, Any] = {
         "method": host.access,
         "host": host.host,
@@ -239,7 +265,8 @@ def run(host: Host, command: str, *, timeout: int = 300, session: Any = None) ->
     """
     # No wrap() over WinRM: a WinRM session already lands in PowerShell on that host, and
     # wrapping would start a second one inside it.
-    full = command if host.is_winrm else wrap(host, command)
+    # Over WMI the command is cmd.exe's already, and the host has no PowerShell to wrap it in.
+    full = command if (host.is_winrm or host.is_wmi) else wrap(host, command)
     return _through_remote_exec(host, session, lambda live: live.run(full, timeout_seconds=timeout))
 
 
@@ -279,6 +306,8 @@ def _through_remote_exec(host: Host, session: Any, call: Any) -> dict[str, Any]:
         finally:
             if not borrowed:
                 live.close()
+    except remote_exec.RemoteCommandTimeoutError as exc:
+        raise HostCommandTimeout(str(exc)) from exc
     except remote_exec.RemoteExecError as exc:
         raise HostCommandError(str(exc)) from exc
     return {"exit_code": result.exit_code, "stdout": result.stdout, "stderr": result.stderr}

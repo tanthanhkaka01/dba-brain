@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import re
 import shlex
+import time
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -88,7 +89,7 @@ def encrypt_file(request: dict[str, Any], *, now: Callable[[], datetime] | None 
     if not K.may_encrypt(expires, moment):
         raise RepoEncryptError(f"key {key_id} expired at {K.time_text(expires)} - an expired key only decrypts, "
                                "it never encrypts again; a new key is made for new files.")
-    timeout = _timeout(request.get("timeout_seconds", 3600))
+    timeout = _timeout(request.get("timeout_seconds"))
     try:
         result = run(host, posix_script(path, size=size, sha=sha, recipients=recipients), timeout=timeout)
     except HostCommandError as exc:
@@ -151,12 +152,22 @@ def _encrypt_answer(path: str, result: dict[str, Any], *, size: int, sha: str, k
 # verify-encrypted-file
 # --------------------------------------------------------------------------- #
 class _Measured:
-    """A reader that measures what passes through it."""
+    """A reader that measures what passes through it - and stops at the request's deadline.
 
-    def __init__(self, reader: Any) -> None:
+    The request's ``timeout_seconds`` was accepted and never read until 2.1 (1.518): a read that kept
+    moving, however slowly, ran for as long as its caller's process was let live. The deadline is
+    checked before each chunk; past it the read raises, and ``late`` says so for the refusal - pyrage
+    may wrap what a reader raises in an error of its own."""
+
+    def __init__(self, reader: Any, *, timeout: int) -> None:
         self.reader, self.hash, self.size = reader, hashlib.sha256(), 0
+        self.timeout, self.deadline, self.late = timeout, time.monotonic() + timeout, ""
 
     def read(self, count: int = -1) -> bytes:
+        if time.monotonic() > self.deadline:
+            self.late = (f"read for longer than its timeout_seconds ({self.timeout}) - {self.size} bytes in; "
+                         "stopped, nothing takes the name")
+            raise RepoEncryptError(self.late)
         data = self.reader.read(_CHUNK if count is None or count < 0 else count)
         self.hash.update(data)
         self.size += len(data)
@@ -203,12 +214,14 @@ def verify_encrypted_file(request: dict[str, Any], *, open_reader: Callable[[dic
         transfer = transfer_of(request, "verify-encrypted-file")
     except FileCopyError as exc:
         raise RepoEncryptError(str(exc)) from exc
+    timeout = _timeout(request.get("timeout_seconds"))
     pyrage, x25519 = K.age()
     reader = (open_reader or (lambda host, where: _remote_reader(host, where, transfer)))(request.get("host"), path)
-    measured, sink = _Measured(reader), _Sink()
+    measured, sink = _Measured(reader, timeout=timeout), _Sink()
     try:
         pyrage.decrypt_io(measured, sink, [x25519.Identity.from_str(identity.strip())])
     except Exception as exc:  # noqa: BLE001 - named: wrong key, damaged file, short read
+        _refuse_late(path, measured, exc)
         raise RepoEncryptError(f"{path}: cannot be decrypted with this key: {type(exc).__name__}: {exc}") from exc
     finally:
         close = getattr(reader, "close", None)
@@ -302,8 +315,24 @@ def fetch_decrypted_file(request: dict[str, Any], *, open_reader: Callable[[dict
         transfer = filecopy.transfer_of(request, "fetch-decrypted-file")
     except filecopy.FileCopyError as exc:
         raise RepoEncryptError(str(exc)) from exc
-    stall = int(request.get("stall_seconds") or filecopy.STALL_SECONDS)
+    # Stated by the request (1.518 phase 4): the restore's staging_stall_seconds.
+    stall = request.get("stall_seconds")
+    if isinstance(stall, bool) or not isinstance(stall, int) or stall < 10:
+        raise RepoEncryptError("stall_seconds is required: how long one read or write may stop moving, a whole "
+                               f"number of seconds, 10 or more; got {stall!r}.")
+    # The whole fetch's limit (1.518): the restore's staging_copy_timeout_seconds.
+    timeout = _timeout(request.get("timeout_seconds"))
     pyrage, x25519 = K.age()
+    try:
+        over_winrm = filecopy.login_method(request.get("target"), role="target") == "winrm"
+    except filecopy.FileCopyError as exc:
+        raise RepoEncryptError(str(exc)) from exc
+    if over_winrm:
+        return _fetch_onto_winrm(
+            request, open_reader=open_reader, open_target=open_target, path=path, size=size, sha=sha,
+            plain_size=plain_size, plain_sha=plain_sha, target_path=target_path, name=name,
+            identity=identity.strip(), overwrite=overwrite, transfer=transfer, pyrage=pyrage, x25519=x25519,
+            timeout=timeout)
 
     target_session = (open_target or (lambda login: filecopy._ssh(login, role="target")))(request.get("target"))
     reader = None
@@ -314,7 +343,7 @@ def fetch_decrypted_file(request: dict[str, Any], *, open_reader: Callable[[dict
             raise RepoEncryptError(f"{target_path} is already there and overwrite is false - left as it is.")
         filecopy._mkdirs(sftp, where.rsplit("/", 1)[0])
         reader = (open_reader or (lambda host, at: _remote_reader(host, at, transfer)))(request.get("source"), path)
-        measured = _Measured(reader)
+        measured = _Measured(reader, timeout=timeout)
         if transfer == "cat" and not windows and hasattr(target_session, "client"):
             out_cm: Any = filecopy._CatWriter(target_session.client, partial)
         else:
@@ -325,6 +354,7 @@ def fetch_decrypted_file(request: dict[str, Any], *, open_reader: Callable[[dict
             try:
                 pyrage.decrypt_io(measured, sink, [x25519.Identity.from_str(identity.strip())])
             except Exception as exc:  # noqa: BLE001 - wrong key, damaged file, short read
+                _refuse_late(path, measured, exc)
                 raise RepoEncryptError(f"{path}: cannot be decrypted with this key: {type(exc).__name__}: {exc}") from exc
         problems = []
         if (measured.size, measured.hash.hexdigest()) != (size, sha):
@@ -359,6 +389,147 @@ def fetch_decrypted_file(request: dict[str, Any], *, open_reader: Callable[[dict
             target_session.close()
         raise
     target_session.close()
+    return {"path": path, "target_path": target_path, "file_name": name, "size_bytes": size, "sha256": sha,
+            "plain_size_bytes": plain_size, "plain_sha256": plain_sha, "transfer": transfer, "restored": True}
+
+
+class _Pipe:
+    """The decrypting thread's plaintext, handed to a writer that pulls it (1.510).
+
+    Bounded: a slow target holds the decryption back rather than letting the plaintext pile up in
+    this process's memory. ``abandon`` is the writer's side giving up - the decryption then fails
+    at its next write instead of waiting for a reader that is gone."""
+
+    _END = object()
+
+    def __init__(self, depth: int = 8) -> None:
+        import queue
+        import threading
+
+        self._queue: Any = queue.Queue(maxsize=depth)
+        self._full = queue.Full
+        self._stopped = threading.Event()
+
+    def _put(self, item: Any) -> bool:
+        while not self._stopped.is_set():
+            try:
+                self._queue.put(item, timeout=0.5)
+                return True
+            except self._full:
+                continue
+        return False
+
+    def write(self, data: bytes) -> int:
+        chunk = bytes(data)
+        if not self._put(chunk):
+            raise RepoEncryptError("the target stopped taking the file part way.")
+        return len(chunk)
+
+    def flush(self) -> None:
+        pass
+
+    def close(self) -> None:
+        self._put(self._END)
+
+    def abandon(self) -> None:
+        self._stopped.set()
+
+    def chunks(self) -> Any:
+        while True:
+            item = self._queue.get()
+            if item is self._END:
+                return
+            yield item
+
+
+def _fetch_onto_winrm(request: dict[str, Any], *, open_reader: Any, open_target: Any, path: str, size: int,
+                      sha: str, plain_size: int, plain_sha: str, target_path: Any, name: str, identity: str,
+                      overwrite: bool, transfer: str, pyrage: Any, x25519: Any, timeout: int) -> dict[str, Any]:
+    """``fetch-decrypted-file`` onto a Windows target reached by WinRM only (1.510).
+
+    APP-DB (2026-12-05, ORD 504) answers WinRM and SMB, no SSH, so the plaintext could only reach
+    it through a copy staged somewhere else - it sat on the repository and the operator's PC until he
+    asked. Here it is written straight from the decrypting stream into ``<target>.dbabrain_partial``
+    over the remoting pipeline (``WinrmSession.put_stream``): no plain byte is a file anywhere but on
+    the target. Proven three times before it takes its name: the ``.age`` as read, the plaintext as
+    decrypted (both measured here), and the partial **read back on the target** - each held to the
+    facts the request states. Anything else: the partial is removed, the name is not touched."""
+    import threading
+
+    from dbabrain.common import filecopy
+    from dbabrain.lib.restore import windows as windows_target
+
+    try:
+        where = windows_target.sql_server_path(target_path, field="target_path")
+    except ValueError as exc:
+        raise RepoEncryptError(str(exc)) from exc
+    partial = where + filecopy.PARTIAL_SUFFIX
+    session = (open_target or (lambda login: filecopy._winrm(login, role="target")))(request.get("target"))
+    reader = None
+    try:
+        if not overwrite and session.file_facts(where) is not None:
+            raise RepoEncryptError(f"{target_path} is already there and overwrite is false - left as it is.")
+        reader = (open_reader or (lambda host, at: _remote_reader(host, at, transfer)))(request.get("source"), path)
+        measured = _Measured(reader, timeout=timeout)
+        pipe = _Pipe()
+        sink = _TargetSink(pipe)
+        failure: dict[str, BaseException] = {}
+
+        def _decrypt() -> None:
+            try:
+                pyrage.decrypt_io(measured, sink, [x25519.Identity.from_str(identity)])
+            except BaseException as exc:  # noqa: BLE001 - carried to the caller below
+                failure["error"] = exc
+            finally:
+                pipe.close()
+
+        worker = threading.Thread(target=_decrypt, name="decrypt-onto-winrm", daemon=True)
+        worker.start()
+        try:
+            written = session.put_stream(partial, pipe.chunks())
+        finally:
+            pipe.abandon()
+            worker.join()
+        if "error" in failure:
+            exc = failure["error"]
+            _refuse_late(path, measured, exc)
+            raise RepoEncryptError(f"{path}: cannot be decrypted with this key: {type(exc).__name__}: {exc}") from exc
+        problems = []
+        if (measured.size, measured.hash.hexdigest()) != (size, sha):
+            problems.append(f"the encrypted file is {measured.size} bytes / {measured.hash.hexdigest()}, "
+                            f"not the {size} / {sha} measured when it was written")
+        if (sink.size, sink.hash.hexdigest()) != (plain_size, plain_sha):
+            problems.append(f"it decrypts to {sink.size} bytes / {sink.hash.hexdigest()}, not the plain file's "
+                            f"{plain_size} / {plain_sha}")
+        if tuple(written) != (plain_size, plain_sha):
+            problems.append(f"the target counted {written[0]} bytes / {written[1]} while writing it")
+        landed = session.file_facts(partial)
+        if landed != (plain_size, plain_sha):
+            problems.append(f"read back on the target it is {landed}, not {plain_size} / {plain_sha}")
+        if problems:
+            raise RepoEncryptError(f"{path}: not restored - {'; '.join(problems)}.")
+        if not overwrite and session.file_facts(where) is not None:
+            raise RepoEncryptError(f"{target_path} appeared while it was written and overwrite is false - "
+                                   "left as it is.")
+        session.move_onto(partial, where)
+    except BaseException:
+        try:
+            session.remove(partial)
+        except Exception:  # noqa: BLE001 - nothing was written, or the link is gone
+            pass
+        _close_quietly(reader)
+        session.close()
+        raise
+    try:
+        if reader is not None and getattr(reader, "close", None):
+            reader.close()
+    except RepoEncryptError:
+        try:
+            session.remove(where)
+        finally:
+            session.close()
+        raise
+    session.close()
     return {"path": path, "target_path": target_path, "file_name": name, "size_bytes": size, "sha256": sha,
             "plain_size_bytes": plain_size, "plain_sha256": plain_sha, "transfer": transfer, "restored": True}
 
@@ -403,7 +574,7 @@ def decrypt_on_host(request: dict[str, Any], *, open_session: Callable[[Any], An
     overwrite = request.get("overwrite")
     if not isinstance(overwrite, bool):
         raise RepoEncryptError('"overwrite" is required: false (a file at the name is left as it is) or true.')
-    timeout = _timeout(request.get("timeout_seconds", 3600))
+    timeout = _timeout(request.get("timeout_seconds"))
     script = on_host_script(path, target, size=size, sha=sha, plain_size=plain_size, plain_sha=plain_sha,
                             overwrite=overwrite)
     session = (open_session or hostcmd.open_session)(host)
@@ -555,7 +726,14 @@ def _sha(value: Any, field: str) -> str:
     return text
 
 
+def _refuse_late(path: str, measured: _Measured, exc: BaseException) -> None:
+    """A read stopped at its deadline is refused as that, not as a key that does not open the file."""
+    if measured.late:
+        raise RepoEncryptError(f"{path}: {measured.late}.") from exc
+
+
 def _timeout(value: Any) -> int:
+    # Stated by the request (1.518 phase 4): 3600 was this code's, for a file of any size.
     if isinstance(value, bool) or not isinstance(value, int) or value < 10:
-        raise RepoEncryptError(f"timeout_seconds must be a whole number, 10 or more; got {value!r}.")
+        raise RepoEncryptError(f"timeout_seconds is required: a whole number of seconds, 10 or more; got {value!r}.")
     return value

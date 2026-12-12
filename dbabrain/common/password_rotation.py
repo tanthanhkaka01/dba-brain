@@ -313,9 +313,11 @@ def rotate_ref(
     try:
         cursor = connection.cursor()
         cursor.execute(statement)
-        if engine in ("postgresql", "mysql"):
-            # Those two run the change inside the ambient transaction; the others auto-commit DDL.
-            connection.commit()
+        # Committed on every engine. connect_target opens without autocommit, so SQL Server ran the
+        # ALTER LOGIN inside an implicit transaction that closing the connection rolled back: the
+        # verify then met the old password and the rotation failed (ORD 518, 2026-12-09).
+        # Oracle commits its DDL itself, where commit() is a no-op.
+        connection.commit()
     except Exception as exc:  # noqa: BLE001
         db_connect.close_quietly(connection)
         result.update(status="FAILED", detail=f"change statement rejected: {str(exc)[:200]}")
@@ -432,8 +434,7 @@ def _rollback(target: dict[str, Any], engine: str, current: str, previous: str,
     try:
         cursor = connection.cursor()
         cursor.execute(build_change_statement(engine, str(target["username"]), previous, current))
-        if engine in ("postgresql", "mysql"):
-            connection.commit()
+        connection.commit()  # every engine, for the reason the change itself is committed
         return "rolled back to the previous password"
     except Exception as exc:  # noqa: BLE001
         return f"ROLLBACK FAILED: {str(exc)[:120]}"

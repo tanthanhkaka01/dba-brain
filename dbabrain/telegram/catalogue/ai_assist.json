@@ -84,6 +84,11 @@
     "run_sql_timeout_seconds": 60,
     "bot_commands_enabled": true,
     "backup_runbook_enabled": true,
+    "mcp_read_tools_enabled": true,
+    "web_min_level": 90,
+    "web_answer_wait_seconds": 300,
+    "web_user_budget_usd_month": 5.0,
+    "web_feedback_per_hour": 5,
     "prices": [
         {
             "model": "claude-sonnet-5-5",

@@ -285,7 +285,7 @@ def _restore_step(level: str, candidate: RestoreCandidate, config: BackupRestore
     (rules R43, the operator's choice, 0.24.0): this module composed its own until then, beside the
     one the drills used. What stays here is what only this app knows - which files, as the target
     sees them, and where the restored database's files go. The text that comes back is the text
-    this module wrote before, byte for byte (``tests/test_one_sqlserver_restore_statement.py``).
+    this module wrote before, byte for byte (``tests/common/test_one_sqlserver_restore_statement.py``).
     """
     fields: dict[str, object] = {
         "db_type": "sqlserver",

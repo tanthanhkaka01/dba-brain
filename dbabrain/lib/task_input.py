@@ -9,7 +9,7 @@ the runner fills from the ``sql_targets`` entry it is running for.
 ``sql_tasks.python_source`` substitutes the values while running one. ``common`` is the API layer and
 does not import an app (ORD 13); an app does not import ``common`` either — it invokes its CLI. So
 the constant was spelled out twice, with a comment in ``common`` explaining that it had to be, and
-``tests/test_no_duplicate_definitions.py`` found the two copies on 2026-09-19. The layer rule was
+``tests/tree/test_no_duplicate_definitions.py`` found the two copies on 2026-09-19. The layer rule was
 right and the conclusion was wrong: a value both layers need is exactly what ``lib`` is for, and
 both of them may import it.
 

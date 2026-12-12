@@ -25,7 +25,7 @@ from dbabrain.common.backup.spec import (
     backup_level_for,
     parse_backup_spec,
 )
-from dbabrain.common.hostcmd import HostCommandError, run_script
+from dbabrain.common.hostcmd import HostCommandError, HostCommandTimeout, run_script
 from dbabrain.lib import integrity
 
 __all__ = [
@@ -71,6 +71,13 @@ def run_backup(spec: BackupSpec) -> dict[str, Any]:
     started = time.monotonic()
     try:
         result = run_script(spec.host, spec.script, env=spec.env, timeout=spec.timeout)
+    except HostCommandTimeout as exc:
+        # Started, and cut off at its deadline: the script may still be running on the host, and the
+        # FILE lines of what it wrote never came back. Said as its own fact, so the caller that owns
+        # the run can stop it there (backup-stop) instead of starting the next one beside it.
+        return {**planned, "status": "error", "exit_code": None, "duration_ms": _ms(started),
+                "stdout": "", "stderr": "", "error": str(exc), "receipt": False, "files": [],
+                "timed_out": True}
     except HostCommandError as exc:
         # Could not run at all - a host that refused the connection. Distinct from a backup that
         # ran and failed, because the fix is somewhere else entirely.
@@ -96,9 +103,47 @@ def run_backup(spec: BackupSpec) -> dict[str, Any]:
     # The files the script wrote, each with the sha256 it took where the file lies and its engine's
     # verdict (0.34.0) - read from the script's own FILE lines, never by listing a folder after it.
     files = integrity.parse_file_lines(out)
+    if spec.host.is_wmi and status == "done":
+        files, hash_error = _hash_over_share(spec, files)
+        if hash_error:
+            status, error = "error", hash_error
     result = {**planned, "status": status, "exit_code": exit_code, "duration_ms": _ms(started),
               "stdout": out, "stderr": err, "error": error, "receipt": receipt, "files": files}
     return result
+
+
+def _hash_over_share(spec: BackupSpec, files: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str]:
+    """The sha256 a Windows Server 2003 script could not take, taken here (2026-12-07).
+
+    NT 5 ships no SHA-256 a cmd script can call, so the script's FILE line leaves it empty and this
+    node reads each file over the drive's share as soon as the script has ended
+    (:mod:`dbabrain.common.filechecksum`) - the bytes on the host, before anything else touches them.
+    A file read at another size than the script stated, or not read at all, stays unhashed: the
+    catalog records it as such and the run is an error, never a backup nobody verified."""
+    from dbabrain.common import filechecksum
+
+    wanted = [entry["host_path"] for entry in files if not entry.get("sha256") and entry.get("host_path")]
+    if not wanted:
+        return files, ""
+    try:
+        found = filechecksum._hash_on(spec.host, wanted, timeout=spec.hash_timeout)
+    except Exception as exc:  # noqa: BLE001 - the run's own error, named
+        return files, f"the backup ran, and its files could not be hashed over the share: {exc}"
+    problems = []
+    for entry in files:
+        got = found.get(entry.get("host_path") or "")
+        if entry.get("sha256") or not entry.get("host_path"):
+            continue
+        if got is None:
+            problems.append(f"{entry['host_path']}: not found on the share")
+        elif entry.get("size_bytes") is not None and got["size_bytes"] != entry["size_bytes"]:
+            problems.append(f"{entry['host_path']}: the script stated {entry['size_bytes']} bytes, the share read "
+                            f"{got['size_bytes']}")
+        else:
+            entry["sha256"] = got["sha256"]
+            if entry.get("size_bytes") is None:
+                entry["size_bytes"] = got["size_bytes"]
+    return files, "; ".join(problems)
 
 
 def _ms(started: float) -> int:

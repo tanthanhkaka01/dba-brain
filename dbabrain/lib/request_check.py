@@ -32,6 +32,7 @@ part of the code, identical on every node.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from dbabrain.lib import shared_objects
@@ -63,7 +64,7 @@ def reference() -> list[dict[str, Any]]:
 def input_entry(command: str, entries: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
     """The ``input`` entry describing ``command``'s request, or ``None`` for a command without one.
 
-    Every command has exactly one (``tests/test_every_json_the_tool_reads_or_writes_is_described.py``),
+    Every command has exactly one (``tests/lib/test_every_json_the_tool_reads_or_writes_is_described.py``),
     so ``None`` means a name this build does not route - the dispatcher answers that itself.
     """
     for entry in entries if entries is not None else reference():
@@ -100,13 +101,26 @@ def _given(request: Any, entry: dict[str, Any]) -> Any:
             if key in required or not (isinstance(value, str) and not value.strip())}
 
 
+#: A parenthesis that opens on one of the project's own marks - a work item (``1.518``), an ORD, a rule (``R09``,
+#: ``rules R09``), a plan's decision (``D12``, ``G2.10``) - and whatever follows it inside: the history of a field,
+#: written for the people who keep the reference. A caller reads what the field is.
+INTERNAL_MARK = re.compile(
+    r"\s*\((?:rules\s+)?(?:\d\.\d{3}\b|ORD\s*\d+|R\d{2}\b|G\d+(?:\.\d+)+|D\d{1,2}\b)[^()]*\)")
+
+
+def readable(text: str) -> str:
+    """``text`` without the project's own marks in parentheses (ORD 526, 2026-12-12): a refusal over MCP read
+    *"required (1.518; 600 was the code's)"* - a number from a work sheet and a default that no longer exists."""
+    return INTERNAL_MARK.sub("", str(text or ""))
+
+
 def refusal(findings: list[dict[str, str]]) -> str:
     """The refusal sentence for the findings that refuse, or ``""`` when none does."""
     refused = [f for f in findings if f.get("kind") in REFUSED_KINDS]
     if not refused:
         return ""
     return "The request does not match its reference: " + "; ".join(
-        f"{f['where']}.{f['field']}: {f['detail']}" for f in refused)
+        f"{f['where']}.{f['field']}: {readable(f['detail'])}" for f in refused)
 
 
 def measured(findings: list[dict[str, str]]) -> list[dict[str, str]]:

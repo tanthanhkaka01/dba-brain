@@ -998,6 +998,15 @@ def stable_name(name: str) -> str:
     return _ARCHIVE_STAMP_PATTERN.sub("", str(name or ""))
 
 
+#: The console link a node's page carries at its menu's foot (``lib.page_banner``).
+CONSOLE_LINK = re.compile(r'<a class="dbo-console"[^>]*>.*?</a>', re.DOTALL)
+
+#: The build that wrote a page, at its menu's foot (``lib.page_banner``). A showcase is built on the
+#: maintainer's tree, whose build number is no version anyone installs (a review of dbabrain.dev,
+#: 2026-12-12: the published index-usage pages said "dbabrain 2.89.21"); the kit's own span stays.
+BUILD_STAMP = re.compile(r'<span>dbabrain [^<]*</span>')
+
+
 def _pages(source: Path) -> list[Path]:
     return sorted(path for path in source.rglob("*")
                   if path.is_file() and path.suffix.lower() in SHOWCASE_EXTENSIONS)
@@ -1149,7 +1158,9 @@ def build(request: dict[str, Any] | None = None, *,
         target.parent.mkdir(parents=True, exist_ok=True)
         target = target.with_name(names[path])
         if is_page(path):
-            text = _relink(apply_to_document(mapping, sources[path]),
+            # The console link at the menu's foot (2.1, 1.523) points at the node's own console: nothing a
+            # showcase visitor can open.
+            text = _relink(apply_to_document(mapping, BUILD_STAMP.sub("", CONSOLE_LINK.sub("", sources[path]))),
                            _link_targets(names[path], names))
         else:
             # A data file is all data - and all keys. Same rule as a script body.

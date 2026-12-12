@@ -57,8 +57,7 @@ VENDOR_DIR = Path(__file__).resolve().parent / "vendor" / "tabler"
 SHEET_PATH = VENDOR_DIR / "tabler.min.css"
 LICENSE_PATH = VENDOR_DIR / "LICENSE"
 
-#: dbabrain.dev's site kit (2.0.0): copied from that repository's ``kit/``, never edited here.
-SITE_KIT_DIR = Path(__file__).resolve().parent / "vendor" / "site_kit"
+from dbabrain.lib.page_frame import SITE_KIT_DIR  # noqa: E402 - the one name of the vendored kit (lib.page_frame)
 
 
 @lru_cache(maxsize=1)
@@ -108,7 +107,9 @@ ALIASES: dict[str, tuple[str, ...]] = {
     "text-orange": (".kpi.warnum .num",),
     "text-green": (".kpi.good .num",),
     # A sentence that qualifies the numbers, a warning about one server, "all is well": Tabler's alerts.
-    "alert": (".callout", ".content .banner", ".warns li", ".all-ok"),
+    "alert": (".callout", ".content .banner", ".warns li", ".all-ok", ".dbo-alert"),
+    # A lockdown above every page's banner (2.1.0, 1.509): Tabler's danger alert.
+    "alert-danger": (".dbo-alert",),
     "alert-warning": (".callout", ".content .banner", ".warns li"),
     "alert-info": (".warns li.cfg",),
     "alert-success": (".all-ok",),
@@ -120,21 +121,14 @@ ALIASES: dict[str, tuple[str, ...]] = {
     "h3": ("h3.part",),
     "page-title": ("h1.title",),
     # The pickers' entries are Tabler's small pill buttons; the one on show is the primary one.
-    "btn": (".picker button", ".picker-row .chip", ".dbo-banner .dbo-links a", ".dbo-banner .dbo-theme"),
-    "btn-sm": (".picker button", ".picker-row .chip", ".dbo-banner .dbo-links a"),
+    "btn": (".picker button", ".picker-row .chip"),
+    "btn-sm": (".picker button", ".picker-row .chip"),
     "btn-pill": (".picker button", ".picker-row .chip"),
     "btn-primary": (".picker button.on", ".picker-row .chip.on"),
     # A table's filters are Tabler's small selects.
     "form-select": (".ffilter select",),
     "form-select-sm": (".ffilter select",),
-    # The head banner every page shares (lib.page_banner) is Tabler's navbar - light or dark with
-    # the page, as dbabrain.dev's head - its links the navbar's ghost buttons, the page on show the
-    # primary one, the theme switch an icon button.
-    "navbar": (".dbo-banner",),
-    "navbar-brand": (".dbo-banner .dbo-brand",),
-    "btn-ghost-secondary": (".dbo-banner .dbo-links a", ".dbo-banner .dbo-theme"),
-    "btn-ghost-primary": (".dbo-banner .dbo-links a.dbo-here",),
-    "btn-icon": (".dbo-banner .dbo-theme",),
+    # The head every page shares is the kit's app frame since 2.1 (lib.page_frame): the kit's own classes, no alias.
 }
 
 #: The pages' own words that Tabler happens to use for something else. A stat card flagged
@@ -306,9 +300,13 @@ def _font_data(name: str) -> str:
 @lru_cache(maxsize=1)
 def _site_kit_sheets() -> tuple[str, str]:
     """``kit.css`` with its fonts inlined as ``data:`` URLs - an ``@font-face`` whose file is not carried
-    here (another subset, Noto Serif for the sites' Vietnamese pages) left out - and ``bs/kit-bs.css``."""
+    here (another subset, Noto Serif for the sites' Vietnamese pages) left out - and ``bs/kit-bs.css``.
+    Kit 1.16.0's ``html[data-k-font="serif"]`` (a site's choice of Noto Serif) goes too: no report sets it, and its
+    face is one this copy does not carry."""
     blocks = []
     for prelude, body in _split_blocks((SITE_KIT_DIR / "kit.css").read_text(encoding="utf-8")):
+        if "data-k-font" in prelude:
+            continue
         if prelude.startswith("@font-face"):
             found = _FONT_URL.search(body)
             if not found or not (SITE_KIT_DIR / "fonts" / found.group(1)).is_file():
@@ -349,11 +347,19 @@ def stylesheet(page: str, aliases: dict[str, tuple[str, ...]] | None = None) -> 
 
 
 def inline(page: str) -> str:
-    """``page`` with the kit's stylesheet as its first ``<style>``, before the page's own, so the
-    page's few rules of its own (layout) apply over the library's at equal weight."""
+    """``page`` in the kit's app frame (``lib.page_frame``, 2.1) with the kit's stylesheet as its first
+    ``<style>``, before the page's own, so the page's few rules of its own (layout) apply over the library's at
+    equal weight; then kit.js and the icons. The stylesheet is filtered to the framed page *before* kit.js is in
+    it - its text names nearly every class of the kit - plus the classes kit.js itself sets at run time."""
+    from dbabrain.lib import page_frame
+
+    if MARKER in page:
+        return page
+    page = page_frame.wrap(page)
     at = page.find("<style")
     if at < 0:
         at = page.find("</head>")
-    if at < 0 or MARKER in page:
+    if at < 0:
         return page
-    return page[:at] + "<style>" + stylesheet(page) + "</style>" + page[at:]
+    words = page + (" " + page_frame.RUNTIME_WORDS if page_frame.framed(page) else "")
+    return page_frame.finish(page[:at] + "<style>" + stylesheet(words) + "</style>" + page[at:])

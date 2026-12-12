@@ -29,18 +29,18 @@ _PROCESS_MARGIN_SECONDS = 120
 
 
 def delete_files(*, host: dict[str, Any], paths: list[str], facts: Mapping[str, Mapping[str, Any]],
-                 must_be_under: str, windows: bool = False, force: bool = False, dry_run: bool = False,
-                 timeout_seconds: int | None = None) -> dict[str, Any]:
+                 must_be_under: str, timeout_seconds: int, windows: bool = False, force: bool = False,
+                 dry_run: bool = False) -> dict[str, Any]:
     """Delete ``paths`` on ``host``: the ones ``facts`` knows by their facts, the rest kept and named.
 
     Answers ``{"deleted", "already_gone", "would_delete", "not_deleted": [{"path", "status",
     "reason"}], "kept": [{"path", "reason"}], "forced": [{"path", "size_bytes", "sha256"}]}``.
     ``force`` deletes each kept file by its own forced command and records what it removed.
 
-    ``timeout_seconds`` is each file's limit on the host; left out, the command's own applies (the
-    hash's hour) and this process puts no second clock on it - the app states no default of its own.
+    ``timeout_seconds`` is each file's limit on the host, the caller's entry's ``hash_timeout_seconds``
+    (1.518 phase 4: the command states no default of its own).
     """
-    limit = {"timeout_seconds": int(timeout_seconds)} if timeout_seconds else {}
+    limit = {"timeout_seconds": int(timeout_seconds)}
     items, kept = rules.items_with_facts(paths, facts, must_be_under=must_be_under, windows=windows)
     out: dict[str, Any] = {"deleted": [], "already_gone": [], "would_delete": [], "not_deleted": [],
                            "kept": kept, "forced": []}
@@ -48,7 +48,7 @@ def delete_files(*, host: dict[str, Any], paths: list[str], facts: Mapping[str, 
         _ok, answer, error = common_cli.run_allowing_failure(
             "delete-verified-files",
             {"host": host, "files": items, "dry_run": bool(dry_run), **limit},
-            timeout_seconds=(int(timeout_seconds) * len(items) + _PROCESS_MARGIN_SECONDS) if timeout_seconds else None)
+            timeout_seconds=int(timeout_seconds) * len(items) + _PROCESS_MARGIN_SECONDS)
         read = rules.read_answer(answer, items, error=error)
         for name in ("deleted", "already_gone", "not_deleted"):
             out[name].extend(read[name])
@@ -61,7 +61,7 @@ def delete_files(*, host: dict[str, Any], paths: list[str], facts: Mapping[str, 
                 "delete-file",
                 {"host": host, "path": one["path"], "must_be_under": must_be_under, "force": True,
                  "dry_run": bool(dry_run), **limit},
-                timeout_seconds=(int(timeout_seconds) + _PROCESS_MARGIN_SECONDS) if timeout_seconds else None)
+                timeout_seconds=int(timeout_seconds) + _PROCESS_MARGIN_SECONDS)
             row = (answer or {}).get("file") or {}
             status = str(row.get("status") or "")
             if status == "deleted":
@@ -78,7 +78,7 @@ def delete_files(*, host: dict[str, Any], paths: list[str], facts: Mapping[str, 
 
 
 def delete_husks(*, host: dict[str, Any], root: str, folders: list[str], entries_left: list[str],
-                 dry_run: bool = False, timeout_seconds: int = 600) -> dict[str, Any]:
+                 timeout_seconds: int, dry_run: bool = False) -> dict[str, Any]:
     """Remove the folders of every backup set under ``root`` that holds no file any more.
 
     ``folders`` and ``entries_left`` describe the folder after the file deletes (a ``list-files``

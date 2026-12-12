@@ -15,6 +15,14 @@
 -- it matches that shape, so an unexpected value degrades to "unparsed"/OK instead of failing the
 -- whole collection with ORA-01867.
 --
+-- Staleness (2.1.0, audits/20261211_audit_metrics_oracle_gap.md): a lag figure is only as new as
+-- the redo it was computed from. DATUM_TIME (11g+) is when the standby last received data for it;
+-- Oracle's reference: a DATUM_TIME that stops moving means the standby receives nothing, and the
+-- lag figure is then stale - it can read 0 while the standby falls hours behind. A lag row whose
+-- datum is datum_stale_warning_seconds old is WARNING whatever its value (900 s: MAA's advice is
+-- to set the lag thresholds to at least 15 minutes). SYSDATE and DATUM_TIME are both the standby's
+-- local time. A value in another shape is left unparsed, never an error.
+--
 -- All thresholds are declared in the top-level params CTE so every number appears once.
 
 WITH params AS (
@@ -22,7 +30,8 @@ WITH params AS (
         3600 AS apply_lag_critical_seconds,
         900  AS apply_lag_warning_seconds,
         1800 AS transport_lag_critical_seconds,
-        300  AS transport_lag_warning_seconds
+        300  AS transport_lag_warning_seconds,
+        900  AS datum_stale_warning_seconds
     FROM dual
 )
 SELECT
@@ -51,10 +60,10 @@ SELECT
     CAST(NVL(TO_CHAR(s.lag_seconds), s.value) AS varchar2(64)) AS metric_value,
     CAST(CASE WHEN s.lag_seconds IS NULL THEN NULL ELSE 'seconds' END AS varchar2(32)) AS metric_unit,
     CASE
-        WHEN s.lag_seconds IS NULL THEN 'OK'
         WHEN s.name = 'apply lag' AND s.lag_seconds >= p.apply_lag_critical_seconds THEN 'CRITICAL'
-        WHEN s.name = 'apply lag' AND s.lag_seconds >= p.apply_lag_warning_seconds THEN 'WARNING'
         WHEN s.name = 'transport lag' AND s.lag_seconds >= p.transport_lag_critical_seconds THEN 'CRITICAL'
+        WHEN s.datum_age_seconds >= p.datum_stale_warning_seconds THEN 'WARNING'
+        WHEN s.name = 'apply lag' AND s.lag_seconds >= p.apply_lag_warning_seconds THEN 'WARNING'
         WHEN s.name = 'transport lag' AND s.lag_seconds >= p.transport_lag_warning_seconds THEN 'WARNING'
         ELSE 'OK'
     END AS status,
@@ -62,7 +71,12 @@ SELECT
         || ', value=' || NVL(s.value, 'NULL')
         || ', lag_seconds=' || NVL(TO_CHAR(s.lag_seconds), 'unparsed')
         || ', unit=' || NVL(s.unit, '')
-        || ', time_computed=' || NVL(s.time_computed, '') AS message
+        || ', time_computed=' || NVL(s.time_computed, '')
+        || ', datum_time=' || NVL(s.datum_time, 'NULL')
+        || ', datum_age_seconds=' || NVL(TO_CHAR(s.datum_age_seconds), 'unparsed')
+        || CASE WHEN s.datum_age_seconds >= p.datum_stale_warning_seconds
+                THEN ', stale: no redo received for ' || TO_CHAR(s.datum_age_seconds) || ' s - the lag figure is old'
+           END AS message
 FROM
 (
     SELECT
@@ -70,6 +84,11 @@ FROM
         ds.value,
         ds.unit,
         ds.time_computed,
+        ds.datum_time,
+        CASE
+            WHEN REGEXP_LIKE(ds.datum_time, '^[0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}$')
+                THEN ROUND((SYSDATE - TO_DATE(ds.datum_time, 'MM/DD/YYYY HH24:MI:SS')) * 86400)
+        END AS datum_age_seconds,
         CASE
             WHEN REGEXP_LIKE(ds.value, '^[+-]?[0-9]+ [0-9]{1,2}:[0-9]{2}:[0-9]{2}')
                 THEN EXTRACT(DAY    FROM TO_DSINTERVAL(ds.value)) * 86400

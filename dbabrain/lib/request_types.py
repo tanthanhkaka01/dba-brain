@@ -37,7 +37,7 @@ _ITEM_TYPE = {"string": "str", "integer": "int", "object": "dict[str, Any]", "nu
 HEADER = '''"""Every ``common.cli`` request and answer as a ``TypedDict`` - GENERATED, do not edit.
 
 Rendered from ``shared_config_objects.json`` by ``dbabrain.lib.request_types.render`` and held to it by
-``tests/test_cli_types_match_the_reference.py``. Change the reference, then write this file again
+``tests/control/test_cli_types_match_the_reference.py``. Change the reference, then write this file again
 with ``python -m dbabrain.control.cli request-types --write``.
 
 ``<Command>Request`` is a command's request (an ``input_*`` entry), ``<Command>Answer`` what it
@@ -101,7 +101,7 @@ STUB_HEADER = '''"""Types for ``dbabrain.transport.common_cli`` - GENERATED, do 
 One overload per ``common.cli`` command the reference describes, so ``run("run-sql", ...)`` is typed
 as returning ``RunSqlAnswer`` and a key read from it that the answer does not carry is a type error.
 Rendered by ``dbabrain.lib.request_types.render_transport_stub``; held by
-``tests/test_cli_types_match_the_reference.py``; written by ``control.cli request-types --write``.
+``tests/control/test_cli_types_match_the_reference.py``; written by ``control.cli request-types --write``.
 The module itself is ``common_cli.py`` beside this file - a stub changes no behaviour.
 """
 

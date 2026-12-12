@@ -20,7 +20,7 @@ wheel, so the distribution scope and the deployed scope are independent by const
 a property of what is *copied out*, and this module states it.
 
 The claim that makes the cut safe is that **nothing in the kept set imports anything excluded**.
-That is measured rather than asserted — `tests/test_distribution_closure.py` walks the import graph
+That is measured rather than asserted — `tests/tree/test_distribution_closure.py` walks the import graph
 and fails the day someone adds the first edge across the line, which is the day the cut would
 otherwise stop working silently.
 """
@@ -195,6 +195,12 @@ PUBLIC_BINARIES.update({
         f"font of dbabrain.dev's site kit ({font.parent.name}, SIL OFL 1.1)"
     for font in sorted((Path(__file__).resolve().parent / "vendor" / "site_kit" / "fonts").glob("*/*.woff2"))
 })
+#: The kit's Phosphor icons the report pages' app frame uses (2.1, 1.523; MIT, ``icons/LICENSE`` beside them),
+#: inlined as symbols by ``lib.page_frame``. By folder, as the fonts: copied from the kit, never drawn here.
+PUBLIC_BINARIES.update({
+    f"dbabrain/lib/vendor/site_kit/icons/{icon.name}": "icon of dbabrain.dev's site kit (Phosphor Icons, MIT)"
+    for icon in sorted((Path(__file__).resolve().parent / "vendor" / "site_kit" / "icons").glob("*.svg"))
+})
 
 #: Paths that never leave this repository, each with the reason. `G-10` is this table.
 #:
@@ -215,6 +221,8 @@ PRIVATE_PATHS: dict[str, str] = {
                "cloud tenancy - none of it readable by a text scanner",
     "tools": "the Oracle 8i bridge: a Win32 Python 2.7 payload that cannot run in the public "
              "image, and it carries bridge-token generation",
+    "use_cases": "every use case of dbabrain and its test cases, each naming the test that holds it or the gap; "
+                 "written against this estate's way of running and its gaps, and worked on here",
     "tests_estate": "exists to assert against real servers by name. That is its whole purpose, so "
                     "it can never be scrubbed and must never ship",
     "secrets": "the plaintext source of the secret store; only secrets/*.example.json crosses",
@@ -290,7 +298,7 @@ def is_private_subpath(relative: str) -> str | None:
 #: Documentation that describes a package the thin release does not ship.
 #:
 #: Derived rather than listed: `docs/NN_<slug>.md` is one file per component, and
-#: `tests/test_docs_cover_every_component.py` pins the mapping in both directions. So the docs to
+#: `tests/tree/test_docs_cover_every_component.py` pins the mapping in both directions. So the docs to
 #: drop are exactly the docs of the packages to drop, and the two can never drift.
 DOC_FOR_PACKAGE: dict[str, str] = {
     "db": "01_runtime_store.md",
@@ -348,4 +356,4 @@ PRIVATE_TESTS: dict[str, str] = {
 #: version is immutable** — it cannot be re-uploaded after deletion, so the mistake is permanent.
 #: The public tree starts where a first release starts.
 PUBLIC_DISTRIBUTION_NAME = "dbabrain"
-PUBLIC_VERSION = "2.0.0"
+PUBLIC_VERSION = "2.1.0"

@@ -1,0 +1,118 @@
+"""`compare-databases`: two databases side by side, rows per table and the tables only one side has (G-06, 2.1).
+
+What ORD 504 had lost was shown by a hand-written row-count comparison of the restored copy against the live
+database - the answer an incident restore owes its requester. These hold that comparison: a table whose rows
+differ says by how many, a table one side lacks is named on its side, a name differing only in case is one table,
+and the requests that cannot be one comparison are refused before anything connects.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from dbabrain.common import database_compare, sql_run
+from dbabrain.common.database_compare import CompareError, compare_databases
+
+_LOGIN = {"db_type": "sqlserver", "host": "192.0.2.10", "port": 1433, "username": "u", "password": "p",
+          "server_id": "LAB"}
+
+#: rows per database, as the catalog would answer them
+_CATALOG = {
+    "SALES": [("dbo", "Orders", 1200), ("dbo", "Customers", 50), ("dbo", "AuditTrail", 9)],
+    "SALES_restored": [("dbo", "orders", 1150), ("dbo", "Customers", 50), ("dbo", "Staging", 3)],
+}
+
+
+class _Cursor:
+    def __init__(self, database: str, counted: list[str]) -> None:
+        self.database, self.counted = database, counted
+
+
+class _Connection:
+    def __init__(self, database: str, counted: list[str]) -> None:
+        self.database, self.counted = database, counted
+
+    def cursor(self):
+        return _Cursor(self.database, self.counted)
+
+    def close(self):
+        return None
+
+
+@pytest.fixture
+def catalog(monkeypatch):
+    counted: list[str] = []
+    monkeypatch.setattr(sql_run, "connect_target",
+                        lambda resolved, **_: _Connection(str(resolved.get("database_name") or ""), counted))
+    monkeypatch.setattr(sql_run, "query_rows", lambda cursor, sql, **_: [
+        {"schema_name": s, "table_name": t, "row_count": n} for s, t, n in _CATALOG[cursor.database]])
+
+    def count(cursor, sql, **_):
+        counted.append(f"{cursor.database}: {sql}")
+        return 7
+
+    monkeypatch.setattr(sql_run, "query_value", count)
+    return counted
+
+
+def _request(**more):
+    return {"source": {"connection": _LOGIN, "database_name": "SALES"},
+            "destination": {"database_name": "SALES_restored"}, **more}
+
+
+def test_a_table_whose_rows_differ_says_by_how_many(catalog):
+    answer = compare_databases(_request())
+
+    assert answer["tables"] == [
+        {"table": "dbo.Customers", "source_rows": 50, "destination_rows": 50, "difference": 0},
+        {"table": "dbo.Orders", "source_rows": 1200, "destination_rows": 1150, "difference": -50},
+    ]
+    assert (answer["same_count"], answer["differing_count"]) == (1, 1)
+    assert answer["rows_from"].startswith("sys.partitions")
+
+
+def test_a_table_one_side_lacks_is_named_on_its_side(catalog):
+    answer = compare_databases(_request())
+
+    assert answer["only_in_source"] == [{"table": "dbo.AuditTrail", "rows": 9}]
+    assert answer["only_in_destination"] == [{"table": "dbo.Staging", "rows": 3}]
+
+
+def test_the_tables_asked_for_are_the_only_ones_read(catalog):
+    answer = compare_databases(_request(tables=["*order*"]))
+
+    assert [item["table"] for item in answer["tables"]] == ["dbo.Orders"]
+    assert answer["only_in_source"] == answer["only_in_destination"] == []
+
+
+def test_exact_counts_every_table_on_both_sides(catalog):
+    answer = compare_databases(_request(exact=True, tables=["dbo.Customers"]))
+
+    assert answer["rows_from"] == "COUNT(*) per table"
+    assert catalog == ["SALES: SELECT COUNT(*) FROM [dbo].[Customers]",
+                       "SALES_restored: SELECT COUNT(*) FROM [dbo].[Customers]"]
+
+
+def test_one_database_compared_with_itself_is_refused(catalog):
+    with pytest.raises(CompareError, match="same database"):
+        compare_databases({"source": {"connection": _LOGIN, "database_name": "SALES"},
+                           "destination": {"database_name": "SALES"}})
+
+
+def test_each_side_names_its_database(catalog):
+    with pytest.raises(CompareError, match="database_name"):
+        compare_databases({"source": {"connection": _LOGIN, "database_name": "SALES"}, "destination": {}})
+
+
+def test_a_source_without_its_login_is_refused_before_anything_connects(monkeypatch):
+    monkeypatch.setattr(sql_run, "connect_target", lambda *_a, **_k: pytest.fail("connected"))
+    with pytest.raises(CompareError):
+        compare_databases({"source": {"target": "LAB", "database_name": "SALES"},
+                           "destination": {"database_name": "SALES_restored"}})
+
+
+@pytest.mark.parametrize("engine, quoted", [("sqlserver", "[a]]b]"), ("mysql", "`a``b`"), ("postgresql", '"a""b"'),
+                                            ("oracle", '"a""b"')])
+def test_a_counted_name_is_quoted_the_engine_s_way(engine, quoted):
+    name = {"sqlserver": "a]b", "mysql": "a`b"}.get(engine, 'a"b')
+    assert database_compare._quoted(engine, name) == quoted

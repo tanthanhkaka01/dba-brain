@@ -41,6 +41,12 @@ writes `sla.html` and a landing `index.html` hub, served at `http://<worker>:808
 and `/report_dba/`. Because `index.html` exists, hitting `/report_dba/` returns the hub instead of a
 directory listing; dated snapshots remain reachable by direct URL.
 
+**The listener's root opens the reports** (2.1, 1.523; the operator, 2026-12-09): `GET /` answers 302 to
+`/<mount>/` (the hub), where it was a 403; the reports' login guard applies there as on any page. A sign-in that
+names no `next` lands on the reports too (`/<mount>/`) when this listener serves them - the console stays at its own
+mount, one link away: a page written on a node whose web host is active carries a **Console** link (`../<console
+mount>/`, `lib.data_sources.console_href`) at its menu's foot; the showcase drops it.
+
 **Serving the pages and producing them are two commands.** `database-inventory.html`,
 `server-metrics.html` and the `index-usage_*.html` pages are all written by one scheduled command —
 `reports inventory-workflow --beauty 1` — and the web host only serves them. Until 2026-09-11 both
@@ -65,7 +71,7 @@ never kill, restart at once). `daemon --once` does not start services — see
 `/dbabrain/` is a signed-in view of the estate. It is implemented as a **pure request -> response
 function** (`dbabrain/webhost/app.py::WebApp.handle`) with the socket handling left entirely in
 `server.py`, which is what lets the whole console be tested offline —
-`tests/test_webhost_console.py` drives it with no socket, no browser and no live store.
+`tests/webhost/test_webhost_console.py` drives it with no socket, no browser and no live store.
 
 ### Accounts and levels
 
@@ -308,7 +314,7 @@ boolean, `null` stays null, and `"0"` stays a string. The contract is
 rebuild(flatten(record)) == record
 ```
 
-checked against **every record in `data/`** by `tests/test_record_form.py`, and by a console test
+checked against **every record in `data/`** by `tests/db/test_record_form.py`, and by a console test
 that opens a record, presses Save, and asserts the revision did not move.
 
 A shape the grid cannot draw as a row — a list of objects, most of all — keeps a small JSON box
@@ -423,6 +429,44 @@ every value on a page. Renaming the assistant is an edit of the field: no restar
 `ai_assist.json`, an unreadable one or one that states no name has not configured its assistant: the
 page then says only *AI assistant*. No name is written in the console's code.
 
+### The assistant's corner box on the report pages (2.1, 1.569)
+
+The operator, 2026-12-11: *attach petweb's AI Q&A and feedback box to the dbabrain report pages; keep the
+name; give it the full set of tools, read-only; keep full logs like petweb.* The box is the site kit's own
+(`k-assist`, kit 1.19.0 - the round button at the bottom right: ask the assistant, leave feedback, report a
+page's bug, get in touch), which the report pages carry already; nothing is drawn twice.
+
+**Added as a page is served, for its reader** - never written into the page on disk: the same pages are
+published on dbabrain.dev/reports/, where no console answers. `server.make_handler` asks the console
+(`WebApp.corner_box`) for the reader of each `.html` it serves; for a reader signed in, past the first-run
+password and at `web_min_level` or above (`data/ai_assist.json`, shipped 90 - admins: the assistant reads
+logs, config and the estate's servers), on a node whose assistant is `enabled`, it serves the page through
+`lib.corner_box.with_corner_box` with `Cache-Control: no-store`: `data-k-assist` on `<html>` naming
+`/<console>/api/assist/`, the kit's rules for the box (a report page carries only the rules of the classes it
+names), its icons as `<symbol>`s, its settings (`<script id="k-assist">`: a contact card for the console, and a
+note that everything is kept) and the assistant's name in the box's title and greeting - the kit's own words
+are dbabrain.dev's assistant's. Anyone else is served the file as it is. A sealed page is opened in memory as
+before, then given the box.
+
+**A question is queued, not run here.** The console holds no AI key, no limits and no tools, and never starts
+a process: `POST api/assist/chat` (the kit's `{messages, lang, page}`) writes the question into
+`ai_web_questions` with the reader's account, level, page, address and browser, and waits on that row -
+looking once a second, up to `web_answer_wait_seconds` (shipped 300) - for the assistant's job
+(`APP-TELEGRAM-AI`, `docs/07_telegram_app.md`) to answer it. The answer, or the job's refusal, is the kit's
+`{text}`. A question nothing took in time is withdrawn (`expired`) and the reader told why - nothing was spent
+on it. A reader has one question open at a time (`{reason: "rate"}`).
+
+**Feedback is kept with who left it.** `POST api/assist/feedback` (the kit's `{kind, message, email, page,
+lang, nonce}`) keeps a row of `web_feedback` on dbabrain.dev's terms - the same kinds, 4000 characters, an
+email or none, a nonce kept once (a send retried), `web_feedback_per_hour` (shipped 5) per reader, and a filled
+field no person sees answered as kept and kept nowhere. The *AI assistant* page lists them, newest first.
+
+**Who reaches the routes.** A session at `web_min_level`; and, since the kit sends no form token, a request
+from a page of this listener: `Content-Type: application/json`, a `Sec-Fetch-Site` of `same-origin` (or none)
+and an `Origin` naming this host when sent (`lib.corner_box.same_origin`), on top of the session cookie's
+`SameSite=Lax`. The box's answers are the kit's words: `{reason: off | bad | rate}`, `{state: ok | busy | off}`,
+each with `error` saying why. `tests/webhost/test_the_report_pages_carry_the_assistants_box.py`.
+
 ### Routes
 
 | Route | Method | Needs a session | What it does |
@@ -450,6 +494,8 @@ page then says only *AI assistant*. No name is written in the console's code.
 | `/dbabrain/users/<name>/disable` | POST | yes, admin + password | Disable it (ends its sessions; the name can be issued again). |
 | `/dbabrain/ai` | GET | yes, admin | The AI assistant: usage by day / user / model (`?days=`, `?by=`), requests newest first (`?page=`). |
 | `/dbabrain/ai/<ai_request_id>` | GET | yes, admin | One request in full: messages, API calls, tool runs. |
+| `/dbabrain/api/assist/chat` | POST (JSON, same origin) | yes, `web_min_level` | A question in the report pages' box: queued for the assistant's job, its answer awaited (2.1). |
+| `/dbabrain/api/assist/feedback` | POST (JSON, same origin) | yes, `web_min_level` | Feedback, a page's bug or a question for a person, kept in `web_feedback` (2.1). |
 
 Anything else under the prefix is a 404. An unauthenticated page request redirects to the login
 form; an unauthenticated **`/api/`** request answers `401` with JSON, so a `fetch()` gets an error

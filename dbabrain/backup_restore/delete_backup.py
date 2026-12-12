@@ -319,6 +319,7 @@ def _delete_selected(config: BackupRestoreConfig, selected: list[tuple[Any, int]
             if row:
                 facts[host_path] = row
     cleanup = verified_cleanup.delete_files(host=host, paths=wanted, facts=facts, must_be_under=must_be_under,
+                                            timeout_seconds=int(config.hash_timeout_seconds),
                                             windows=windows, force=force, dry_run=dry_run)
     results: list[DeleteBackupFileResult] = []
 

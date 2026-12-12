@@ -31,7 +31,6 @@ from dbabrain.lib.backup_run import RUN_TAG_ENV, RUN_TAG_RE
 #: The stop scripts, shipped beside the backup scripts; the host's platform picks one.
 STOP_SCRIPTS = {"linux": "backup_stop.sh", WINDOWS: "backup_stop.ps1"}
 _SCRIPT_DIR = Path(__file__).resolve().parent.parent / "backup_scripts" / "stop"
-DEFAULT_TIMEOUT_SECONDS = 120
 #: The env the stop script reads; anything else in the request's env is not sent.
 STOP_ENV = ("DOCKER_CONTAINER", "MSSQL_SERVER", "MSSQL_USER", "MSSQL_PASSWORD")
 
@@ -78,11 +77,13 @@ def stop_backup(request: dict[str, Any]) -> dict[str, Any]:
     raw_env = request.get("env") or {}
     if not isinstance(raw_env, dict):
         raise BackupStopError("env must be an object of resolved values.")
-    timeout = request.get("timeout")
-    try:
-        timeout_seconds = int(timeout) if timeout not in (None, "") else DEFAULT_TIMEOUT_SECONDS
-    except (TypeError, ValueError) as exc:
-        raise BackupStopError(f"timeout must be a whole number of seconds; got {timeout!r}.") from exc
+    if "timeout" in request:
+        raise BackupStopError("timeout is timeout_seconds since 2.1 (1.518): one spelling.")
+    # The request states it (1.518 phase 4) - the backup entry's stop_timeout_seconds; 120 was this code's.
+    timeout_seconds = request.get("timeout_seconds")
+    if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int) or not 10 <= timeout_seconds <= 3600:
+        raise BackupStopError("timeout_seconds is required: how long the stop may take, a whole number of seconds "
+                              f"from 10 to 3600 (the backup entry's stop_timeout_seconds); got {timeout_seconds!r}.")
     platform = WINDOWS if host.runtime == WINDOWS else "linux"
     script = (_SCRIPT_DIR / STOP_SCRIPTS[platform]).read_text(encoding="utf-8")
     env = {name: str(raw_env[name]) for name in STOP_ENV if raw_env.get(name) not in (None, "")}

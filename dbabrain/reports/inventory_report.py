@@ -21,7 +21,7 @@ xp_cmdshell, un-collected hosts), not hand-written.
 from __future__ import annotations
 from dbabrain.lib.coerce import as_float
 from dbabrain.lib.data_sources import inventory_exclude_ip_prefixes
-from dbabrain.lib.inventory_render import backup_latest_by_type
+from dbabrain.lib.inventory_render import backup_latest_by_type, on_the_report
 from dbabrain.lib.inventory_render import DEFAULT_INVENTORY, DISK_CRIT_PCT, DISK_WARN_PCT, EXCLUDE_IP_PREFIXES, _primary_db  # noqa: F401 - one definition
 
 import datetime
@@ -38,7 +38,8 @@ from dbabrain.reports import inventory_health
 from dbabrain.reports import page_texts
 from dbabrain.reports.inventory_health import merged_drives, merged_sql_resources
 from dbabrain.lib.paths import TOOL_ROOT  # noqa: F401 - one definition, see that module
-from dbabrain.lib import page_banner, page_kit
+from dbabrain.lib import data_sources, page_banner, page_kit
+from dbabrain.db import lockdown_store, restart_notice
 from dbabrain.lib import sealed_tree as _sealed
 from dbabrain.lib.timezone import (file_stamp, format_display_text, format_offset, label_from_file_stamp,
                                  offset_minutes)
@@ -711,7 +712,7 @@ def _ip_tag(m):
     and two estates on different /16s produce the same fragment for different machines.
 
     One function so there is one answer. A narrower column is not a reason to bring the fragment
-    back; `tests/test_a_report_never_abbreviates_an_address.py` says so as a test.
+    back; `tests/reports/test_a_report_never_abbreviates_an_address.py` says so as a test.
     """
     return str(m["ip"])
 
@@ -1177,7 +1178,7 @@ def render_html(scope, models, triage, date_iso, linked_servers=None, report_dir
             # published fourteen of them nightly with nothing linking to any. `report_dir` is
             # optional so a caller that only wants markup still gets it - and without one the
             # filter cannot run, so the three stable siblings are offered as before.
-            .replace("__PAGE_BANNER__", page_banner.render(
+            .replace("__PAGE_BANNER__", page_banner.render(alert=lockdown_store.page_notice(), restarts=restart_notice.page_restarts(), console=data_sources.console_href(),
                 title="Fleet inventory", snapshot_at=date_iso,
                 here="database-inventory.html",
                 links=None if report_dir is None else page_banner.siblings_present(
@@ -1451,10 +1452,14 @@ def _os_detail_rows(model: dict) -> list:
 # --------------------------------------------------------------------------- #
 def build_inventory_report(*, inventory: str | Path = DEFAULT_INVENTORY,
                            output_dir: str | Path = ".", date: str | None = None,
-                           sqlite_path: str | Path | None = None, days: int = 7) -> dict:
+                           sqlite_path: str | Path | None = None, days: int = 7,
+                           reportable_ids=None) -> dict:
     """Render the fleet report. With ``sqlite_path``, also render one metric-history page per
-    server (charts over the same window) and link every server row to its page."""
-    data = json.loads(_sealed.read_opened(Path(inventory)).decode("utf-8-sig"))
+    server (charts over the same window) and link every server row to its page.
+    ``reportable_ids`` narrows the canonical file to the servers the register still reports
+    (``inventory_render.on_the_report``); ``None`` is all of them."""
+    data = on_the_report(json.loads(_sealed.read_opened(Path(inventory)).decode("utf-8-sig")),
+                         reportable_ids)
     stamp = date or file_stamp()
     # Displayed datetime is parsed from this file's own stamp (the YYYYMMDD_HHMMSS prefix
     # of its filename), so a snapshot served via webhost ?date= always shows the moment

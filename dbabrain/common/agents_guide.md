@@ -30,8 +30,7 @@ and the AI assistant need it, and the assistant then walks you through every lat
    and alert, and the second is invisible in the first's store.
 8. **"Not configured" is a state, not a failure.** No Telegram token, no groups, no inventory: the
    app says what is missing and skips. Configure the missing thing; do not "fix" the message.
-9. **Set the timezone before anything is scheduled** (section 3). Hours in every schedule mean
-   hours on that clock.
+9. **Set the timezone before anything is scheduled** (section 3): schedule hours are on that clock.
 10. **Verify by asking the tool, not by reading logs.** Section 8 lists the questions it answers.
 
 ## 1. Install and create the root
@@ -70,10 +69,10 @@ on PostgreSQL cannot be opened at all.
 ### The key from dbabrain.dev - get it first
 
 A **free key from dbabrain.dev** (an email sign-in a person approves) only authenticates the node and relays
-its AI turns - dbabrain.dev collects none of your data. Reports, backup / restore, SRE, MCP and the assistant
-need it; metrics, alerts, SLA and SQL tasks do not. It lasts **14 days** (warnings 7, 3, 1 day(s) before), then
-3 days of grace, then new reports and backups stop - a restore a person asks for still runs. **One key per
-email**: asking again on a second node replaces the first node's key - copy `DBABRAIN_KEY` with `secret-set`.
+its AI turns - dbabrain.dev collects none of your data. Reports, backup / restore, SRE, MCP and the assistant need
+it; metrics, alerts, SLA and SQL tasks do not. It lasts **14 days** unless the account was given longer (`read-node`
+`key` says; warnings 7, 3, 1 day(s) before), then 3 days of grace, then new reports and backups stop - a restore a
+person asks for still runs. **One key per email** - another node asking replaces it: copy `DBABRAIN_KEY` (`secret-set`).
 The assistant answers through dbabrain.dev; with your own Anthropic key, `dbabrain ai-key`. Commands:
 ```bash
 dbabrain key-request                                # prints a link; a person approves; later key-renew
@@ -252,7 +251,7 @@ dbabrain common app-command-set '{"app_code": "APP-METRICS", "time_window": {"re
 | What is this installation, what does it schedule | `dbabrain common self-status '{"format":"txt"}'` (the bot's `/spbot_self_status` adds each app's last run) |
 | Did every app run on time; which is failing or overdue | `dbabrain db --config config.json ops-status '{}'` |
 | Is the store there, and how big | `dbabrain db --config config.json check --counts` |
-| Which targets exist | `dbabrain common list-targets '{}'` |
+| Which targets exist; is one up, each database really queryable (SQL Server, PostgreSQL, Oracle, MySQL) | `dbabrain common list-targets '{}'`; `dbabrain common db-status '{"server_id": "...", "depth": "database"}'` - a statement is run in each, not a state column read |
 | Do the credentials authenticate | `dbabrain common check-secret '{}'` |
 | Latest metric results | `dbabrain metrics summary-latest` |
 | Which backups/restores are configured, on which days | `dbabrain backup-restore list-backups` / `list-restores` |
@@ -260,7 +259,7 @@ dbabrain common app-command-set '{"app_code": "APP-METRICS", "time_window": {"re
 | What an SLA says | `dbabrain sla validate` |
 | Is this node's key from dbabrain.dev valid; how long is left | `dbabrain key-status` |
 | What happened on a past day - blocking, a regression, an outage (the store keeps what a server drops) | `dbabrain db store-query '{"sql": "SELECT ... FROM metric_results_all WHERE server_id = '...' AND collected_at >= '...'"}'` - every metric sample, live and archived; every stored moment is UTC (a `timestamptz` on PostgreSQL) and compares with `'2026-10-07T00:00:00Z'`; a flag is `TRUE`/`FALSE` (`on_disk = TRUE`, never `= 1`); `db store-schema '{}'` lists the tables |
-| Was a session killed; did the instance restart, and when | `dbabrain common db-activity '{"server_id": "...", "view": "errorlog", "search": "killed"}'` (SQL Server; `log_number` 1-99 reads older logs) - a session gone from the samples may have been killed: read it before saying it "finished" |
+| Was a session killed; did the instance restart, and when | `dbabrain common db-activity '{"server_id": "...", "view": "errorlog", "search": "killed"}'` (SQL Server, PostgreSQL, Oracle, MySQL; `log_number` 1-99 reads older logs on the first two) - a session gone from the samples may have been killed: read it before saying it "finished" |
 
 Logs: `logs/` (`logs/errors.log` holds only errors) - read after the questions above, not instead.
 
@@ -272,6 +271,7 @@ Logs: `logs/` (`logs/errors.log` holds only errors) - read after the questions a
 | `dbabrain common run-sql` / `run-cmd` | runs your SQL / shell command on a real target |
 | `shrink-log`, `kill-spid`, `start-job`, `disable-job` | EMERGENCY operations; they ask for confirmation, and `authorize` exists for a caller that performs the step itself |
 | `host-restart`, `host-service` | restarts a machine or its services |
+| `host-updates` (`install`) | installs the OS updates a machine waits for; may restart services, may need a reboot |
 | `rotate-password` | changes passwords on the server **and** in the store |
 | `delete-file`, `delete-files`, `prune-backup-files`, `delete-verified-file`, `delete-empty-folder` | deletes backups |
 | `sqlserver-apply-cu` | patches SQL Server |
@@ -315,10 +315,9 @@ dbabrain backup-restore list-backups
 dbabrain backup-restore backup --backup-id <id> --job <job> --force    # one run now
 ```
 
-- One entry, several **jobs** (`full`, `diff`, `log`, or `database_full` + `database` + `wal`), each
-  with its own `time_window` and `cleanup_retention` in **seconds**.
-- A PostgreSQL full and incremental stay in **one** entry: the incremental chains onto the newest
-  backup in that entry's `backup_dir`.
+- One entry, several **jobs** (`full`, `diff`, `log`, ...) with their own `time_window`; `backup_dir` and
+  `cleanup_retention` (**seconds**) on the entry - each field in one place, stated, no code default.
+- A PostgreSQL full and incremental stay in **one** entry: the incremental chains onto its newest backup.
 - The engine may run in a container (`DOCKER_CONTAINER`, taken from the instance's
   `container_name`) or directly on the host.
 - Oracle entries take ownership of the database's RMAN retention policy unless `RMAN_CONFIGURE`
@@ -389,6 +388,7 @@ Each takes one JSON object (the old `--plan` / `--force` / `--root` flags are re
 | A SQL task fails *database … does not exist … did you mean* | the target's `database_name` - use the server's spelling (section 10) |
 | A SQL task is `done` with a warning | SQL Server sent a warning; nothing after it was read (section 10) |
 | A restore says *restored and recovered, but the integrity check failed* | the data is there; `DBCC CHECKDB` failed (section 11) |
+| A backup / restore run refused, *states no ...* | run `upgrade-config` (section 1), or state the field; on Oracle / PostgreSQL a hand-built request states its `timeout_seconds` |
 | Password errors after a restore drill | the target now answers to the SOURCE's logins |
 | Telegram 409 | a second poller on the same token |
 | Every app that needs a password fails in its run | `DBABRAIN_SECRET_KEY` not set in the daemon's environment (the daemon itself keeps running) |

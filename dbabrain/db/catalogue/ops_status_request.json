@@ -11,5 +11,6 @@
   "summary_from_hour": 8,
   "summary_to_hour": 20,
   "summary_interval_seconds": 3600,
+  "lockdown_alert_interval_seconds": 1800,
   "window_hours": 24
 }

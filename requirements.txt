@@ -47,6 +47,11 @@ pyrage>=1.2.0
 # the Linux image. Pure data, no transitive dependencies. A fixed offset ("+07:00") needs none of it.
 tzdata>=2024.1
 
+# `cmd_access.method: "wmi"` (2026-12-07): the Windows Server 2003 hosts (no SSH, no WinRM, no
+# PowerShell) are reached over DCOM/WMI, and from Linux that is impacket. Never on Windows: a Windows
+# node drives WMI through its own PowerShell, and Defender quarantines impacket as a hack tool.
+impacket>=0.12; sys_platform != "win32"
+
 # The AI assistant in Telegram (0.34.0, data/ai_assist.json): the official Claude SDK. Only the
 # assistant imports it, inside its own modules, so a node without it runs everything else and the
 # assistant's job says it is not installed. Since 1.0.0 the same client talks to dbabrain.dev's

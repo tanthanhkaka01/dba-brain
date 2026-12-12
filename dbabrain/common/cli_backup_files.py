@@ -54,6 +54,8 @@ says where the database runs and how to reach it.
    "latest": true,                   // optional; newest of each kind, per database
    "after": "2026-08-07 01:02:13",   // optional, EXCLUSIVE - "what came after the full I have"
    "before": "2026-08-07 14:00:00",  // optional, INCLUSIVE - up to and including a moment
+   "timeout_seconds": 600,           // Oracle and PostgreSQL: required (10 and up) - how long
+                                     // RMAN's report / the directory walk may run
 
 {_HOST_BLOCK}}}
 

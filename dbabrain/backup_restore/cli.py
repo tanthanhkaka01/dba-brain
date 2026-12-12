@@ -270,6 +270,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Recompute the backup catalog's hash chain (1.224): a row edited after it was written breaks "
              "it, and the first broken row of each entry is named. Exit 1 when one is.")
     chain.add_argument("--backup-id", default="", help="Only this entry.")
+    # 2.1 (G-25): a catalogued file's type corrected through dbabrain, with who and why - the two first
+    # Oracle 8i dumps were retyped FULL -> EXP_DUMP by a scratch script that wrote the live store.
+    correct = subparsers.add_parser(
+        "catalog-correct", parents=[config_parent],
+        help="Correct one catalogued file's type, recorded with who and why; the row hash chain still holds "
+             "(see --help). A dry run unless the request says apply.")
+    correct.add_argument(
+        "request", nargs="?",
+        help="A JSON object, @path/to/file.json, or - to read stdin. Omit for the full help.")
     candidates = subparsers.add_parser(
         "restore-candidates", parents=[config_parent],
         help="Each backup chain of an entry, newest first: verified or not, and whether it ended before "
@@ -284,6 +293,18 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     backfill.add_argument("--apply", action="store_true", help="Write the rows; without it, only say what would be written.")
     backfill.add_argument("--max-files", type=int, default=5000,
                           help="At most this many files per folder (5000); more is answered as truncated.")
+    # 2.1.0 (1.570): the chain coordinates of the files catalogued before them - SQL Server's LSNs from msdb,
+    # Oracle's SCNs from V$BACKUP_*, a WAL segment's from its name - so the restore page reads their chains by them.
+    coordinates = subparsers.add_parser(
+        "catalog-chain-coordinates", parents=[config_parent],
+        help="Fill the chain coordinates (LSN / WAL position / SCN) of an entry's catalogued files that have none, "
+             "read from the source - msdb for SQL Server, V$BACKUP_* for Oracle, the WAL name for PostgreSQL. "
+             "A dry run unless --apply; a coordinate already known is never rewritten.")
+    coordinates.add_argument("--backup-id", required=True, help="The backup entry whose files are read.")
+    coordinates.add_argument("--apply", action="store_true",
+                             help="Write the coordinates; without it, only say how many would be written.")
+    coordinates.add_argument("--max-files", type=int, default=5000,
+                             help="At most this many files (5000), oldest first; more is answered as truncated.")
 
     # 0.34.0 (1.238): stop a running backup the right way round - its process tree on the host, then
     # its sessions. Killing the session alone let the script back up the next database (.245).
@@ -491,6 +512,67 @@ def _registration_command(args) -> int:
     return _emit(response.ok(
         args.command,
         message=f"{verb} {name} - wrote {', '.join(outcome['files_written'])}",
+        data=outcome))
+
+
+CATALOG_CORRECT_USAGE = """\
+catalog-correct '<json>' - correct one catalogued file's type, recorded with who and why (2.1, G-25).
+
+  {"file_id": 116571, "was": "FULL", "value": "EXP_DUMP",
+   "reason": "an 8i export catalogued before EXP_DUMP existed", "by": "<operator>", "apply": true}
+
+  file_id   the backup_files row (list-backups / the backup page name it)
+  column    file_type - the only column a correction may change
+  was       the type the row holds, or held when it was changed outside dbabrain
+  value     the type it should hold
+  reason    why - kept with the correction
+  by        who asked for it
+  apply     true writes; without it the answer says what would be written
+
+The row holding `was`: the new type is written to the file and to every row that copies it, how=applied.
+The row already holding `value`: only the record is written, how=recorded, and only when the row's hash
+proves it was written as `was`. catalog-verify-chain then hashes a corrected row as it was written.
+"""
+
+
+def _catalog_correct_command(args, app_config) -> int:
+    """``catalog-correct`` - :meth:`BackupCatalogStore.correct_file` behind the JSON-request contract."""
+    from dbabrain.db.backup_catalog import BackupCatalogError, BackupCatalogStore
+    from dbabrain.lib import response
+    from dbabrain.lib.json_io import read_json_request
+    from dbabrain.lib.version import __version__
+
+    source = getattr(args, "request", None)
+    if not source:
+        sys.stdout.write(CATALOG_CORRECT_USAGE)
+        return 2
+    try:
+        request = read_json_request(source)
+    except ValueError as exc:
+        return _emit(response.fail(args.command, str(exc)))
+    known = {"file_id", "column", "was", "value", "reason", "by", "apply"}
+    unknown = sorted(set(request) - known)
+    if unknown:
+        return _emit(response.fail(args.command, f"unknown field(s) {unknown}; catalog-correct takes "
+                                                 f"{sorted(known)}. Nothing was written."))
+    file_id = request.get("file_id")
+    if isinstance(file_id, bool) or not isinstance(file_id, int):
+        return _emit(response.fail(args.command, "file_id is required: the backup_files row, a number."))
+    if not isinstance(request.get("apply", False), bool):
+        return _emit(response.fail(args.command, "apply is true or false."))
+    try:
+        outcome = BackupCatalogStore.from_config(app_config).correct_file(
+            file_id=file_id, column=str(request.get("column") or "file_type"), value=str(request.get("value") or ""),
+            was=str(request.get("was") or ""), reason=str(request.get("reason") or ""),
+            corrected_by=str(request.get("by") or ""), apply=bool(request.get("apply", False)),
+            app_version=__version__)
+    except BackupCatalogError as exc:
+        return _emit(response.fail(args.command, str(exc)))
+    verb = ("corrected" if outcome["how"] == "applied" else "recorded") if outcome["applied"] else "would correct"
+    return _emit(response.ok(
+        args.command,
+        message=(f"{verb} file_id {outcome['file_id']} ({outcome['file_name']}): {outcome['column']} "
+                 f"{outcome['was']} -> {outcome['value']}, how={outcome['how']}"),
         data=outcome))
 
 
@@ -960,6 +1042,10 @@ def main(argv: list[str]) -> int:
                 result = _response.ok("restore-by-id",
                                       message=(f"{data['restore_id']} dry run: the plan was read, nothing restored "
                                                f"({data['db_type']})." if _rbid_dry
+                                               # A copy-only run restores nothing (1.510's live copy, 2026-12-10,
+                                               # answered "restored"): it says what it did.
+                                               else f"{data['restore_id']} copied, nothing restored "
+                                               f"({data['db_type']})." if data.get("copy_only")
                                                else f"{data['restore_id']} restored ({data['db_type']})."),
                                       data=data)
                 _rbid_warnings = [str(w) for w in (data.get("warnings") or [])]
@@ -1054,12 +1140,29 @@ def main(argv: list[str]) -> int:
             summary = BackupCatalogStore.from_config(app_config).verify_row_chain(backup_id=args.backup_id)
             sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2, default=str) + chr(10))
             return 1 if summary["broken"] else 0
+        if args.command == "catalog-correct":
+            return _catalog_correct_command(args, app_config)
         if args.command == "restore-candidates":
             from dbabrain.backup_restore.backup import restore_candidates
 
             summary = restore_candidates(app_config=app_config, backup_id=args.backup_id)
             sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2, default=str) + chr(10))
             return 0
+        if args.command == "catalog-chain-coordinates":
+            from dbabrain.backup_restore import chain_coordinates as chain_reader
+            from dbabrain.backup_restore.backup import _load_secrets
+            from dbabrain.db.backup_catalog import BackupCatalogStore
+
+            jobs = [job for job in load_backup_jobs(resolved_config_path) if job.backup_id == args.backup_id]
+            if not jobs:
+                raise ValueError(f"No backup entry found with backup_id={args.backup_id}.")
+            secrets = _load_secrets(data_dir=None, key=getattr(args, "key", None),
+                                    key_base64=getattr(args, "key_base64", None))
+            summary = chain_reader.backfill(catalog=BackupCatalogStore.from_config(app_config), job=jobs[0],
+                                            apply=bool(args.apply), secrets=secrets,
+                                            limit=int(args.max_files or 5000))
+            sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2, default=str) + "\n")
+            return 1 if summary["failed"] else 0
         if args.command == "catalog-backfill":
             from dbabrain.backup_restore.backup import catalog_backfill
 

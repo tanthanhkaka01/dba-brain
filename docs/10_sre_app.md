@@ -1520,6 +1520,27 @@ python -m dbabrain.sre.cli run-cmd-adhoc @req.json --key-base64 <base64 passphra
 
 Prefer `@file` to `-` from PowerShell 5.1: its pipe prepends a byte-order mark to what it sends.
 
+### run-filled
+
+`sre run-filled <command> <request>` runs one `common.cli` command from a terminal with only a `target` /
+`server_id` in its request: the login, connection, policy and emergency-operation rules are filled from this
+node's inventory and secret store by `lib.data_sources.request_fill` - the same fill the MCP does. Before it a
+terminal had no door for `host-restart`, `host-service`, `shrink-log` ... by server_id (R09: the command reads
+only its request), and on 2026-12-11 a session wrote a script to restart a SQL Server host after its Windows
+updates.
+
+Nothing is decided by the door: the request reaches the command as written plus the fill, and the command's own
+gate (`confirm`, `reason`, `assume_yes`, the typed yes at a terminal) is the gate. `run-cmd` and `run-sql` are
+refused and pointed at their own doors (`run-cmd-adhoc`, `sql_tasks run-sql-adhoc`), which ask what the bare
+command does not; a command the node fills nothing for is refused with the list it runs.
+
+```powershell
+# which login and policy the server_id resolves to; runs nothing
+python -m dbabrain.sre.cli run-filled host-restart @restart.json --dry-run --key-base64 <base64 passphrase>
+# restart and prove the host back: {"target": "<server_id>", "confirm": true, "reason": "..."}
+python -m dbabrain.sre.cli run-filled host-restart @restart.json --key-base64 <base64 passphrase>
+```
+
 ### Lab Database Docker Instances
 
 `create-db-docker` provisions a single or HA-lab database **container** (distinct from the VMware cluster flows above), writes its compose + `.env` under `/opt/db_ops/containers/<name>/`, brings it up with `docker compose`, waits for health, and registers the connection in `data/docker_db_connections.json`.
@@ -1633,7 +1654,7 @@ It can run three ways:
    the image pull, or the run is killed mid-step and the operator gets a blunt "timed out"
    instead of the provisioner's message naming the failed step and how to resume. The two
    numbers live in `models.py` (`CALLER_BUDGET_SECONDS`) and in the command config; a test
-   (`tests/test_docker_db_oracle_remote.py`) fails if they drift apart. Raising one means
+   (`tests/common/test_docker_db_oracle_remote.py`) fails if they drift apart. Raising one means
    raising the other.
 
 ```powershell

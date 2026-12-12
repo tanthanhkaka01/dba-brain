@@ -7,7 +7,7 @@ it takes what the catalog declares and makes the store say the same thing.
 **Nothing is dropped and nothing is invented.** Every file listed in ``data/config_catalog.json``
 is split into its keyed records plus one ``__document__`` remainder holding everything else — the
 scalars, the ``notes`` arrays, the nested policy objects. :func:`rebuild_payload` puts them back
-together, and ``tests/test_config_sync.py`` holds every catalogued file to a round trip. That is
+together, and ``tests/db/test_config_sync.py`` holds every catalogued file to a round trip. That is
 what makes the store a mirror rather than a lossy summary: a file whose remainder was silently
 discarded could never be written back.
 
@@ -460,17 +460,7 @@ def export_file(store: ConfigStore, spec: SourceSpec, *,
     """
     root = _data_dir(data_dir)
     path = root / spec.file
-    items = [
-        ConfigItem(
-            source_file=str(row["source_file"]),
-            collection=str(row["collection"]),
-            item_key=str(row["item_key"]),
-            payload=json.loads(row["item_json"]),
-            item_ord=int(row["item_ord"]),
-            label=str(row["label"] or ""),
-        )
-        for row in store.list_items(source_file=spec.file)
-    ]
+    items = _items_in_store(store, spec)
     if not items:
         # Nothing mirrored for this file. Writing "{}" over a real config would be catastrophic
         # and is never what an empty result means — it means the sync has not run for this file.
@@ -486,6 +476,30 @@ def export_file(store: ConfigStore, spec: SourceSpec, *,
                 "detail": _describe_drift(spec, existing, text)}
     atomic_write_text(path, text)
     return {"file": spec.file, "status": "written", "written": True, "error": ""}
+
+
+def _items_in_store(store: ConfigStore, spec: SourceSpec) -> list[ConfigItem]:
+    """The store's active records of one file, as the sync wrote them."""
+    return [
+        ConfigItem(
+            source_file=str(row["source_file"]),
+            collection=str(row["collection"]),
+            item_key=str(row["item_key"]),
+            payload=json.loads(row["item_json"]),
+            item_ord=int(row["item_ord"]),
+            label=str(row["label"] or ""),
+        )
+        for row in store.list_items(source_file=spec.file)
+    ]
+
+
+def store_payload(store: ConfigStore, spec: SourceSpec) -> dict[str, Any] | None:
+    """What the store holds for one file, as the document an export would write; ``None`` if nothing.
+
+    The deploy gate compares it with the file as committed, to say whose edit a drift is.
+    """
+    items = _items_in_store(store, spec)
+    return rebuild_payload(spec, items) if items else None
 
 
 def _describe_drift(spec: SourceSpec, existing: str | None, rebuilt: str) -> str:

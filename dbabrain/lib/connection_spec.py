@@ -67,7 +67,7 @@ class ConnectionSpec:
     profile: TargetProfile = field(default_factory=TargetProfile)
 
     @classmethod
-    def from_json(cls, payload: Any) -> "ConnectionSpec":
+    def from_json(cls, payload: Any, *, os_login: bool = False) -> "ConnectionSpec":
         """Parse and validate a ``connection`` block.
 
         Three fields are required and the rest have engine defaults, because those three are the
@@ -91,12 +91,14 @@ class ConnectionSpec:
         if not host:
             raise ConnectionSpecError("connection.host is required (an ip or hostname).")
         username = str(payload.get("username") or "").strip()
-        if not username:
+        # ``os_login``: run-sql signs in on the database's host as its operating-system user
+        # (sql_access.method "host", login "os"), so there is no database login to state.
+        if not username and not os_login:
             raise ConnectionSpecError("connection.username is required.")
 
         password = str(payload.get("password") or "")
         password_ref = str(payload.get("password_ref") or "").strip()
-        if not password and not password_ref:
+        if not password and not password_ref and not os_login:
             raise ConnectionSpecError(
                 "connection needs a password: give \"password\" (nothing is read) or "
                 "\"password_ref\" (resolved from the environment, then the secret store)."

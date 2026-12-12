@@ -23,8 +23,6 @@ class VerifyError(errors.RequestError):
     """The verification could not be performed. A database that *failed* is a result, not this."""
 
 
-#: The consistency check's own limit when the request states none - what it always was.
-DEFAULT_CONSISTENCY_TIMEOUT_SECONDS = 3600
 #: Seconds the transport waits past the check's own limit: the host stops the check first, so it
 #: never outlives the call (2026-11-10: a check left behind by a timed-out SSH call became an orphan
 #: of the container's PID 1 - postgres - and killing it restarted the instance).
@@ -32,24 +30,40 @@ _GRACE_SECONDS = 60
 
 
 def _consistency_limits(request: dict[str, Any]) -> tuple[int, int]:
-    """``(timeout_seconds, jobs)`` for the consistency check, refused when malformed."""
+    """``(timeout_seconds, jobs)`` the request states for the consistency check, refused when malformed or
+    left out (1.518: the request is complete - an hour and one connection were the code's, not the entry's;
+    restore-by-id states the entry's ``checkdb_timeout_seconds`` / ``checkdb_jobs``). ``jobs`` is read on
+    PostgreSQL only (pg_amcheck --jobs), so only there is it required."""
     timeout = request.get("consistency_timeout_seconds")
     jobs = request.get("consistency_jobs")
-    if timeout is None:
-        timeout = DEFAULT_CONSISTENCY_TIMEOUT_SECONDS
+    postgresql = str(request.get("db_type") or "").strip().lower() in ("postgresql", "postgres")
+    if timeout is None or (jobs is None and postgresql):
+        raise VerifyError("With consistency the request states consistency_timeout_seconds"
+                          + (" and consistency_jobs" if postgresql else "")
+                          + " - the entry's checkdb_timeout_seconds / checkdb_jobs; there is no default.")
+    if jobs is None:
+        jobs = 1   # not read on this engine
     if isinstance(timeout, bool) or not isinstance(timeout, int) or not 60 <= timeout <= 86400:
         raise VerifyError(f"consistency_timeout_seconds must be a whole number from 60 to 86400; got {timeout!r}.")
-    if jobs is None:
-        jobs = 1
     if isinstance(jobs, bool) or not isinstance(jobs, int) or not 1 <= jobs <= 16:
         raise VerifyError(f"consistency_jobs must be a whole number from 1 to 16; got {jobs!r}.")
     return timeout, jobs
 
 
+def _state_timeout(request: dict[str, Any]) -> int:
+    """How long the state query (open mode, recovery) may take - the request's, the entry's
+    ``verify_timeout_seconds`` (1.518: five minutes were the code's)."""
+    value = request.get("timeout_seconds")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise VerifyError(f"timeout_seconds states how long the state query may take, in seconds; got {value!r}.")
+    return value
+
+
 def verify(request: dict[str, Any]) -> dict[str, Any]:
     """Check restored databases. Returns per-database rows; never raises for a bad verdict."""
     db_type = str(request.get("db_type") or "").strip().lower()
-    _consistency_limits(request)   # a malformed limit is refused before anything is reached
+    if request.get("consistency"):
+        _consistency_limits(request)   # a malformed or missing limit is refused before anything is reached
     if db_type == "sqlserver":
         return _sqlserver(request)
     if db_type == "oracle":
@@ -91,13 +105,10 @@ def _sqlserver(request: dict[str, Any]) -> dict[str, Any]:
               if str(d).strip()]
 
     from dbabrain.common import db_catalog, sql_run
-    from dbabrain.common.db_connect import connect_engine
+    from dbabrain.common import hostsql
 
-    connection = connect_engine(
-        db_type="sqlserver", host=str(target["host"]), port=int(target.get("port") or 1433),
-        database="master", username=str(target.get("username") or ""),
-        password=str(target.get("password") or ""), autocommit=True,
-        statement_timeout_seconds=0,
+    connection = hostsql.connect(
+        target, statement_timeout_seconds=0,
     )
     rows: list[dict[str, Any]] = []
     try:
@@ -193,14 +204,11 @@ def _sqlserver_checkdb(target: dict[str, Any], name: str, detail: str, *, timeou
     was validated and then read only by the Oracle and PostgreSQL branches. At the limit the driver
     cancels the statement, SQL Server stops the check, and the database is reported not checked."""
     from dbabrain.common import sql_run
-    from dbabrain.common.db_connect import connect_engine
+    from dbabrain.common import hostsql
 
     try:
-        connection = connect_engine(
-            db_type="sqlserver", host=str(target["host"]), port=int(target.get("port") or 1433),
-            database="master", username=str(target.get("username") or ""),
-            password=str(target.get("password") or ""), autocommit=True,
-            statement_timeout_seconds=timeout,
+        connection = hostsql.connect(
+            target, statement_timeout_seconds=timeout,
         )
     except Exception as exc:  # noqa: BLE001 - a check that could not start is the finding.
         return False, f"{detail}; DBCC CHECKDB could not connect: {str(exc)[:200]}"
@@ -231,7 +239,7 @@ def _oracle(request: dict[str, Any]) -> dict[str, Any]:
     prefix = f"ORACLE_SID={shlex.quote(sid)} " if sid else ""
     result = run(host,
                  "printf %s " + shlex.quote(_ORACLE_SQL) + f" | {prefix}sqlplus -s -L / as sysdba",
-                 timeout=int(request.get("timeout_seconds") or 300))
+                 timeout=_state_timeout(request))
     text = " ".join(result["stdout"].split())
     open_mode = "UNKNOWN"
     for mode in ("READ WRITE", "READ ONLY", "MOUNTED"):
@@ -283,7 +291,7 @@ def _postgresql(request: dict[str, Any]) -> dict[str, Any]:
     port_option = f"-p {shlex.quote(port)} " if port else ""
     command = (f"psql -U {shlex.quote(user)} {port_option}-tAX "
                "-c 'select pg_is_in_recovery()' -c 'select count(*) from pg_database' 2>&1")
-    result = run(host, command, timeout=int(request.get("timeout_seconds") or 300))
+    result = run(host, command, timeout=_state_timeout(request))
     text = " ".join(result["stdout"].split())
     reached = result["exit_code"] == 0
     in_recovery = reached and text.lower().startswith("t")

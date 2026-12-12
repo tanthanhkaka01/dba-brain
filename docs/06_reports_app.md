@@ -10,7 +10,8 @@ The Reports App builds manual or scheduled reports from collected metric data an
 
 ## Package / Files
 
-- `dbabrain/reports/` - `server-metrics.html` is built by `server_report.py` (the payload, the page, the publish) over four layers split out of it on 2026-10-03: `server_series.py` (the catalog, one server's series, freshness - imports nothing else of the page), `server_health.py` (areas, problems, timeline, health), `server_sections.py` (linked servers, volumes, capacity, Query Store, databases, jobs, access) and `server_oracle.py` (tablespaces and the Oracle sections). `server_report` re-exports every name, so `server_report.build_volumes` and the other names below still resolve; the catalog's caches are `server_series`'s. `restores_table.py` draws the *Restores* table that `backup-restore.html` and each server's page both show (0.39.0)
+- `dbabrain/reports/` - `server-metrics.html` is built by `server_report.py` (the payload, the page, the publish) over four layers split out of it on 2026-10-03: `server_series.py` (the catalog, one server's series, freshness - imports nothing else of the page), `server_health.py` (areas, problems, timeline, health), `server_sections.py` (linked servers, volumes, capacity, Query Store, databases, jobs, access) and `server_oracle.py` (tablespaces and the Oracle sections). `server_report` re-exports every name, so `server_report.build_volumes` and the other names below still resolve; the catalog's caches are `server_series`'s. `restores_table.py` draws the *Restores* table that `backup-restore.html` and each server's page both show (0.39.0). In the verdict's card, a *Clock* fact beside Critical / Warning / Series (a full-width line under the verdict until 2.88.91, the operator 2026-12-09: *too ugly - a small card that stands out*; the offsets on the card, coloured by the worst check, the reference, zone, NTP and read time on hover; `server_report.build_clock`, 2.88.79): the newest INSTANCE_CLOCK offset (SQL) and OS_CLOCK offset (the host's OS, 2.88.82) against the reference, each
+with its uncertainty, the zone, and OS_TIME_SYNC, in the worst of their statuses, each collector's words on hover - the two metrics were only folded charts under *Detailed / raw metrics*
 - `data/reports_config.json`
 - the runtime store declared in `data/store_config.json` (PostgreSQL in this tree; `runtime/dbabrain.sqlite` when the backend is `sqlite`)
 
@@ -171,7 +172,7 @@ a clickable link.
 
 `--this-node` learns the address by running `python -m dbabrain.common.cli self-status`, whose `data`
 carries this installation's `host.ip` and `runtime` — not by importing `dbabrain.common.self_status`,
-which is the rule `tests/test_app_common_imports.py` holds every app to. Only that one form pays for
+which is the rule `tests/tree/test_app_common_imports.py` holds every app to. Only that one form pays for
 the subprocess: a URL and `--clear` need no address and do not spawn it. When `self-status` cannot
 answer, the command **refuses** rather than guessing — writing `report_base_url` against an
 unconfirmed address publishes every page under a URL nobody can reach.
@@ -299,7 +300,7 @@ pages took Tabler only as a *vocabulary* (`lib.page_style`, 2026-10-02) and drew
   library's own copyright comment, which the MIT license asks for.
 - **dbabrain.dev's site kit around it** (2.0.0 - the operator, 2026-12-03: *the reports use the old
   kit - use the new one*). `dbabrain/lib/vendor/site_kit/` is a copy of dbabrain.dev's kit (`kit.css`,
-  `bs/kit-bs.css`, its version in `VERSION`, 1.12.0), never edited here: a look a page needs goes into
+  `bs/kit-bs.css`, its version in `VERSION`, 1.14.0 since 2.1.0), never edited here: a look a page needs goes into
   the kit first, with its version raised, then is copied. A page carries `kit.css`, then Tabler, then
   `kit-bs.css` - the kit's own order - each filtered as below; `kit-bs.css` sets Tabler's tokens from the
   kit's, so every Tabler component takes the kit's type, colours and corners with no change to its
@@ -315,16 +316,43 @@ pages took Tabler only as a *vocabulary* (`lib.page_style`, 2026-10-02) and drew
   `tbl-scroll`, `callout`, `sev`, `kpi`) and much of their markup is built by scripts that tests and
   readers rely on, so the names stay. `page_kit.ALIASES` says which Tabler class each one *is* -
   `.b-crit` is `.bg-red-lt`, `.tbl-scroll` is `.card.table-responsive`, `table.rpt` is
-  `.table.table-sm.card-table`, the banner is the `.navbar` - and the kit copies Tabler's rules
+  `.table.table-sm.card-table` - and the kit copies Tabler's rules
   for that class onto the page's selector, what Sass's `@extend` does. Nothing is restated by hand.
-- **The head is dbabrain.dev's, light or dark** (the operator, 2026-10-30). `lib.page_banner` draws
-  the product's mark (the site's own, inline) and name, the sibling pages as the navbar's ghost
-  buttons on the right (the page on show the primary one), and a light / dark switch - Tabler
-  Icons' moon and sun - with the page's title, scope and snapshot under them. The switch sets
-  Tabler's `data-bs-theme` and the site kit's `data-theme` on the page: the reader's choice if they made one (kept in this browser
-  only, `localStorage`, guarded), else the system's. Every colour on the pages is a Tabler variable,
-  so the page follows; the kit carries Tabler's dark-theme rules because the switch names
-  `data-bs-theme`. The head carries no contact, repository or author link - only the product.
+- **Every page is in dbabrain.dev's app frame, light or dark** (2.1, 1.523; the operator, 2026-12-09: *use the
+  whole kit*). `lib.page_banner` writes the frame's parts and `lib.page_frame` (through `page_kit.inline`) builds it:
+  a side menu - the product's mark and name, *Overview* (`index.html`) and the sibling pages that exist, each with
+  its kit icon, the page shown marked, `dbabrain` and kit versions at its foot - foldable on a wide screen, a drawer
+  on a phone; a top bar with the scope, the title, `snapshot <time>`, *Print / Save as PDF*, *Save as picture* and the
+  theme switch (2.1, 1.563; site kit 1.18.0, 1.19.2 - printed light, each `<details>` as the reader left it (1.567), in the page's own colours, in A4
+  landscape with every table's cells wrapping inside the paper (1.565, `page_banner.CSS`); the
+  picture is the page drawn by the browser, a page past ~32,000 px taken from its top and its file name saying so); the lockdown alert, the
+  restart block (below) and then the page. `kit.js` and the icons are inline: a page fetches nothing. The theme is the reader's choice, kept in
+  this browser under the family's key `theme`, else the system's; Tabler's `data-bs-theme` follows the kit's
+  `data-theme`. `<!-- kit:header -->` opens the body: a comment on a node (no family header), the family header on
+  dbabrain.dev/reports/. The head carries no contact, repository or author link - only the product.
+- **A restart leads the inventory and that server's page, and is its own message** (2.1, 1.557, 1.562; the operator, 2026-12-11, after a Windows
+  Server restarted twice for Windows Update and Telegram said only *Connection failed*, metric after metric). The
+  rows are `HOST_RESTART` / `INSTANCE_RESTART` events (docs/04), and the period is `reports_config.json`
+  `restart_notice_hours` (24; 0 or absent: no block):
+  - the fleet inventory's frame carries a red block under the lockdown alert - *Restarted in the last 24 h - N
+    servers*, one line per server: each restart, from when to when, how it went down, who asked; the server
+    metrics page shows the block of the server picked, and no other's. The backup, restore, SLA and index pages
+    draw none (the operator, 2026-12-11: *on the inventory and the server_id of that critical only*). Only the
+    CRITICAL events: a lab whose `severity_map` logs its findings has no block. `db.restart_notice` reads the
+    store the pages watch (`lockdown_store.watch_for_pages`) once per process; `lib.page_banner.restart_block`
+    draws it.
+  - the critical level report (`create_metric_report_for_level`) takes the restart rows out of its bundle and
+    writes one report per server, header `CRITICAL HOST RESTARTED: <server> (<ip>) - N times in the last 24h`
+    (`INSTANCE RESTARTED` when no host event is in it): each new restart on its line, the ones of the window told
+    before, and the server's reads that were not OK from 5 minutes before the first down to 5 minutes after the last
+    up, counted by metric - *Those alerts were this restart.* `push_report_alerts` sends it to the critical chat like
+    any report of that level; the event rows are marked reported, so a restart is told once. The collector reads a
+    restart on every pass of its look-back and every read is stored; **telling it once is the report's job** (2.1.0,
+    the operator 2026-12-11): every level report but `logging` leaves out an `event` row whose target, metric and
+    item an earlier report marked told (`_events_not_told`, on `MetricStore.reported_event_items`) and marks the
+    repeat too, keeps the first of a repeat inside one fetch, and - when the store cannot say what was told - tells
+    it: twice beats never. Whether a restart was planned cannot be read, so every one is CRITICAL (the operator:
+    every reboot is critical).
 - **A page word Tabler uses for something else keeps its meaning** (`page_kit.SHADOWED`): a stat
   card flagged `alert` is a red number, not Tabler's alert box; `legend`, `empty`, `grid`, `d-grid`,
   `toolbar` and `prose` are the pages' own too.
@@ -340,7 +368,7 @@ head on the run that first writes it (it used to appear only from the next run).
 leaves the kit's block out of the words it never pseudonymises - Tabler's class names are ordinary
 words (`alert`, `card`, `container`), and a customer table called one of them must still be renamed.
 
-Guarded by `tests/test_report_pages_are_drawn_with_tabler.py`.
+Guarded by `tests/sla/test_report_pages_are_drawn_with_tabler.py`.
 
 
 ## Runtime Tables
@@ -473,8 +501,8 @@ So every run now adopts what is missing. Three properties, and the third is what
 safe:
 
 * **add-only.** An entry the operator enriched is never touched; only a missing `server_id` is
-  appended. Nothing is ever removed — a server dropped from `db_instances.json` keeps its page and
-  its history until a person deletes it.
+  appended. Nothing is ever removed from the file — a server dropped from `db_instances.json` keeps
+  its row and its history until a person deletes it (`report-server-remove`).
 * **idempotent.** A daily workflow does not grow the file.
 * **the register decides**, through the flags dbabrain already cascades —
   `enabled` → `metrics` → `reports` → `alerts`, each defaulting to the one before
@@ -487,6 +515,19 @@ cost was forty-two invisible instances, and the deliberate-removal case keeps a 
 deletion: `reports: {"enabled": false}` on the instance keeps it collected and off the page, and
 `enabled: false` stops both. Both are read from the register, where every other part of dbabrain
 already looks.
+
+**The pages show what the register reports, not all of the file (2.1).** Until 2.1 the fleet page,
+the server pages and the summary were drawn from every row of the canonical file, so the add-only
+rule kept a server on them after it was switched off or removed: on 2026-12-12 (ORD 530) pages were
+still built for a server whose metrics had been switched off that hour, and for one that had left
+`db_instances.json` the day before. Now the workflow passes the `server_id`s of
+`reportable_servers(...)` to the renderers, and `lib.inventory_render.on_the_report` narrows the
+file to them before anything is drawn (the backfill of past days the same). Switching a server's
+`metrics` or `reports` off, or removing it, takes it off the pages at the next run; the file keeps
+its row, so what the operator wrote there is back if the server is registered again. The result
+names them: `kept_off_the_pages: [ids]`. A page already written for one stays on disk under its
+stable name, with nothing linking to it. `common.cli inventory-summary` has no register to ask
+(it works from its request alone) and still renders the whole file it is given.
 
 **The SLA app needed no such fix and got none.** Its population comes from
 `load_config_metric_targets(require_metrics_enabled=True)` — the register, directly — so a new
@@ -518,8 +559,8 @@ server's backup files and every restore that used them, from the backup catalog
 split it into backup and restore; group backups and drills by instance, then list the databases; one
 row per database is too noisy*). `backup_restore_report.build_page` writes:
 
-- **`backup.html`** - *Backups by instance*, then the files table and the log backups below;
-- **`restore.html`** - *Restore points* (the calendars), *Restore drills*, *Restores*;
+- **`backup.html`** - *Backup repositories*, *Backups by instance*, then the files table and the log backups below;
+- **`restore.html`** - *Backup repositories*, *Restore points* (the calendars), *Restore drills*, *Restores*;
 - **`backup-restore.html`** - only a pointer to both, forwarding to the first, so a bookmark still
   lands somewhere. Each is written under its stable name and its day.
 
@@ -536,27 +577,101 @@ G14), from the catalog:
   copy in a `restore` run that ended `done` - 0.36.0), and what is missing - a full, log or WAL
   backups, a copy off the host, a drill. *Complete* when nothing is. A repository and a virus scan
   join the list when they exist (1.240, 1.242).
+- **The state reads in words, never as a failing backup** (2.88.29 - the operator, 2026-12-08: *do not
+  let it look like a backup error*): *complete* (green); *backed up - not drilled yet* (azure) when only
+  a drill is missing - every backup is there and nothing failed; *backup missing* (orange) when a kind
+  of backup or its copy is not there. An instance shows its worst database and *N of M databases* in
+  that state. Coverage is what the held backups cover, not a run's result. A database backed up by an
+  export (`EXP_DUMP` / `EXPDP_DUMP`, no RMAN log level held) is asked for no log, as one in SIMPLE
+  recovery is, and says why beside its name (*export dump: no log backups*).
 
 **Restore points** (`render_calendars`, `reports/restore_calendar.py`, 2.0.0 - the operator, 2026-12-03:
 *learn from Databasus: PostgreSQL and Oracle by instance, SQL Server by database, drawn like GitHub's
-calendar of days*). A year of days, a column a week, Mon / Wed / Fri and the months named, the site
+calendar of days*). Up to a year of days - from the instance's oldest day with a backup, the last 30
+days at least (2.88.29, the operator, 2026-12-08: *a file 60 to 30 days back is still shown; empty old
+weeks are not*; `restore_calendar.weeks_for`, one width for all of an instance's databases; the instances'
+cards and the databases in one sit side by side and wrap) - a column a week, Mon / Wed / Fri and the months named, the site
 kit's `k-cal`; each day coloured by what a restore from that day's backups can do *today*, four
 colours: a valid **full + log chain**, a valid **diff + log chain**, a valid **full** without one, a
 valid **diff** without one; a day with no valid full or diff is not coloured. Pointing at a day names
-it and lists its bases (time, logs up to when) and why any is not usable. Valid: the file's verdict is
+it and lists its bases (time, logs up to when) and why any is not usable - placed inside the window,
+measured where the day is on the screen (kit 1.17.6, the operator, 2026-12-10: a calendar at the right of a
+wide row opened its text past the window, cut, with a scroll bar along the page), and as a bar along the
+screen's foot below 992 px (kit 1.17.2, 2026-12-09: the first column's text was cut off at the left). A SQL Server's card says **`N / M databases`**: the
+databases with a calendar over the databases the instance itself reported (`DATABASE_CONFIG`, the
+last 3 days; `instance_databases`); `N / ?` when it reported none in that time. **Beside that count, in the
+card's header, it names each database it reported that has no backup in the catalog** (up there since 2026-12-11,
+the operator: *put it by the 1 / 2 databases* - under the calendars it came after a row of them) - *No dbabrain backup (2): Archive2019,
+Staging* (`not_backed_up`, 1.533 - the operator, 2026-12-10: *show the MSSQL databases no backup runs for,
+each name is enough; take them from the metric results, never a list by hand; put everything in config
+json*). An instance that reported databases and has none of them backed up gets a card of its own, its header
+only. The list follows the instance by itself: a database created is named from the next daily
+`DATABASE_CONFIG`, one dropped is gone three days later; a failed collection names no database. It is
+dbabrain's catalog that is read: a database backed up only by the instance's own Agent job is named too
+(on 2026-12-10, 11 of one server's 15 had a native backup in the last 48 hours, none in the catalog) -
+its `BACKUP_AGE` on the server's page says whether one exists. The
+databases no backup is asked of are `reports_config.json` **`backup_exempt_databases`**, by engine
+(`{"sqlserver": ["tempdb"]}` shipped; this estate states master, model, msdb and tempdb, which no
+backup entry takes) - read by `lib.data_sources.backup_exempt_databases`; nothing stated, nothing left out;
+no database name is in the code (until 1.533 the four system databases were a constant). Valid: the file's verdict is
 `ok`, it was never found changed, and it can still be had - on its server or verified on the
 repository (a file pruned by retention is not, so its day is uncoloured); a diff also needs its full
 (SQL Server's differential is cumulative; PostgreSQL's and RMAN's incrementals need every one before
 them too). A chain is valid when there is at least one log after the base and every log up to the
-next valid base is valid. Continuity is by the catalog's order, as the file table's chain is; the
-engine's own LSN / WAL check stays the restore's. A base backup of several files is one backup, valid
+next valid base is valid. **Read by the engine's own numbers where the catalog holds them** (2.1.0, 1.570;
+the operator, 2026-12-11: *full A 7 days ago, full B 2 days ago, full C 1 day ago, no log for 7 days, then
+log L - a full never breaks or truncates the log chain, so L applies after A, after B and after C*): a
+backup file's chain coordinates ([`01_runtime_store.md`](./01_runtime_store.md), schema 17;
+`lib.chain_coordinates`). A log then belongs to **every** valid base whose roll-forward point it holds - a SQL
+Server full's or diff's last LSN (`first_lsn <= base.last_lsn <= last_lsn`), a PostgreSQL base backup's start
+LSN on its timeline (the WAL segment holding it, its range from its name and size), an RMAN backup's checkpoint
+SCN in its incarnation - and the chain goes on through each log beginning where the one before ends, up to a gap
+or a log that is not valid; it holds when it reaches the next valid base, or the newest log the catalog has. A
+diff restores onto the base its numbers name: a SQL Server differential onto the full whose `checkpoint_lsn` is
+its `differential_base_lsn` (a copy-only or pruned full between them does not matter), a PostgreSQL incremental
+onto the backup whose start its `INCREMENTAL FROM LSN` is, an RMAN level 1 onto the newest level 0/1 at or before
+its incremental SCN; a diff whose base is not in the catalog is not a restore point (*its full (LSN ...) is not in
+the catalog*). **A row with no coordinates keeps the catalog's order**: a base is read by its numbers only when it
+has its point and every log after it has its range. A day's text says *read by LSN* (*WAL position*, *SCN*)
+where that reading answered otherwise than the order would; a broken chain says where (*no log holds its LSN
+...*, *no log begins at LSN ...*, *the log of ... no longer kept*). The RPO's points and the most logs after one
+base (`recovery_point`) follow the same chains; the WAL segments one run archived are one point. A timeline switch
+(PostgreSQL) or a RESETLOGS (Oracle) ends a chain read this way: the `.history` file is not read. Since 1.571
+the backup page's file chains and the SQL Server restore planner read by the same rule - one place,
+`lib.chain_coordinates` (`readable`, `named_parent`, `walk`, `restore_set`). A base backup of several files is one backup, valid
 when every file is. A day with several takes the best - full + log chain, diff + log chain, full, diff -
 and its text lists them all. **Each engine in its own words** (the operator, 2026-12-03: *PostgreSQL is
 not full + log*): SQL Server's full / diff / log, PostgreSQL's full / incremental base backup and its WAL,
 Oracle's RMAN level 0 / level 1 and its archivelogs - in the legend (a line per engine on the page) and in
-each day's text; the colours mean the same on all three. Days and times are the configured clock's, as every moment on every report
+each day's text; the colours mean the same on all three. **An Oracle logical full** - Data Pump `expdp`
+(`EXPDP_DUMP`), `exp` on 8i (`EXP_DUMP`) - is a fifth colour (purple, `data-k-level="5"`, *Expdp full only*),
+drawn only on a day no valid level 0 or level 1 colours; such a day keeps the RMAN colour and its text names the
+dump. A dump is imported, not restored: no level 1 builds on it and no archivelog chains from it (1.566; the
+operator, 2026-12-11). Days and times are the configured clock's, as every moment on every report
 page (the operator, 2026-12-03: *a report is all local or all UTC, never both*; README, *Which clock a
 time is in*); the section's line, the legend and each day's text name the offset.
+
+**RPO and RTO** (1.568; the operator, 2026-12-11: *each database on its own, and the instance's total*), under each
+database's name and in the instance's card header, every number in seconds and read when the page is built - a
+changed config or a new drill shows on the next build:
+
+- **RPO** is the configured one: the longest gap the schedules of the active backup jobs covering the unit allow
+  between two restore points (`lib.data_sources.backup_schedules` from `restore_config.json`,
+  `lib.time_window.longest_gap_seconds` running each window as the scheduler does) - 900s under a 15-minute log
+  job. A database without logs (SIMPLE recovery) is not given an all-databases log job's; the instance groups its
+  databases by value (`RPO 900s: the other 12 · 93,600s: DtradeProduction`). Past `backup_policy.json`'s warning
+  limit the badge adds the newest restorable point's age (`now ...s`); the gaps the catalog measured are in the title.
+- **RTO** is the newest successful restore's (`BackupCatalogStore.restore_online_times`): from the job's START line
+  - a restore from the repository copies and decrypts before its run row opens (`restore_job_starts`, `job_runs` and
+  `job_runs_history`) - to the last step applied; a database's own is its share of the copy, by its files' bytes, and
+  the stretch from the one before it back. Its range: copy + full + diff (a failure right after a base) up to that
+  plus the measured average log times the most logs after one base (`restore_calendar.recovery_point`). Only an
+  instance that has been restored shows an RTO. Beside it, outside it, the check and the clearing of the plain files
+  after the restore and the whole job (`check 1,371s · clear files 306s · job 7,263s`).
+- **The objectives apart** (the operator: *these are the drill's; the objective can differ*): a grey badge, RPO
+  `backup_policy.json`'s critical limit (the LOG rule, or the data backup rule for a database without logs) and RTO
+  `sla_policies.json`'s restore drill `rto_target_seconds`. The badges are coloured against them: red past the
+  objective, yellow where only the range's top passes it.
 
 **Restore drills** (`render_drills`), from the catalog and the configured restore entries read
 through `lib.data_sources.load_restore_entries`, grouped by the instance each restores from:
@@ -650,7 +765,16 @@ the table past the screen (looked at in a browser, 2026-11-14).
   retention (history, not an alarm). `backup_catalog_sections.load_chains` / `build_chains` over
   `BackupCatalogStore.chain_rows` - **by time, not by the row's recorded `chain_parent_file_id`**,
   which pointed at an older full for every row written after its full left the server (docs/01). The
-  engine's own check of a chain (LSNs, WAL names) stays the restore's.
+  engine's own check of a chain (LSNs, WAL names) stays the restore's. **Read by the engine's numbers where
+  the catalog holds them** (2.1.0, 1.571; the operator, 2026-12-11): `lib.chain_coordinates.restore_set`, the
+  restore page's and the planner's rule - a diff onto the base it names (a SQL Server differential onto the
+  full whose checkpoint LSN is its base, wherever it lies in time; one naming another full is *passed over*,
+  said in the chain's note; one whose full is not in the catalog has no chain, *read by LSN: the full it names
+  (LSN ...) is not in the catalog*), the logs walked from the base's point while each begins where the one
+  before ended, a `.history` / `.backup` WAL file read past. A gap is **BROKEN** with where (*read by LSN: a
+  log is missing after X: none begins at LSN ...*) and the chain is not complete. A file the reading needs
+  that has no coordinates keeps the order above. The heading says *read by LSN* (*WAL position*, *SCN*) only
+  where the numbers gave another chain than the order (`readBy`); otherwise *in the catalog's order*.
   There is a **Server** column, and filters by server,
   database, file type, "used for a restore" and problems only. The **Database** choices are the
   databases on the page - only the picked server's once a server is picked.
@@ -689,6 +813,40 @@ the table past the screen (looked at in a browser, 2026-11-14).
 
 **On a server page** the header carries `backup & restore files (N) ↓` once that server has files.
 It opens the folded section and goes to it.
+
+### Backup repositories - how full, and whether it will still fit (both pages, 2.1, 1.564)
+
+The operator, 2026-12-11: *put the repository's size on the backup and restore reports, to know how much room is
+left; forecast whether it still has room after running a while - the growth less what retention deletes, the day
+it is full, enough for N days or not; the backups retention deleted take no room; an entry that has not run a whole
+retention cycle still grows until it has; assume many repositories, 20 servers on 4*. One line per **repository**
+- an `offload_server_id` and the mount its entries' `offload_folder` is on (two folders on one mount are one
+repository: they fill one disk) - with the database servers whose entries offload there. Built by
+`lib.repository_capacity` (pure) from three readings, nothing measured by the page:
+
+- **size**: the repository host's newest `OS_DISK_USAGE` row of that mount (`total_gb`, `used_gb`, `free_gb`) and
+  its time; **level** `WARNING` / `CRITICAL` from `reports_config.json` **`repository_capacity`**
+  (`warn_used_percent`, `critical_used_percent`); a host never read says *size not read*;
+- **flow**: `BackupCatalogStore.repository_flows` - per entry and file type, the bytes on the repository now
+  (`offload_state` verified), the bytes that reached it in the last `growth_window_days` (by
+  `offload_verified_at`, those already expired included) and the bytes its retention removed in them
+  (`expired`, `offload_expired_at`). An expired copy is only *what went out*, never room used;
+- **forecast**: a type's rate is what came in over the window divided by its days; kept `W` seconds by the
+  entry's `offload_retention`, it settles at `rate x W` - what is there now grows to that and then stays (*steady*:
+  as much leaves as comes in); kept for good, it grows without end. The repository's used space after
+  `forecast_days` days is the size now plus each type's growth, capped at where it settles: *enough* or *NOT
+  enough* for those days (below the critical level), where it settles, the day it passes the critical level and
+  the day it is full. Beside it, the filesystem's own growth over the window (the metric's first and last
+  reading) as a check on the catalog's figures. A folded table gives each entry and type: on the repository, GB a
+  day, kept days, settles at, state.
+
+**Nothing guessed.** A type whose first copy is younger than the window is **young**: a weekly full read over its
+first two days would be three times its rate, so it is named with what it holds and the day its rate is read, and
+left out of the forecast until then. No reading, no settings, an entry whose offload block does not parse, a copy of
+an entry no longer configured: each is printed under *Not computed*, with why. On 2026-12-11 100.118's `/mnt/nas`
+was 1,727 GB of 5,120 (the catalog's verified copies: 1,728 GB), growing 50 GB a day, settling at about 2,175 GB
+once the fulls (60 days) and diffs (30) have run a whole cycle; 247's and 50.253's entries and the two Oracle 8i
+exports (111 GB) were young.
 
 ## Linked servers (on `server-metrics.html`)
 
@@ -857,7 +1015,7 @@ page takes, for the server in front of it, the engine's sentence, then the opera
 the `OS_INFO` collector read on the host, else the inventory's stated `platform`; a server whose
 platform nobody read gets `action`, which names no operating system. A sentence is written only for
 a platform or engine that collects the metric, and never names the other platform's tools
-(`tests/test_the_advice_is_worded_for_the_platform_it_is_shown_on.py`).
+(`tests/reports/test_the_advice_is_worded_for_the_platform_it_is_shown_on.py`).
 
 **A page's own words** - `reports_config.json`, `page_texts` (`reports/page_texts.py` reads it):
 
@@ -1165,6 +1323,13 @@ a backup's end, a STOPAT and a stop point are the source server's clock, as reco
 
 ## Server detail — everything the inventory says about this server, and more (on `server-metrics.html`, 0.34.0)
 
+**A server not collected says so first** (2.1, G-14). `server_report.collection_state` reads the
+server's record in `db_instances.json` and the page opens with a note: the server is switched off
+(`active: false`), or its metrics are (`metrics.enabled: false`), or a collector class is
+(`disabled_collector_types`) - each with since when and why from `metrics.off_notes`, which
+`metric-toggle` writes (G-15), or *date / no reason recorded* for a switch made by hand. A collecting
+server's page is unchanged, and a page rebuilt for a past day (`as_of`) carries no note.
+
 **The rule** (the operator, 2026-10-23): *the server metrics page is the page of one instance; it
 carries more than the inventory, never less.* It carried less: no version, patch or edition on any
 engine, no configuration, no security counts, no host facts - the inventory's Server Detail and
@@ -1184,7 +1349,7 @@ the two pages read one set of values and no query is added:
 
 The engine build, patch and edition also join the header line, beside the address. A page rebuilt
 for a past day (`as_of`) has no section: the model is today's.
-`tests/test_the_server_page_carries_everything_the_inventory_says_about_a_server.py` reads the
+`tests/reports/test_the_server_page_carries_everything_the_inventory_says_about_a_server.py` reads the
 inventory's template and fails on a per-server field it shows that this page has no place for.
 
 ## Databases — what is on this instance (on `server-metrics.html`)
@@ -1362,7 +1527,7 @@ detail rows. Three states are kept apart:
 - the collector **failed** - the line is the head of its error, with its status.
 
 Every code in `ENGINE_FACTS` is exclusive to one engine, so a SQL Server record gains no row - held
-by `tests/test_an_engine_is_reported_in_its_own_metrics.py`, which also holds the three lists that
+by `tests/reports/test_an_engine_is_reported_in_its_own_metrics.py`, which also holds the three lists that
 have to agree (`ENGINE_FACTS`, `HEALTH_CODES`, `inventory_render.HEALTH_BLOCKS`).
 
 On the database row an Oracle database now has a **size** (the sum of its data files - Oracle has
@@ -1594,7 +1759,7 @@ cannot:
 | `engine` | `STORAGE_DISK_FREE_SPACE` | An instance whose `disabled_collector_types` turns `cmd` off (`192.0.2.253`), or one with no OS credential. |
 
 Three things about this data are easy to get wrong, and each is a test in
-`tests/test_server_report_volumes_section.py`:
+`tests/reports/test_server_report_volumes_section.py`:
 
 - **The same Windows volume arrives twice.** `sys.dm_os_volume_stats` returns the mount point `C:\`
   and `[System.IO.DriveInfo]` is trimmed to `C:`. `_volume_key()` drops a *trailing* separator only

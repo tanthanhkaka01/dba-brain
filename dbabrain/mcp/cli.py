@@ -2,6 +2,9 @@
 
     dbabrain mcp serve  [--home DIR]          speak MCP over stdio (what Claude starts)
     dbabrain mcp tools  [--home DIR] [--json] the tools this node offers, and their hints
+    dbabrain mcp docs   [--out FILE]          the tools this VERSION ships, as JSON for the docs
+                                              (dbabrain.dev's /mcp/docs/ is built from it) - the
+                                              shipped catalogue, not this node's settings
     dbabrain mcp connect [--home DIR] [--relink]
                                               this machine as YOUR node of dbabrain.dev: claude.ai
                                               on the web and the phone reach this dbabrain
@@ -34,9 +37,14 @@ def _parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     for name, text in (("serve", "speak MCP over stdio - what Claude Desktop / Claude Code start"),
                        ("tools", "the tools this node offers, and the hints the client shows"),
+                       ("docs", "the tools this version ships, as JSON for the docs (not this node's settings)"),
                        ("connect", "link this machine to your dbabrain.dev account and keep it connected"),
                        ("call", "run one tool without Claude")):
         command = sub.add_parser(name, help=text)
+        if name == "docs":
+            # No --home: the document is the version's, the same on every machine (server.catalogue_document).
+            command.add_argument("--out", help="write the JSON to this file (UTF-8) instead of stdout")
+            continue
         command.add_argument("--home", help="the tool root (DBABRAIN_HOME); default: the usual resolution")
         if name == "tools":
             command.add_argument("--json", action="store_true", help="the list as JSON")
@@ -106,6 +114,17 @@ def _answer_stream() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "docs":
+        from dbabrain.mcp.server import catalogue_document
+
+        text = json.dumps(catalogue_document(), ensure_ascii=False, indent=1) + "\n"
+        if args.out:
+            Path(args.out).write_text(text, encoding="utf-8", newline="\n")
+            print(f"wrote {args.out}", file=sys.stderr)
+        else:
+            _answer_stream()
+            sys.stdout.write(text)
+        return 0
     node = _node(args.home)
     if args.command == "connect":
         # 1.0.0 (K4): linking this node to dbabrain.dev's connector needs a dbabrain key (D2).

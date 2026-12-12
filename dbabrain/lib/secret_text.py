@@ -166,7 +166,7 @@ def resolve_key(explicit_key: str | None = None) -> str:
     when there is none of them.
 
     Every reader of the passphrase asks here; none reads ``DBABRAIN_SECRET_KEY`` itself, or a node
-    with a broker would find nothing and stop (``tests/test_the_passphrase_is_held_by_the_daemon_alone.py``).
+    with a broker would find nothing and stop (``tests/lib/test_the_passphrase_is_held_by_the_daemon_alone.py``).
     """
     if explicit_key:
         return str(explicit_key)

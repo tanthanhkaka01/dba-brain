@@ -37,11 +37,15 @@ from dbabrain.lib.cmd_access import SUPPORTED_CMD_ACCESS_METHODS, SUPPORTED_PLAT
 #: What each access method listens on when the caller does not say. The same numbers
 #: `dbabrain.lib.cmd_access.resolve_cmd_access` fills in, stated here so the file that is written
 #: reads the way a hand-written one does instead of relying on a default at load time.
-DEFAULT_CMD_PORTS: dict[str, int] = {"ssh": 22, "winrm": 5985}
+DEFAULT_CMD_PORTS: dict[str, int] = {"ssh": 22, "winrm": 5985, "wmi": 135}
 
 #: The shell each platform is driven through. Wrong here is not subtle - a PowerShell collector
 #: handed to `bash` fails on its first line - but it is another field nobody should have to know.
 DEFAULT_SHELL: dict[str, str] = {"windows": "powershell", "linux": "bash"}
+
+#: A method whose host has one shell whatever the platform says: a host reached over WMI is one
+#: with no PowerShell (Windows Server 2003, 2026-12-07), and `remote_exec` refuses any other.
+METHOD_SHELL: dict[str, str] = {"wmi": "cmd"}
 
 #: `role` on every existing entry in this estate. Kept as the default rather than invented per
 #: call, because `secret_check` and the credential listings group on it.
@@ -68,11 +72,13 @@ The password never reaches the disk in the clear.
 
 Give a method to wire the instance up in the same call:
 
-  method         ssh | winrm. Without it, only the credential is written and nothing
-                 points at it yet
+  method         ssh | winrm | wmi. Without it, only the credential is written and
+                 nothing points at it yet. wmi: a Windows host with neither SSH nor
+                 WinRM (Windows Server 2003) - DCOM on 135, cmd.exe, and a local
+                 account named MACHINE\user
   platform       windows | linux. Goes on the INSTANCE record, never inside cmd_access
-  port           optional; 22 for ssh, 5985 for winrm
-  shell          optional; powershell on windows, bash on linux
+  port           optional; 22 for ssh, 5985 for winrm, 135 for wmi
+  shell          optional; powershell on windows, bash on linux, cmd over wmi
   ssl            winrm only; default false
   key_file       ssh key auth only
   enabled        optional; default true
@@ -172,7 +178,7 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
             raise InstanceAdminError(
                 "method 'local' runs the command inside the dbabrain container, so it would report "
                 f"the container's own CPU, disk and uptime under {host}'s name - a wrong answer "
-                "rather than a failure. Use ssh or winrm with this credential.")
+                "rather than a failure. Use ssh, winrm or wmi with this credential.")
         if method == "ssh" and has_secret and auth_type != "password":
             raise InstanceAdminError(
                 "a password was given for an ssh host and auth_type is not 'password'. auth_type "
@@ -186,6 +192,10 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
     if platform and platform not in SUPPORTED_PLATFORMS:
         raise InstanceAdminError(
             f"platform must be one of {sorted(SUPPORTED_PLATFORMS)}, got {platform!r}.")
+    if method == "wmi" and platform and platform != "windows":
+        raise InstanceAdminError(
+            f"method 'wmi' reaches a Windows host, and {server_id} states platform {platform!r}. "
+            "Nothing was written.")
     if method and not platform:
         # Before anything is written (rules R50): a cmd_access block on a record that states no
         # platform has it guessed from `os` or the transport, and is refused where it is used.
@@ -266,7 +276,7 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
             "enabled": bool(payload.get("enabled", not _was_off)),
             "method": method,
             "host": host,
-            "shell": str(payload.get("shell") or DEFAULT_SHELL.get(platform, "")),
+            "shell": str(payload.get("shell") or METHOD_SHELL.get(method) or DEFAULT_SHELL.get(platform, "")),
             "port": int(payload.get("port") or DEFAULT_CMD_PORTS[method]),
             "credential_name": credential_name,
         }
@@ -276,6 +286,9 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
             block["auth_type"] = auth_type or "key"
             if payload.get("key_file"):
                 block["key_file"] = str(payload["key_file"])
+        elif method == "wmi":
+            # NTLM with the stated login: there is no key to fall back to, so it is stated as ssh's is.
+            block["auth_type"] = "password"
         else:
             block["ssl"] = bool(payload.get("ssl", False))
         instance["cmd_access"] = block
@@ -304,6 +317,6 @@ def add_remote_credential(request: dict[str, Any] | None = None, *,
             f"dbabrain common host-facts '{{\"server_id\": \"{server_id}\"}}'",
         ] if wired else [
             "no cmd_access block was written, so nothing reaches this host yet - "
-            "run again with method (ssh | winrm) to wire it up",
+            "run again with method (ssh | winrm | wmi) to wire it up",
         ],
     }

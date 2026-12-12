@@ -72,14 +72,12 @@ BACKUP_RESTORE_NOTIFY_DEFAULTS = NotifyConfig(
 )
 
 
-def parse_backup_restore_notify(
-    entry: dict[str, Any], *, context: str, inherit: NotifyConfig | None = None
-) -> NotifyConfig:
-    """The ``notify`` object of one backup entry, backup sub-job or restore entry."""
+def parse_backup_restore_notify(entry: dict[str, Any], *, context: str) -> NotifyConfig:
+    """The ``notify`` object of one backup job or restore entry - its own rules, never another
+    record's (1.518). ``BACKUP_RESTORE_NOTIFY_DEFAULTS`` stands only for a rule part the record
+    leaves out, and such a record is refused in its run (R50)."""
     try:
-        return parse_notify_config(
-            entry, context=context, defaults=BACKUP_RESTORE_NOTIFY_DEFAULTS, inherit=inherit
-        )
+        return parse_notify_config(entry, context=context, defaults=BACKUP_RESTORE_NOTIFY_DEFAULTS)
     except NotifyConfigError as exc:
         raise ValueError(str(exc)) from exc
 
@@ -156,6 +154,8 @@ class BackupRestoreConfig:
     sql_query_timeout_seconds: int = 0
     remote_command_timeout_seconds: int = 60
     restore_command_timeout_seconds: int = 0
+    # How long one hashing of a Linux target's copies may take (1.518 phase 4) - stated on the entry.
+    hash_timeout_seconds: int = restore_integrity.HASH_TIMEOUT_SECONDS
     source_id: str = ""
     target_id: str = ""
     restore_id: str = ""
@@ -529,8 +529,9 @@ def _parse_restore_items(*, values: dict[str, Any], section: dict[str, Any],
     return _parse_entries(restores, merge=lambda item: _merge_source_config(
         values=values, common=common, item=item),
         gaps=lambda item: stated_facts.restore_gaps(block, item),
-        stated=lambda item: restore_stated.unstated(
-            item, kind=restore_stated.SHARE_RESTORE, above=restore_stated.section_above(block)))
+        # The entry as written, never the block above it (1.518, one place): a block key the entry
+        # does not state is refused in its run - the merge above can then never be what decides.
+        stated=lambda item: restore_stated.unstated(item, kind=restore_stated.SHARE_RESTORE))
 
 
 def _parse_restore_sources(*, values: dict[str, Any], section: dict[str, Any],
@@ -542,8 +543,9 @@ def _parse_restore_sources(*, values: dict[str, Any], section: dict[str, Any],
     block = section if raw_block is None else raw_block
     return _parse_entries(sources, merge=lambda item: _merge_source_config(
         values=values, common=common, item=item),
-        stated=lambda item: restore_stated.unstated(
-            item, kind=restore_stated.SHARE_RESTORE, above=restore_stated.section_above(block)))
+        # The entry as written, never the block above it (1.518, one place): a block key the entry
+        # does not state is refused in its run - the merge above can then never be what decides.
+        stated=lambda item: restore_stated.unstated(item, kind=restore_stated.SHARE_RESTORE))
 
 
 class RestoreConfigs(list):
@@ -664,10 +666,8 @@ def _restore_all_databases(values: dict[str, Any]) -> bool:
         raise ValueError(f"backup_restore.restores[{label}]: states both database_mappings and "
                          "restore_all_databases - state one: the databases by name, or every one on "
                          "the share.")
-    if raw and str(values.get("restore_database_name") or "").strip():
-        raise ValueError(f"backup_restore.restores[{label}]: restore_all_databases restores each "
-                         "database under its backup's own name, and restore_database_name would "
-                         "restore every one under that single name - drop restore_database_name.")
+    # restore_database_name beside it was refused here; since 1.518 no single-database spelling is read
+    # (_refuse_single_database).
     return raw
 
 
@@ -676,7 +676,7 @@ def _optional_path(value: Any) -> Path | None:
 
     Written out because the two callers each read their key twice - once in a guard and once by
     subscript - and a subscript in this function has to mean "required" and nothing else, or the
-    guard in ``tests/test_backup_restore_on_an_unconfigured_install.py`` cannot tell the two apart.
+    guard in ``tests/backup_restore/test_backup_restore_on_an_unconfigured_install.py`` cannot tell the two apart.
     """
     text = str(value or "").strip()
     return Path(text) if text else None
@@ -700,9 +700,54 @@ def _assert_restore_fields(values: dict[str, Any]) -> None:
         "data/restore_config.example.json carries a worked entry for both target platforms.")
 
 
+#: The single-database spellings an entry once named its one database by (1.518, the operator
+#: 2026-12-09: *one spelling*). ``database_mappings`` (or ``restore_all_databases``) names them now; read
+#: beside it, one of these was a second answer, and a reader could not tell which the run took. No
+#: record on the master or in the example used one when they were refused.
+SINGLE_DATABASE_SPELLINGS = ("source_database", "restore_database", "data_file", "log_file",
+                             "source_database_name", "restore_database_name", "restore_data_file_on_vm",
+                             "restore_log_file_on_vm")
+
+
+def _refuse_single_database(raw: dict[str, Any]) -> None:
+    found = [name for name in SINGLE_DATABASE_SPELLINGS if name in raw]
+    found += [f"{block}.{name}" for block in ("source", "target") if isinstance(raw.get(block), dict)
+              for name in SINGLE_DATABASE_SPELLINGS if name in raw[block]]
+    if found:
+        label = str(raw.get("restore_id") or "?")
+        raise ValueError(
+            f"backup_restore.restores[{label}]: {', '.join(found)} - the single-database spelling is not read "
+            "(1.518). State database_mappings [{\"source_database\": ..., \"target_database\": ...}] (or "
+            "restore_all_databases), and the files' folder as restore_data_dir_on_vm.")
+
+
+#: The old spellings of a share-driven restore's ``source`` / ``target`` block (1.518 phase 4; the operator
+#: 2026-12-09: *one spelling*), each with the one now read. ``lib.field_names`` keeps the renames
+#: ``upgrade-config``'s field-names step writes; ``source.id`` / ``target.id`` (and ``source.server_id``) are
+#: the entry's ``server_id`` / ``target_server_id`` since 0.22.0 (its restore-machine-ids step). No record on the
+#: master or in the example used one when they were refused.
+OLD_BLOCK_SPELLINGS: dict[str, dict[str, str]] = {
+    "source": {**field_names.RENAMES["restore_source"], "id": "server_id on the entry",
+               "server_id": "server_id on the entry"},
+    "target": {**field_names.RENAMES["restore_target"], "id": "target_server_id on the entry"},
+}
+
+
+def _refuse_old_block_spellings(raw: dict[str, Any]) -> None:
+    found = [f"{block}.{name} (state {standard})" for block, names in OLD_BLOCK_SPELLINGS.items()
+             if isinstance(raw.get(block), dict) for name, standard in names.items() if name in raw[block]]
+    if found:
+        label = str(raw.get("restore_id") or "?")
+        raise ValueError(
+            f"backup_restore.restores[{label}]: {', '.join(found)} - an old spelling is not read (1.518); "
+            "common.cli upgrade-config writes the one that is.")
+
+
 def parse_restore_config(raw: dict[str, Any], *, unstated: tuple[str, ...] | None = None) -> BackupRestoreConfig:
     """One share-driven entry. ``unstated`` is what the loader read the entry as leaving out, from
     the file as written; given none, ``raw`` itself is read as the entry as written."""
+    _refuse_single_database(raw)
+    _refuse_old_block_spellings(raw)
     values = _with_legacy_keys(_with_source_target_pair(raw))
     # Before anything is constructed: six of the fields below are read by subscript, and the first
     # one missing would otherwise be the entire error message.
@@ -723,13 +768,14 @@ def parse_restore_config(raw: dict[str, Any], *, unstated: tuple[str, ...] | Non
             db_type="sqlserver",
         ),
         # `server_id` / `target_server_id` name the machines on every restore since 0.22.0 - the
-        # script-driven entries always did. `source.id` / `target.id` (mapped to source_id /
-        # target_id above) are the legacy spelling, still read, and lose to the standard one.
+        # script-driven entries always did. `source.id` / `target.id` are refused since 1.518; the flat
+        # `source_id` / `target_id` of the sources[] form are still read, and lose to the standard one.
         source_id=str(values.get("server_id") or values.get("source_id") or values["prod_backup_share"]),
         target_id=str(values.get("target_server_id") or values.get("target_id")
                       or values.get("vm_credential_target") or values["vm_import_unc"]),
         restore_id=str(values.get("restore_id") or ""),
-        vm_platform=str(values.get("vm_platform") or "windows").lower().strip(),
+        # The ran-on values are the stated table's (1.518) - the entry is refused when it leaves one out.
+        vm_platform=str(values.get("vm_platform") or restore_stated.VM_PLATFORM_RAN_ON).lower().strip(),
         prod_backup_share=Path(str(values["prod_backup_share"])),
         vm_import_unc=Path(str(values["vm_import_unc"])),
         vm_import_local=Path(str(values["vm_import_local"])),
@@ -752,17 +798,25 @@ def parse_restore_config(raw: dict[str, Any], *, unstated: tuple[str, ...] | Non
         vm_credential_target=str(values.get("vm_credential_target") or ""),
         vm_username=str(values.get("vm_username") or ""),
         vm_password_env=str(values.get("vm_password_env") or ""),
-        restore_sql_instance_on_vm=str(values.get("restore_sql_instance_on_vm") or "localhost"),
+        restore_sql_instance_on_vm=str(values.get("restore_sql_instance_on_vm")
+                                       or RESTORE_PARSER_DEFAULTS["restore_sql_instance_on_vm"]),
         restore_sql_username=str(values.get("restore_sql_username") or values.get("sql_username") or ""),
         restore_sql_password_env=str(values.get("restore_sql_password_env") or values.get("sql_password_env") or ""),
-        sql_login_timeout_seconds=_parse_int(values.get("sql_login_timeout_seconds"), default=60),
-        sql_query_timeout_seconds=_parse_int(values.get("sql_query_timeout_seconds"), default=0),
-        remote_command_timeout_seconds=_parse_int(values.get("remote_command_timeout_seconds"), default=60),
-        restore_command_timeout_seconds=_parse_int(values.get("restore_command_timeout_seconds"), default=0),
+        sql_login_timeout_seconds=_parse_int(values.get("sql_login_timeout_seconds"),
+                                             default=RESTORE_PARSER_DEFAULTS["sql_login_timeout_seconds"]),
+        sql_query_timeout_seconds=_parse_int(values.get("sql_query_timeout_seconds"),
+                                             default=RESTORE_PARSER_DEFAULTS["sql_query_timeout_seconds"]),
+        remote_command_timeout_seconds=_parse_int(values.get("remote_command_timeout_seconds"),
+                                                  default=RESTORE_PARSER_DEFAULTS["remote_command_timeout_seconds"]),
+        restore_command_timeout_seconds=_parse_int(values.get("restore_command_timeout_seconds"),
+                                                   default=RESTORE_PARSER_DEFAULTS["restore_command_timeout_seconds"]),
+        hash_timeout_seconds=restore_integrity.tuning_value(
+            values, "hash_timeout_seconds", ran_on=restore_integrity.HASH_TIMEOUT_SECONDS, low=10, high=86400,
+            label=f"backup_restore.restores[{values.get('restore_id') or '?'}]"),
         restore_data_dir_on_vm=Path(str(values["restore_data_dir_on_vm"])),
-        full_backup_subdir=str(values.get("full_backup_subdir") or "FULL"),
-        sqlcmd_path=str(values.get("sqlcmd_path") or "sqlcmd"),
-        robocopy_path=str(values.get("robocopy_path") or "robocopy"),
+        full_backup_subdir=str(values.get("full_backup_subdir") or RESTORE_PARSER_DEFAULTS["full_backup_subdir"]),
+        sqlcmd_path=str(values.get("sqlcmd_path") or RESTORE_PARSER_DEFAULTS["sqlcmd_path"]),
+        robocopy_path=str(values.get("robocopy_path") or RESTORE_PARSER_DEFAULTS["robocopy_path"]),
         source_database_name=str(values.get("source_database_name") or ""),
         restore_database_name=str(values.get("restore_database_name") or ""),
         restore_data_file_on_vm=_optional_path(values.get("restore_data_file_on_vm")),
@@ -824,18 +878,13 @@ def _with_source_target_pair(raw: dict[str, Any]) -> dict[str, Any]:
     if source:
         if not isinstance(source, dict):
             raise ValueError("backup_restore.sources[].source must be an object.")
-        # Standard names first: a nested value is applied only while the flat one is empty, so the
-        # first key found wins, and a block carrying both spellings must be read by the new one.
+        # One spelling each (1.518): an old one is refused before this (_refuse_old_block_spellings).
         source_map = {
             "password_ref": "prod_smb_password_env",
-            "id": "source_id",
-            "server_id": "source_id",
             "backup_share": "prod_backup_share",
             "credential_target": "prod_smb_credential_target",
             "username": "prod_smb_username",
-            "password_env": "prod_smb_password_env",
             "certificate_api_url": "certificate_api_url",
-            "api_link_get_cer": "certificate_api_url",
             "certificate_api_token_ref": "certificate_api_token_ref",
             "certificate_api_verify_tls": "certificate_api_verify_tls",
             "certificate_api_ca_file": "certificate_api_ca_file",
@@ -852,7 +901,6 @@ def _with_source_target_pair(raw: dict[str, Any]) -> dict[str, Any]:
         target_map = {
             "password_ref": "vm_password_env",
             "sql_password_ref": "restore_sql_password_env",
-            "id": "target_id",
             "vm_import_unc": "vm_import_unc",
             "vm_import_local": "vm_import_local",
             "vm_import_linux_path": "vm_import_linux_path",
@@ -861,13 +909,8 @@ def _with_source_target_pair(raw: dict[str, Any]) -> dict[str, Any]:
             "vm_log_local": "vm_log_local",
             "credential_target": "vm_credential_target",
             "username": "vm_username",
-            "password_env": "vm_password_env",
             "sql_instance": "restore_sql_instance_on_vm",
-            "restore_sql_instance": "restore_sql_instance_on_vm",
             "sql_username": "restore_sql_username",
-            "restore_sql_username": "restore_sql_username",
-            "sql_password_env": "restore_sql_password_env",
-            "restore_sql_password_env": "restore_sql_password_env",
             "sql_login_timeout_seconds": "sql_login_timeout_seconds",
             "sql_query_timeout_seconds": "sql_query_timeout_seconds",
             "remote_command_timeout_seconds": "remote_command_timeout_seconds",
@@ -901,10 +944,6 @@ def _with_legacy_keys(raw: dict[str, Any]) -> dict[str, Any]:
         "source_backup_dir": "prod_backup_share",
         "local_import_dir": "vm_import_unc",
         "sql_instance": "restore_sql_instance_on_vm",
-        "source_database": "source_database_name",
-        "restore_database": "restore_database_name",
-        "data_file": "restore_data_file_on_vm",
-        "log_file": "restore_log_file_on_vm",
         "smb_credential_target": "prod_smb_credential_target",
         "smb_username": "prod_smb_username",
         "smb_password_env": "prod_smb_password_env",
@@ -930,10 +969,7 @@ def _with_legacy_keys(raw: dict[str, Any]) -> dict[str, Any]:
             values["vm_log_local"] = linux_log
 
     if "restore_data_dir_on_vm" not in values:
-        legacy_data_file = values.get("restore_data_file_on_vm") or values.get("data_file")
-        values["restore_data_dir_on_vm"] = (
-            str(Path(str(legacy_data_file)).parent) if legacy_data_file else RESTORE_PARSER_DEFAULTS["restore_data_dir_on_vm"]
-        )
+        values["restore_data_dir_on_vm"] = RESTORE_PARSER_DEFAULTS["restore_data_dir_on_vm"]
     if "vm_log_unc" not in values:
         legacy_log = values.get("robocopy_log_path")
         values["vm_log_unc"] = str(Path(str(legacy_log)).parent) if legacy_log else str(values.get("vm_import_unc", ""))
@@ -964,14 +1000,17 @@ def _parse_database_mappings(value: Any) -> tuple[DatabaseRestoreMapping, ...]:
         raise ValueError("database_mappings must be an array.")
     mappings: list[DatabaseRestoreMapping] = []
     for item in value:
-        if isinstance(item, str):
-            source_database = item.strip()
-            target_database = ""
-        elif isinstance(item, dict):
-            source_database = str(item.get("source_database") or item.get("source") or item.get("name") or "").strip()
-            target_database = str(item.get("target_database") or item.get("target") or item.get("restore_database") or "").strip()
-        else:
-            raise ValueError("database mapping must be a string or object.")
+        # One spelling (1.518): {source_database, target_database}. A bare name, or source / name /
+        # target / restore_database, was read as the same thing - a second way to say it.
+        if not isinstance(item, dict):
+            raise ValueError(f"database mapping {item!r} must be an object "
+                             '{"source_database": ..., "target_database": ...}.')
+        other = sorted(set(item) - {"source_database", "target_database"})
+        if other:
+            raise ValueError(f"database mapping {item!r} states {', '.join(other)}: it is "
+                             '{"source_database": ..., "target_database": ...} and nothing else (1.518).')
+        source_database = str(item.get("source_database") or "").strip()
+        target_database = str(item.get("target_database") or "").strip()
         if not source_database:
             raise ValueError("database mapping requires source_database.")
         if not target_database:

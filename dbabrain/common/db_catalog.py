@@ -178,6 +178,9 @@ _SCHEMAS_SQL = {
 #: * PostgreSQL has none built in. ``pg_cron`` is the common add-on; when it is not installed the
 #:   query fails and the caller reports that rather than an empty list, which would read as
 #:   "no jobs" and is a different fact entirely.
+#: * MySQL has events (ORD 516, E5): named ``schema.event``, the schedule as the category, the
+#:   definer as the owner - ``disable-job`` restates it, because ``ALTER EVENT`` otherwise makes
+#:   the altering login the definer (seen on the MySQL 8.4 lab, 2026-12-08).
 _JOBS_SQL = {
     "sqlserver": """
         SELECT j.name AS name,
@@ -218,6 +221,17 @@ _JOBS_SQL = {
         FROM cron.job
         ORDER BY jobname
     """,
+    "mysql": """
+        SELECT CONCAT(event_schema, '.', event_name) AS name,
+               CASE WHEN status = 'ENABLED' THEN 1 ELSE 0 END AS enabled,
+               CASE WHEN event_type = 'RECURRING' THEN CONCAT('every ', interval_value, ' ', interval_field)
+                    ELSE CONCAT('once at ', execute_at) END AS category,
+               definer AS owner,
+               COALESCE(NULLIF(event_comment, ''), LEFT(event_definition, 200)) AS description,
+               'event' AS source
+        FROM information_schema.events
+        ORDER BY 1
+    """,
 }
 
 
@@ -242,6 +256,8 @@ def _parsed_request(request: Any) -> dict[str, Any]:
         "enabled_only": request.get("enabled_only", False),
         "timeout_seconds": request.get("timeout_seconds"),
         "sql_access": request.get("sql_access"),
+        # The secrets a bridge's sql_access names (an 8i target), stated with the request (rules R09).
+        "secrets": dict(request.get("secrets") or {}),
     }
 
 
@@ -263,6 +279,8 @@ def _query(parsed: dict[str, Any], sql: str, *, database: str = "") -> list[dict
         "sql": sql,
         "sql_access": parsed["sql_access"],
     }
+    if parsed.get("secrets"):
+        request["secrets"] = parsed["secrets"]
     if database:
         request["database"] = database
     if parsed["timeout_seconds"]:
@@ -538,6 +556,9 @@ def list_jobs(request: Any) -> dict[str, Any]:
     if db_type == "oracle":
         note = ("Oracle schedules work two ways; `source` says which owns each entry "
                 "(scheduler = DBMS_SCHEDULER, dbms_job = the older DBMS_JOB).")
+    elif db_type == "mysql":
+        note = ("MySQL events run only while the server's event_scheduler is ON; `enabled` is each "
+                "event's own status.")
     return {
         "server_id": resolved["server_id"],
         "db_type": db_type,

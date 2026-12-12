@@ -202,7 +202,9 @@ function bfTimeline(f){
 /* A diff's or a log's restore chain (1.345 - the operator: for a diff or a log, can its full, diff and
    log chain be had?): the newest full before it, the differential or incrementals after that full and
    every log since - the files a restore to this one's end reads, in the catalog's order - and whether
-   each can be had: its repository copy verified, or the file still on its server. */
+   each can be had: its repository copy verified, or the file still on its server. Read by the engine's
+   numbers where the catalog holds them (2.1.0): `readBy` names them where they gave another chain than
+   the order, and `broken` is the gap they found. */
 function bfChainLink(l){
   const repo = l.repo === "verified" ? `<span class="sev ok">verified</span>${l.repoServer ? ` → ${esc(l.repoServer)}` : ""}`
     : l.repo ? `<span class="sev warn">${esc(l.repo)}</span>` : `<span class="sev">not copied</span>`;
@@ -215,14 +217,17 @@ function bfChainLink(l){
 function bfChain(f){
   const c = f.chain;
   if (!c) return "";
-  const head = `<div class="subheader mt-3 mb-2">Restore chain - the files a restore to the end of this one reads, in the catalog's order</div>`;
+  const head = `<div class="subheader mt-3 mb-2">Restore chain - the files a restore to the end of this one reads, ${
+    c.readBy ? `read by ${esc(c.readBy)}` : "in the catalog's order"}</div>`;
   if (!c.full) return `${head}<div><span class="sev ${c.selfGone ? "" : "warn"}">no chain</span> ${esc(c.note || "")}</div>`;
   const g = c.logs;
   const logs = g ? `<tr><td>LOG × ${esc(g.count)}</td><td>every log since, up to this file</td>
       <td class="nowrap">${when(g.from)} → ${when(g.to)}</td>
       <td><span class="sev ${g.onRepository === g.count ? "ok" : "warn"}">verified ${esc(g.onRepository)}/${esc(g.count)}</span></td>
       <td>${g.onServer ? `${esc(g.onServer)} of ${esc(g.count)} still there` : `none there`}</td></tr>` : "";
-  const verdict = c.complete
+  const verdict = c.broken
+    ? `<span class="sev crit">BROKEN</span> ${esc(c.broken)}`
+    : c.complete
     ? `<span class="sev ok">complete</span> ${c.onRepository ? "every file of it is verified on the repository" : "every file of it can be had - on the repository, or still on its server"}`
     : c.selfGone
       // The file itself is gone as its retention meant: its chain is history, said plainly and not in red.
@@ -230,7 +235,7 @@ function bfChain(f){
           esc(c.missingCount - 1)} other file(s) of its chain`
     : `<span class="sev crit">INCOMPLETE</span> ${esc(c.missingCount)} file(s) neither verified on the repository nor on the server: ${
         c.missing.map(esc).join(", ")}${c.missingCount > c.missing.length ? ", ..." : ""}`;
-  return `${head}<div class="mb-2">${verdict}</div>
+  return `${head}<div class="mb-2">${verdict}</div>${c.note ? `<div class="mb-2 text-secondary">${esc(c.note)}</div>` : ""}
     <div class="card"><div class="table-responsive"><table class="table table-sm table-vcenter card-table"><thead><tr>
       <th>Level</th><th>File</th><th>Taken</th><th>Repository</th><th>On the server</th></tr></thead><tbody>
       ${bfChainLink(c.full)}${c.diffs.map(bfChainLink).join("")}${logs}</tbody></table></div></div>`;

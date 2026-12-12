@@ -29,7 +29,7 @@
 #
 # Env: DOCKER_CONTAINER (OPTIONAL since 0.21.0 - unset means this Linux host), BACKUP_DIR (required, path inside the container),
 #      BACKUP_LEVEL (required: full|diff|log),
-#      MSSQL_USER (default sa), MSSQL_PASSWORD (required, from env_secrets),
+#      MSSQL_USER (required: the SQL login, no default - 1.518), MSSQL_PASSWORD (required, from env_secrets),
 #      MSSQL_DATABASES (optional comma list; default = every online user database),
 #      BACKUP_ENCRYPTION_PASSWORD (optional, from env_secrets; absent = unencrypted),
 #      BACKUP_CERT_NAME (default dbabrain_backup_cert), RETENTION_DAYS (default 14),
@@ -45,7 +45,7 @@ set -u
 container="${DOCKER_CONTAINER:-}"
 backup_dir="${BACKUP_DIR:-}"
 level="$(printf '%s' "${BACKUP_LEVEL:-}" | tr '[:upper:]' '[:lower:]')"
-mssql_user="${MSSQL_USER:-sa}"
+mssql_user="${MSSQL_USER:-}"
 mssql_password="${MSSQL_PASSWORD:-}"
 export SQLCMDPASSWORD="$mssql_password"
 databases_csv="${MSSQL_DATABASES:-}"
@@ -69,6 +69,7 @@ run_host=()
 
 [ -n "$backup_dir" ]     || die "BACKUP_DIR is not set."
 [ -n "$mssql_password" ] || die "MSSQL_PASSWORD is not set (declare it in the job's env_secrets)."
+[ -n "$mssql_user" ]     || die "MSSQL_USER is not set (state the SQL login in the job's env - there is no default)."
 case "$level" in
     full|diff|log) ;;
     *) die "BACKUP_LEVEL must be full, diff or log: '${BACKUP_LEVEL:-}'." ;;
@@ -401,7 +402,7 @@ for db in $databases; do
     if [ -z "$newest_full" ]; then
         continue   # nothing to anchor retention to; keep everything
     fi
-    # >>> retention per type (1.228; tests/test_sqlserver_folders_are_pruned_by_their_own_window.py runs this block)
+    # >>> retention per type (1.228; tests/lib/test_sqlserver_folders_are_pruned_by_their_own_window.py runs this block)
     if [ -n "$per_type" ]; then
         for kind in FULL DIFF LOG; do
             eval "window=\${RETENTION_${kind}_SECONDS}"

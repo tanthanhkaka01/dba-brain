@@ -89,7 +89,6 @@ CHUNK = 1 << 20
 #: that stopped moving is a failure. The repository copy states its own (``offload_stall_seconds``).
 STALL_SECONDS = 300
 #: The whole command, unless the request says otherwise.
-TIMEOUT_SECONDS = 6 * 3600
 #: Each SSH channel's window (0.37.0). paramiko's 2 MB default keeps a long link idle while it waits
 #: for the window to reopen; measured to the repository, a large window and a plain `cat` channel
 #: carried 43 MB/s where SFTP writes carried 25 MB/s into the same NFS folder.
@@ -211,6 +210,41 @@ def _ssh(login: Any, *, role: str):
     return session
 
 
+#: How a login reaches its host: SSH (every login until 1.510, and one that says nothing) or WinRM - a
+#: Windows host with no OpenSSH, where a restore's files are written over the remoting pipeline itself.
+LOGIN_METHODS = ("ssh", "winrm")
+
+
+def login_method(login: Any, *, role: str) -> str:
+    """``ssh`` (also when the login states none) or ``winrm`` (1.510) - stated, as ``platform`` is.
+
+    WinRM is PowerShell remoting: only a Windows host answers it, so a WinRM login that does not say
+    ``platform: windows`` is refused rather than read as one."""
+    value = str((login or {}).get("method") or "ssh").strip().lower() if isinstance(login, dict) else "ssh"
+    if value not in LOGIN_METHODS:
+        raise FileCopyError(f"{role}.method must be one of {', '.join(LOGIN_METHODS)}; got {value!r}.")
+    if value == "winrm" and login_platform(login, role=role) != windows_target.PLATFORM:
+        raise FileCopyError(f'{role}: a winrm login reaches a Windows host - state "platform": "windows".')
+    return value
+
+
+def _winrm(login: Any, *, role: str):
+    """A WinRM session to a Windows host - :mod:`remote_exec`, the one executor (1.510)."""
+    from dbabrain.common import remote_exec
+
+    if not isinstance(login, dict) or not str(login.get("host") or "").strip():
+        raise FileCopyError(f"{role} must be an object with host, username and password.")
+    access: dict[str, Any] = {
+        "method": "winrm", "host": str(login["host"]).strip(), "port": int(login.get("port") or 5985),
+        "username": str(login.get("username") or "").strip(), "password": str(login.get("password") or ""),
+        "auth_type": "password", "platform": windows_target.PLATFORM,
+        "timeout_seconds": int(login.get("open_timeout_seconds") or 30)}
+    for key in ("ssl", "auth", "winrm_auth", "cert_validation"):
+        if key in login:
+            access[key] = login[key]
+    return remote_exec.open_session(access)
+
+
 def _tune_transport(client: Any) -> None:
     """paramiko re-keys a connection every 512 MB of its own accord, and with a large window in
     flight each re-key stalls the stream (measured on the store's 6 GB, 2026-11-10: "Key-exchange
@@ -298,13 +332,14 @@ class _SmbclientReader:
     def __init__(self, share: dict[str, Any], remote: str, *, stall: int = STALL_SECONDS) -> None:
         from dbabrain.common import smb
 
+        options = smb.smbclient_options(share)  # refused before the password is written anywhere
         self.folder = tempfile.mkdtemp(prefix="dbabrain_copy_")
         self.fifo = os.path.join(self.folder, "stream")
         os.mkfifo(self.fifo, 0o600)
         host, name = smb._share(share)
         self.auth = smb._auth_file(share)
         self.process = subprocess.Popen(
-            ["smbclient", f"//{host}/{name}", "-A", str(self.auth),
+            ["smbclient", f"//{host}/{name}", "-A", str(self.auth), *options,
              "-c", f'get "{smb._subpath(remote)}" "{self.fifo}"'],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         self.size = None
@@ -844,10 +879,18 @@ def copy_files(request: dict[str, Any], *, clock: Callable[[], float] = time.mon
     if not isinstance(overwrite, bool):
         raise FileCopyError('"overwrite" is required: false (the default value to state - an existing target is '
                             f'left as it is) or true (it is replaced); got {overwrite!r}.')
-    timeout = int(request.get("timeout_seconds") or TIMEOUT_SECONDS)
-    stall = int(request.get("stall_seconds") or STALL_SECONDS)
-    if stall < 10:
-        raise FileCopyError(f'"stall_seconds" must be 10 or more; got {stall}.')
+    # Stated by the request (1.518 phase 4) - the offload's copy_timeout_seconds, a restore's staging copy's;
+    # six hours was this code's.
+    timeout = request.get("timeout_seconds")
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 1:
+        raise FileCopyError('"timeout_seconds" is required: how long the whole copy may take, a whole number of '
+                            f'seconds, 1 or more; got {timeout!r}.')
+    # Stated by the request (1.518 phase 4) - the offload's offload_stall_seconds, a restore's
+    # staging_stall_seconds; STALL_SECONDS stood in for a missing one.
+    stall = request.get("stall_seconds")
+    if isinstance(stall, bool) or not isinstance(stall, int) or stall < 10:
+        raise FileCopyError('"stall_seconds" is required: how long one read or write may stop moving before its '
+                            f'file fails, a whole number of seconds, 10 or more; got {stall!r}.')
     encrypt = encryption_of(request)
     # Where each file lands: its own name, or <name>.age when it is encrypted on the way.
     landed = K.SUFFIX if encrypt else ""

@@ -731,6 +731,23 @@ def webhost_endpoints(data_dir: str | Path | None = None, *,
     }
 
 
+def console_href(data_dir: str | Path | None = None) -> str:
+    """The console as a report page links to it - ``../<console mount>/`` - or ``""`` (2.1, 1.523).
+
+    Only when this node's own web host serves the pages (its ``webhost serve`` command, active): the console and
+    the reports are two mounts on one listener, so the relative link resolves wherever the page is served. A node
+    without a web host - and the showcase, which drops the link - offers none: a link that 404s is worse than none.
+    """
+    try:
+        found = webhost_endpoints(data_dir)
+    except Exception:  # noqa: BLE001 - a page is still written; it offers no console link
+        return ""
+    if not (found.get("served_here") and found.get("enabled")):
+        return ""
+    mount = str(found.get("console_mount") or "").strip("/")
+    return f"../{mount}/" if mount else ""
+
+
 def inventory_exclude_ip_prefixes(data_dir: str | Path | None = None) -> tuple[str, ...]:
     """Server ip prefixes the inventory pages leave out, from ``data/reports_config.json``.
 
@@ -753,3 +770,146 @@ def inventory_exclude_ip_prefixes(data_dir: str | Path | None = None) -> tuple[s
     if isinstance(raw, str):
         raw = [raw]
     return tuple(str(item).strip() for item in raw if str(item).strip())
+
+
+def backup_exempt_databases(data_dir: str | Path | None = None) -> dict[str, tuple[str, ...]]:
+    """``{engine: (database, ...)}`` no backup is asked of, from ``data/reports_config.json``
+    ``backup_exempt_databases`` (1.533).
+
+    The restore page names every database an instance reports that has no backup (the operator,
+    2026-12-10); a database no backup can or need take - SQL Server's ``tempdb`` - would be named on
+    every instance. Which ones those are is the estate's decision, *in config json, easy to change, never
+    a list of databases in code* (the operator), so the page reads them here: nothing stated, nothing
+    left out. Engines and names are matched without case.
+    """
+    import json
+
+    path = Path(_resolve_data_dir(data_dir)) / "reports_config.json"
+    try:
+        data = json.loads(path.read_bytes().decode("utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    raw = data.get("backup_exempt_databases") if isinstance(data, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, tuple[str, ...]] = {}
+    for engine, names in raw.items():
+        if isinstance(names, str):
+            names = [names]
+        if isinstance(names, list):
+            out[str(engine).strip().lower()] = tuple(str(n).strip() for n in names if str(n).strip())
+    return out
+
+
+def repository_capacity_settings(data_dir: str | Path | None = None) -> Any:
+    """``data/reports_config.json`` ``repository_capacity`` as written (2.1, 1.564) - the backup repositories'
+    levels and forecast on the backup and restore pages; ``lib.repository_capacity.stated_settings`` holds it
+    to its rules. ``None`` when the file or the object is not there: the pages then say it is not stated."""
+    import json
+
+    path = Path(_resolve_data_dir(data_dir)) / "reports_config.json"
+    try:
+        data = json.loads(path.read_bytes().decode("utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return data.get("repository_capacity") if isinstance(data, dict) else None
+
+
+def restart_notice_hours(data_dir: str | Path | None = None) -> float:
+    """How many hours back a restart is still news, from ``data/reports_config.json``
+    ``restart_notice_hours`` (1.557): the red block every report page leads with lists the hosts and
+    instances that restarted in it, and a restart message counts the server's restarts in it.
+
+    The operator, 2026-12-11: by a period, 24 hours or so - and in config json, never in code. Nothing
+    stated, or a number that is not positive, is no block and a message about its own restarts only.
+    """
+    import json
+
+    from dbabrain.lib.restart_events import stated_notice_hours
+
+    path = Path(_resolve_data_dir(data_dir)) / "reports_config.json"
+    try:
+        data = json.loads(path.read_bytes().decode("utf-8-sig"))
+    except (OSError, ValueError):
+        return 0.0
+    return stated_notice_hours(data if isinstance(data, dict) else None)
+
+
+def backup_schedules(data_dir: str | Path | None = None) -> dict[str, list[dict[str, Any]]]:
+    """``{server_id lowercased: [{"backup_id", "job", "databases": a lowercased set or None for all,
+    "window": TimeWindow}, ...]}`` - every active job of every active backup entry in
+    ``restore_config.json``, with the schedule it runs on: what the restore page reads a database's RPO from as it
+    is configured (2.1, 1.568; the operator, 2026-12-11: *RPO is the log backup's config, 900s for one database*)."""
+    from dbabrain.lib import time_window
+
+    found: dict[str, list[dict[str, Any]]] = {}
+    document = load_backup_restore_document(data_dir=data_dir) or {}
+    section = document.get("backup_restore") if isinstance(document, dict) else None
+    for entry in (section or {}).get("backups") or []:
+        if not isinstance(entry, dict) or entry.get("active") is False or not entry.get("server_id"):
+            continue
+        for job in entry.get("jobs") or []:
+            if not isinstance(job, dict) or job.get("active") is False:
+                continue
+            names = job.get("databases") if isinstance(job.get("databases"), list) else []
+            found.setdefault(str(entry["server_id"]).lower(), []).append({
+                "backup_id": str(entry.get("backup_id") or ""), "job": str(job.get("job") or ""),
+                "databases": None if job.get("all_databases") or not names else {str(n).lower() for n in names},
+                # A log job (SQL Server log, PostgreSQL WAL, Oracle archivelog) gives no restore point to a
+                # database without logs - one in SIMPLE recovery that an all-databases log job skips.
+                "log": str(job.get("job") or "").lower() in {"log", "wal", "archivelog"}
+                or str((job.get("env") or {}).get("BACKUP_LEVEL") or "").lower() == "log",
+                "window": time_window.window_of(job)})
+    return found
+
+
+def restore_rto_target_seconds(data_dir: str | Path | None = None) -> float | None:
+    """The restore time objective, in seconds, from ``data/sla_policies.json``: the active ``restore_drill``
+    policy's ``rto_target_seconds`` - the one the SLA app grades drills against (RESTORE_DRILL_RTO_30D), so the
+    restore page's RTO is held to the same number (2.1, 1.568). The smallest when several state one; ``None``
+    when none does: the page then says there is no target rather than inventing one."""
+    import json
+
+    path = Path(_resolve_data_dir(data_dir)) / "sla_policies.json"
+    try:
+        data = json.loads(path.read_bytes().decode("utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    policies = data if isinstance(data, list) else (data.get("policies") or data.get("sla_policies") or []) if isinstance(data, dict) else []
+    targets = []
+    for policy in policies if isinstance(policies, list) else []:
+        if not isinstance(policy, dict) or policy.get("policy_model") != "restore_drill" or policy.get("active") is False:
+            continue
+        try:
+            value = float(policy.get("rto_target_seconds"))
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            targets.append(value)
+    return min(targets) if targets else None
+
+
+def sla_tier_of_server(server_id: str, data_dir: str | Path | None = None) -> dict[str, Any] | None:
+    """The SLA tier ``server_id`` is assigned to in ``data/sla_policies.json`` (2.1.0, ``lib.sla_tiers``):
+    ``{"tier", "display_name", "availability_objective_percent", "rpo_objective_minutes",
+    "rto_objective_seconds", "restore_drill_max_age_hours", "burn_rate_alerts"}``, or ``None`` when the file,
+    its tiers or the server's assignment is not there. For a page that shows one unit's objectives beside the
+    SLA's grading of it - the restore page's RTO per unit, say; ``None`` is said as "no tier", never guessed."""
+    import json
+
+    from dbabrain.lib import sla_tiers
+
+    path = Path(_resolve_data_dir(data_dir)) / "sla_policies.json"
+    try:
+        config = sla_tiers.parse_tiers(json.loads(path.read_bytes().decode("utf-8-sig")))
+    except (OSError, ValueError):
+        return None
+    tier = config.tier_of(server_id)
+    if tier is None:
+        return None
+    return {"tier": tier.name, "display_name": tier.display_name,
+            "availability_objective_percent": tier.availability_objective_percent,
+            "rpo_objective_minutes": tier.rpo_objective_minutes,
+            "rto_objective_seconds": tier.rto_objective_seconds,
+            "restore_drill_max_age_hours": tier.restore_drill_max_age_hours,
+            "burn_rate_alerts": tier.burn_rate_alerts}

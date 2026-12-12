@@ -1,4 +1,12 @@
--- POSTGRES_TABLE_BLOAT (PostgreSQL): dead tuples holding space that autovacuum has not reclaimed.
+-- POSTGRES_TABLE_BLOAT (PostgreSQL): the dead-tuple backlog - dead tuples autovacuum has not removed yet.
+--
+-- **The name says bloat; what is read is the backlog** (audit 2026-12-11, D7). Bloat in the sources
+-- (awesome-prometheus-alerts, check_postgres) is space wasted *after* vacuum - free space inside the
+-- pages, tables and indexes, which only VACUUM FULL / REPACK / REINDEX return - and it is estimated in
+-- bytes. This reads the dead share of tuples, which autovacuum removes on its next pass. The code
+-- keeps its name (its history and the pages read it); its rows say dead-tuple backlog. A real
+-- wasted-space estimate is not collected (audit gap 15). POSTGRES_VACUUM_HEALTH grades the same tables
+-- by autovacuum's own trigger and the time since their last vacuum; this one by the share.
 --
 -- MAINTENANCE_INDEX_FRAGMENTATION's postgresql variant is marked unsupported with the reason
 -- "PostgreSQL uses bloat, not fragmentation ... future bloat metric". This is that metric.
@@ -29,7 +37,7 @@ FROM (
              || ', size=' || pg_size_pretty(pg_total_relation_size(relid))
              || ', last_autovacuum=' || COALESCE(last_autovacuum::text, 'never')
              || ', last_autoanalyze=' || COALESCE(last_autoanalyze::text, 'never')
-             || ' | action=VACUUM (ANALYZE), or lower autovacuum_vacuum_scale_factor on this table'
+             || ' | dead-tuple backlog, not wasted space; action=VACUUM (ANALYZE), or lower autovacuum_vacuum_scale_factor on this table'
              AS message,
            1 AS sort_rank
     FROM pg_stat_user_tables
@@ -38,14 +46,16 @@ FROM (
 
     UNION ALL
 
-    SELECT 'table_bloat :: summary' AS metric_item,
+    -- Named for its database: the metric runs per database, and a row named alike in each would be
+    -- one item overwritten by whichever database came last.
+    SELECT current_database() || ' :: dead_tuple_backlog' AS metric_item,
            COUNT(*)::text AS metric_value,
            'count' AS metric_unit,
            CASE WHEN COUNT(*) FILTER (
                        WHERE 100.0 * n_dead_tup / NULLIF(n_live_tup + n_dead_tup, 0) >= 40) > 0
                 THEN 'CRITICAL'
                 WHEN COUNT(*) > 0 THEN 'WARNING' ELSE 'OK' END AS status,
-           'bloated_tables(>=20% dead, >10k rows)=' || COUNT(*)
+           'tables_with_dead_tuple_backlog(>=20% dead, >10k rows)=' || COUNT(*)
              || ' | estimates from pg_stat_user_tables, not a page scan' AS message,
            0 AS sort_rank
     FROM pg_stat_user_tables

@@ -362,6 +362,36 @@ class SlaStore:
                 details[target_id]["failures_by_status"][str(bad_status)] = int(row["bad_status_count"])
         return details
 
+    def unreachable_minutes(
+        self,
+        *,
+        target_ids: tuple[str, ...] = (),
+        server_ids: tuple[str, ...] = (),
+        db_types: tuple[str, ...] = (),
+        metric_codes: tuple[str, ...],
+        down_error_types: tuple[str, ...],
+        collector_failure_types: tuple[str, ...],
+        window_start: str,
+        window_end: str,
+        maintenance_windows: tuple[tuple[str, str], ...] = (),
+        include_archive: bool = False,
+    ) -> list[tuple[str, str, str, int]]:
+        """``(target_id, minute, peer_target_id, failure_rows)`` for every minute in which each sample of
+        a target in scope was a connect-phase failure, once per other target the collector reached in that
+        minute (``peer`` is ``""`` when it reached none). Deciding which of these minutes are down is
+        ``dbabrain.lib.sla_tiers``' rule; the store only reads. See :func:`unreachable_minute_rows`."""
+        if not metric_codes or not down_error_types or (not target_ids and not server_ids and not db_types):
+            return []
+        if not self._metric_results_exists():
+            return []
+        with self.connect() as conn:
+            return unreachable_minute_rows(
+                conn, target_ids=target_ids, server_ids=server_ids, db_types=db_types,
+                metric_codes=metric_codes, down_error_types=down_error_types,
+                collector_failure_types=collector_failure_types, window_start=window_start,
+                window_end=window_end, maintenance_windows=maintenance_windows,
+                include_archive=include_archive)
+
     def save_summary(
         self,
         *,
@@ -449,6 +479,10 @@ class SlaStore:
                             "burn_rates": result.burn_rates,
                             "burn_alert": result.burn_alert,
                             "recovery_reach": result.recovery_reach,
+                            "not_counted": result.not_counted,
+                            "count_unit": result.count_unit,
+                            "tier": result.tier,
+                            "unreachable_minutes": result.unreachable_minutes,
                         }, ensure_ascii=False, sort_keys=True),
                         finished_at,
                     )
@@ -528,6 +562,124 @@ class SlaStore:
         """Is metric_results there yet? It is created by the metrics app, which may not have run."""
         with self.connect() as conn:
             return backend_mod.table_exists(conn, "metric_results")
+
+
+def unreachable_minute_rows(
+    conn: Any,
+    *,
+    target_ids: tuple[str, ...] = (),
+    server_ids: tuple[str, ...] = (),
+    db_types: tuple[str, ...] = (),
+    metric_codes: tuple[str, ...],
+    down_error_types: tuple[str, ...],
+    collector_failure_types: tuple[str, ...],
+    window_start: str,
+    window_end: str,
+    maintenance_windows: tuple[tuple[str, str], ...] = (),
+    include_archive: bool = False,
+) -> list[tuple[str, str, str, int]]:
+    """The read behind :meth:`SlaStore.unreachable_minutes`, on a connection the caller opened.
+
+    A module function so a read-only check against a live store can run the very same SQL on a plain
+    connection, never through the store class (whose ``initialize`` runs DDL).
+
+    Two reads, both narrow. The first finds the minutes in scope holding a connect-phase failure - a
+    handful in a month; it names the statuses a failure is stored under (``metrics.collector``: only a
+    finding carries an ``error_type``, and statuses are stored in one spelling) so the status index
+    narrows the read before ``error_type`` is looked at. The second reads every sample of **every** target in those minutes only (the
+    scope is the policy's; the evidence that the collector worked is not), by time range on the
+    indexed ``collected_at``. One statement grouping a month of samples by minute and joining it to
+    itself took 33 s on the live store (2026-12-11); a minute is then judged here, in Python:
+    a target's minute qualifies when every sample of it is a connect-phase failure, and its peers are
+    the other targets measured in it (a sample that is not a collector failure).
+    """
+    scope_clause, scope_params = _build_scope_clause(target_ids, server_ids, db_types)
+    metric_placeholders = ", ".join("?" for _ in metric_codes)
+    down_upper = tuple(str(item).upper() for item in down_error_types)
+    down_placeholders = ", ".join("?" for _ in down_upper)
+    failure_upper = {str(item).upper() for item in collector_failure_types}
+    maint_clause = ""
+    maint_params: list[object] = []
+    for start, end in maintenance_windows:
+        maint_clause += " AND NOT (collected_at >= ? AND collected_at <= ?)"
+        maint_params.extend([start, end])
+    table_source = _resolve_metric_source(conn, include_archive)
+    candidates = conn.execute(
+        f"""
+        SELECT DISTINCT target_id, substr(collected_at, 1, 16) AS minute
+        FROM {table_source}
+        WHERE metric_code IN ({metric_placeholders})
+          AND {scope_clause}
+          AND collected_at >= ?
+          AND collected_at < ?
+          AND status IN ('CRITICAL', 'ERROR', 'WARNING', 'NO_DATA')
+          AND upper(coalesce(error_type, '')) IN ({down_placeholders})
+          {maint_clause};
+        """,
+        [*metric_codes, *scope_params, window_start, window_end, *down_upper, *maint_params],
+    ).fetchall()
+    wanted = {(str(row["target_id"]), str(row["minute"])) for row in candidates}
+    if not wanted:
+        return []
+    ranges = _minute_ranges(sorted({minute for _target, minute in wanted}))
+    out: list[tuple[str, str, str, int]] = []
+    # Bounded batches of ranges: a month of a flapping target is hundreds of separate minutes.
+    samples: dict[str, dict[str, list[str]]] = {}
+    for index in range(0, len(ranges), 200):
+        batch = ranges[index:index + 200]
+        clause = " OR ".join("(collected_at >= ? AND collected_at < ?)" for _ in batch)
+        rows = conn.execute(
+            f"""
+            SELECT target_id, collected_at, error_type
+            FROM {table_source}
+            WHERE metric_code IN ({metric_placeholders}) AND ({clause});
+            """,
+            [*metric_codes, *[bound for pair in batch for bound in pair]],
+        ).fetchall()
+        for row in rows:
+            minute = _moment_text(row["collected_at"])[:16]
+            samples.setdefault(minute, {}).setdefault(str(row["target_id"]), []).append(
+                str(row["error_type"] or "").strip().upper())
+    for target_id, minute in sorted(wanted):
+        by_target = samples.get(minute, {})
+        own = by_target.get(target_id, [])
+        if not own or any(error_type not in down_upper for error_type in own):
+            continue
+        peers = sorted(peer for peer, types in by_target.items()
+                       if peer != target_id and any(error_type not in failure_upper for error_type in types))
+        for peer in peers or [""]:
+            out.append((target_id, minute, peer, len(own)))
+    return out
+
+
+def _moment_text(value: Any) -> str:
+    """A stored moment as ``YYYY-MM-DDTHH:MM:SSZ`` - SQLite's text, or PostgreSQL's typed value."""
+    if hasattr(value, "strftime"):
+        from datetime import timezone
+
+        moment = value.astimezone(timezone.utc) if getattr(value, "tzinfo", None) else value
+        return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return str(value or "")
+
+
+def _minute_ranges(minutes: list[str]) -> list[tuple[str, str]]:
+    """Consecutive ``YYYY-MM-DDTHH:MM`` minutes merged into ``[start, end)`` ranges of stored moments."""
+    from datetime import datetime, timedelta
+
+    ranges: list[tuple[str, str]] = []
+    start = previous = None
+    for text in minutes:
+        moment = datetime.strptime(text, "%Y-%m-%dT%H:%M")
+        if previous is not None and moment == previous + timedelta(minutes=1):
+            previous = moment
+            continue
+        if start is not None:
+            ranges.append((start, previous))
+        start = previous = moment
+    if start is not None:
+        ranges.append((start, previous))
+    return [(first.strftime("%Y-%m-%dT%H:%M:00Z"), (last + timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:00Z"))
+            for first, last in ranges]
 
 
 def _build_scope_clause(

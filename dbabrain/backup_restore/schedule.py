@@ -246,6 +246,84 @@ def reap_stale_runs(
     return reaped
 
 
+def close_ended_restore_runs(
+    *,
+    catalog: Any,
+    store: Any,
+    logger: Any = None,
+    this_host: str | None = None,
+    this_node: str | None = None,
+) -> list[dict[str, Any]]:
+    """Close every open catalog run (restore, copy, offload) whose process is proven gone (2.1.0, 1.506).
+
+    ``reap_stale_runs`` closes the ``job_runs`` row of a run that died; nothing closed the CATALOG's
+    row, which stayed ``copying`` for ever: 14 offloads of containers a deploy replaced (2026-11-14 to
+    2026-12-03) still showed in flight on the backup page, and the deploy's wait-until-quiet never saw
+    the worker quiet. The rule is :func:`run_claim.ended_verdict` - proof the process ended, never age:
+    a live run, however old, is left. One log line per closed row, no alert: an old run closing is
+    bookkeeping, and the failure it records was the run's own.
+
+    Called by each restore scan and offload pass - the daemon starts them minutes after it starts, so a
+    restart's leftovers close in the first pass after it. Never raises: one row that cannot be read or
+    closed stops nothing.
+    """
+    this_host = this_host or socket.gethostname()
+    this_node = node_identity.current() if this_node is None else this_node
+    try:
+        rows = catalog.open_restore_runs()
+    except Exception:  # noqa: BLE001 - a catalog that cannot be read closes nothing
+        return []
+    # Rows from before runs recorded a claim: which of their hosts were this node's, read once.
+    legacy = {str(r.get("node_host") or "") for r in rows
+              if not r.get("claim_node") and r.get("node_host") and r.get("node_host") != this_host}
+    try:
+        this_nodes_hosts = store.hosts_claimed_by_node(this_node, legacy) if legacy and this_node else set()
+    except Exception:  # noqa: BLE001 - unproven is left, never closed
+        this_nodes_hosts = set()
+    closed: list[dict[str, Any]] = []
+    for row in rows:
+        host = str(row.get("node_host") or "")
+        pid = row.get("claim_pid")
+        pid = int(pid) if pid is not None else None
+        here = bool(host) and host == this_host and pid is not None
+        verdict = run_claim.ended_verdict(
+            host=host, pid=pid, node=str(row.get("claim_node") or ""),
+            started=str(row.get("claim_started") or ""), this_host=this_host, this_node=this_node,
+            pid_alive=process_liveness.is_pid_alive(pid) if here else None,
+            started_now=process_liveness.process_start_marker(pid) if here else None,
+            host_was_this_nodes=host in this_nodes_hosts)
+        if not verdict.reap:
+            continue
+        error_text = (f"Closed by the sweep of ended runs (1.506): {verdict.reason}. The run never wrote its "
+                      "own end; whatever it had copied stays as its files record.")
+        try:
+            done = catalog.close_ended_restore_run(int(row["restore_run_id"]), error_text=error_text)
+        except Exception as exc:  # noqa: BLE001 - one row that cannot be closed stops nothing
+            _say(logger, f"restore run {row.get('restore_run_id')}: could not be closed - {exc}")
+            continue
+        if not done.get("closed"):
+            continue
+        item = {"restore_run_id": int(row["restore_run_id"]), "action": row.get("action"),
+                "restore_id": row.get("restore_id"), "node_host": host, "reason": verdict.reason,
+                "files_interrupted": done.get("files", 0)}
+        if done.get("files_error"):
+            item["files_error"] = done["files_error"]
+        closed.append(item)
+        _say(logger, f"{row.get('action')} run {row['restore_run_id']} ({row.get('restore_id')}, started "
+                     f"{row.get('started_at')}) closed: {verdict.reason}; {done.get('files', 0)} file(s) interrupted"
+                     + (f"; files left copying - {done['files_error']}" if done.get("files_error") else ""))
+    return closed
+
+
+def _say(logger: Any, text: str) -> None:
+    """One line to the run's logger when it has one; the sweep never fails on its log."""
+    try:
+        if logger is not None and hasattr(logger, "info"):
+            logger.info(text)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _row_metadata(row: Any) -> dict[str, Any]:
     """The stored metadata of a run row — it carries the restore_id/backup_id we must report."""
     try:

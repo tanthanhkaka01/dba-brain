@@ -317,8 +317,8 @@ def adopt_new_servers(inventory: dict, seeded: dict) -> list[str]:
 
     * an entry the operator has enriched is never touched, because only a *missing* `server_id` is
       appended;
-    * nothing is ever removed. A server dropped from `db_instances.json` keeps its page and its
-      history until a person deletes it;
+    * nothing is ever removed from the file. A server dropped from `db_instances.json` keeps its row
+      and its history; :func:`on_the_report` is what keeps that row off the pages (2.1);
     * a re-appearing id is adopted again, which is the honest behaviour for a file that says "the
       fleet" — if an instance is registered and should not be reported, the place to say so is the
       register, by switching it off (`enabled: false`), not by deleting a line the next run puts
@@ -336,6 +336,29 @@ def adopt_new_servers(inventory: dict, seeded: dict) -> list[str]:
             adopted.append(server_id)
     return adopted
 
+
+
+def on_the_report(inventory: dict, reportable_ids) -> dict:
+    """The canonical inventory narrowed to the servers the register says belong on a report.
+
+    ``reportable_ids`` is the ``server_id`` of every :func:`reportable_servers` entry; ``None``
+    leaves the inventory whole (a caller with no register to ask, such as ``common.cli
+    inventory-summary``, which works from its request alone).
+
+    The file is add-only (:func:`adopt_new_servers`), so until 2.1 a server stayed on the fleet
+    page and kept a server page for as long as the file held its row: on 2026-12-12 the review of
+    ORD 530 found pages still built for a server the hour its metrics were switched off, and for
+    a lab instance, which had left ``db_instances.json`` the day before. Switching a server's
+    metrics or reports off, or removing it, now takes it off the pages at the next run; its row stays
+    in the file, so what the operator wrote there is back if it is registered again.
+    """
+    if reportable_ids is None:
+        return inventory
+    wanted = {str(item).strip() for item in reportable_ids}
+    narrowed = dict(inventory)
+    narrowed["servers"] = [server for server in inventory.get("servers") or []
+                           if str(server.get("server_id") or "").strip() in wanted]
+    return narrowed
 
 def _merge_overlay(overlay: dict, inventory: dict) -> int:
     """Copy each health block from the overlay onto the canonical server it belongs to.
@@ -738,8 +761,10 @@ def _render_markdown(data, date_iso, exclude_ip_prefixes=EXCLUDE_IP_PREFIXES):
 
 def build_inventory_summary(*, inventory: str | Path = DEFAULT_INVENTORY,
                             output_dir: str | Path = ".", date: str | None = None,
-                            exclude_ip_prefixes=EXCLUDE_IP_PREFIXES) -> dict:
-    data = json.loads(_sealed.read_opened(Path(inventory)).decode("utf-8-sig"))
+                            exclude_ip_prefixes=EXCLUDE_IP_PREFIXES,
+                            reportable_ids=None) -> dict:
+    data = on_the_report(json.loads(_sealed.read_opened(Path(inventory)).decode("utf-8-sig")),
+                         reportable_ids)
     stamp = date or file_stamp()
     date_iso = label_from_file_stamp(stamp)
     out_dir = Path(output_dir)

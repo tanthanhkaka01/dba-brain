@@ -33,6 +33,13 @@
         "a clustered instance may fail over"
       ]
     },
+    "host-updates": {
+      "level": 100,
+      "effects": [
+        "operating system updates are downloaded and installed now",
+        "an update may restart services, and may need a reboot to finish"
+      ]
+    },
     "host-service (stop)": {
       "level": 100,
       "effects": [

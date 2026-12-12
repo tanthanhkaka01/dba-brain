@@ -481,7 +481,7 @@ def authorize_request(
     Every other gate here belongs to the operation it guards: ``kill-spid`` confirms and then
     kills. A forced SQL task run is the first case where the *operation* lives in an app —
     ``sql_tasks`` runs it — and only the authorization belongs here. An app may not import
-    ``common`` (ORD 13, ``tests/test_app_common_imports.py``), and the alternative to a face of its
+    ``common`` (ORD 13, ``tests/tree/test_app_common_imports.py``), and the alternative to a face of its
     own is a second yes/no prompt written app-side, which is exactly the thing this module exists
     to prevent: a safety control spelled differently per command is one an operator cannot learn
     once.

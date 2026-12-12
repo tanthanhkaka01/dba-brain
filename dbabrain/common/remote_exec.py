@@ -11,16 +11,18 @@ three, for both transports:
 * **winrm** — PowerShell remoting, via ``pypsrp`` when installed, else a local
   ``powershell -Command Invoke-Command`` wrapper (Windows collector hosts);
 * **local** — plain ``subprocess`` on this host, so a caller can treat "no remoting"
-  as just another method instead of branching.
+  as just another method instead of branching;
+* **wmi**   — DCOM on port 135, for a Windows host with neither SSH nor WinRM (Windows Server
+  2003); the session lives in :mod:`dbabrain.common.wmi` and runs commands under ``cmd.exe``.
 
 **Input is a JSON object**, the same shape already stored in ``db_instances.json`` as
 ``cmd_access`` (plus the ``remote_credentials`` entry), so config travels straight into
 the API with no per-app translation::
 
     access = {
-        "method": "ssh",            # ssh | winrm | local
+        "method": "ssh",            # ssh | winrm | wmi | local
         "host": "192.0.2.5",
-        "port": 22,                 # defaults: ssh 22, winrm 5985 (5986 with ssl)
+        "port": 22,                 # defaults: ssh 22, winrm 5985 (5986 with ssl), wmi 135
         "username": "ubuntu",       # may instead come from the credential object
         "auth_type": "key",         # ssh: key | password
         "key_file": "/keys/worker.key",   # an absolute path - no name is looked up
@@ -60,7 +62,7 @@ import time
 import uuid
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
-from typing import Any, Sequence
+from typing import Any, Iterable, Iterator, Sequence
 
 from dbabrain.lib.cmd_access import is_key_name
 from dbabrain.lib.coerce import as_text
@@ -112,13 +114,16 @@ __all__ = [
 METHOD_LOCAL = "local"
 METHOD_SSH = "ssh"
 METHOD_WINRM = "winrm"
-SUPPORTED_METHODS = frozenset({METHOD_LOCAL, METHOD_SSH, METHOD_WINRM})
+METHOD_WMI = "wmi"
+SUPPORTED_METHODS = frozenset({METHOD_LOCAL, METHOD_SSH, METHOD_WINRM, METHOD_WMI})
 
 SUPPORTED_SHELLS = frozenset({SHELL_BASH, SHELL_POWERSHELL, SHELL_CMD})
 
 DEFAULT_SSH_PORT = 22
 DEFAULT_WINRM_PORT = 5985
 DEFAULT_WINRM_SSL_PORT = 5986
+#: DCOM's endpoint mapper. WMI then moves to a port the host hands out, which no setting here can name.
+DEFAULT_WMI_PORT = 135
 #: How long to wait for a remote session to open. Not the command's own deadline — see
 #: `command_timeout_seconds`; the two are separate on purpose.
 DEFAULT_SESSION_TIMEOUT_SECONDS = 30
@@ -353,6 +358,8 @@ class RemoteAccess:
             port = _as_int(values.get("port"), default=DEFAULT_SSH_PORT)
         elif method == METHOD_WINRM:
             port = _as_int(values.get("port"), default=DEFAULT_WINRM_SSL_PORT if ssl else DEFAULT_WINRM_PORT)
+        elif method == METHOD_WMI:
+            port = DEFAULT_WMI_PORT
         else:
             port = 0
 
@@ -361,11 +368,18 @@ class RemoteAccess:
             raise RemoteExecError(
                 f"Unsupported shell '{shell}'. Expected one of: " + ", ".join(sorted(SUPPORTED_SHELLS)) + "."
             )
+        if method == METHOD_WMI and shell not in ("", SHELL_CMD):
+            # The host a WMI block exists for (Windows 2003) has no PowerShell to run a script in.
+            raise RemoteExecError(f"Remote access method 'wmi' runs cmd.exe; shell '{shell}' cannot be used over it.")
         if not shell:
-            # WinRM is PowerShell remoting by definition; SSH/local follow the platform.
-            shell = SHELL_POWERSHELL if (method == METHOD_WINRM or platform == "windows") else SHELL_BASH
+            # WinRM is PowerShell remoting by definition; WMI starts cmd.exe; SSH/local follow the platform.
+            if method == METHOD_WMI:
+                shell = SHELL_CMD
+            else:
+                shell = SHELL_POWERSHELL if (method == METHOD_WINRM or platform == "windows") else SHELL_BASH
 
-        auth_type = str(values.get("auth_type") or ("password" if method == METHOD_WINRM else "key")).strip().lower()
+        auth_type = str(values.get("auth_type")
+                        or ("password" if method in (METHOD_WINRM, METHOD_WMI) else "key")).strip().lower()
         username = str(merged.get("username") or "").strip()
 
         key_file = str(values.get("key_file") or "").strip() or None
@@ -376,7 +390,7 @@ class RemoteAccess:
                 "state the key's full path (rules R09 - lib.data_sources.ssh_login resolves one).")
 
         password = ""
-        if method == METHOD_WINRM or (method == METHOD_SSH and auth_type == "password"):
+        if method in (METHOD_WINRM, METHOD_WMI) or (method == METHOD_SSH and auth_type == "password"):
             password = resolve_secret_value(merged, secrets=secrets)
         elif method == METHOD_SSH and key_file:
             # Key auth: any password present is the key's passphrase, and it is optional —
@@ -1195,6 +1209,42 @@ def _name_the_missing_backend(result: RemoteResult, *, host: str) -> RemoteResul
     return replace(result, stderr=(result.stderr or "") + hint)
 
 
+
+#: The PowerShell side of :meth:`WinrmSession.put_stream` (1.510): each pipeline object is base64 bytes,
+#: appended to the file as it arrives and counted (bytes, SHA256) by .NET; the end block answers the count.
+#: The begin block lifts the remoting deserializer's input cap exactly as pypsrp's own copy.ps1 does -
+#: without it a long stream is refused part way - and only warns where a host has no such field.
+_STREAM_WRITE_SCRIPT = r"""param([string]$Path)
+begin {
+    $ErrorActionPreference = 'Stop'
+    $flags = [System.Reflection.BindingFlags]'NonPublic, Instance'
+    try {
+        $o = $Host.GetType().GetProperty('ExternalHost', $flags).GetValue($Host, $null)
+        $o = $o.GetType().GetField('_transportManager', $flags).GetValue($o)
+        $o = $o.GetType().GetProperty('Fragmentor', $flags).GetValue($o, $null)
+        $o = $o.GetType().GetProperty('DeserializationContext', $flags).GetValue($o, $null)
+        $o.GetType().GetProperty('MaximumAllowedMemory', $flags).SetValue($o, $null, $null)
+    } catch { Write-Warning ('MaximumAllowedMemory left as it is: ' + $_.Exception.Message) }
+    $dir = [System.IO.Path]::GetDirectoryName($Path)
+    if ($dir -and -not [System.IO.Directory]::Exists($dir)) { [void][System.IO.Directory]::CreateDirectory($dir) }
+    $fd = [System.IO.File]::Create($Path)
+    $algo = [System.Security.Cryptography.SHA256]::Create()
+    $total = [long]0
+}
+process {
+    $bytes = [System.Convert]::FromBase64String([string]$_)
+    [void]$algo.TransformBlock($bytes, 0, $bytes.Length, $bytes, 0)
+    $fd.Write($bytes, 0, $bytes.Length)
+    $total += $bytes.Length
+}
+end {
+    $fd.Close()
+    [void]$algo.TransformFinalBlock((New-Object byte[] 0), 0, 0)
+    'WROTE ' + $total + ' ' + [System.BitConverter]::ToString($algo.Hash).Replace('-', '').ToLowerInvariant()
+}
+"""
+
+
 class WinrmSession(RemoteSession):
     """PowerShell remoting to a Windows host.
 
@@ -1426,14 +1476,74 @@ class WinrmSession(RemoteSession):
             raise RemoteExecError(f"WinRM fetch of {self.access.host}:{remote_path} failed: {exc}",
                                   method=self.access.method, host=self.access.host) from exc
 
+    def put_stream(self, remote_path: str, chunks: Iterable[bytes]) -> tuple[int, str]:
+        """Write the bytes ``chunks`` yields into ``remote_path`` on the host; ``(bytes, sha256)`` as the
+        host's .NET counted them while writing.
+
+        1.510 (2026-12-05): a restore's plaintext is decrypted in this process from the repository's
+        ``.age`` and must reach a Windows target reached only by WinRM without ever being a file here
+        (R54; the operator: *no plain copy anywhere but the target*). :meth:`put` takes a local file -
+        pypsrp's ``Client.copy`` reads one - so the bytes go over the same remoting pipeline it uses
+        (base64 objects into a PowerShell ``process`` block), fed from the iterator instead. The
+        file is written straight at ``remote_path`` (a caller's partial name), never in the host's
+        %TEMP% as ``copy.ps1`` does. The count is the writer's own; a caller proving what landed reads
+        it back with :meth:`file_facts`.
+        """
+        try:
+            from pypsrp.powershell import PowerShell, RunspacePool  # type: ignore[import-not-found]
+        except ImportError:
+            self._file_client()  # raises the install hint, by name
+            raise
+        client = self._file_client()
+        wsman = client.wsman
+        # The bytes of one object: what fits a WSMan envelope once base64 and PSRP's headers are added -
+        # pypsrp's own sizing for copy().
+        block = max(1024, int((wsman.max_payload_size - 82) / 4 * 3))
+
+        def objects() -> Iterator[list[str]]:
+            pending = bytearray()
+            for chunk in chunks:
+                pending += chunk
+                while len(pending) >= block:
+                    yield [base64.b64encode(bytes(pending[:block])).decode("ascii")]
+                    del pending[:block]
+            if pending:
+                yield [base64.b64encode(bytes(pending)).decode("ascii")]
+
+        try:
+            with RunspacePool(wsman) as pool:
+                shell = PowerShell(pool)
+                shell.add_script(_STREAM_WRITE_SCRIPT).add_argument(remote_path)
+                output = shell.invoke(input=objects())
+                if shell.had_errors:
+                    said = "; ".join(str(item) for item in shell.streams.error) or "no error text"
+                    raise RemoteExecError(f"writing {remote_path} on {self.access.host} failed: {said}",
+                                          method=self.access.method, host=self.access.host)
+        except RemoteExecError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - pypsrp's own errors and the iterator's, named with the host
+            raise RemoteExecError(f"writing {remote_path} on {self.access.host} over WinRM failed: "
+                                  f"{type(exc).__name__}: {exc}",
+                                  method=self.access.method, host=self.access.host) from exc
+        for line in reversed([str(item) for item in (output or [])]):
+            parts = line.split()
+            if parts[:1] == ["WROTE"] and len(parts) == 3:
+                return int(parts[1]), parts[2].lower()
+        raise RemoteExecError(f"writing {remote_path} on {self.access.host}: no count came back ({output!r})",
+                              method=self.access.method, host=self.access.host)
+
     def file_facts(self, path: str) -> tuple[int, str] | None:
-        """``(bytes, sha256)`` of a file on the host, or None when it is not there."""
+        """``(bytes, sha256)`` of a file on the host, or None when it is not there.
+
+        Hashed by .NET over a read stream, not ``Get-FileHash`` (PowerShell 4+): a Windows Server
+        2008 R2 host has PowerShell 2.0, as ``file-checksum`` and ``delete-verified-files`` found."""
         literal = quote_powershell(path)
         result = self.run(
             f"if (Test-Path -LiteralPath {literal} -PathType Leaf) {{ "
-            f"$i = Get-Item -LiteralPath {literal}; "
-            f"$h = (Get-FileHash -Algorithm SHA256 -LiteralPath {literal}).Hash; "
-            f"\"FACTS $($i.Length) $h\" }} else {{ 'ABSENT' }}", check=True)
+            f"$s = [System.IO.File]::OpenRead({literal}); "
+            f"try {{ $h = [System.BitConverter]::ToString("
+            f"[System.Security.Cryptography.SHA256]::Create().ComputeHash($s)).Replace('-', ''); "
+            f"\"FACTS $($s.Length) $h\" }} finally {{ $s.Close() }} }} else {{ 'ABSENT' }}", check=True)
         for line in (result.stdout or "").splitlines():
             parts = line.split()
             if parts[:1] == ["FACTS"] and len(parts) == 3:
@@ -1445,6 +1555,10 @@ class WinrmSession(RemoteSession):
 
     def mkdirs(self, path: str) -> None:
         self.run(f"New-Item -ItemType Directory -Force -Path {quote_powershell(path)} | Out-Null", check=True)
+
+    def staging_files(self) -> "WinrmFiles":
+        """The SFTP calls a restore's staging makes, over this session (1.510) - see :class:`WinrmFiles`."""
+        return WinrmFiles(self)
 
     def move_onto(self, staged: str, destination: str) -> None:
         self.run(f"Move-Item -Force -LiteralPath {quote_powershell(staged)} -Destination {quote_powershell(destination)}",
@@ -1460,6 +1574,121 @@ class WinrmSession(RemoteSession):
         if not username or "\\" in username or "@" in username:
             return username
         return f"{self.access.host}\\{username}"
+
+
+class WinrmFiles:
+    """The few SFTP calls a restore's staging makes, answered over WinRM (1.510).
+
+    A restore onto a Windows host reached by WinRM alone (100.197, ORD 504: ports 445 and 5985, no 22)
+    stages its files the way an SSH host's are staged - the folder walked, made, marked and proven
+    writable, each staged file given its backup's time - and ``backup_copy`` asks for all of it in
+    SFTP's words. These are those words, each one PowerShell command on the host: ``listdir_attr``,
+    ``stat``, ``mkdir``, ``open(path, "w")`` for a small file (the marker, the write probe),
+    ``remove``, ``utime``. Bulk bytes never go this way - a restore's plaintext is streamed by
+    :meth:`WinrmSession.put_stream`. A path is SFTP's form of a drive path (``/C:/x``) or the drive
+    path itself; a missing one raises ``FileNotFoundError`` (ENOENT), as paramiko does.
+    """
+
+    def __init__(self, session: "WinrmSession") -> None:
+        self._session = session
+
+    @staticmethod
+    def native(path: str) -> str:
+        text = str(path or "")
+        if re.match(r"^/[A-Za-z]:[\\/]", text):
+            text = text[1:]
+        return text.replace("/", "\\")
+
+    def _ask(self, script: str, path: str) -> list[str]:
+        result = self._session.run(script)
+        lines = [line.rstrip("\r") for line in (result.stdout or "").splitlines() if line.strip()]
+        if "MISSING" in lines:
+            import errno as _errno
+
+            raise FileNotFoundError(_errno.ENOENT, "No such file", path)
+        if result.exit_code != 0:
+            raise OSError(f"{path} on {self._session.access.host}: "
+                          f"{(result.stderr or result.stdout or '').strip()[:400] or f'exit {result.exit_code}'}")
+        return lines
+
+    #: One entry per line: kind, bytes, modified (epoch seconds, UTC), name - tab-separated.
+    _ENTRY = ("'ENTRY' + [char]9 + $(if ($_.PSIsContainer) {{ 'D' }} else {{ 'F' }}) + [char]9 + "
+              "$(if ($_.PSIsContainer) {{ 0 }} else {{ $_.Length }}) + [char]9 + "
+              "[long](($_.LastWriteTimeUtc - (New-Object DateTime 1970,1,1,0,0,0,([DateTimeKind]::Utc))).TotalSeconds) + "
+              "[char]9 + $_.Name")
+
+    @staticmethod
+    def _entries(lines: list[str]) -> list[Any]:
+        from types import SimpleNamespace
+
+        out = []
+        for line in lines:
+            parts = line.split("\t", 4)
+            if len(parts) != 5 or parts[0] != "ENTRY":
+                continue
+            mode = (0o040755 if parts[1] == "D" else 0o100644)
+            out.append(SimpleNamespace(filename=parts[4], st_mode=mode, st_size=int(parts[2] or 0),
+                                       st_mtime=int(parts[3] or 0)))
+        return out
+
+    def listdir_attr(self, path: str) -> list[Any]:
+        literal = quote_powershell(self.native(path))
+        return self._entries(self._ask(
+            f"if (-not (Test-Path -LiteralPath {literal} -PathType Container)) {{ 'MISSING' }} else {{ "
+            f"Get-ChildItem -LiteralPath {literal} -Force | ForEach-Object {{ {self._ENTRY.format()} }} }}", path))
+
+    def stat(self, path: str) -> Any:
+        literal = quote_powershell(self.native(path))
+        found = self._entries(self._ask(
+            f"if (-not (Test-Path -LiteralPath {literal})) {{ 'MISSING' }} else {{ "
+            f"Get-Item -LiteralPath {literal} -Force | ForEach-Object {{ {self._ENTRY.format()} }} }}", path))
+        if not found:
+            raise OSError(f"{path} on {self._session.access.host}: no answer")
+        return found[0]
+
+    def mkdir(self, path: str) -> None:
+        self._ask(f"[void][System.IO.Directory]::CreateDirectory({quote_powershell(self.native(path))})", path)
+
+    def remove(self, path: str) -> None:
+        literal = quote_powershell(self.native(path))
+        self._ask(f"if (-not (Test-Path -LiteralPath {literal} -PathType Leaf)) {{ 'MISSING' }} else {{ "
+                  f"Remove-Item -LiteralPath {literal} -Force -ErrorAction Stop }}", path)
+
+    def utime(self, path: str, times: tuple[int, int]) -> None:
+        literal = quote_powershell(self.native(path))
+        self._ask(f"if (-not (Test-Path -LiteralPath {literal} -PathType Leaf)) {{ 'MISSING' }} else {{ "
+                  f"(Get-Item -LiteralPath {literal} -Force).LastWriteTimeUtc = "
+                  f"(New-Object DateTime 1970,1,1,0,0,0,([DateTimeKind]::Utc)).AddSeconds({int(times[1])}) }}", path)
+
+    def open(self, path: str, mode: str = "r") -> "_WinrmSmallFile":
+        if mode not in ("w", "wb"):
+            raise OSError(f"{path}: over WinRM a staging file is only written whole (mode 'w'), not {mode!r}.")
+        return _WinrmSmallFile(self, path)
+
+    def write_whole(self, path: str, data: bytes) -> None:
+        encoded = base64.b64encode(data).decode("ascii")
+        self._ask(f"[System.IO.File]::WriteAllBytes({quote_powershell(self.native(path))}, "
+                  f"[System.Convert]::FromBase64String('{encoded}'))", path)
+
+
+class _WinrmSmallFile:
+    """A marker or a probe: collected here, written whole when it is closed."""
+
+    def __init__(self, files: WinrmFiles, path: str) -> None:
+        self._files, self._path, self._data = files, path, bytearray()
+
+    def write(self, data: str | bytes) -> None:
+        self._data += data.encode("utf-8") if isinstance(data, str) else bytes(data)
+
+    def close(self) -> None:
+        self._files.write_whole(self._path, bytes(self._data))
+
+    def __enter__(self) -> "_WinrmSmallFile":
+        return self
+
+    def __exit__(self, kind, *_rest) -> None:
+        if kind is None:
+            self.close()
 
 
 # Kept as a module constant so the remoting shape is readable in one place.
@@ -1578,6 +1807,11 @@ def open_session(
         return SshSession(resolved)
     if resolved.method == METHOD_WINRM:
         return WinrmSession(resolved)
+    if resolved.method == METHOD_WMI:
+        # Imported here: `common.wmi` builds on this module's session classes.
+        from dbabrain.common.wmi import WmiSession
+
+        return WmiSession(resolved)
     assert_local_host(getattr(resolved, "host", ""), method=resolved.method)
     return LocalSession(resolved)
 

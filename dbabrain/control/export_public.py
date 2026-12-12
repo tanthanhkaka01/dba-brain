@@ -56,6 +56,9 @@ from dbabrain.lib.distribution import (
 #: it came from, so a suffix never lets one through.
 TEXT_SUFFIXES: frozenset[str] = frozenset({
     ".py", ".sql", ".sh", ".ps1", ".bat", ".cmd",
+    # VBScript collectors for a host reached over WMI (2.88.24, Windows Server 2003): plain text, and
+    # refused as binaries at the first real export of 2.1 (2026-12-09) - `--plan-only` never reads them.
+    ".vbs",
     ".json", ".yml", ".yaml", ".toml", ".cfg", ".ini", ".conf",
     ".md", ".txt", ".rst", ".example", ".in",
     ".gitignore", ".dockerignore", ".env",

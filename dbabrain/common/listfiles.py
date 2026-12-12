@@ -34,7 +34,6 @@ FIELDS = frozenset({"host", "folder", "max_files", "timeout_seconds", "with_fold
 #: WAL segments is ordinary. More than this is answered as truncated, never cut silently.
 DEFAULT_MAX_FILES = 200000
 MAX_MAX_FILES = 2000000
-DEFAULT_TIMEOUT_SECONDS = 600
 
 FILE, LINK, OTHER = "file", "link", "other"
 _POSIX_KIND = {"f": FILE, "l": LINK}
@@ -62,7 +61,11 @@ def list_files(request: dict[str, Any]) -> dict[str, Any]:
     if any(part == ".." for part in folder.replace("\\", "/").split("/")):
         raise ListFilesError(f"folder must not contain '..': {folder!r}.")
     max_files = _whole(request.get("max_files"), "max_files", DEFAULT_MAX_FILES, 1, MAX_MAX_FILES)
-    timeout = _whole(request.get("timeout_seconds"), "timeout_seconds", DEFAULT_TIMEOUT_SECONDS, 10, 86400)
+    # Stated by the request (1.518 phase 4) - the caller's entry's; 600 was this code's.
+    if request.get("timeout_seconds") is None:
+        raise ListFilesError("timeout_seconds is required: how long the listing may take on the host, a whole "
+                             "number of seconds from 10 to 86400.")
+    timeout = _whole(request.get("timeout_seconds"), "timeout_seconds", 0, 10, 86400)
     with_folders = request.get("with_folders", False)
     if not isinstance(with_folders, bool):
         raise ListFilesError(f"with_folders must be true or false; got {with_folders!r}.")

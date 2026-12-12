@@ -1,4 +1,4 @@
-"""One head banner, identical on every page dbabrain publishes.
+"""One head, identical on every page dbabrain publishes - since 2.1 (1.523) the kit's app frame.
 
 Pure: the caller passes the title, the scope and the moment, and gets markup back. Reading a clock
 or a config file is an operation and belongs to the caller.
@@ -33,6 +33,8 @@ PRODUCT = "DBA Brain"
 #: per-server page carries a slug, and naming one estate's server in shipped code is what
 #: `check-identifiers` refuses.
 SIBLING_PAGES: tuple[tuple[str, str], ...] = (
+    # The landing page (2.1, 1.523): the frame's first menu entry, as every app of the family opens on one.
+    ("Overview", "index.html"),
     ("Fleet inventory", "database-inventory.html"),
     ("Server metrics", "server-metrics.html"),
     ("SLA", "sla.html"),
@@ -54,59 +56,39 @@ MARK_SVG = (
     '<g fill="none" stroke="#fff" stroke-width="4"><ellipse cx="32" cy="18" rx="14" ry="5"/>'
     '<path d="M18 18v28c0 2.8 6.3 5 14 5s14-2.2 14-5V18M18 32c0 2.8 6.3 5 14 5s14-2.2 14-5"/></g></svg>')
 
-#: The light / dark switch's two faces: Tabler Icons' ``moon`` and ``sun`` (MIT), the icon set
-#: Tabler's own pages use - not drawn here.
-_ICON = ('<svg width="20" height="20" viewBox="0 0 24 24" fill="none" '
-         'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" '
-         'aria-hidden="true" class="dbo-icon-{name}">{paths}</svg>')
-MOON_SVG = _ICON.format(name="moon", paths='<path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 '
-                        '12.446a9 9 0 1 1 -8.313 -12.454z"/>')
-SUN_SVG = _ICON.format(name="sun", paths='<path d="M12 12m-4 0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0"/>'
-                       '<path d="M3 12h1m8 -9v1m8 8h1m-9 8v1m-6.4 -15.4l.7 .7m12.1 -.7l-.7 .7m0 11.4l.7 .7'
-                       'm-12.1 -.7l-.7 .7"/>')
+#: The kit's Phosphor icon (``lib/vendor/site_kit/icons``) each page's menu entry shows, by label (2.1, 1.523).
+ICONS: dict[str, str] = {
+    "Overview": "squares-four", "Fleet inventory": "hard-drives", "Server metrics": "chart-line-up",
+    "SLA": "gauge", "Backups": "database", "Restores": "clock-counter-clockwise", "Index usage": "list-checks",
+}
 
-#: Light or dark, as on dbabrain.dev (2026-10-30): the reader's own choice if they made one, kept in
-#: this browser only, else the system's. It sets Tabler's ``data-bs-theme`` on the page - and, from 2.0.0,
-#: the site kit's ``data-theme``, which its own tokens follow (``lib.page_kit``) - and every
-#: colour on these pages is one of Tabler's variables, so the whole page follows. Run where the
-#: banner is, at the top of the body - before the tables are drawn. Nothing is sent anywhere.
-THEME_SCRIPT = """<script>(function(){var r=document.documentElement,k="dbabrain-theme",t=null;
-try{t=localStorage.getItem(k)}catch(e){}
-if(t!=="light"&&t!=="dark")t=window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";
-function set(v){r.setAttribute("data-bs-theme",v);r.setAttribute("data-theme",v)}set(t);
-var b=document.querySelector(".dbo-banner .dbo-theme");if(!b)return;
-function show(){var d=r.getAttribute("data-bs-theme")==="dark";
-b.setAttribute("aria-label",d?"Switch to light mode":"Switch to dark mode");b.title=b.getAttribute("aria-label")}
-b.addEventListener("click",function(){var n=r.getAttribute("data-bs-theme")==="dark"?"light":"dark";
-set(n);try{localStorage.setItem(k,n)}catch(e){}show()});show()})();</script>"""
-
-#: The banner's own rules: only its layout. Its look is Tabler's navbar - light or dark with the
-#: page - its links the navbar's ghost buttons, the page on show the primary one
-#: (``lib.page_kit.ALIASES``) - every page that carries a banner carries the kit.
+#: The frame's own few rules (2.1, 1.523): the rest is the kit's app frame (``lib.page_frame``). The snapshot sits
+#: at the top bar's right, before the theme switch; the mark is dbabrain.dev's, at the kit's brand size.
 CSS = """
-.dbo-banner{flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:6px 14px;
-  margin:0 0 18px;padding:10px 16px;border-radius:var(--tblr-border-radius-lg);
-  border:var(--tblr-border-width) solid var(--tblr-border-color)}
-.dbo-banner .dbo-brand{display:inline-flex;align-items:center;gap:.55rem;padding:0;margin:0;font-weight:700}
-.dbo-banner .dbo-mark{display:inline-block;width:2.1rem;height:2.1rem;flex:none}
-.dbo-banner .dbo-mark svg{display:block;width:100%;height:100%}
-.dbo-banner .dbo-links{display:flex;flex-wrap:wrap;gap:2px;margin-left:auto}
-.dbo-banner .dbo-theme{flex:none}
-.dbo-banner .dbo-theme svg{width:20px;height:20px}
-.dbo-banner .dbo-icon-sun{display:none}
-[data-bs-theme=dark] .dbo-banner .dbo-icon-sun{display:inline}
-[data-bs-theme=dark] .dbo-banner .dbo-icon-moon{display:none}
-.dbo-banner .dbo-meta{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;
-  padding-top:6px;border-top:var(--tblr-border-width) solid var(--tblr-border-color)}
-.dbo-banner .dbo-title{font-weight:600}
-.dbo-banner .dbo-scope{font-family:var(--tblr-font-monospace);color:var(--tblr-secondary)}
-.dbo-banner .dbo-stamp{margin-left:auto;white-space:nowrap;color:var(--tblr-secondary);font-size:12px}
-.dbo-banner .dbo-version{margin-left:auto;white-space:nowrap;color:var(--tblr-secondary);font-size:12px}
-.dbo-banner .dbo-stamp+.dbo-version{margin-left:0}
-@media print{.dbo-banner{background:#fff!important;color:#000;border:1px solid #000}
-  .dbo-banner .dbo-title,.dbo-banner .dbo-product,.dbo-banner .dbo-scope,
-  .dbo-banner .dbo-stamp,.dbo-banner .dbo-version{color:#000}.dbo-banner .dbo-links,.dbo-banner .dbo-theme{display:none}}
+.k-topbar .dbo-stamp{margin-left:auto;white-space:nowrap;color:var(--k-muted,var(--tblr-secondary));font-size:12px}
+.k-topbar .dbo-stamp+.k-theme{margin-left:0}
+.k-brand .dbo-mark{display:inline-block;width:2rem;height:2rem;flex:none}
+.k-brand .dbo-mark svg{display:block;width:100%;height:100%}
+.dbo-alert{margin:0 0 12px;font-weight:600}
+.dbo-restarts ul{margin:6px 0 0;padding-left:20px;font-weight:400}
+.dbo-restarts li{margin:2px 0}
+@media (max-width:575.98px){.k-topbar .dbo-stamp{font-size:11px;white-space:normal;text-align:right}}
+@media print{.k-side,.k-topbar button{display:none!important}.k-app__main{margin:0!important}}
+@page{size:A4 landscape;margin:10mm}
+@media print{.k-app .table-responsive{overflow:visible!important}.k-app table{max-width:100%!important}
+.k-app th,.k-app td{white-space:normal!important;overflow-wrap:anywhere}}
 """
+# A report printed in A4 landscape, its tables wrapping inside the paper (2.1, 1.565). The operator, 2026-12-11: the
+# restore page "cannot print". Printed in portrait, 12 of its tables (Restores 1,483 px, the drills, each file chain)
+# were wider than the paper and sat in an overflow:auto box, so the paper held their left half only; wrapping alone
+# still left 51 nested chain tables past 718 px and made the page 2.3 times longer. At landscape's 1,047 px with the
+# cells wrapping, none passes the edge. The Restores page was measured live in headless Chromium.
+
+
+def _icon(name: str, extra: str = "") -> str:
+    # The kit's markup for an icon (its build's ``icon()``); ``lib.page_frame`` inlines the symbol it names.
+    cls = "k-icon" + (f" {extra}" if extra else "")
+    return f'<svg class="{cls}" aria-hidden="true"><use href="#{name}"></use></svg>'
 
 
 #: The label the per-server index report is offered under. It has no entry in
@@ -169,45 +151,90 @@ def version_line() -> str:
     return f"dbabrain {__version__} · kit {site_kit_version()}"
 
 
+def restart_block(hours: float, lines: Iterable[str]) -> str:
+    """The red block of restarts: ``lines`` one per server, in the last ``hours``; "" when none. The
+    inventory page leads with every server's, the server page shows the one server picked (the
+    operator, 2026-12-11: *on the inventory and the server_id of that critical only*)."""
+    lines = [str(line) for line in (lines or ()) if str(line).strip()]
+    if not lines:
+        return ""
+    return ('<div class="dbo-alert dbo-restarts" role="alert">'
+            f'<b>Restarted in the last {_escape(f"{float(hours):g}")} h - {len(lines)} '
+            f'server{"" if len(lines) == 1 else "s"}</b><ul>'
+            + "".join(f"<li>{_escape(line)}</li>" for line in lines) + "</ul></div>")
+
+
 def render(*, title: str, snapshot_at: str = "", scope: str = "",
-           here: str = "", links: Iterable[tuple[str, str]] | None = None) -> str:
-    """The banner, as one block of markup.
+           here: str = "", links: Iterable[tuple[str, str]] | None = None, alert: str = "",
+           console: str = "", restarts: tuple[float, Iterable[str]] = (0, ())) -> str:
+    """The page's frame parts - side menu, top bar, alert - each between ``<!--dbo:NAME-->`` markers.
+
+    ``lib.page_frame.wrap`` (through ``lib.page_kit.inline``, which every page passes) moves them out of wherever
+    the page placed them and builds the kit's app frame around the page (2.1, 1.523): a page that is not inlined
+    keeps them in place, a plain column of links and a title.
 
     ``snapshot_at`` is already-rendered display text (``2026-09-10 10:57:00 +07``) — this module
     never reads a clock, because a pure function of its arguments is what lets the page be
     rebuilt for a past day and still say that day. Empty prints nothing rather than "unknown":
     a page with no honest stamp should not imply it has one.
 
-    ``here`` is the file name of the page being rendered, so its own entry among the siblings is
-    marked and not offered as a link to itself.
+    ``here`` is the file name of the page being rendered: its menu entry is marked ``aria-current``.
+
+    ``console`` is the console's relative href (``lib.data_sources.console_href``): a node whose own web host
+    serves the pages offers it at the menu's foot; empty offers nothing (the showcase drops it too).
+
+    ``alert`` is a sentence every page must lead with while it holds - a lockdown (2.1.0, 1.509): lockdown
+    3 held for 34 hours with nothing on any page. The caller reads it; empty prints nothing.
+
+    ``restarts`` is ``(hours, lines)`` - the hosts and instances that restarted in the last ``hours``, one
+    line per server (``db.restart_notice.page_restarts``, 1.557): a red block under the alert, so a page
+    read the day after a host's two Windows Update restarts still says so. No line prints nothing.
     """
-    # dbabrain.dev's head (2026-10-30): the mark and the product name, the pages on the right, the
-    # light / dark switch last; under them what this page is, about what, and when.
-    parts = [f'<span class="dbo-brand"><span class="dbo-mark">{MARK_SVG}</span>'
-             f'<span class="dbo-product">{_escape(PRODUCT)}</span></span>']
-
     entries = SIBLING_PAGES if links is None else tuple(links)
-    if entries:
-        chips = []
-        for label, href in entries:
-            if here and href == here:
-                chips.append(f'<a class="dbo-here" aria-current="page">{_escape(label)}</a>')
-            else:
-                chips.append(f'<a href="{_escape(href)}">{_escape(label)}</a>')
-        parts.append('<span class="dbo-links">' + "".join(chips) + "</span>")
-    parts.append(f'<button type="button" class="dbo-theme" aria-label="Switch theme">{MOON_SVG}{SUN_SVG}</button>')
+    overview = next((href for label, href in entries if label == "Overview"), "")
+    mark = f'<span class="k-brand__mark dbo-mark">{MARK_SVG}</span><span class="k-brand__name">{_escape(PRODUCT)}</span>'
+    # The brand opens the overview when the root holds one - a link that 404s is worse than none.
+    brand = (f'<a class="k-brand" href="{_escape(overview)}">{mark}</a>' if overview
+             else f'<span class="k-brand">{mark}</span>')
+    items = []
+    for label, href in entries:
+        name = ICONS.get(label, "squares-four")
+        current = ' aria-current="page"' if here and href == here else ""
+        items.append(f'<a class="k-side__link" href="{_escape(href)}"{current}>{_icon(name)}'
+                     f'<span class="k-side__text">{_escape(label)}</span></a>')
+    from dbabrain.lib.page_kit import site_kit_version
+    from dbabrain.lib.version import __version__
 
-    meta = [f'<span class="dbo-title">{_escape(title)}</span>']
-    if scope:
-        meta.append(f'<span class="dbo-scope">{_escape(scope)}</span>')
-    if snapshot_at:
-        meta.append(f'<span class="dbo-stamp">snapshot {_escape(snapshot_at)}</span>')
-    # Which dbabrain wrote the page and which kit it wears, as the kit's own pages say theirs (its
-    # README: the page's version and the kit's, at the foot of the menu). A reader comparing two
-    # pages, or a page with a release note, reads them here.
-    meta.append(f'<span class="dbo-version">{_escape(version_line())}</span>')
-    parts.append('<span class="dbo-meta">' + "".join(meta) + "</span>")
-    return '<div class="dbo-banner">' + "".join(parts) + "</div>" + THEME_SCRIPT
+    # Which dbabrain wrote the page and which kit it wears, at the foot of the menu as the kit's own pages say
+    # theirs (its README: two versions, independent). kit.js rewrites the kit's span; written here too, for a
+    # page read without scripts.
+    side = ('<aside class="k-side" data-k-side data-k-tiles aria-label="Reports">'
+            f'<div class="k-side__head">{brand}</div>'
+            '<nav class="k-side__nav">' + "".join(items) + "</nav>"
+            '<div class="k-side__foot">'
+            + (f'<a class="dbo-console" href="{_escape(console)}">{_icon("terminal-window")}<span>Console</span></a>'
+               if console else "")
+            + f'<span>dbabrain {_escape(__version__)}</span>'
+            f'<span data-k-kit-version>kit {_escape(site_kit_version())}</span></div></aside>')
+    stamp = f'<span class="dbo-stamp">snapshot {_escape(snapshot_at)}</span>' if snapshot_at else ""
+    top = ('<header class="k-topbar">'
+           f'<button class="k-icon-btn" type="button" data-k-side-open aria-label="Menu">{_icon("list")}</button>'
+           f'<button class="k-icon-btn" type="button" data-k-side-fold aria-label="Fold the menu">{_icon("sidebar-simple")}</button>'
+           f'<div class="k-topbar__title"><small>{_escape(scope or PRODUCT)}</small><b>{_escape(title)}</b></div>'
+           + stamp
+           # Print / save as PDF and save as a picture on every page (2.1, 1.563; the kit's [data-k-print] and
+           # [data-k-capture], 1.18.0). The operator, 2026-12-11: the inventory had a print button and the restore
+           # page none - put it in the shared header, and a picture too, as the engine viewer has.
+           + f'<button class="k-icon-btn" type="button" data-k-print aria-label="Print or save as PDF" title="Print / Save as PDF">{_icon("printer")}</button>'
+           + f'<button class="k-icon-btn" type="button" data-k-capture aria-label="Save the page as a picture" title="Save as picture (PNG)">{_icon("camera")}</button>'
+           + '<button class="k-icon-btn k-theme" type="button" data-theme-toggle aria-label="Switch theme">'
+           f'{_icon("moon", "k-icon--moon")}{_icon("sun", "k-icon--sun")}</button></header>')
+    warn = (f'<div class="dbo-alert" role="alert">{_escape(alert)}</div>' if str(alert or "").strip() else "")
+    hours, lines = restarts if restarts else (0, ())
+    warn += restart_block(hours, lines)
+    return ("<!--dbo:alert-->" + warn + "<!--/dbo:alert-->"
+            "<!--dbo:side-->" + side + "<!--/dbo:side-->"
+            "<!--dbo:top-->" + top + "<!--/dbo:top-->")
 
 
 #: What :func:`render` writes for the moment, read back. A pattern rather than an HTML parser

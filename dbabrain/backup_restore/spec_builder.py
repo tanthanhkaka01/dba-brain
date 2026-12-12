@@ -34,6 +34,18 @@ ORACLE_RETENTION_TYPES = ("RMAN_L0", "ARCHIVELOG", "CONTROLFILE", "SPFILE")
 RETENTION_TYPES_BY_ENGINE = {"sqlserver": SQLSERVER_RETENTION_TYPES, "mssql": SQLSERVER_RETENTION_TYPES,
                              "postgresql": POSTGRESQL_RETENTION_TYPES, "postgres": POSTGRESQL_RETENTION_TYPES,
                              "oracle": ORACLE_RETENTION_TYPES}
+#: An Oracle export (2.88.28): one type, its dump.
+ORACLE_EXPORT_RETENTION_TYPES = {"exp": ("EXP_DUMP",), "expdp": ("EXPDP_DUMP",)}
+
+
+def _retention_kinds(job: Any) -> tuple[str, ...] | None:
+    """The types a job's per-type retention is handed by - an Oracle export's by its method."""
+    method = str(getattr(job, "oracle_backup_method", "") or "")
+    if str(getattr(job, "db_type", "")).lower() == "oracle" and method in ORACLE_EXPORT_RETENTION_TYPES:
+        return ORACLE_EXPORT_RETENTION_TYPES[method]
+    return RETENTION_TYPES_BY_ENGINE.get(str(getattr(job, "db_type", "")).lower())
+
+
 #: Types whose ``keep`` the engine cannot carry out: RMAN's policy is a window, and archived logs
 #: kept for ever fill the archive destination until the database stops.
 NO_KEEP = {"RMAN_L0", "ARCHIVELOG"}
@@ -47,7 +59,7 @@ def _retention_per_type_env(job: Any) -> dict[str, str]:
     ``RETENTION_DAYS`` stays the longest, so a script from before reads what it always did and
     removes nothing early."""
     retention = getattr(job, "retention", None)
-    kinds = RETENTION_TYPES_BY_ENGINE.get(str(getattr(job, "db_type", "")).lower())
+    kinds = _retention_kinds(job)
     if retention is None or getattr(retention, "uniform", True) or not kinds:
         return {}
     env = {}
@@ -71,7 +83,7 @@ def _source_age_cut_before(job: Any) -> int | None:
     from dbabrain.lib import offload as offload_rules
 
     retention = getattr(job, "retention", None)
-    kinds = RETENTION_TYPES_BY_ENGINE.get(str(getattr(job, "db_type", "")).lower()) or ()
+    kinds = _retention_kinds(job) or ()
     keeps = bool(kinds) and retention is not None and all(retention.window_for(kind) is None for kind in kinds)
     return offload_rules.source_age_cut_before(getattr(job, "offload", None), db_type=str(getattr(job, "db_type", "")),
                                                keeps_every_type=keeps, label=job.label)
@@ -138,18 +150,38 @@ def backup_request_from_job(
     # Sunday schedule) and must not be silently overruled by the job's own settings.
     env.update(env_overrides or {})
 
+    script_path = _script_path(job.script, label=job.label, data_dir=data_dir)
+    _refuse_a_script_the_host_cannot_run(job, target, script_path)
     return {
         "db_type": job.db_type,
         "label": job.label,
         "level": level,
-        "script_path": str(_script_path(job.script, label=job.label, data_dir=data_dir)),
+        "script_path": str(script_path),
         "env": env,
         "host": host_block(target, secrets=secrets, data_dir=data_dir),
         # The job's own window, as stated: 0 is no limit (0.39.0). It was `or 3600`, so a stated 0 ran
         # under an hour nobody wrote; an unstated one is refused with the job before it gets here.
         "timeout": _stated_timeout(job),
+        # How long the new files' hashing may take (1.518 phase 4): the entry's, never the command's own.
+        "hash_timeout_seconds": int(job.hash_timeout_seconds),
         "dry_run": dry_run,
     }
+
+
+def _refuse_a_script_the_host_cannot_run(job: Any, target: Any, script_path: Path) -> None:
+    """Refuse, before anything is shipped, a script the host's stated shell cannot run (ORD 518).
+
+    A Windows Server 2012 host runs PowerShell 3.0; the script used a 5.0 cmdlet and died 0.7 s into its
+    first FULL, at night, with a message about `&`. Stated in ``cmd_access.shell_version``, the same
+    mismatch is a refusal naming both versions, in the dry run as well.
+    """
+    from dbabrain.lib.cmd_access import script_refusal
+
+    refusal = script_refusal(script_path.name, script_path.read_text(encoding="utf-8-sig"),
+                             shell=str(getattr(target, "shell", "") or ""),
+                             shell_version=str(getattr(target, "shell_version", "") or ""))
+    if refusal:
+        raise SpecBuildError(f"{job.label}: {refusal}")
 
 
 def _stated_timeout(job: Any) -> int:
@@ -181,6 +213,7 @@ def host_block(target: Any, *, secrets: dict[str, str], data_dir: str | Path | N
         # SQL Server may answer on SSH or on WinRM, and hostcmd dispatches on this.
         "access": str(getattr(target, "access", "") or "ssh").strip().lower(),
         "ssl": bool(getattr(target, "ssl", False)),
+        **({"smb_min_protocol": target.smb_min_protocol} if getattr(target, "smb_min_protocol", "") else {}),
     }
 
 

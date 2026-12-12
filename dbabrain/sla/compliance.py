@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from dbabrain.lib import sla_scope, sla_tiers
 from dbabrain.lib import timezone as timezone_lib
 from dbabrain.lib.rows import row_text
 from dbabrain.sla.models import SlaPolicy, SlaPolicyResult, SlaValidationSummary
@@ -22,6 +23,7 @@ def validate_sla_policies(
     policies: list[SlaPolicy],
     window_end: str | None = None,
     data_dir: str | Path | None = None,
+    tiers: sla_tiers.TierConfig | None = None,
 ) -> SlaValidationSummary:
     """For each policy, compute the SLI per instance from ``metric_results`` and evaluate it
     against the policy's SLO. Pure read: this never connects to a monitored database and never
@@ -31,6 +33,10 @@ def validate_sla_policies(
     population comes from the inventory rather than from whichever samples are in the window
     (see :func:`_expected_scope`). It is a parameter rather than a module default so a caller
     evaluating a synthetic store is not silently measured against the production estate.
+
+    ``tiers`` (``policies.load_sla_tiers``, the same file as the policies) is what a policy with
+    ``objective_from_tier`` grades each unit against; ``None`` is no tier for anyone, and each unit of
+    such a policy then says so instead of borrowing a number.
     """
     end_dt = _parse_time(window_end) if window_end else datetime.now(timezone.utc)
     end_text = _format_time(end_dt)
@@ -54,7 +60,7 @@ def validate_sla_policies(
     results: list[SlaPolicyResult] = []
     for policy in policies:
         results.extend(_evaluate_policy(store=store, policy=policy, window_end=end_dt,
-                                        data_dir=data_dir))
+                                        data_dir=data_dir, tiers=tiers))
     results_tuple = tuple(results)
     passed_count = sum(1 for result in results_tuple if result.status == "PASSED")
     at_risk_count = sum(1 for result in results_tuple if result.status == "AT_RISK")
@@ -110,9 +116,22 @@ def _no_targets_configured(data_dir: str | Path | None = None) -> bool:
 
 
 def _evaluate_policy(*, store: SlaStore, policy: SlaPolicy, window_end: datetime,
-                     data_dir: str | Path | None = None) -> list[SlaPolicyResult]:
+                     data_dir: str | Path | None = None,
+                     tiers: sla_tiers.TierConfig | None = None) -> list[SlaPolicyResult]:
+    from dataclasses import replace
+
+    unit = count_unit(policy)
+    return [replace(result, count_unit=unit)
+            for result in _evaluate_policy_results(store=store, policy=policy, window_end=window_end,
+                                                   data_dir=data_dir, tiers=tiers)]
+
+
+def _evaluate_policy_results(*, store: SlaStore, policy: SlaPolicy, window_end: datetime,
+                             data_dir: str | Path | None = None,
+                             tiers: sla_tiers.TierConfig | None = None) -> list[SlaPolicyResult]:
     if policy.policy_model == "restore_drill":
-        return _evaluate_restore_drill_policy(store=store, policy=policy, window_end=window_end, data_dir=data_dir)
+        return _evaluate_restore_drill_policy(store=store, policy=policy, window_end=window_end, data_dir=data_dir,
+                                              tiers=tiers)
     if policy.policy_model == "backup_rpo":
         return _evaluate_backup_rpo_policy(store=store, policy=policy, window_end=window_end, data_dir=data_dir)
     window_start = window_end - timedelta(hours=policy.window_hours)
@@ -129,6 +148,8 @@ def _evaluate_policy(*, store: SlaStore, policy: SlaPolicy, window_end: datetime
             end_text=end_text,
             expected=expected,
             expected_servers=expected_servers,
+            data_dir=data_dir,
+            tiers=tiers,
         )
     rows = store.fetch_metric_samples(
         target_ids=policy.target_ids,
@@ -324,7 +345,13 @@ def _evaluate_minutes_policy(
     end_text: str,
     expected: list[str],
     expected_servers: list[str],
+    data_dir: str | Path | None = None,
+    tiers: sla_tiers.TierConfig | None = None,
 ) -> list[SlaPolicyResult]:
+    from dataclasses import replace
+
+    from dbabrain.sla import availability
+
     window_starts = {"policy": start_text}
     unique_burn_windows: dict[str, int] = {}
     for pair in policy.burn_rate_alerts:
@@ -361,20 +388,38 @@ def _evaluate_minutes_policy(
         maintenance_windows=policy.maintenance_windows,
     )
 
+    # 2.1.0: a minute the instance refused every connection in, while the collector reached another
+    # target the same way, is down - not unobserved (dbabrain.lib.sla_tiers). The earliest start covers
+    # every burn window, each of which counts its own share of the minutes.
+    outages = availability.outages(
+        store, policy, expected_servers=expected_servers,
+        window_start=min(window_starts.values()), window_end=end_text,
+        routes=availability.routes_by_target(data_dir) if policy.unreachable_is_down else {},
+    ) if policy.unreachable_is_down else {}
+
     if expected:
         target_ids = list(expected)
     else:
-        found_targets = sorted(set(minute_counts.keys()) | set(minute_details.keys()))
+        found_targets = sorted(set(minute_counts.keys()) | set(minute_details.keys()) | set(outages.keys()))
         target_ids = found_targets if found_targets else [AGGREGATE_TARGET]
-
-    budget_fraction = 1.0 - (policy.objective_percent / 100.0)
 
     results: list[SlaPolicyResult] = []
     for target_id in sorted(target_ids):
         t_counts = minute_counts.get(target_id, {})
         t_details = minute_details.get(target_id, {})
+        outage = outages.get(target_id, availability.TargetOutage())
+
+        # The unit's tier decides its objective when the policy grades by tier; a unit with no tier
+        # is measured and named, never judged against a number nobody gave it.
+        tier = tiers.tier_of(target_id.split("/", 1)[0]) if (policy.objective_from_tier and tiers) else None
+        graded = policy
+        if tier is not None and not tier.report_only:
+            graded = replace(policy, objective_percent=float(tier.availability_objective_percent))
+        budget_fraction = 1.0 - (graded.objective_percent / 100.0)
 
         obs_minutes, good_minutes = t_counts.get("policy", (0, 0))
+        down_minutes = outage.down_since(start_text)
+        obs_minutes += down_minutes
         total_count = obs_minutes
         good_count = good_minutes
         bad_count = obs_minutes - good_minutes
@@ -386,10 +431,13 @@ def _evaluate_minutes_policy(
         actual_value = (good_count / total_count * 100.0) if total_count else None
         actual_percent = round(actual_value, 4) if actual_value is not None else 0.0
 
-        collection_rows = int(t_details.get("collection_rows") or 0)
+        # The failure rows of a down minute are a measurement now, not a monitoring gap.
+        collection_rows = max(0, int(t_details.get("collection_rows") or 0) - outage.down_rows)
         newest = t_details.get("newest")
         newest_minute_up = t_details.get("newest_minute_up")
         failures_by_status = dict(t_details.get("failures_by_status") or {})
+        if down_minutes:
+            failures_by_status["UNREACHABLE"] = down_minutes
 
         freshness = None
         if newest is not None:
@@ -400,12 +448,16 @@ def _evaluate_minutes_policy(
             else "OK" if newest_minute_up
             else "BAD"
         )
+        # The newest sample refused the connection in a minute proven down: the instance is down now.
+        if outage.down and newest is not None and outage.down[-1] >= str(newest)[:16]:
+            current_status = "BAD"
         affected_objects = 1 if bad_count > 0 else 0
         samples_for_sufficiency = total_count
 
         burn_rates: dict[str, float | None] = {}
         for label, minutes in sorted(unique_burn_windows.items(), key=lambda x: x[1]):
             w_obs, w_good = t_counts.get(label, (0, 0))
+            w_obs += outage.down_since(window_starts[label])
             if w_obs == 0 or budget_fraction <= 0:
                 burn_rates[label] = None
             else:
@@ -425,9 +477,11 @@ def _evaluate_minutes_policy(
                     firing_severities.add(pair["severity"])
 
         burn_alert = "page" if "page" in firing_severities else ("ticket" if "ticket" in firing_severities else "")
+        if policy.objective_from_tier:
+            burn_alert = sla_tiers.burn_alert_for(tier, burn_alert) if tier is not None and not tier.report_only else ""
 
         result = _judge_verdict(
-            policy=policy,
+            policy=graded,
             target_id=target_id,
             window_start=start_text,
             window_end=end_text,
@@ -448,9 +502,46 @@ def _evaluate_minutes_policy(
             burn_rates=burn_rates,
             burn_alert=burn_alert,
         )
+        extra = []
+        if down_minutes:
+            extra.append(f"{down_minutes} minute(s) down: the instance refused every connection while the "
+                         "collector reached another target the same way.")
+        if outage.unobserved:
+            extra.append(f"{outage.unobserved} minute(s) with only connection failures left unobserved: no "
+                         "target reached the same way answered in them, so the monitoring may be what failed.")
+        result = replace(result, unreachable_minutes=down_minutes,
+                         reason=" ".join([result.reason, *extra]).strip())
+        if policy.objective_from_tier:
+            result = _graded_by_tier(result, tier=tier, server=target_id.split("/", 1)[0])
         results.append(result)
 
     return results
+
+
+def _graded_by_tier(result: SlaPolicyResult, *, tier: sla_tiers.Tier | None, server: str) -> SlaPolicyResult:
+    """A result of a policy that grades by tier, as its unit's tier has it.
+
+    No tier: NOT_CONFIGURED and not required - the unit is measured and shown, its reason names the
+    missing assignment, and it does not turn the estate red (a new instance is not an incident; an
+    unjudged one is said to be unjudged). A report-only tier: REPORTED, the measurement with no
+    objective, no budget and no alert - non-production is shown, never red.
+    """
+    from dataclasses import replace
+
+    if tier is None:
+        return replace(result, status="NOT_CONFIGURED", required=False, compliant=None, burn_alert="",
+                       objective_value=None,
+                       reason=(f"Not judged: no tier is assigned to {server or 'this unit'} in sla_policies.json "
+                               f"tier_assignments. Measured {result.actual_percent}%. {result.reason}").strip())
+    if tier.report_only:
+        return replace(result, status="REPORTED", required=False, compliant=None, burn_alert="",
+                       objective_value=None, tier=tier.name, error_budget_percent=0.0,
+                       budget_consumed_percent=0.0, budget_remaining_percent=0.0, error_budget_total=0.0,
+                       error_budget_consumed=0.0, error_budget_remaining=0.0, burn_rate=None,
+                       reason=(f"{tier.name} ({tier.display_name}) is reported, not judged: measured "
+                               f"{result.actual_percent}%. {result.reason}").strip())
+    return replace(result, tier=tier.name,
+                   reason=f"Graded as {tier.name} ({tier.display_name}). {result.reason}".strip())
 
 
 def _build_result(
@@ -474,6 +565,18 @@ def _build_result(
     # a target nobody can reach reads as unmeasured rather than as compliant OR as failing.
     collection_rows = [row for row in rows if _is_collection_failure(row)]
     measured_rows = [row for row in rows if not _is_collection_failure(row)]
+    # A "user"-scoped policy counts the instance's own databases (1.525): master, model and msdb read
+    # as LOGGING - good - had made a server's five stale CHECKDBs read 3 / 8. They leave the count
+    # and the coverage alike, and the newest cycle's are named on a line of their own.
+    not_counted = ""
+    if policy.database_scope == "user":
+        system_rows = [row for row in measured_rows
+                       if sla_scope.is_system_database(row_text(row, "db_type"), row_text(row, "metric_item"))]
+        if system_rows:
+            measured_rows = [row for row in measured_rows if row not in system_rows]
+            not_counted = "system databases " + ", ".join(
+                f"{row_text(row, 'metric_item')} {str(row['status'] or '').upper()}"
+                for row in sorted(_latest_cycle(system_rows), key=lambda r: row_text(r, "metric_item").lower()))
 
     # Which rows answer this policy's question. A time SLO reads the whole window because the
     # samples ARE time; the other two read only the newest cycle, because "was this config wrong
@@ -557,7 +660,7 @@ def _build_result(
     samples_for_sufficiency = len(window_rows)
     failures_by_status = _count_by_status(bad_rows)
 
-    return _judge_verdict(
+    verdict = _judge_verdict(
         policy=policy,
         target_id=target_id,
         window_start=window_start,
@@ -577,6 +680,20 @@ def _build_result(
         freshness=freshness,
         samples_for_sufficiency=samples_for_sufficiency,
     )
+    if not not_counted:
+        return verdict
+    from dataclasses import replace
+
+    return replace(verdict, not_counted=not_counted)
+
+
+def count_unit(policy: SlaPolicy) -> str:
+    """What a policy's good / total counts (``SlaPolicyResult.count_unit``)."""
+    if policy.policy_model in ("backup_rpo", "restore_drill"):
+        return "databases"
+    if policy.policy_model in sla_scope.COUNTING_MODELS:
+        return "databases" if policy.database_scope == "user" else "items"
+    return "minutes" if policy.aggregation == "minutes" else "samples"
 
 
 def _judge_verdict(
@@ -1151,8 +1268,15 @@ def _evaluate_restore_drill_policy(
     policy: SlaPolicy,
     window_end: datetime,
     data_dir: str | Path | None = None,
+    tiers: sla_tiers.TierConfig | None = None,
 ) -> list[SlaPolicyResult]:
     """Evaluates restore drill freshness and RTO compliance from backup_restore_history.
+
+    With ``objective_from_tier`` (2.1.0) each database is held to its server's tier: the tier's drill age
+    is the default age (a per-database override in restore_drill_policy.json still wins) and its RTO the
+    limit. A drill row that names no server (``backup_restore_history``, the share-driven restore) keeps
+    the file's defaults and the policy's ``rto_target_seconds``, and says so; a database whose server has
+    no tier is named as not judged, and counted in neither the good nor the bad.
 
     backup_restore_history records every drill run with database_name, status, restore_start,
     duration_seconds. Reuses dbabrain.db.restore_drill to grade restore evidence per database.
@@ -1216,11 +1340,36 @@ def _evaluate_restore_drill_policy(
             )
         ]
 
-    eval_results = restore_drill.evaluate(rows, policy=drill_policy, now=window_end)
+    # (verdict, RTO it is held to, tier name) per database.
+    graded: list[tuple[dict, float | None, str]] = []
+    not_judged: list[str] = []
+    if policy.objective_from_tier:
+        by_tier: dict[str, list[dict]] = {}
+        for row in rows:
+            server = str(row.get("server_id") or "").strip()
+            tier = tiers.tier_of(server) if (server and tiers) else None
+            if server and tier is None:
+                label = f"{server} / {str(row.get('database_name') or '').strip()}"
+                if label not in not_judged:
+                    not_judged.append(label)
+                continue
+            by_tier.setdefault(tier.name if tier else "", []).append(row)
+        for tier_name, tier_rows in by_tier.items():
+            tier = tiers.tiers.get(tier_name) if (tier_name and tiers) else None
+            tier_policy = drill_policy if tier is None else {
+                **drill_policy,
+                "defaults": {**(drill_policy.get("defaults") or {}), "max_age_hours": tier.restore_drill_max_age_hours},
+            }
+            rto = policy.rto_target_seconds if tier is None else tier.rto_objective_seconds
+            graded.extend((db_eval, rto, tier_name)
+                          for db_eval in restore_drill.evaluate(tier_rows, policy=tier_policy, now=window_end))
+    else:
+        graded = [(db_eval, policy.rto_target_seconds, "")
+                  for db_eval in restore_drill.evaluate(rows, policy=drill_policy, now=window_end)]
+    eval_results = [item[0] for item in graded]
     breaches: list[str] = []
-    target_rto = policy.rto_target_seconds
 
-    for db_eval in eval_results:
+    for db_eval, target_rto, tier_name in graded:
         server = str(db_eval.get("server_id") or "")
         name = db_eval["database_name"]
         # Named with its server where the drill row said one (D3).
@@ -1243,7 +1392,7 @@ def _evaluate_restore_drill_policy(
 
         last_success = db_eval.get("lastSuccess") or "never"
         dur_text = f"{int(newest_success_duration)}s" if newest_success_duration is not None else "none"
-        rto_text = f"{target_rto}s" if target_rto else "-"
+        rto_text = (f"{target_rto:g}s" if target_rto else "-") + (f" ({tier_name})" if tier_name else "")
 
         rto_exceeded = bool(target_rto is not None and newest_success_duration is not None and newest_success_duration > target_rto)
         drill_bad = db_eval.get("status") != "OK"
@@ -1269,6 +1418,13 @@ def _evaluate_restore_drill_policy(
     compliant = _compare(actual_value, target_value, policy.comparison_operator)
     status = "FAILED" if breaches else "PASSED"
     reason = "; ".join(breaches) if breaches else "Every database has a proven restore drill within policy and RTO target."
+    if not_judged:
+        reason += (f" Not judged (no tier assigned to the server in sla_policies.json tier_assignments): "
+                   f"{', '.join(not_judged)}.")
+        if not eval_results:
+            # Nothing was judged: not a pass over an empty list.
+            status, reason = "NOT_CONFIGURED", reason.replace(
+                "Every database has a proven restore drill within policy and RTO target. ", "")
 
     return [
         SlaPolicyResult(
@@ -1305,6 +1461,6 @@ def _evaluate_restore_drill_policy(
             coverage_percent=100.0,
             data_quality_status="OK",
             reason=reason,
-            required=policy.required,
+            required=policy.required and status != "NOT_CONFIGURED",
         )
     ]

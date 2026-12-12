@@ -14,6 +14,7 @@ from pathlib import Path
 
 from dbabrain.lib.config import StoreConfig
 from dbabrain.db import backend as backend_mod
+from dbabrain.db import store_keys
 from dbabrain.db.backend import StoreTarget
 from dbabrain.db.store_base import (  # noqa: F401 - re-exported: every name kept its address
     RunAlreadyClaimed,
@@ -175,14 +176,8 @@ class DbaBrainStore(JobRunsMixin, TelegramMixin, ReportsMixin, SqlRunsMixin):
                     ON telegram_command_messages (command_id);
                 """
             )
-            conn.execute(
-                """
-                INSERT INTO schema_meta (schema_name, schema_version)
-                VALUES (?, ?)
-                ON CONFLICT(schema_name) DO UPDATE SET schema_version = excluded.schema_version;
-                """,
-                (SCHEMA_ROW, SCHEMA_VERSION),
-            )
+            # The same marker rule as every owner (G-09): the date moves with the version, never lowered.
+            backend_mod.record_schema_version(conn, SCHEMA_ROW, SCHEMA_VERSION)
             # The rebuild migrations above copy rows with their ids, which does not advance a
             # PostgreSQL identity sequence. Re-base them before anything inserts.
             backend_mod.resync_identity_sequences(conn)
@@ -191,7 +186,9 @@ class DbaBrainStore(JobRunsMixin, TelegramMixin, ReportsMixin, SqlRunsMixin):
                 from dbabrain.db.archive_keys import key_sqlite_archives
 
                 key_sqlite_archives(conn)
-            backend_mod.record_schema_version(conn, SCHEMA_OWNER, SCHEMA_VERSION)
+            # 1.531: a key not had in its lock wait leaves the version where it was - the next process tries again.
+            if self.target.is_sqlite or store_keys.hold_foreign_keys(conn, store_keys.MAIN_TABLES):
+                backend_mod.record_schema_version(conn, SCHEMA_OWNER, SCHEMA_VERSION)
         backend_mod.mark_schema_ready(SCHEMA_OWNER, self.target)
         backend_mod.mark_schema_ready(SCHEMA_OWNER, self.target)
 

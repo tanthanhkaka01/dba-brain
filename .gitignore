@@ -83,7 +83,7 @@ deploy/
 dbabrain_image.tar
 
 # Backup/restore scratch dirs that land at the repo root when a pg_basebackup-shaped command
-# is run from here instead of a temp dir (tests/test_backup_transfer_stream.py builds exactly
+# is run from here instead of a temp dir (tests/common/test_backup_transfer_stream.py builds exactly
 # this layout). Anchored to the root so a real base/ or wal/ inside the tree is unaffected.
 /base/
 /wal/

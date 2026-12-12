@@ -18,7 +18,7 @@ try {
         $free = [double]$disk.AvailableFreeSpace
         if ($size -le 0) { continue }
         $usedPercent = [math]::Round((($size - $free) / $size) * 100, 2)
-        $status = if ($usedPercent -ge 95) { 'CRITICAL' } elseif ($usedPercent -ge 85) { 'WARN' } else { 'OK' }
+        $status = if ($usedPercent -ge 95) { 'CRITICAL' } elseif ($usedPercent -ge 85) { 'WARNING' } else { 'OK' }
         $totalGb = [math]::Round($size / 1GB, 2)
         $freeGb = [math]::Round($free / 1GB, 2)
         $usedGb = [math]::Round(($size - $free) / 1GB, 2)
@@ -72,7 +72,10 @@ try {
         # "queue = 16" tells an operator nothing without the disk count it was summed over.
         $warnAt = 2 * $diskCount
         $criticalAt = 4 * $diskCount
-        $queueStatus = if ($queue -ge $criticalAt) { 'CRITICAL' } elseif ($queue -ge $warnAt) { 'WARN' } else { 'OK' }
+        # Reported, not graded (2.1.0, audit 20261211 Windows (d) 2): no source grades one
+        # instantaneous queue sample, let alone CRITICAL - Microsoft's SQL Server method grades
+        # latency, and OS_DISK_LATENCY carries the alert. Above warn_at it is LOGGING: shown, never paged.
+        $queueStatus = if ($queue -ge $warnAt) { 'LOGGING' } else { 'OK' }
 
         $breakdown = if ($perDisk.Count -gt 0) {
             ($perDisk | ForEach-Object { "$($_.Name)={0}" -f [math]::Round([double]$_.CurrentDiskQueueLength, 2) }) -join '; '
@@ -81,7 +84,7 @@ try {
             "Total outstanding IO requests across all $diskCount physical disk(s) is $queue " +
             "(avg $avgPerDisk per disk); one instantaneous sample, not an average over time. " +
             "Per disk: $breakdown. " +
-            "physical_disks=$diskCount, avg_per_disk=$avgPerDisk, warn_at=$warnAt, critical_at=$criticalAt")
+            "physical_disks=$diskCount, avg_per_disk=$avgPerDisk, warn_at=$warnAt, critical_at=$criticalAt, graded=no (OS_DISK_LATENCY grades)")
     }
     catch {
         # "Invalid class" is not this metric failing: it is the Windows performance-counter

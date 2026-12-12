@@ -47,6 +47,16 @@ def moment_in_server_clock(text: str) -> str:
         raise RestoreStepError(str(exc)) from exc
 
 
+def stated_seconds(request: dict[str, Any], field: str, *, what: str) -> int:
+    """A limit the request states, in seconds (60 or more) - refused by name when left out or malformed.
+    1.518: the request is complete; two hours or half an hour written here were the code's, not the
+    entry's (restore-by-id passes the entry's own)."""
+    value = request.get(field)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 60:
+        raise RestoreStepError(f"{field} states {what}, in seconds, 60 or more; got {value!r}.")
+    return value
+
+
 def restore_step(level: str, request: dict[str, Any]) -> dict[str, Any]:
     """Apply one backup at ``level``. Dispatches on ``db_type``."""
     if level not in LEVELS:

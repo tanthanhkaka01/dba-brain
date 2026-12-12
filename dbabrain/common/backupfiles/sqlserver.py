@@ -16,6 +16,7 @@ import re
 from typing import Any
 
 from dbabrain.common import sql_run
+from dbabrain.lib.chain_coordinates import as_int
 from dbabrain.common.backupfiles import DIFF, FULL, LOG, BackupListError, age_seconds, row
 
 #: RESTORE HEADERONLY's BackupType codes, and the letters some tools report instead.
@@ -37,6 +38,19 @@ _LIST = ("SELECT full_filesystem_path AS path, size_in_bytes AS size "
          "WHERE is_directory = 0")
 
 
+def lsn(value: Any) -> int:
+    """A header's LSN exactly, 0 when it gave none (2.1.0, 1.570). It was ``int(float(...))``: an LSN has 17 or
+    more digits and a float holds 15-16, so the last ones were rounded away. A driver that answers a float
+    itself is read as before, rounded: a chain check given 0 would judge nothing."""
+    exact = as_int(value)
+    if exact is not None:
+        return exact
+    try:
+        return max(0, int(float(value or 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
 def list_files(request: dict[str, Any], skipped: list[str] | None = None) -> list[dict[str, Any]]:
     target = request.get("target") or {}
     directory = str(request.get("path") or "").strip()
@@ -45,13 +59,10 @@ def list_files(request: dict[str, Any], skipped: list[str] | None = None) -> lis
     if not str(target.get("host") or "").strip():
         raise BackupListError("target.host is required for sqlserver.")
 
-    from dbabrain.common.db_connect import connect_engine
+    from dbabrain.common import hostsql
 
-    connection = connect_engine(
-        db_type="sqlserver", host=str(target["host"]), port=int(target.get("port") or 1433),
-        database="master", username=str(target.get("username") or ""),
-        password=str(target.get("password") or ""), autocommit=True,
-        statement_timeout_seconds=0,
+    connection = hostsql.connect(
+        target, statement_timeout_seconds=0,
     )
     try:
         cursor = connection.cursor()
@@ -98,12 +109,12 @@ def list_files(request: dict[str, Any], skipped: list[str] | None = None) -> lis
                     database=str(head.get("DatabaseName") or "") or None,
                     size=int(item.get("size") or 0) or None,
                     finished_at=finished.isoformat() if hasattr(finished, "isoformat") else None,
-                    first_lsn=int(float(head.get("FirstLSN") or 0)),
-                    last_lsn=int(float(head.get("LastLSN") or 0)),
+                    first_lsn=lsn(head.get("FirstLSN")),
+                    last_lsn=lsn(head.get("LastLSN")),
                     # What a chain is checked by before anything is restored (0.35.0, 1.250): a
                     # DIFF belongs to the FULL whose checkpoint it names.
-                    checkpoint_lsn=int(float(head.get("CheckpointLSN") or 0)),
-                    differential_base_lsn=int(float(head.get("DifferentialBaseLSN") or 0)),
+                    checkpoint_lsn=lsn(head.get("CheckpointLSN")),
+                    differential_base_lsn=lsn(head.get("DifferentialBaseLSN")),
                     age=age_seconds(finished, server_now),
                 ))
         return rows

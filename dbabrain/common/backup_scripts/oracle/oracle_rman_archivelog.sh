@@ -62,6 +62,11 @@ exec_user=""
 
 die() { printf 'RESULT=error reason=%s\n' "$1" >&2; exit 1; }
 
+# The entry's oracle_backup_method (2.88.28), handed by dbabrain: an entry that says exp or expdp is
+# never backed up by RMAN because its job named this script.
+[ "${ORACLE_BACKUP_METHOD:-}" = "rman" ] \
+    || die "ORACLE_BACKUP_METHOD must be rman for this RMAN script, got '${ORACLE_BACKUP_METHOD:-}' - the entry's oracle_backup_method."
+
 # Where a stop finds this run (0.34.0, 1.238): this shell's pid, under the run's tag, removed on exit.
 # backup-stop ends the tree under it - killing the engine session alone left the script to start the
 # next database a second later (a production SQL Server, 2026-10-29).
@@ -86,7 +91,7 @@ esac
 # makes them unnecessary.
 log_age="${retention_days}"
 [ -n "$retention_seconds" ] && log_age="${retention_seconds}/86400"
-# >>> retention per type (0.35.0, 1.230; tests/test_oracle_pieces_keep_their_own_windows.py runs this block)
+# >>> retention per type (0.35.0, 1.230; tests/lib/test_oracle_pieces_keep_their_own_windows.py runs this block)
 # A job naming types: ARCHIVELOG is how long a backed-up log stays on DISK. The BACKUPS of the logs
 # follow RMAN_L0's window, never ARCHIVELOG's: a level 0 is a hot backup and needs the logs written
 # during it to become consistent - cutting their backups shorter would leave every older level 0

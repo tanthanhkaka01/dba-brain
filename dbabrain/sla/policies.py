@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from dbabrain.sla.models import SlaPolicy
-from dbabrain.lib import field_names
+from dbabrain.lib import field_names, sla_scope, sla_tiers
 from dbabrain.lib.paths import DEFAULT_DATA_DIR
 
 
@@ -126,6 +126,13 @@ def parse_sla_policy(raw: dict[str, Any]) -> SlaPolicy:
     burn_rate_alerts = _parse_burn_rate_alerts(raw.get("burn_rate_alerts"), policy_id, policy_model, aggregation)
     calendar_month_report = bool(raw.get("calendar_month_report", False))
     maintenance = _parse_maintenance_windows(raw.get("maintenance_windows"), policy_id)
+    database_scope = sla_scope.parse_scope(raw, policy_id=policy_id, policy_model=policy_model)
+    objective_from_tier = sla_tiers.parse_switch(
+        raw, sla_tiers.TIERED_FIELD, policy_id=policy_id,
+        required=sla_tiers.needs_tier_switch(policy_model, aggregation))
+    unreachable_is_down = sla_tiers.parse_switch(
+        raw, sla_tiers.UNREACHABLE_FIELD, policy_id=policy_id,
+        required=sla_tiers.needs_down_rule(policy_model, aggregation))
     window_hours = int(raw.get("window_hours", 24))
     if window_hours < 1:
         raise ValueError(f"SLA policy {policy_id} window_hours must be >= 1.")
@@ -158,7 +165,23 @@ def parse_sla_policy(raw: dict[str, Any]) -> SlaPolicy:
         rto_target_seconds=rto_target_seconds,
         burn_rate_alerts=burn_rate_alerts,
         calendar_month_report=calendar_month_report,
+        database_scope=database_scope,
+        objective_from_tier=objective_from_tier,
+        unreachable_is_down=unreachable_is_down,
     )
+
+
+def load_sla_tiers(path: str | Path | None = None) -> sla_tiers.TierConfig:
+    """The tiers and the instances assigned to them, from the same file as the policies.
+
+    No file is an empty config, as for the policies: a policy graded by tier then reads *no tier* for each
+    unit. A tier or an assignment that is wrong is refused by name (``dbabrain.lib.sla_tiers``).
+    """
+    policy_path = Path(path) if path else DEFAULT_POLICIES_PATH
+    if not policy_path.exists():
+        return sla_tiers.TierConfig(tiers={}, assignments={})
+    with policy_path.open("r", encoding="utf-8-sig") as file:
+        return sla_tiers.parse_tiers(json.load(file))
 
 
 def _parse_string_tuple(value: object) -> tuple[str, ...]:

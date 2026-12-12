@@ -1,4 +1,4 @@
-/* Site kit 1.12.0 - kit-bs: the kit on app pages built with Bootstrap 5.3 / Tabler 1.x (README "Bootstrap and Tabler apps").
+/* Site kit 1.19.2 - kit-bs: the kit on app pages built with Bootstrap 5.3 / Tabler 1.x (README "Bootstrap and Tabler apps").
    Load, in this order: ../kit.css, tabler.min.css, bootstrap-icons.min.css, kit-bs.css, then the app's own few rules;
    ../kit.js and kit-bs.js in <head> (no defer), bootstrap.bundle.min.js at the end of <body>.
    1. Tabler's tokens follow the kit's (type, colours light and dark, corners, shadows): every Bootstrap / Tabler
@@ -336,6 +336,178 @@ html { scroll-padding-top: calc(var(--sk-topbar-height) + .5rem); }
 .sk-changes ul { padding-left: 1.2rem; margin: 0; }
 .sk-changes li { margin-bottom: .25rem; }
 .sk-changes code { font-size: .85em; }
+/* 1.13.0: a newer version on the server (kit-bs.js), bottom right above everything; the page writes its words. */
+.sk-version-notice { position: fixed; right: 1rem; bottom: 1rem; z-index: 1090; max-width: min(26rem, calc(100vw - 2rem));
+    display: flex; align-items: center; gap: .75rem; padding: .7rem 1rem; border-radius: var(--tblr-border-radius-lg, .5rem);
+    background: var(--tblr-primary); color: var(--tblr-primary-fg, #fff); box-shadow: var(--tblr-box-shadow-dropdown, 0 .5rem 1rem rgba(0,0,0,.2)); }
+.sk-version-notice[hidden] { display: none; }
+.sk-version-notice a, .sk-version-notice button { color: inherit; font-weight: 600; }
+@media print { .sk-version-notice { display: none !important; } }
+
+/* ---------- 3. App building blocks (1.15.0, from petweb) ----------
+   What sheet-like apps had built for themselves, made the kit's so every app page takes it from here.
+   Their twins for pages without Tabler are kit.css's (1.16.0): .k-page (.sk-view), .k-toolbar (.sk-toolbar-bar),
+   .k-fill (.sk-fill), .k-cell-btn (.sk-row-btn, .sk-cell-input). */
+
+/* The fixed frame, finished: the window is the frame, .sk-main fills what the top bar leaves, one .sk-view shows at a
+   time (the app's router puts .active on it). */
+html:has(.sk-shell-fixed), html:has(.sk-shell-fixed) > body { height: 100%; }
+html:has(.sk-shell-fixed) > body { overflow: hidden; }
+.sk-shell-fixed > .page-wrapper { flex: 1 1 auto; }
+.sk-main { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; }
+.sk-view { display: none; min-height: 0; }
+.sk-view.active { display: flex; }
+/* A page part that fills the rest of its column (a grid under its tools). */
+.sk-fill { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+
+/* Tabler's buttons are flex boxes, where the space after an icon is lost: a Bootstrap Icon keeps its distance from
+   the words, as Tabler's own .icon does. */
+.btn > .bi:first-child:not(:last-child) { margin-inline-end: .3rem; }
+
+/* A filter bar across the top of a fixed page (under the top bar, over a sheet): a band of its own, no gap below. */
+.sk-toolbar-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .5rem .75rem;
+    border-bottom: 1px solid var(--k-line); background: var(--k-surface); }
+.sk-toolbar-bar > input[type=search] { max-width: 28rem; }
+
+/* A phone: the top bar's title keeps the first row, the controls marked .sk-row2 (pickers) go to a second one. */
+@media (max-width: 575.98px) {
+    .sk-topbar-wrap > .container-fluid { flex-wrap: wrap !important; row-gap: .35rem; }
+    .sk-topbar-wrap .sk-title { flex: 1 1 50%; }
+    .sk-topbar-wrap .sk-row2 { order: 10; flex: 1 1 40%; width: auto !important; max-width: none; }
+}
+
+/* The menu: an item turned off shows a lock (<span class="sk-nav-lock"><i class="bi bi-lock"></i></span> in its
+   .nav-link, shown only while the link is .disabled) and no caret; a group whose only page is itself
+   (.nav-item.sk-nav-single) shows no list and no chevron. */
+.sk-nav-lock { margin-left: auto; font-size: .8rem; }
+[data-sk-sidebar] .nav-link:not(.disabled) .sk-nav-lock { display: none; }
+[data-sk-sidebar] .nav-link.disabled.dropdown-toggle::after { display: none; }
+[data-sk-sidebar] .sk-nav-single > .dropdown-toggle::after { display: none; }
+[data-sk-sidebar] .sk-nav-single > .dropdown-menu { display: none !important; }
+
+/* The sheet: a table that looks like a spreadsheet - thin grid lines, a tinted header row that stays in sight while
+   its .sk-sheet-wrap scrolls, zebra rows, cells typed in place. The app's own columns (widths, colours of its data)
+   stay the app's. Cell states: td.editable (a click edits), .editing (the box in it), .wrap (line breaks shown),
+   .open (a cut-short cell shown whole), .saving, .failed. */
+.sk-sheet-wrap { overflow: auto; position: relative; background: var(--k-surface); }
+.sk-sheet {
+    --sk-sheet-line: #d0d7de;
+    --sk-sheet-head: #c6e0b4;     /* the spreadsheet's green */
+    --sk-sheet-pink: #f8cbad;
+    --sk-sheet-yellow: #ffe699;
+    --sk-sheet-blue: #bdd7ee;
+    --sk-sheet-row-alt: #f3f8ee;
+    --sk-sheet-hover: #e7f0fb;
+    --sk-sheet-done: #e2efda;
+    --sk-sheet-edit: #217346;
+    border-collapse: separate; border-spacing: 0; font-size: 13px; min-width: 100%;
+}
+[data-theme=dark] .sk-sheet {
+    --sk-sheet-line: #3a3f4b; --sk-sheet-head: #2c4a22; --sk-sheet-pink: #5a3622; --sk-sheet-yellow: #57481a;
+    --sk-sheet-blue: #233f57; --sk-sheet-row-alt: #1d2420; --sk-sheet-hover: #1f2b3a; --sk-sheet-done: #22361d; --sk-sheet-edit: #4caf7a;
+}
+.sk-sheet th, .sk-sheet td { border-right: 1px solid var(--sk-sheet-line); border-bottom: 1px solid var(--sk-sheet-line);
+    padding: 2px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 22rem; vertical-align: middle; }
+.sk-sheet thead th { position: sticky; top: 0; z-index: 2; background: var(--sk-sheet-head); font-weight: 600; text-align: center;
+    border-top: 1px solid var(--sk-sheet-line); }
+.sk-sheet thead th.sk-tint-pink { background: var(--sk-sheet-pink); }
+.sk-sheet thead th.sk-tint-yellow { background: var(--sk-sheet-yellow); }
+.sk-sheet thead th.sk-tint-blue { background: var(--sk-sheet-blue); }
+.sk-sheet tbody tr:nth-child(even) td { background: var(--sk-sheet-row-alt); }
+.sk-sheet tbody tr:hover td { background: var(--sk-sheet-hover); }
+.sk-sheet td.editable { cursor: cell; }
+.sk-sheet td.editing { padding: 0; overflow: visible; }
+.sk-sheet td.editing input:not([type=checkbox]), .sk-sheet td.editing textarea { width: 100%; min-width: 8rem;
+    border: 2px solid var(--sk-sheet-edit); padding: 1px 4px; font: inherit; outline: none; }
+.sk-sheet td.editing textarea { display: block; resize: none; overflow: hidden; min-width: 12rem; line-height: 1.35; }
+.sk-sheet td.wrap { white-space: pre-wrap; text-overflow: clip; vertical-align: top; }
+.sk-sheet td.open { white-space: pre-wrap; word-break: break-word; text-overflow: clip; vertical-align: top; }
+.sk-sheet td.saving { color: var(--k-muted); }
+.sk-sheet td.failed { box-shadow: inset 0 0 0 2px var(--k-bad); }
+/* A header's right edge drags the column's width (inside the header, which clips what passes its edge). */
+.sk-sheet .sk-col-grip { position: absolute; top: 0; right: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 3; touch-action: none; }
+.sk-sheet .sk-col-grip:hover { background: color-mix(in srgb, var(--sk-sheet-edit) 35%, transparent); }
+/* − / + in a header folds its column to a thin one. */
+.sk-sheet .sk-col-fold { margin-right: .3rem; padding: 0 .3rem; border: 1px solid #8a9aa9; border-radius: 3px; background: var(--k-surface);
+    font-size: 11px; font-weight: 700; line-height: 1.2; cursor: pointer; }
+.sk-sheet .sk-col-fold:hover { border-color: var(--sk-sheet-edit); color: var(--sk-sheet-edit); }
+.sk-sheet th.sk-col-folded, .sk-sheet td.sk-col-folded { width: 26px; min-width: 26px; max-width: 26px; padding: 2px; text-align: center; }
+.sk-sheet th.sk-col-folded .sk-col-fold { margin: 0; }
+/* A small button in a cell (✎, ↻…), and a square + (.sk-plus-alt: a second action beside it, ⇄). */
+.sk-row-btn { border: 0; background: none; padding: 0 .25rem; font-size: 13px; line-height: 1.2; color: inherit; }
+.sk-row-btn:hover { background: #dde5ee; border-radius: 3px; }
+.sk-plus { border: 1px solid #555; background: var(--k-surface); width: 1.4rem; height: 1.4rem; line-height: 1; font-weight: 700;
+    border-radius: 3px; padding: 0; color: inherit; }
+.sk-plus:hover { background: var(--sk-sheet-edit, #217346); color: #fff; border-color: var(--sk-sheet-edit, #217346); }
+.sk-plus.sk-plus-alt { margin-left: .2rem; font-weight: 400; }
+.sk-plus.sk-plus-alt:hover { background: #2f6fd1; border-color: #2f6fd1; }
+/* "Nothing here" across the table. */
+.sk-sheet .sk-sheet-empty td { text-align: center; color: var(--k-muted); padding: 1rem; background: var(--k-surface) !important; }
+
+/* A box typed in place inside a cell: no border until the mouse is on it, the spreadsheet's green while typed in;
+   .saved for a moment after it is kept. A textarea is one line until it is .open. */
+.sk-cell-input { border: 1px solid transparent; background: transparent; padding: 1px 4px; font: inherit; width: 100%; min-width: 6rem; border-radius: 3px; color: inherit; }
+.sk-cell-input.sk-cell-input-wide { min-width: 14rem; }
+.sk-cell-input:hover { border-color: var(--sk-sheet-line, var(--k-line)); }
+.sk-cell-input:focus { border-color: var(--sk-sheet-edit, #217346); background: var(--k-surface); outline: none; }
+.sk-cell-input.saved { background: var(--sk-sheet-done, #e2efda); }
+textarea.sk-cell-input { display: block; resize: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; height: 1.75em; line-height: 1.4; }
+textarea.sk-cell-input.open { white-space: pre-wrap; overflow: auto; position: relative; z-index: 3; min-height: 3.2em; box-shadow: var(--k-shadow-lg); }
+/* A copy button at a cell's right: <td class="sk-has-copy">…<button class="sk-cell-copy">. */
+td.sk-has-copy { position: relative; padding-right: 1.6rem !important; }
+.sk-cell-copy { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); border: 0; background: transparent;
+    color: var(--k-muted); padding: 0 .25rem; line-height: 1; font-size: .85rem; cursor: pointer; }
+.sk-cell-copy:hover { color: var(--k-accent); }
+
+/* Pictures: a strip of thumbnails (.sk-thumb, 4rem; .sk-thumb-lg 9rem wide, its height its own; .active ringed),
+   a label over a thumbnail's foot, a place to drop files (.sk-drop-over while one is over it), a big picture that
+   fits the screen (.sk-media). */
+.sk-thumbs { display: flex; flex-wrap: wrap; justify-content: center; gap: .4rem; margin-top: .6rem; }
+.sk-thumbs:empty { display: none; }
+.sk-thumb { position: relative; flex: 0 0 auto; display: inline-block; padding: 0; width: 4rem; height: 4rem; overflow: hidden;
+    border: 2px solid transparent; border-radius: 6px; background: none; }
+.sk-thumb > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.sk-thumb.active { border-color: var(--k-accent); }
+.sk-thumb.sk-thumb-lg { flex-basis: 9rem; width: 9rem; height: auto; border: 1px solid var(--k-line); border-radius: .25rem; background: var(--k-surface); }
+.sk-thumb.sk-thumb-lg > img { height: auto; }
+.sk-thumb-tag { position: absolute; left: 0; right: 0; bottom: 0; font-size: .75rem; color: #fff; background: rgb(0 0 0 / .55); padding: .1rem .3rem; }
+.sk-drop { border: 2px dashed var(--k-line-strong, var(--k-line)); border-radius: .5rem; padding: .75rem; text-align: center; }
+.sk-drop.sk-drop-over { border-color: var(--k-accent); background: color-mix(in srgb, var(--k-accent) 6%, transparent); }
+.sk-media { max-width: 100%; max-height: 70vh; object-fit: contain; }
+
+/* Text and sizes Bootstrap has no utility for. */
+.sk-pre-line { white-space: pre-line; }
+.sk-pre-wrap { white-space: pre-wrap; }
+.sk-pre { white-space: pre-wrap; font: .75rem/1.45 var(--k-font-mono); max-height: 22rem; overflow: auto; margin: .25rem 0;
+    padding: .5rem; border-radius: .25rem; background: var(--k-surface-2); }
+.sk-clamp-2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.sk-num { text-align: center; font-variant-numeric: tabular-nums; }
+.sk-min-0 { min-width: 0; min-height: 0; }
+/* Widths of a box in a bar or a cell, in rem: .sk-w-6 is 6rem wide; .sk-minw-* at least, .sk-maxw-* at most. */
+.sk-w-3 { width: 3rem !important; } .sk-w-4 { width: 4rem !important; } .sk-w-5 { width: 5rem !important; }
+.sk-w-6 { width: 6rem !important; } .sk-w-8 { width: 8rem !important; } .sk-w-10 { width: 10rem !important; }
+.sk-w-12 { width: 12rem !important; } .sk-w-16 { width: 16rem !important; } .sk-w-20 { width: 20rem !important; }
+.sk-minw-6 { min-width: 6rem; } .sk-minw-8 { min-width: 8rem; } .sk-minw-10 { min-width: 10rem; } .sk-minw-12 { min-width: 12rem; }
+.sk-maxw-8 { max-width: 8rem; } .sk-maxw-12 { max-width: 12rem; } .sk-maxw-16 { max-width: 16rem; }
+.sk-maxw-20 { max-width: 20rem; } .sk-maxw-28 { max-width: 28rem; }
+/* A box that scrolls past a part of the screen's height. */
+.sk-scroll-40 { max-height: 40vh; overflow: auto; } .sk-scroll-50 { max-height: 50vh; overflow: auto; }
+.sk-scroll-60 { max-height: 60vh; overflow: auto; } .sk-scroll-70 { max-height: 70vh; overflow: auto; }
+
+/* Panels from the side wider than Bootstrap's 400 px (all of a phone's width at most). */
+.sk-offcanvas-md { --tblr-offcanvas-width: min(640px, 100vw); --bs-offcanvas-width: min(640px, 100vw); }
+.sk-offcanvas-lg { --tblr-offcanvas-width: min(720px, 100vw); --bs-offcanvas-width: min(720px, 100vw); }
+.sk-offcanvas-xl { --tblr-offcanvas-width: min(860px, 100vw); --bs-offcanvas-width: min(860px, 100vw); }
+/* A list on the left, its details on the right; one column on a phone. */
+.sk-split { display: grid; grid-template-columns: minmax(16rem, 22rem) minmax(0, 1fr); gap: 1rem; align-items: start; }
+@media (max-width: 767.98px) { .sk-split { grid-template-columns: minmax(0, 1fr); } }
+/* A table whose head reads as words (Tabler sets heads small, grey and in capitals). */
+.sk-table-plain > thead th, .sk-table-plain > tfoot th { color: var(--k-text); font-size: 12px; font-weight: 600; letter-spacing: normal; text-transform: none; }
+
+/* 1.17.0: the frame's page inside another (an iframe of a dashboard's block, a TV): <html class="sk-embed">, set before
+   the first paint, leaves only the content: no side menu, top bar, floating buttons, and the content takes the width. */
+html.sk-embed [data-sk-sidebar], html.sk-embed .sk-topbar, html.sk-embed .sk-fab { display: none !important; }
+html.sk-embed .sk-shell > .page-wrapper { margin-left: 0 !important; }
 
 /* Fingers, keyboards, motion, print. */
 @media (pointer: coarse) {
@@ -349,8 +521,13 @@ html { scroll-padding-top: calc(var(--sk-topbar-height) + .5rem); }
     *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
 @media print {
-    [data-sk-sidebar], .sk-topbar, .sk-fab, .sk-actions { display: none !important; }
+    [data-sk-sidebar], .sk-topbar, .sk-fab, .sk-actions, .sk-cell-copy { display: none !important; }
     .sk-body { padding: 0 !important; }
+    /* 1.15.0: on paper, black on white whatever the theme, and the fixed frame lets the page run on. */
+    body { color: #000; background: #fff; }
+    html:has(.sk-shell-fixed) > body { height: auto !important; overflow: visible !important; }
+    .sk-shell-fixed, .sk-shell-fixed > .page-wrapper, .sk-main { display: block !important; height: auto !important; overflow: visible !important; }
+    .sk-shell-fixed > .page-wrapper { margin: 0 !important; }
 }
 .sk-phone-only { display: none !important; }
 @media (max-width: 575.98px) { .sk-phone-only { display: revert !important; } }

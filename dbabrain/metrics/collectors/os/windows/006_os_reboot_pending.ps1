@@ -8,7 +8,7 @@ try {
     if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { $pending = $true }
     $session = Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue
     if ($session.PendingFileRenameOperations) { $pending = $true }
-    $status = if ($pending) { 'WARN' } else { 'OK' }
+    $status = if ($pending) { 'WARNING' } else { 'OK' }
     ConvertTo-Json -InputObject @((New-MetricRow 'reboot_pending' $pending 'boolean' $status "Reboot pending is $pending.")) -Depth 4 -Compress
 }
 catch {

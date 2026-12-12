@@ -10,8 +10,11 @@ The shape it takes, every part of it stated by the target's inventory record and
 
 * **reached over SSH** - Windows OpenSSH. The staging is written over SFTP (which names ``C:\\x`` as
   ``/C:/x`` and takes ``C:/x`` too - measured on the lab host, 2026-11-14) and checked, listed and cleaned
-  by PowerShell through the same login. A Windows host reached only by WinRM has no SFTP to stage
-  through: refused, by name;
+  by PowerShell through the same login;
+* **or over WinRM, from the repository** (1.510, ORD 504: every Windows SQL Server of this estate answers
+  WinRM and not SSH) - each ``.age`` is decrypted on its way and streamed to the target over the remoting
+  pipeline, the staging made, marked and cleaned by PowerShell through the same login. A copy from the
+  server reads it over SFTP between the two hosts, which WinRM does not have: refused, by name;
 * **SQL Server only, natively** - no container on a Windows host. PostgreSQL and Oracle restore by
   laying down a data directory (``pg_combinebackup``) or by an RMAN ``DUPLICATE`` run through bash;
   neither is built for Windows, so either is refused before anything is copied, not half-run;
@@ -85,7 +88,12 @@ def sql_server_path(value: Any, *, field: str = "path") -> str:
     return drive_path(value, field=field).replace("/", "\\")
 
 
-def refusal(*, db_type: Any, access: Any, container: Any, target_dir: Any, visible_dir: Any = "") -> str:
+#: How a Windows target may be reached: Windows OpenSSH, or WinRM for a restore from the repository (1.510).
+ACCESS = ("ssh", "winrm")
+
+
+def refusal(*, db_type: Any, access: Any, container: Any, target_dir: Any, visible_dir: Any = "",
+            restore_from: Any = "") -> str:
     """Why an entry cannot restore onto this Windows target - ``""`` when it can.
 
     Every reason is one the restore would otherwise meet half way: after the copy, or as a command
@@ -99,10 +107,15 @@ def refusal(*, db_type: Any, access: Any, container: Any, target_dir: Any, visib
     if str(container or "").strip():
         return ("its target is a Windows host, where SQL Server runs natively: state no target_container "
                 "(a container on a Windows host is not built).")
-    if str(access or "").strip().lower() != "ssh":
-        return (f"its target is a Windows host reached by {str(access or '').strip() or 'nothing'}: the staging is "
-                "written over SFTP and cleaned through PowerShell over SSH, so the target's cmd_access.method must "
-                "be ssh (Windows OpenSSH) - WinRM has no SFTP to stage through.")
+    method = str(access or "").strip().lower()
+    if method not in ACCESS:
+        return (f"its target is a Windows host reached by {method or 'nothing'}: the staging is written and "
+                "cleaned through Windows OpenSSH (ssh) or PowerShell remoting (winrm) - state one of them as the "
+                "target's cmd_access.method.")
+    if method == "winrm" and str(restore_from or "").strip().lower() != "repository":
+        return ("its target is a Windows host reached by winrm, and a copy from the server reads the backups over "
+                "SFTP between the two hosts, which WinRM does not have - restore it from the repository "
+                '(restore_from: "repository"), where each file is decrypted on its way and streamed over WinRM.')
     for field, value in (("target_backup_dir", target_dir), ("target_visible_dir", visible_dir)):
         if not str(value or "").strip():
             continue

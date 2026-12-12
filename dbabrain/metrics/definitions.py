@@ -6,11 +6,11 @@ import warnings
 from pathlib import Path
 from typing import Any
 
-from dbabrain.lib import change_alert as change_alert_lib
 from dbabrain.lib import data_sources
+from dbabrain.lib import metric_status
 from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib.time_window import parse_time_window_config
-from dbabrain.metrics.models import MetricDefinition, MetricVariant
+from dbabrain.metrics.models import MetricDefinition, MetricGrader, MetricVariant
 from dbabrain.lib.paths import TOOL_ROOT  # noqa: F401 - one definition, see that module
 from dbabrain.lib.paths import asset_dir, builtin_asset_root
 
@@ -25,7 +25,9 @@ REQUIRED_FIELDS = ("metric_code", "category", "default_importance", "active")
 #   cmd    — OS metrics (Windows + Linux), per-platform script files run local/ssh/winrm
 #   docker — per-container stats via the docker CLI (built-in collector; no script file)
 #   k8s    — reserved for Kubernetes (scaffolded; collector not implemented yet)
-SUPPORTED_COLLECTOR_TYPES = {"sql", "cmd", "docker", "k8s"}
+#   store  — a Python file run on the node against earlier results of dbabrain's own store only
+#            (``store_reads``): no host, no database (2.1.0)
+SUPPORTED_COLLECTOR_TYPES = {"sql", "cmd", "docker", "k8s", "store"}
 # Collector types whose metrics are built into Python and carry no per-engine/platform script
 # file or variant (the collector reads the target's own config, e.g. container_name).
 BUILTIN_COLLECTOR_TYPES = {"docker", "k8s"}
@@ -38,16 +40,163 @@ TARGET_ENV_NAMES = ("DBABRAIN_DB_TYPE", "DBABRAIN_DB_PORT", "DBABRAIN_DB_CONTAIN
 # execution_error_severity). The full result-status set on purpose: "OK"/"LOGGING" is how an
 # operator says a failure of this particular check is expected and must not alert (a mounted
 # standby refusing every connect), which is the same thing severity_map does per target.
-SUPPORTED_ERROR_SEVERITIES = {"OK", "LOGGING", "WARNING", "CRITICAL", "ERROR", "NO_DATA"}
+# The stored statuses (dbabrain.lib.metric_status): a failed collection is stored as one of them.
+SUPPORTED_ERROR_SEVERITIES = set(metric_status.RESULT_STATUSES)
 # Missing => WARNING, the flat severity every collection failure used to get. A metric that
 # omits the field keeps the old behavior instead of failing to load: a catalog that will not
 # parse stops the whole estate's monitoring, which is worse than one metric alerting a level low.
 DEFAULT_ERROR_SEVERITY = "WARNING"
+#: A cmd variant's ``method`` (models.MetricVariant.method): the ways into a host that need their own
+#: script. Only WMI does - its hosts have no PowerShell (2026-12-07).
+CMD_VARIANT_METHODS = frozenset({"wmi"})
+
 SUPPORTED_EXTENSIONS = {
     "sql": {".sql"},
-    "cmd": {".sh", ".ps1", ".bat", ".cmd", ".py"},
+    "cmd": {".sh", ".ps1", ".bat", ".cmd", ".py", ".vbs"},
     "docker": {".sh", ".py"},
+    "store": {".py"},
 }
+
+#: Every key a ``store_reads`` declaration states - all of them, no code default (the operator's rule for
+#: a field that decides what runs).
+STORE_READS_KEYS = ("metric_code", "target", "items", "fields", "reads", "max_age_seconds", "statuses")
+#: ``same``: this target_id. ``same_server``: any target of this server_id - one machine, several entries
+#: (an OS metric read under HOST, an instance metric under the instance).
+STORE_READS_TARGETS = ("same", "same_server")
+#: A stored row's own columns a declaration may ask for; any other name is a ``key=value`` field of message.
+STORE_READS_COLUMNS = ("metric_value", "metric_unit", "status")
+_FIELD_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_")
+#: Every key a ``grader`` declaration states (2.1.0, R58) - all of them, no code default.
+GRADER_KEYS = ("file", "node_reads", "reference_timeout_seconds")
+#: What a grader may be handed of this node's own reading of the item: ``window`` - when ``metric-batch``
+#: sent the item and had its answer, and around what (the statement alone, or a whole remote call);
+#: ``reference`` - this node's offset from config.json ``clock.reference``, asked right after; ``display_zone``
+#: - the zone dbabrain shows. A fixed list, like TARGET_ENV_NAMES: a catalog names what it reads, the engine
+#: supplies only these.
+GRADER_NODE_READS = ("window", "reference", "display_zone")
+#: The collectors whose answer a grader may follow: a SQL statement and a script. A store metric is already a
+#: file on this node, and a docker metric's script grades its own rows.
+GRADED_COLLECTOR_TYPES = ("sql", "cmd")
+
+
+def _parse_grader(raw: Any, metric_code: str, collector_type: str, sql_root: Path,
+                  errors: list[str]) -> MetricGrader | None:
+    """A metric's ``grader``: the Python file that grades its rows on this node, and what it is handed.
+
+    Every key is stated: ``file`` (under ``collectors/``, a ``.py``), ``node_reads`` (from
+    :data:`GRADER_NODE_READS`) and ``reference_timeout_seconds`` - a number when ``reference`` is read, ``null``
+    when it is not. ``reference`` needs ``window``: an offset is applied to a moment.
+    """
+    if raw is None:
+        return None
+    where = f"{metric_code}.grader"
+    if not isinstance(raw, dict):
+        errors.append(f"{where} must be an object stating {', '.join(GRADER_KEYS)}.")
+        return None
+    unknown = sorted(str(key) for key in raw if str(key) not in GRADER_KEYS and not str(key).startswith("_"))
+    missing = [key for key in GRADER_KEYS if key not in raw]
+    if unknown:
+        errors.append(f"{where}: unknown key(s) {', '.join(unknown)}; the keys are {', '.join(GRADER_KEYS)}.")
+    if missing:
+        errors.append(f"{where}: every key is stated - missing {', '.join(missing)}.")
+    if unknown or missing:
+        return None
+    before = len(errors)
+    if collector_type not in GRADED_COLLECTOR_TYPES:
+        errors.append(f"{where} follows a {' or '.join(GRADED_COLLECTOR_TYPES)} collector; this one is "
+                      f"{collector_type or '<missing>'}.")
+    file = str(raw["file"] or "").strip().replace("\\", "/")
+    path = _resolve_metric_file(sql_root, file) if file else None
+    if not file or not file.endswith(".py"):
+        errors.append(f"{where}.file must name a .py file under the collectors, got {raw['file']!r}.")
+    elif path is None or not path.exists():
+        errors.append(f"{where}.file not found under {sql_root}: {file}.")
+    reads = raw["node_reads"]
+    if not isinstance(reads, list) or any(name not in GRADER_NODE_READS for name in reads) \
+            or len(set(reads)) != len(reads):
+        errors.append(f"{where}.node_reads lists {', '.join(GRADER_NODE_READS)} (each once, an empty list for "
+                      f"none); got {reads!r}.")
+        reads = []
+    if "reference" in reads and "window" not in reads:
+        errors.append(f"{where}.node_reads: reference needs window - the offset is applied to the moment read.")
+    timeout = raw["reference_timeout_seconds"]
+    if "reference" in reads:
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+            errors.append(f"{where}.reference_timeout_seconds: how long a reference server is given to answer, "
+                          f"seconds above 0; got {timeout!r}.")
+    elif timeout is not None:
+        errors.append(f"{where}.reference_timeout_seconds is null when node_reads names no reference; "
+                      f"got {timeout!r}.")
+    if len(errors) > before or path is None:
+        return None
+    return MetricGrader(file=file, path=path, node_reads=tuple(reads),
+                        reference_timeout_seconds=float(timeout) if "reference" in reads else None)
+
+
+def load_store_reads_max_reads(path: str | Path = DEFAULT_DEFINITIONS_PATH) -> int | None:
+    """``collection.store_reads_max_reads``: how many reads one declaration may ask for; ``None`` unstated."""
+    settings = load_json_file(Path(path)).get("collection")
+    value = settings.get("store_reads_max_reads") if isinstance(settings, dict) else None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
+
+
+def _parse_store_reads(raw: Any, metric_code: str, errors: list[str]) -> dict[str, Any] | None:
+    """A metric's ``store_reads``: which earlier results of dbabrain's store its collector is handed.
+
+    Every key is required and checked here; what needs the whole catalog (the source metric exists, the
+    cap) is checked by the caller once every metric is read.
+    """
+    if raw is None:
+        return None
+    where = f"{metric_code}.store_reads"
+    if not isinstance(raw, dict):
+        errors.append(f"{where} must be an object stating {', '.join(STORE_READS_KEYS)}.")
+        return None
+    unknown = sorted(str(key) for key in raw if str(key) not in STORE_READS_KEYS and not str(key).startswith("_"))
+    missing = [key for key in STORE_READS_KEYS if key not in raw]
+    if unknown:
+        errors.append(f"{where}: unknown key(s) {', '.join(unknown)}; the keys are {', '.join(STORE_READS_KEYS)}.")
+    if missing:
+        errors.append(f"{where}: every key is stated - missing {', '.join(missing)}.")
+    if unknown or missing:
+        return None
+    before = len(errors)
+    source = str(raw["metric_code"] or "").strip()
+    if not source:
+        errors.append(f"{where}.metric_code must name a metric of this catalog.")
+    if raw["target"] not in STORE_READS_TARGETS:
+        errors.append(f"{where}.target must be one of {', '.join(STORE_READS_TARGETS)}, got {raw['target']!r}.")
+    items = raw["items"]
+    if items is not None and (not isinstance(items, list) or not items
+                              or any(not isinstance(item, str) or not item.strip() for item in items)):
+        errors.append(f"{where}.items must be null (every item) or a list of metric_item names.")
+    fields = raw["fields"]
+    if not isinstance(fields, list) or not fields:
+        errors.append(f"{where}.fields must not be empty: name what of each row is handed over.")
+    elif any(not isinstance(name, str) or not name or set(name) - _FIELD_NAME_CHARS for name in fields):
+        errors.append(f"{where}.fields: {', '.join(STORE_READS_COLUMNS)} or a message field's name "
+                      "(lower case, digits, underscore).")
+    for key in ("reads", "max_age_seconds"):
+        value = raw[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            errors.append(f"{where}.{key} must be a whole number, 1 or more; got {value!r}.")
+    statuses = raw["statuses"]
+    if (not isinstance(statuses, list) or not statuses
+            or any(str(status).strip().upper() not in metric_status.RESULT_STATUSES for status in statuses)):
+        errors.append(f"{where}.statuses must list stored statuses ({', '.join(sorted(metric_status.RESULT_STATUSES))}).")
+    if len(errors) > before:
+        return None
+    return {
+        "metric_code": source,
+        "target": raw["target"],
+        "items": None if items is None else [item.strip() for item in items],
+        "fields": list(fields),
+        "reads": int(raw["reads"]),
+        "max_age_seconds": int(raw["max_age_seconds"]),
+        "statuses": [str(status).strip().upper() for status in statuses],
+    }
 
 
 def load_max_parallel_servers(path: str | Path = DEFAULT_DEFINITIONS_PATH) -> int:
@@ -88,6 +237,55 @@ def _resolve_metric_file(sql_root: Path, file: str) -> Path:
         if builtin.exists():
             return builtin
     return candidate
+
+
+#: A metric-wide collector_env name: an environment variable a cmd script reads.
+_ENV_NAME_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+
+
+def _parse_collector_env(raw: Any, metric_code: str, collector_type: str, errors: list[str], *,
+                        graded: bool = False) -> dict[str, str]:
+    """A cmd metric's thresholds as configuration: the defaults its scripts read, stated here.
+
+    A cmd collector's thresholds were the fallbacks in its script (``${OS_PATCH_WARN_DAYS:-45}``),
+    stated in JSON only per target, so the number an estate ran with was in no configuration file
+    (the operator, 2026-12-11: *config in JSON, not hard code*). A metric may now state them::
+
+        "collector_env": {"OS_PATCH_WARN_DAYS": 45, "OS_PATCH_CRITICAL_DAYS": 90}
+
+    A target's own ``collector_env`` (target-wide, then per metric) is written over them. The
+    script keeps its fallback, so it still runs by hand. Values are numbers or plain words - never
+    a secret, which is what ``env_secrets`` is for - and names are an environment variable's.
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        errors.append(f"{metric_code}.collector_env must be an object of NAME: value.")
+        return {}
+    # A docker metric runs a script too, and is handed the same environment (collector._prepare_docker_metric):
+    # ORACLE_BACKUP_HEALTH's FRA thresholds are its script's fallbacks, stated here since 2.1.0.
+    # A store metric is a script on the node, its thresholds stated the same way (2.1.0). So is a grader: a
+    # SQL metric with one (INSTANCE_CLOCK) states the grader's numbers here.
+    if collector_type not in ("cmd", "docker", "store") and not graded:
+        errors.append(f"{metric_code}.collector_env is for a cmd, docker or store metric, or one with a grader; "
+                      f"this one is {collector_type or '<missing>'} - a SQL metric states its numbers as "
+                      "sql_settings.")
+        return {}
+    resolved: dict[str, str] = {}
+    for key, value in raw.items():
+        name = str(key)
+        if not name or name[0].isdigit() or set(name) - _ENV_NAME_CHARS or name.startswith("DBABRAIN_"):
+            errors.append(f"{metric_code}.collector_env name {name!r}: capitals, digits and underscore, "
+                          "and not DBABRAIN_* (those come from the inventory).")
+            continue
+        if any(word in name.lower() for word in ("password", "secret", "token", "key", "credential")):
+            errors.append(f"{metric_code}.collector_env must not carry secrets: {name}.")
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)) or str(value).strip() == "":
+            errors.append(f"{metric_code}.collector_env.{name} must be a number or a word; got {value!r}.")
+            continue
+        resolved[name] = str(int(value)) if isinstance(value, float) and value.is_integer() else str(value).strip()
+    return resolved
 
 
 def load_metric_definitions(
@@ -146,6 +344,9 @@ def load_metric_definitions(
             item.get("execution_error_severity"), f"{metric_code}.execution_error_severity", errors
         )
         path = _resolve_metric_file(sql_root, file) if file else None
+        grader = _parse_grader(item.get("grader"), metric_code, collector_type, sql_root, errors)
+        collector_env = _parse_collector_env(item.get("collector_env"), metric_code, collector_type, errors,
+                                             graded="grader" in item)
         raw_variants = _catalog_variants(item, metric_code)
         variants = _parse_variants(raw_variants, metric_code, db_type, collector_type, sql_root, errors)
 
@@ -180,11 +381,27 @@ def load_metric_definitions(
             errors.append(f"{metric_code}: target_env may name only {', '.join(TARGET_ENV_NAMES)}, "
                           f"got {', '.join(unknown_env)}.")
 
-        try:
-            change_alert = change_alert_lib.parse_change_alert(item.get("change_alert"), context=metric_code)
-        except change_alert_lib.ChangeAlertConfigError as exc:
-            errors.append(str(exc))
-            change_alert = {}
+        if "change_alert" in item:
+            # 2.1.0: a change between two reads is a store metric of its own (SECURITY_HOST_ADMINS_CHANGE ...);
+            # nothing reads this field any more, and upgrade-config removes it (step store-reads).
+            warnings.warn(f"{metric_code}.change_alert is read by nothing since 2.1.0 - run upgrade-config.",
+                          DeprecationWarning, stacklevel=2)
+        if isinstance(item.get("report_policy"), dict) and "clock" in item["report_policy"]:
+            # 2.1.0: a clock is graded by its grader file, its numbers in collector_env and grader
+            # (upgrade-config, step metric-inputs) - a clock policy left here grades nothing.
+            warnings.warn(f"{metric_code}.report_policy.clock is read by nothing since 2.1.0 - run upgrade-config.",
+                          DeprecationWarning, stacklevel=2)
+        store_reads = _parse_store_reads(item.get("store_reads"), metric_code, errors)
+        if collector_type == "store" and "store_reads" not in item:
+            errors.append(f"{metric_code}: a store metric states store_reads - what it is to be handed.")
+        if store_reads is not None and collector_type not in ("cmd", "docker", "store") and "grader" not in item:
+            # The hand-over is an environment variable; a SQL statement has none to read - its grader has.
+            errors.append(f"{metric_code}.store_reads is for a cmd, docker or store metric, or one with a grader; "
+                          f"this one is {collector_type or '<missing>'}.")
+        gates = item.get("gates_the_batch", False)
+        if not isinstance(gates, bool):
+            errors.append(f"{metric_code}.gates_the_batch must be true or false.")
+            gates = False
 
         if default_importance is None or interval_seconds is None or default_timeout is None:
             continue
@@ -205,10 +422,13 @@ def load_metric_definitions(
                 execution_error_severity=execution_error_severity,
                 max_rows=int(item.get("max_rows") or 0),
                 sql_settings=dict(item.get("sql_settings") or {}),
+                collector_env=collector_env,
                 target_env=tuple(str(name).strip() for name in (item.get("target_env") or [])
                                  if str(name).strip()),
                 host_fallback=bool(item.get("host_fallback", False)),
-                change_alert=change_alert,
+                store_reads=store_reads,
+                gates_the_batch=gates,
+                grader=grader,
                 report_policy=item.get("report_policy") if isinstance(item.get("report_policy"), dict) else {},
                 path=path,
                 variants=variants,
@@ -216,11 +436,46 @@ def load_metric_definitions(
             )
         )
 
+    _check_store_reads_across(definitions, definitions_path=definitions_path, errors=errors)
     if errors:
         raise error_kinds.InvalidConfig("Invalid metric definitions:\n- " + "\n- ".join(errors))
     if active_only:
         return [item for item in definitions if item.active]
     return definitions
+
+
+def _check_store_reads_across(definitions: list[MetricDefinition], *, definitions_path: Path,
+                              errors: list[str]) -> None:
+    """What a ``store_reads`` declaration needs of the whole catalog.
+
+    The source metric is in it; ``reads`` is within ``collection.store_reads_max_reads`` (stated - no
+    code default); and a ``store`` metric that reads its own target's results comes after its source in
+    the same category, because catalog order is batch order and it runs right after the source's read of
+    the same pass (collector._follows_source).
+    """
+    declared = [metric for metric in definitions if metric.store_reads]
+    if not declared:
+        return
+    position = {metric.metric_code: index for index, metric in enumerate(definitions)}
+    by_code = {metric.metric_code: metric for metric in definitions}
+    max_reads = load_store_reads_max_reads(definitions_path)
+    if max_reads is None:
+        errors.append("collection.store_reads_max_reads is not stated: how many reads one store_reads "
+                      "declaration may ask for (a whole number, 1 or more).")
+    for metric in declared:
+        reads = metric.store_reads or {}
+        source = by_code.get(reads["metric_code"])
+        where = f"{metric.metric_code}.store_reads"
+        if source is None:
+            errors.append(f"{where}.metric_code {reads['metric_code']!r} is not a metric of this catalog.")
+            continue
+        if max_reads is not None and reads["reads"] > max_reads:
+            errors.append(f"{where}.reads {reads['reads']} is above collection.store_reads_max_reads ({max_reads}).")
+        if metric.collector_type == "store" and reads["target"] == "same" and source is not metric:
+            if source.category != metric.category or position[source.metric_code] > position[metric.metric_code]:
+                errors.append(f"{metric.metric_code}: a store metric reading its own target comes after its source "
+                              f"{source.metric_code} in the same category ({source.category}) - it runs right "
+                              "after that read.")
 
 
 def _parse_error_severity(value: Any, name: str, errors: list[str]) -> str:
@@ -288,6 +543,7 @@ def _parse_variants(
         name = str(item.get("name") or "").strip()
         db_type = str(item.get("db_type") or parent_db_type).strip().lower()
         platform = str(item.get("platform") or "").strip().lower()
+        method = str(item.get("method") or "").strip().lower()
         supported = bool(item.get("supported", True))
         file = str(item.get("file") or item.get("sql_file") or "").strip().replace("\\", "/")
         min_version = _optional_int(item.get("min_major_version"), f"{metric_code}.{name}.min_major_version", errors)
@@ -316,6 +572,14 @@ def _parse_variants(
             errors.append(f"{metric_code}.variants[{index}].platform must be one of {sorted(SUPPORTED_PLATFORMS)}, got '{platform}'.")
         if collector_type == "cmd" and supported and not platform:
             errors.append(f"{metric_code}.variants[{index}].platform is required for cmd metrics.")
+        if method and method not in CMD_VARIANT_METHODS:
+            errors.append(f"{metric_code}.variants[{index}].method must be one of {sorted(CMD_VARIANT_METHODS)} "
+                          f"or absent, got '{method}'.")
+        if method and (collector_type != "cmd" or platform != "windows"):
+            errors.append(f"{metric_code}.variants[{index}].method wmi is for a cmd metric on windows.")
+        if file.lower().endswith(".vbs") and method != "wmi":
+            # VBScript is what a host without PowerShell runs; elsewhere the .ps1 answers the metric.
+            errors.append(f"{metric_code}.variants[{index}].file is VBScript, which only a method wmi variant runs.")
         if supported and not file:
             errors.append(f"{metric_code}.variants[{index}].file is required.")
         if file:
@@ -329,6 +593,7 @@ def _parse_variants(
                 platform=platform,
                 supported=supported,
                 file=file,
+                method=method,
                 min_major_version=min_version,
                 max_major_version=max_version,
                 unsupported_reason=unsupported_reason,

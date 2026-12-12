@@ -237,17 +237,29 @@ def make_handler(*, directory: str, mount: str, latest: str, latest_glob: str, r
             self.end_headers()
             return True
 
+        def _root_to_reports(self) -> bool:
+            """``/`` opens the reports (2.1, 1.523; the operator, 2026-12-09: *:8080/ opens /report_dba/*): the
+            listener's address alone is what people are given, and its root was a 403 (no directory listing).
+            The reports' own login redirect applies there as on any page; the console stays at its mount."""
+            if self.path.split("?", 1)[0] != "/":
+                return False
+            self.send_response(302)
+            self.send_header("Location", f"/{mount}/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+
         def list_directory(self, path):  # noqa: ANN001, ANN201 - matches stdlib signature
             """No directory listings: a report is reached by its link, not by browsing (B6.2)."""
             self.send_error(403, "Directory listing is disabled")
             return None
 
         def do_GET(self) -> None:  # noqa: N802 - stdlib naming
-            if not self._serve_console() and not self._report_login_redirect():
+            if not self._root_to_reports() and not self._serve_console() and not self._report_login_redirect():
                 super().do_GET()
 
         def do_HEAD(self) -> None:  # noqa: N802 - stdlib naming
-            if not self._serve_console() and not self._report_login_redirect():
+            if not self._root_to_reports() and not self._serve_console() and not self._report_login_redirect():
                 super().do_HEAD()
 
         def do_POST(self) -> None:  # noqa: N802 - stdlib naming
@@ -282,29 +294,62 @@ def make_handler(*, directory: str, mount: str, latest: str, latest_glob: str, r
             opened = self._sealed_head()
             return opened if opened is not None else super().send_head()
 
+        def _corner_box(self) -> dict[str, Any] | None:
+            """The assistant's corner box for this reader (2.1, 1.569), from the console - ``None`` without a
+            console, for a reader who is not signed in or below the level, or with the assistant not configured."""
+            if console is None or not hasattr(console, "corner_box"):
+                return None
+            from dbabrain.webhost.app import Request
+
+            request = Request(
+                method=self.command, path=self._console_path(), query={},
+                headers={key.lower(): value for key, value in self.headers.items()},
+                body=b"", client_ip=self.client_address[0] if self.client_address else "")
+            try:
+                return console.corner_box(console.current_session(request))
+            except Exception:  # noqa: BLE001 - a page is served without the box rather than not at all
+                return None
+
         def _sealed_head(self):  # noqa: ANN202 - a file object, as send_head returns
-            """A page sealed in place (a sealed worker, plan S7) opened in memory and served whole; ``None``
-            for anything else - the standard handler serves a clear file, a folder, a missing name."""
+            """A page sealed in place (a sealed worker, plan S7) opened in memory and served whole, and a report
+            page given the assistant's corner box for its reader (2.1, 1.569); ``None`` for anything else - the
+            standard handler serves a clear file, a folder, a missing name."""
             import io
             import os
 
-            from dbabrain.lib import sealed_tree
+            from dbabrain.lib import corner_box, sealed_tree
 
             path = self.translate_path(self.path)
             if os.path.isdir(path):
                 path = os.path.join(path, "index.html")
+            box = self._corner_box() if path.lower().endswith(".html") else None
             try:
-                if not os.path.isfile(path) or not sealed_tree.file_is_sealed(path):
+                if not os.path.isfile(path):
                     return None
-                data = sealed_tree.read_opened(path)
+                sealed = sealed_tree.file_is_sealed(path)
+                if not sealed and box is None:
+                    return None
+                data = sealed_tree.read_opened(path) if sealed else Path(path).read_bytes()
                 modified = os.stat(path).st_mtime
             except (OSError, sealed_tree.SealedTreeError) as exc:
                 self.send_error(500, f"the page is sealed and could not be opened here: {exc}"[:200])
                 return io.BytesIO(b"")
+            if box is not None:
+                page = data.decode("utf-8", errors="replace")
+                boxed = corner_box.with_corner_box(page, api=box["api"], name=box["name"],
+                                                   contact=box.get("contact"))
+                if boxed is not page:
+                    data = boxed.encode("utf-8")
+                else:
+                    box = None
             self.send_response(200)
             self.send_header("Content-type", self.guess_type(path))
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Last-Modified", self.date_time_string(modified))
+            if box is not None:
+                # The box is this reader's (their level, their console): never a copy cached for the next one.
+                self.send_header("Cache-Control", "no-store")
+            else:
+                self.send_header("Last-Modified", self.date_time_string(modified))
             self.end_headers()
             return io.BytesIO(data)
 

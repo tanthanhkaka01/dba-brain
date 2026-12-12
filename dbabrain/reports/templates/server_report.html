@@ -68,6 +68,7 @@
   .fact .k{font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em}
   .fact .v{font-size:18px; font-weight:700; font-family:var(--mono); margin-top:2px}
   .fact .v.crit{color:var(--crit)} .fact .v.warn{color:var(--warn)} .fact .v.stale{color:var(--crit)}
+  .clock-fact{cursor:help} .clock-fact .sev{font-size:10px; padding:1px 6px; margin-left:4px; vertical-align:1px; text-transform:none; letter-spacing:0}
 
   h2.sec{font-size:15px; margin:26px 0 3px; letter-spacing:-.01em}
   .sec-note{color:var(--muted); font-size:12px; margin:0 0 12px}
@@ -265,6 +266,8 @@ __BANNER_CSS__
 <header class="masthead">
   <div class="wrap">
     __PAGE_BANNER__
+    <!-- The restarts of the server picked (1.562), filled by select(): only this server's. -->
+    <div id="restartBlock"></div>
     <h1 class="title" id="hostTitle">Server health</h1>
     <p class="subtitle" id="hostMeta">last __WINDOW_DAYS__ days · snapshot __SNAPSHOT_DATE__</p>
     <a class="back" id="inventoryLink" href="__INVENTORY_HREF__">← back to the fleet inventory report</a>
@@ -420,7 +423,53 @@ function osLine(server){
   return server.osStatic ? `${server.os} (inventory - not read from the host)` : server.os;
 }
 
-function verdict(h, server){
+/* G-14 (2.1): a server whose metrics are switched off showed only its inventory fields, and nothing
+   said why the page was so empty. Said first, with the date and reason metric-toggle keeps. */
+function collectionNote(c){
+  if (!c || (!c.off && !(c.collectorsOff||[]).length)) return "";
+  const why = n => [n.since ? `since ${when(n.since)}` : "date not recorded",
+                    n.reason ? `reason: ${n.reason}` : "no reason recorded"].join(" · ");
+  const lines = c.off
+    ? [c.scope === "server"
+        ? "This server is switched off (active: false): no app collects from it, and nothing below is current."
+        : `Metrics are switched off for this server (metrics.enabled: false) - ${why(c)}. Nothing below is current; only the inventory's fields are.`]
+    : (c.collectorsOff||[]).map(n => `The ${n.collector} collector is switched off here - ${why(n)}: its metrics are not collected.`);
+  return `<div class="vcard" style="border-left:4px solid var(--warn);margin-bottom:14px">${
+    lines.map(l => `<div class="vsub">${esc(l)}</div>`).join("")}</div>`;
+}
+
+/* The server's clock as one fact of the verdict's card (1.505; the operator, 2026-12-09: the full-width line under
+   the verdict was too loud and too long - *a small card that stands out*): the offsets read by SQL and by the OS,
+   coloured by the worst status of the clock's checks; the reference, the zone, NTP and when it was read on hover. */
+function clockFact(c){
+  if (!c || !Object.keys(c).length) return "";
+  const worst = [c.offsetStatus, c.osOffsetStatus, c.zoneStatus, c.syncStatus].filter(Boolean).map(sev)
+    .sort((a,b)=>({CRITICAL:2,WARNING:1,OK:0}[b]-{CRITICAL:2,WARNING:1,OK:0}[a]))[0] || "OK";
+  const zoneText = m => { const n = Number(m); if (!isFinite(n)) return String(m);
+    const a = Math.abs(n); return `${n<0?"-":"+"}${String(Math.floor(a/60)).padStart(2,"0")}:${String(a%60).padStart(2,"0")}`; };
+  const signed = v => `${v>=0?"+":""}${Number(v).toFixed(3)} s`;
+  /* Read two ways (2026-12-09): through the database, and by the host's own OS. */
+  const values = [];
+  if (c.offset != null) values.push(`SQL ${signed(c.offset)}`);
+  if (c.osOffset != null) values.push(`OS ${signed(c.osOffset)}`);
+  const small = [];
+  if (c.zone != null) small.push(`zone ${zoneText(c.zone)}`);
+  /* The time source's own name is long (*VM IC Time Synchronization Provider*): on hover; here, its state. */
+  if (c.sync) small.push(`NTP ${sev(c.syncStatus || "OK") === "OK" ? "synced" : sev(c.syncStatus).toLowerCase()}`);
+  const hover = [
+    c.offset != null ? `SQL ${signed(c.offset)}${c.uncertainty!=null?` (±${c.uncertainty} s)`:""}: ${c.offsetMessage||""}` : "",
+    c.osOffset != null ? `OS ${signed(c.osOffset)}${c.osUncertainty!=null?` (±${c.osUncertainty} s)`:""}: ${c.osOffsetMessage||""}` : "",
+    (c.offset != null || c.osOffset != null) ? `against ${c.reference||"the reference"}` : "",
+    c.zone != null ? `zone ${zoneText(c.zone)}: ${c.zoneMessage||""}` : "",
+    c.sync ? `NTP synchronized: ${c.sync} - ${c.syncMessage||""}` : "",
+    (c.offsetAt || c.syncAt) ? `read ${when(c.offsetAt || c.syncAt)}` : ""].filter(Boolean).join("\n");
+  const tone = worst === "CRITICAL" ? "crit" : worst === "WARNING" ? "warn" : "";
+  return `<div class="fact clock-fact" title="${esc(hover)}"><div class="k">Clock <span class="sev ${cls(worst)}">${esc(worst)}</span></div>`
+    + `<div class="v ${tone}" style="font-size:13px;white-space:nowrap">${values.map(esc).join("<br>") || "-"}</div>`
+    + (small.length ? `<div class="vsub" style="font-size:11px">${esc(small.join(" · "))}</div>` : "") + `</div>`;
+}
+
+function verdict(h, server, clock){
   const c = cls(h.status);
   const bar = h.score >= 80 ? COLOR.ok : h.score >= 50 ? COLOR.warn : COLOR.crit;
   const staleTxt = h.stale
@@ -443,6 +492,7 @@ function verdict(h, server){
         <div class="fact"><div class="k">Last collected</div><div class="v" style="font-size:13px">${h.lastCollected?esc(when(h.lastCollected)):"never"}</div></div>
         <div class="fact"><div class="k">Data freshness</div><div class="v ${h.stale?"stale":""}" style="font-size:13px">${esc(ago(h.ageSeconds))}</div></div>
         <div class="fact"><div class="k">Series</div><div class="v">${h.seriesCount}</div></div>
+        ${clockFact(clock)}
       </div>
       <div class="vsub" style="margin-top:10px">${h.stale
         ? "The newest sample is older than the collection interval: this page describes the past, not the present. Fix collection before trusting anything below."
@@ -2351,6 +2401,9 @@ async function select(slug){
   history.replaceState(null,"",withDate("?server="+encodeURIComponent(server.slug)));
   renderPicker(server.slug);
   document.getElementById("hostTitle").textContent = server.name;
+  /* Built by the report (lib.page_banner.restart_block, its text escaped there): the red block of this
+     server's restarts in the stated hours, and nothing for a server that did not restart. */
+  document.getElementById("restartBlock").innerHTML = server.restart || "";
   // Published by the same workflow as this page, under a name derived from the same slug.
   const ix = document.getElementById("indexUsageLink");
   if (server.index_usage_file){
@@ -2400,7 +2453,8 @@ async function select(slug){
         diag = tier("diagnostics"), detail = tier("detail");
 
   document.getElementById("body").innerHTML =
-      verdict(d.health, server)
+      collectionNote(d.collection)
+    + verdict(d.health, server, d.clock)
     + `<h2 class="sec">Current status</h2>
        <p class="sec-note">Each health area shows the worst thing in it, the rule that decided the status, and what it means.</p>`
     + areaGrid(d.areas)

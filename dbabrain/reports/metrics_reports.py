@@ -18,6 +18,7 @@ from dbabrain.lib.rows import row_text
 from dbabrain.db.queue_message import queue_message, store_block_from
 from dbabrain.lib.time_window import TimeWindow, is_time_window_open, parse_time_window_config, repeat_due, time_window_closed_reason
 from dbabrain.lib import data_sources
+from dbabrain.lib import restart_events
 from dbabrain.db.metric_definitions import definition_supports_db_type
 from dbabrain.db.metric_store import MetricStore
 from dbabrain.db.metric_results import rows_by_target
@@ -472,6 +473,8 @@ def create_metric_report_for_level(
         unreported_only=unreported_only and level != "logging",
     )
     rows = _filter_rows_for_reports(rows)
+    if level != "logging":
+        rows = _events_not_told(report_store=report_store, rows=rows)
     run_meta = report_store.fetch_latest_metric_run_meta()
     active_target_ids = {str(row["target_id"] or "") for row in rows if str(row["target_id"] or "")}
     target_labels = _target_config_labels_from_rows(rows)
@@ -479,7 +482,24 @@ def create_metric_report_for_level(
     definitions = _definitions_from_rows(rows)
 
     level_rows = _rows_for_level(rows, level)
-    health_rows = _health_rows_for_level(rows, level)
+    # 1.557: a restart is its own message, one per server, before the bundle - and out of the bundle,
+    # where it would be one more line among the "Connection failed" rows it explains.
+    restart_rows = [row for row in level_rows if restart_events.is_restart_row(row)] if level != "logging" else []
+    restart_report_ids = _create_restart_reports(
+        report_store=report_store, report_code=report_code, report_title=report_title, level=level,
+        restart_rows=restart_rows, target_id=target_id) if restart_rows else []
+    bundle_rows = [row for row in rows if not restart_events.is_restart_row(row)] if restart_rows else rows
+    health_rows = _health_rows_for_level(bundle_rows, level)
+    if restart_rows and not _rows_for_level(bundle_rows, level) and not health_rows:
+        return {
+            "created": len(restart_report_ids),
+            "report_ids": restart_report_ids,
+            "summary_limit": summary_limit,
+            "target_ip": target_ip,
+            "target_id": target_id,
+            "marked_daily_report_rows": _mark_level_rows(report_store=report_store, level_rows=level_rows),
+            "skipped": [],
+        }
     if not level_rows and not health_rows:
         return {
             "created": 0,
@@ -490,7 +510,7 @@ def create_metric_report_for_level(
             "skipped": [{"reason": f"no {level} metric data"}],
         }
     text = _format_level_report(
-        rows=rows,
+        rows=bundle_rows,
         level=level,
         summary_limit=summary_limit,
         target_labels=target_labels,
@@ -551,13 +571,7 @@ def create_metric_report_for_level(
         #
         # `health_rows` is deliberately not marked: it carries every row of an unhealthy target,
         # including its OK ones, which belong to no level's report.
-        reported_ids = [int(row["result_id"]) for row in level_rows
-                        if str(row["result_id"] or "").strip().lstrip("-").isdigit()]
-        if reported_ids:
-            metric_store = MetricStore(report_store.target)
-            metric_store.initialize()
-            marked_daily_report_rows = metric_store.mark_daily_report_created(
-                result_ids=reported_ids)
+        marked_daily_report_rows = _mark_level_rows(report_store=report_store, level_rows=level_rows)
         # The backlog sweep the scope marking was there for, kept — but bounded at the freshness
         # cutoff instead of at the newest row fetched. A row older than the window can never be
         # reported by any level again, so clearing it stops `unreported_only` dragging ancient
@@ -572,14 +586,135 @@ def create_metric_report_for_level(
                 collected_at_lte=collected_at_gte,
             )
     return {
-        "created": 1,
-        "report_ids": [report_id],
+        "created": 1 + len(restart_report_ids),
+        "report_ids": [*restart_report_ids, report_id],
         "summary_limit": summary_limit,
         "target_ip": target_ip,
         "target_id": target_id,
         "marked_daily_report_rows": marked_daily_report_rows,
         "skipped": [],
     }
+
+
+def _mark_level_rows(*, report_store: Any, level_rows: list[Any]) -> int:
+    """Mark the rows a level's report told, by result_id (why by result_id: where the bundle marks)."""
+    reported_ids = [int(row["result_id"]) for row in level_rows
+                    if str(row["result_id"] or "").strip().lstrip("-").isdigit()]
+    if not reported_ids:
+        return 0
+    metric_store = MetricStore(report_store.target)
+    metric_store.initialize()
+    return metric_store.mark_daily_report_created(result_ids=reported_ids)
+
+
+def _events_not_told(*, report_store: Any, rows: list[Any]) -> list[Any]:
+    """``rows`` less each event an earlier report already told - an event is told once, here (1.557).
+
+    An event row (``metric_unit`` ``event``) names something that happened once - a restart, its item when
+    it came back up - and its collector reads it on every pass of its look-back window, each read stored
+    like any read. The operator, 2026-12-11: *telling an event once is the report side's job* - not the
+    collector's, not the engine's; until 2.1.0 the engine dropped an event already stored before it was
+    stored. So this report leaves out an event whose item a row marked as told already holds
+    (``MetricStore.reported_event_items``, the marks every level report writes) and marks the repeat told as
+    well; a repeat inside this one fetch is left out and left unmarked, so the first one is told. A store
+    that cannot say what was told keeps every event: told twice is better than never told.
+    """
+    events = [row for row in rows
+              if str(row["metric_unit"] or "") == restart_events.EVENT_UNIT and str(row["metric_item"] or "")]
+    if not events:
+        return rows
+    wanted: dict[tuple[str, str], set[str]] = {}
+    for row in events:
+        wanted.setdefault((str(row["target_id"] or ""), str(row["metric_code"] or "")), set()).add(
+            str(row["metric_item"]))
+    told: set[tuple[str, str, str]] = set()
+    try:
+        metric_store = MetricStore(report_store.target)
+        for (target, code), items in wanted.items():
+            told |= {(target, code, item)
+                     for item in metric_store.reported_event_items(target_id=target, metric_code=code,
+                                                                   items=sorted(items))}
+    except Exception as exc:  # noqa: BLE001 - see the docstring
+        print(f"[REPORT][EVENT] the events already told could not be read, so every event of this report is "
+              f"told: {exc}")
+        told = set()
+    kept: list[Any] = []
+    repeats: list[Any] = []
+    seen: set[tuple[str, str, str]] = set()
+    for row in rows:
+        if str(row["metric_unit"] or "") != restart_events.EVENT_UNIT or not str(row["metric_item"] or ""):
+            kept.append(row)
+            continue
+        key = (str(row["target_id"] or ""), str(row["metric_code"] or ""), str(row["metric_item"]))
+        if key in told:
+            repeats.append(row)
+        elif key not in seen:
+            seen.add(key)
+            kept.append(row)
+    if repeats:
+        _mark_level_rows(report_store=report_store, level_rows=repeats)
+    return kept
+
+
+def _create_restart_reports(
+    *,
+    report_store: Any,
+    report_code: str,
+    report_title: str,
+    level: str,
+    restart_rows: list[Any],
+    target_id: str | None,
+) -> list[int]:
+    """One report per server that restarted, queued like any report of this level (1.557).
+
+    The operator, 2026-12-11: a Windows database host restarted twice for Windows Update, and Telegram said only
+    "Connection failed" metric after metric. The message names each restart - from when to when, how it
+    went down, who asked - the restarts of the window told before, and the server's reads that failed
+    while it was down, as what they were. The window is ``reports_config.json`` ``restart_notice_hours``.
+    """
+    hours = data_sources.restart_notice_hours()
+    metric_store = MetricStore(report_store.target)
+    now = datetime.now(timezone.utc)
+    report_ids: list[int] = []
+    for server_id, news in restart_events.group_by_server(restart_rows).items():
+        window_rows: list[Any] = list(news)
+        failures: list[Any] = []
+        try:
+            if hours:
+                stored = metric_store.restart_event_rows(
+                    since=_format_utc(now - timedelta(hours=hours + 1)), server_id=server_id)
+                window_rows = restart_events.in_window([*stored, *news], hours=hours, now=now)
+            start, end = restart_events.outage_window(news)
+            if start and end:
+                failures = metric_store.failed_rows_between(server_id=server_id, start=_format_utc(start),
+                                                            end=_format_utc(end))
+        except Exception as exc:  # noqa: BLE001 - the restart is still told, with what could be read
+            print(f"[REPORT][RESTART] {server_id}: the window or the failed reads could not be read: {exc}")
+        ip = next((str(row["ip"] or "") for row in news if row["ip"]), "")
+        text = restart_events.telegram_text(server_id=server_id, ip=ip, new_rows=news, window_rows=window_rows,
+                                            failures=failures, lookback_hours=hours)
+        generated_at = _format_utc(now)
+        report_type = f"instancely_{level}"
+        report_ids.append(report_store.insert_report(
+            report_code=report_code,
+            report_name=f"{report_title} - restart",
+            report_type=report_type,
+            report_level=level,
+            report_text=text,
+            source_type="metrics",
+            source_id=f"{report_code}:restart:{server_id}:{generated_at}",
+            metadata={
+                "level": level,
+                "report_type": report_type,
+                "restart": True,
+                "server_id": server_id,
+                "target_id": target_id,
+                "events": [f"{row['metric_code']} {row['metric_item']}" for row in news],
+                "failed_reads": len(failures),
+                "report_generated_at": generated_at,
+            },
+        ))
+    return report_ids
 
 
 def push_report_alerts(

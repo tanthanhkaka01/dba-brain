@@ -131,6 +131,50 @@ def lockdown_on(app_config: Any = None) -> bool:
         return True
 
 
+_PAGE_SOURCE: list[Any] = []
+_NOTICE: list[str] = []
+
+
+def watch_for_pages(source: Any) -> None:
+    """Name the store the pages this process publishes read the lockdown from (1.509) - the reports
+    and SLA commands call it once, after their config is loaded. Until then :func:`page_notice` is
+    empty, so a page rendered in a test or by hand reads no store."""
+    _PAGE_SOURCE[:] = [source]
+    _NOTICE.clear()
+
+
+def page_source() -> Any:
+    """The store :func:`watch_for_pages` named, or ``None`` - for the other notices a page leads with
+    (``db.restart_notice``, 1.557), so every one reads the same store or none."""
+    return _PAGE_SOURCE[0] if _PAGE_SOURCE else None
+
+
+def page_notice() -> str:
+    """The sentence every published page leads with while a lockdown is on, else ``""`` (2.1.0, 1.509).
+
+    Lockdown 3 (2026-12-03) held for 34 hours with nothing on any report page. Read once per process
+    - a report run writes many pages in a minute. A store that cannot be read says nothing here: a page
+    is not the guard, :func:`refuse_if_locked` is.
+    """
+    if not _PAGE_SOURCE:
+        return ""
+    if _NOTICE:
+        return _NOTICE[0]
+    text = ""
+    try:
+        source = _PAGE_SOURCE[0]
+        store = LockdownStore.from_config(source) if hasattr(source, "store") else LockdownStore(source)
+        current = store.active()
+        if current is not None:
+            text = (f"LOCKDOWN ON since {current['started_at']} - {str(current.get('reason') or '')[:200]}. "
+                    "No prune, delete at source, overwrite restore or writing SQL runs until it is turned off "
+                    "(dbabrain control lockdown off --note ... --confirm yes).")
+    except Exception:  # noqa: BLE001 - see docstring
+        text = ""
+    _NOTICE[:] = [text]
+    return text
+
+
 def refuse_if_locked(app_config: Any, action: str) -> None:
     """The guard every destructive path calls first. A store that cannot be read refuses too: a
     lockdown nobody can see is not a reason to delete."""

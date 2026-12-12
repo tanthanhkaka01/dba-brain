@@ -1,7 +1,7 @@
 """Every ``common.cli`` request and answer as a ``TypedDict`` - GENERATED, do not edit.
 
 Rendered from ``shared_config_objects.json`` by ``dbabrain.lib.request_types.render`` and held to it by
-``tests/test_cli_types_match_the_reference.py``. Change the reference, then write this file again
+``tests/control/test_cli_types_match_the_reference.py``. Change the reference, then write this file again
 with ``python -m dbabrain.control.cli request-types --write``.
 
 ``<Command>Request`` is a command's request (an ``input_*`` entry), ``<Command>Answer`` what it
@@ -15,7 +15,7 @@ from typing import Any, Required, TypedDict
 
 
 
-#: A gated operation's report: every gate, what blocked it, and the facts it decided from. (authorize, host-facts, host-service, host-restart, shrink-log, kill-spid, start-job, disable-job, sqlserver-precheck, sqlserver-apply-cu, sqlserver-verify-build, sqlserver-export-instance, sqlserver-replay-instance, sqlserver-verify-instance)
+#: A gated operation's report: every gate, what blocked it, and the facts it decided from. (authorize, host-facts, host-service, host-restart, host-updates, shrink-log, kill-spid, start-job, disable-job, sqlserver-precheck, sqlserver-apply-cu, sqlserver-verify-build, sqlserver-export-instance, sqlserver-replay-instance, sqlserver-verify-instance)
 GateReportAnswer = TypedDict('GateReportAnswer', {
     'ok': bool | None,
     'operation': str | None,
@@ -254,7 +254,7 @@ ListFilesRequest = TypedDict('ListFilesRequest', {
     'host': dict[str, Any] | None,
     'folder': Required[str],
     'max_files': int | None,
-    'timeout_seconds': int | None,
+    'timeout_seconds': Required[int],
     'with_folders': bool | None,
 }, total=False)
 
@@ -580,10 +580,21 @@ RestoreStepAnswer = TypedDict('RestoreStepAnswer', {
     'recovery_target_time': str | None,
     'staged_into_container': bool | None,
     'target_held': str | None,
+    'pdb': str | None,
+    'schemas': dict[str, Any] | None,
+    'imp_verdict': str | None,
+    'warnings': dict[str, Any] | None,
+    'first_warnings': list[Any] | None,
+    'tables': int | None,
+    'rows': int | None,
+    'invalid_objects': int | None,
+    'objects': int | None,
+    'replaced': list[Any] | None,
+    'left': str | None,
 }, total=False)
 
 
-#: A backup-encryption certificate imported onto the target. (restore-key)
+#: A backup-encryption certificate imported onto the target (SQL Server), or the source's TDE keystore placed and opened (Oracle). (restore-key)
 RestoreKeyAnswer = TypedDict('RestoreKeyAnswer', {
     'certificate_name': str | None,
     'thumbprint': str | None,
@@ -591,6 +602,19 @@ RestoreKeyAnswer = TypedDict('RestoreKeyAnswer', {
     'statements': list[Any] | None,
     'dry_run': bool | None,
     'ok': bool | None,
+    'db_type': str | None,
+    'keystore_dir': str | None,
+    'wallet_root': str | None,
+    'keystore_location': str | None,
+    'copied': list[Any] | None,
+    'already_there': list[Any] | None,
+    'pending_restart': bool | None,
+    'restarted': bool | None,
+    'status': str | None,
+    'wallet_type': str | None,
+    'wallets': list[Any] | None,
+    'key_ids': list[Any] | None,
+    'notes': list[Any] | None,
 }, total=False)
 
 
@@ -633,6 +657,7 @@ BackupDatabaseAnswer = TypedDict('BackupDatabaseAnswer', {
     'container': str | None,
     'env_names': list[Any] | None,
     'timeout': int | None,
+    'timed_out': bool | None,
 }, total=False)
 
 
@@ -700,7 +725,7 @@ CheckCredentialsAnswer = TypedDict('CheckCredentialsAnswer', {
 }, total=False)
 
 
-#: How one sqlcmd batch ran. (run-sqlcmd)
+#: How one script ran. (run-sqlcmd)
 RunSqlcmdAnswer = TypedDict('RunSqlcmdAnswer', {
     'via': str | None,
     'exit_code': int | None,
@@ -1054,6 +1079,10 @@ RunSqlAnswer = TypedDict('RunSqlAnswer', {
     'result_sets_truncated': bool | None,
     'committed': bool | None,
     'warnings': list[Any] | None,
+    'transport': str | None,
+    'via': str | None,
+    'login': str | None,
+    'client': str | None,
 }, total=False)
 
 
@@ -1078,6 +1107,7 @@ RunCmdAnswer = TypedDict('RunCmdAnswer', {
 TraceSessionAnswer = TypedDict('TraceSessionAnswer', {
     'ok': bool | None,
     'server_id': str | None,
+    'db_type': str | None,
     'database_name': str | None,
     'transaction_count': int | None,
     'session_count': int | None,
@@ -1214,6 +1244,21 @@ ShowcaseAnswer = TypedDict('ShowcaseAnswer', {
 }, total=False)
 
 
+#: Two databases side by side: rows per table, and the tables only one side has. (compare-databases)
+CompareDatabasesAnswer = TypedDict('CompareDatabasesAnswer', {
+    'engine': str | None,
+    'source': dict[str, Any] | None,
+    'destination': dict[str, Any] | None,
+    'exact': bool | None,
+    'rows_from': str | None,
+    'tables': list[Any] | None,
+    'only_in_source': list[Any] | None,
+    'only_in_destination': list[Any] | None,
+    'same_count': int | None,
+    'differing_count': int | None,
+}, total=False)
+
+
 #: A schema copied from one database into another, or the plan to. (copy-schema)
 CopySchemaAnswer = TypedDict('CopySchemaAnswer', {
     'mode': str | None,
@@ -1251,7 +1296,7 @@ AskRequest = TypedDict('AskRequest', {
 }, total=False)
 
 
-#: A gated action on a host: facts, a service, a restart. (host-facts, host-service, host-restart)
+#: A gated action on a host: facts, a service, a restart, its OS updates. (host-facts, host-service, host-restart, host-updates)
 HostOperationRequest = TypedDict('HostOperationRequest', {
     'target': str | None,
     'access': dict[str, Any] | None,
@@ -1271,16 +1316,19 @@ HostOperationRequest = TypedDict('HostOperationRequest', {
     'reason': str | None,
     'policy': dict[str, Any] | None,
     'rules': dict[str, Any] | None,
+    'operation': str | None,
+    'restart': bool | None,
 }, total=False)
 
 
-#: A break-glass SQL Server action: shrink a log, kill a session, start or disable a job. (shrink-log, kill-spid, start-job, disable-job)
+#: A break-glass action: shrink a SQL Server log, kill a session (SQL Server, PostgreSQL, Oracle, MySQL), start or disable a job. (shrink-log, kill-spid, start-job, disable-job)
 SqlserverEmergencyRequest = TypedDict('SqlserverEmergencyRequest', {
     'target': str | None,
     'server_id': str | None,
     'sql_access': dict[str, Any] | None,
     'database_name': str | None,
     'size_mb': float | None,
+    'session_id': int | None,
     'spid': int | None,
     'report_rollback': bool | None,
     'job_name': str | None,
@@ -1385,7 +1433,7 @@ FileChecksumRequest = TypedDict('FileChecksumRequest', {
     'paths': list[str] | None,
     'algorithm': str | None,
     'host': dict[str, Any] | None,
-    'timeout_seconds': int | None,
+    'timeout_seconds': Required[int],
     'folder': str | None,
     'include': list[str] | None,
     'container': str | None,
@@ -1400,8 +1448,8 @@ CopyFilesRequest = TypedDict('CopyFilesRequest', {
     'source': dict[str, Any] | None,
     'source_share': dict[str, Any] | None,
     'target': dict[str, Any] | None,
-    'timeout_seconds': int | None,
-    'stall_seconds': int | None,
+    'timeout_seconds': Required[int],
+    'stall_seconds': Required[int],
     'transfer': Required[str],
     'encrypt': dict[str, Any] | None,
 }, total=False)
@@ -1413,7 +1461,7 @@ BackupStopRequest = TypedDict('BackupStopRequest', {
     'db_type': Required[str | None],
     'host': dict[str, Any] | None,
     'env': dict[str, Any] | None,
-    'timeout': int | None,
+    'timeout_seconds': Required[int],
 }, total=False)
 
 
@@ -1444,7 +1492,7 @@ FileDeleteRequest = TypedDict('FileDeleteRequest', {
     'must_be_under': Required[str | None],
     'force': bool | None,
     'dry_run': bool | None,
-    'timeout_seconds': int | None,
+    'timeout_seconds': Required[int],
 }, total=False)
 
 
@@ -1454,7 +1502,7 @@ FolderDeleteEmptyRequest = TypedDict('FolderDeleteEmptyRequest', {
     'path': Required[str],
     'must_be_under': Required[str],
     'dry_run': bool | None,
-    'timeout_seconds': int | None,
+    'timeout_seconds': Required[int],
 }, total=False)
 
 
@@ -1463,7 +1511,7 @@ FoldersDeleteEmptyRequest = TypedDict('FoldersDeleteEmptyRequest', {
     'host': dict[str, Any] | None,
     'folders': Required[list[Any]],
     'dry_run': bool | None,
-    'timeout_seconds': int | None,
+    'timeout_seconds': Required[int],
 }, total=False)
 
 
@@ -1487,7 +1535,7 @@ FileEncryptRequest = TypedDict('FileEncryptRequest', {
     'recipients': Required[list[str]],
     'key_id': Required[int],
     'key_expires_at': Required[str],
-    'timeout_seconds': int | None,
+    'timeout_seconds': Required[int],
 }, total=False)
 
 
@@ -1500,7 +1548,7 @@ FileVerifyEncryptedRequest = TypedDict('FileVerifyEncryptedRequest', {
     'plain_size_bytes': Required[int],
     'plain_sha256': Required[str],
     'identity': Required[str],
-    'timeout_seconds': int | None,
+    'timeout_seconds': Required[int],
     'transfer': Required[str],
 }, total=False)
 
@@ -1519,8 +1567,8 @@ FileFetchDecryptedRequest = TypedDict('FileFetchDecryptedRequest', {
     'identity': Required[str],
     'transfer': Required[str],
     'overwrite': Required[bool],
-    'stall_seconds': int | None,
-    'timeout_seconds': int | None,
+    'stall_seconds': Required[int],
+    'timeout_seconds': Required[int],
 }, total=False)
 
 
@@ -1537,7 +1585,7 @@ FileDecryptOnHostRequest = TypedDict('FileDecryptOnHostRequest', {
     'identity': Required[str],
     'overwrite': Required[bool],
     'must_be_under': Required[str],
-    'timeout_seconds': int | None,
+    'timeout_seconds': Required[int],
 }, total=False)
 
 
@@ -1550,7 +1598,7 @@ FileDeleteVerifiedRequest = TypedDict('FileDeleteVerifiedRequest', {
     'sha256': Required[str],
     'must_be_under': Required[str],
     'dry_run': bool | None,
-    'timeout_seconds': int | None,
+    'timeout_seconds': Required[int],
 }, total=False)
 
 
@@ -1559,7 +1607,7 @@ FilesDeleteVerifiedRequest = TypedDict('FilesDeleteVerifiedRequest', {
     'host': dict[str, Any] | None,
     'files': Required[list[Any]],
     'dry_run': bool | None,
-    'timeout_seconds': int | None,
+    'timeout_seconds': Required[int],
 }, total=False)
 
 
@@ -1568,6 +1616,7 @@ CatalogRequest = TypedDict('CatalogRequest', {
     'target': str | None,
     'credential_name': str | None,
     'sql_access': dict[str, Any] | None,
+    'secrets': dict[str, Any] | None,
     'database_name': str | None,
     'include_system': bool | None,
     'enabled_only': bool | None,
@@ -1664,6 +1713,13 @@ RestoreStepRequest = TypedDict('RestoreStepRequest', {
     'dry_run': bool | None,
     'timeout_seconds': int | None,
     'recovery_timeout_seconds': int | None,
+    'pdb': str | None,
+    'schemas': list[Any] | None,
+    'into': list[Any] | None,
+    'nls_lang': str | None,
+    'imp_params': list[Any] | None,
+    'default_tablespace': str | None,
+    'length_semantics': str | None,
 }, total=False)
 
 
@@ -1680,7 +1736,7 @@ RemoteTargetRequest = TypedDict('RemoteTargetRequest', {
 }, total=False)
 
 
-#: A backup-encryption certificate to import. (restore-key)
+#: A backup-encryption certificate to import (SQL Server) or a TDE keystore to place and open (Oracle). (restore-key)
 RestoreKeyRequest = TypedDict('RestoreKeyRequest', {
     'target': dict[str, Any] | None,
     'sqlcmd': dict[str, Any] | None,
@@ -1689,6 +1745,15 @@ RestoreKeyRequest = TypedDict('RestoreKeyRequest', {
     'pvk_path': str | None,
     'password': str | None,
     'dry_run': bool | None,
+    'db_type': str | None,
+    'host': dict[str, Any] | None,
+    'oracle_sid': str | None,
+    'keystore_dir': str | None,
+    'keystore_password': str | None,
+    'wallet_root': str | None,
+    'restart': bool | None,
+    'auto_login': bool | None,
+    'timeout_seconds': int | None,
 }, total=False)
 
 
@@ -1729,6 +1794,7 @@ BackupDatabaseRequest = TypedDict('BackupDatabaseRequest', {
     'env': dict[str, Any] | None,
     'server_metadata': dict[str, Any] | None,
     'timeout': int | None,
+    'hash_timeout_seconds': Required[int],
     'dry_run': bool | None,
 }, total=False)
 
@@ -1778,10 +1844,10 @@ MoveDbDockerRequest = TypedDict('MoveDbDockerRequest', {
 }, total=False)
 
 
-#: One sqlcmd batch, and where to run it. (run-sqlcmd)
+#: One script, the engine whose client runs it, and where to run it. (run-sqlcmd)
 RunSqlcmdRequest = TypedDict('RunSqlcmdRequest', {
     'sql': Required[str | None],
-    'instance': Required[str | None],
+    'instance': str | None,
     'sqlcmd_path': str | None,
     'container': str | None,
     'username': str | None,
@@ -1791,6 +1857,10 @@ RunSqlcmdRequest = TypedDict('RunSqlcmdRequest', {
     'timeout_seconds': int | None,
     'via': str | None,
     'host': dict[str, Any] | None,
+    'db_type': str | None,
+    'database_name': str | None,
+    'client_path': str | None,
+    'role': str | None,
 }, total=False)
 
 
@@ -1802,6 +1872,8 @@ SmbRequest = TypedDict('SmbRequest', {
     'password': str | None,
     'domain': str | None,
     'backend': str | None,
+    'min_protocol': str | None,
+    'io_timeout_seconds': int | None,
     'timeout_seconds': int | None,
     'path': str | None,
     'recurse': bool | None,
@@ -2127,6 +2199,7 @@ RunSqlRequest = TypedDict('RunSqlRequest', {
     'timeout_seconds': int | None,
     'output_path': str | None,
     'format': str | None,
+    'access': dict[str, Any] | None,
 }, total=False)
 
 
@@ -2266,6 +2339,16 @@ ShowcaseRequest = TypedDict('ShowcaseRequest', {
     'extra_terms': dict[str, Any] | None,
     'force': bool | None,
     'verify': bool | None,
+}, total=False)
+
+
+#: Two databases to compare side by side, read only. (compare-databases)
+CompareDatabasesRequest = TypedDict('CompareDatabasesRequest', {
+    'source': dict[str, Any] | None,
+    'destination': dict[str, Any] | None,
+    'tables': list[Any] | None,
+    'exact': bool | None,
+    'timeout_seconds': int | None,
 }, total=False)
 
 
@@ -2495,6 +2578,7 @@ __all__ = [
     'IdentifierScanAnswer',
     'ExampleLiftAnswer',
     'ShowcaseAnswer',
+    'CompareDatabasesAnswer',
     'CopySchemaAnswer',
     'AuthorizeRequest',
     'AskRequest',
@@ -2569,6 +2653,7 @@ __all__ = [
     'SecretLiteralsRequest',
     'ExampleLiftRequest',
     'ShowcaseRequest',
+    'CompareDatabasesRequest',
     'CopySchemaRequest',
     'InitRequest',
     'InitAnswer',

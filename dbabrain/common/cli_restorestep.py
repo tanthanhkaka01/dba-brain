@@ -43,6 +43,10 @@ that - so a recovery can watch each step land before deciding the next.
                                      // log folder ({{"data_dir": ..., "log_dir": ...}} to name them),
                                      // as <database>_<file name> - onto another server
    "dry_run": true,                  // show what would run, touch nothing
+   "timeout_seconds": 7200,          // oracle / postgresql: REQUIRED, 60 and up (1.518) - RMAN,
+                                     // the rebuild or combine, a copy into the container, the swap
+   "recovery_timeout_seconds": 1800, // postgresql into a container with wal_dir: REQUIRED - the
+                                     // WAL replay
 {_TARGET},                            // sqlserver, over a driver from this machine
    "sqlcmd": {{...}},                 // sqlserver, OR run by sqlcmd where the server is: the
                                      // run-sqlcmd request less "sql" - one file per call
@@ -57,6 +61,10 @@ happened rather than smoothing it over:
   postgresql  full = a base backup directory becomes the data directory; diff = the WHOLE chain
               combined with pg_combinebackup; log = writes recovery_target_time, replayed by the
               server at startup. Needs "data_dir".
+
+No limit is this command's own (1.518): a configured restore hands the entry's restore_timeout_seconds
+and recovery_timeout_seconds; an Oracle import (mode "import") its IMP_TIMEOUT_SECONDS, with
+length_semantics and default_tablespace, all three required.
 """
 
 METADATA_USAGE = f"""\
@@ -86,6 +94,9 @@ that put them there.
 
   {{"db_type": "sqlserver",
    "databases": ["SALESDB_STG", "APPDB_Prod"],   // optional; default every user database
+   "timeout_seconds": 300,           // oracle / postgresql: REQUIRED - the state query (1.518)
+   "consistency_timeout_seconds": 3600,  // with "consistency": REQUIRED - the check's limit
+   "consistency_jobs": 1,            // with "consistency" on postgresql: REQUIRED - pg_amcheck --jobs
 {_TARGET},                            // sqlserver
 {_HOST}}}                             // oracle / postgresql
 
@@ -121,6 +132,25 @@ already there is left alone (its private key added if it had none), and a name t
 different certificate becomes <name>_<first 8 hex digits of the thumbprint>.
 data: {"certificate_name", "thumbprint", "imported"}   // the name that holds it now;
                                                       // imported false = it was already there
+
+Oracle (ORD 516, E7) - the source's TDE keystore, placed and opened on the target:
+
+  {"db_type": "oracle",
+   "host": {"runtime": "docker", "container": "...", "host": "...", "username": "...", ...},
+   "oracle_sid": "FREE",
+   "keystore_dir": "/backup/_keystore",   // ewallet.p12 and/or cwallet.sso, ON THE HOST named
+   "keystore_password": "...",            // opens a password keystore; optional for auto-login
+   "wallet_root": "...",                  // only when the target has none; default
+                                          // $ORACLE_BASE/admin/<sid>/wallet
+   "restart": false,                      // restart now when WALLET_ROOT had to be set
+   "auto_login": false,                   // make cwallet.sso from ewallet.p12 (needs the password)
+   "dry_run": false}
+
+The files go to <WALLET_ROOT>/tde. Another ewallet.p12 already there is the target's own: refused.
+data: {"db_type", "keystore_dir", "wallet_root", "keystore_location", "copied", "already_there",
+       "statements", "pending_restart", "restarted", "status", "wallet_type", "wallets", "key_ids",
+       "notes", "ok"}
+PostgreSQL and MySQL backups carry no engine key: refused, saying so.
 """
 
 _LEVELS = {"restore-full": "full", "restore-diff": "diff", "restore-log": "log"}
@@ -176,6 +206,13 @@ def _dispatch(operation: str, request: dict) -> tuple[dict, str]:
         from dbabrain.common.restorekey import import_key
 
         data = import_key(request)
+        if data.get("db_type") == "oracle":
+            where = data.get("keystore_location")
+            if data.get("dry_run"):
+                return data, f"Oracle keystore: would place {len(data.get('copied') or [])} file(s) in {where}."
+            return data, (f"Oracle keystore in {where}: " + ("in effect from the next start"
+                          if data.get("pending_restart") else f"{data.get('status')} ({data.get('wallet_type')}), "
+                          f"{len(data.get('key_ids') or [])} key(s) readable") + ".")
         what = ("would import" if data.get("dry_run") else "imported" if data.get("imported")
                 else "already present - nothing changed")
         return data, f"Certificate {data['certificate_name']} {what}."

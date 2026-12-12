@@ -353,6 +353,35 @@ class JobRunsMixin:
                 """
             ).fetchall()]
 
+    def hosts_claimed_by_node(self, node: str, hosts: list[str] | set[str]) -> set[str]:
+        """Which of ``hosts`` a run of ``node`` has claimed under - live or archived (2.1.0, 1.506).
+
+        A restore run made before the catalog recorded its own claim names only its ``node_host``: a
+        container's name, gone with the container. Whether that host was THIS node's is read off the
+        claims ``job_runs`` has always written (``claim_node`` beside ``claim_host``) - the proof a
+        sweep needs before it closes such a run. Read once per sweep, and only for those rows: the
+        history holds millions of rows (about 7 s on the live store, 2026-12-05).
+        """
+        wanted = sorted({str(one).strip() for one in hosts if str(one or "").strip()})
+        if not str(node or "").strip() or not wanted:
+            return set()
+        self.initialize()
+        marks = ", ".join("?" for _ in wanted)
+        found: set[str] = set()
+        for table in ("job_runs", "job_runs_history"):
+            # A claim of every node (1.383) writes "" in the column and its host only in the claim.
+            sql = (f"SELECT DISTINCT json_extract(metadata_json, '$.claim_host') AS host FROM {table} "
+                   f"WHERE host_name IN ({marks}, '') "
+                   "AND json_extract(metadata_json, '$.claim_node') = ? "
+                   f"AND json_extract(metadata_json, '$.claim_host') IN ({marks})")
+            try:
+                with self.connect() as conn:
+                    rows = conn.execute(sql, (*wanted, str(node).strip(), *wanted)).fetchall()
+            except Exception:  # noqa: BLE001 - no history table yet (a store never archived): nothing there
+                continue
+            found.update(str(row["host"]) for row in rows if row["host"])
+        return found
+
     def archive_old_job_runs(
         self,
         *,

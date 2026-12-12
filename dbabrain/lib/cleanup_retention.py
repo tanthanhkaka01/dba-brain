@@ -109,7 +109,16 @@ KEEP_AS_SECONDS = 100 * 365 * 24 * 3600
 ENGINE_FILE_TYPES: dict[str, tuple[str, ...]] = {
     "sqlserver": ("FULL", "DIFF", "LOG", "CERT"),
     "postgresql": ("FULL_BASE", "INCR_BASE", "MANIFEST", "WAL"),
-    "oracle": ("RMAN_L0", "RMAN_L1", "ARCHIVELOG", "CONTROLFILE", "SPFILE"),
+    "oracle": ("RMAN_L0", "RMAN_L1", "ARCHIVELOG", "CONTROLFILE", "SPFILE", "EXP_DUMP", "EXPDP_DUMP"),
+}
+#: How an Oracle entry backs up - ``oracle_backup_method`` (2.88.28; the operator: *dbabrain reads the
+#: config and runs RMAN or the export accordingly*): RMAN, ``exp`` (8i on) or Data Pump ``expdp``.
+ORACLE_BACKUP_METHODS = ("rman", "exp", "expdp")
+#: What each method writes. An entry that states no method ran on RMAN, the only one there was.
+ORACLE_METHOD_FILE_TYPES: dict[str, tuple[str, ...]] = {
+    "rman": ("RMAN_L0", "RMAN_L1", "ARCHIVELOG", "CONTROLFILE", "SPFILE"),
+    "exp": ("EXP_DUMP",),
+    "expdp": ("EXPDP_DUMP",),
 }
 ENGINE_ALIASES = {"mssql": "sqlserver", "postgres": "postgresql"}
 
@@ -182,8 +191,16 @@ def _window(value: Any, *, where: str) -> int | None:
     return number
 
 
+def written_types(engine: str | None, method: str = "") -> tuple[str, ...]:
+    """The file types an entry of ``engine`` writes; for Oracle, by its ``oracle_backup_method``."""
+    kind = _engine(engine)
+    if kind == "oracle":
+        return ORACLE_METHOD_FILE_TYPES[str(method or "rman").lower()]
+    return ENGINE_FILE_TYPES.get(kind, ALL_FILE_TYPES)
+
+
 def parse_per_type(entry: dict[str, Any], *, context: str, engine: str | None = None,
-                   required: bool = True) -> Retention:
+                   required: bool = True, method: str = "") -> Retention:
     """``cleanup_retention`` as windows per file type (1.227). The integer form (and the legacy
     spellings) is every type under one window, exactly as before; the object form names types -
     ``FULL``, ``LOG``, ``WAL``, ``ARCHIVELOG`` ... - and ``default`` for a type it does not name.
@@ -192,7 +209,7 @@ def parse_per_type(entry: dict[str, Any], *, context: str, engine: str | None = 
     if not isinstance(raw, dict):
         return Retention(default=parse(entry, context=context, required=required), uniform=True)
     kind = _engine(engine)
-    allowed = ENGINE_FILE_TYPES.get(kind, ALL_FILE_TYPES)
+    allowed = written_types(kind, method) if kind in ENGINE_FILE_TYPES else ALL_FILE_TYPES
     windows: dict[str, int | None] = {}
     default: int | None = DEFAULT_SECONDS
     has_default = False
@@ -209,7 +226,7 @@ def parse_per_type(entry: dict[str, Any], *, context: str, engine: str | None = 
                 f" - one of {', '.join(allowed)}, or default.")
         windows[upper] = _window(value, where=where)
     if not has_default and not (kind in ENGINE_FILE_TYPES
-                                and all(t in windows for t in ENGINE_FILE_TYPES[kind] if t != "CERT")):
+                                and all(t in windows for t in allowed if t != "CERT")):
         raise CleanupRetentionError(
             f"{context}.{FIELD} names {', '.join(windows) or 'no type'} and no default: a type it does "
             "not name would have no window. Add \"default\" (seconds, or \"keep\").")
@@ -330,30 +347,6 @@ def describe_window(window: int | None) -> str:
 def states_it(record: dict[str, Any]) -> bool:
     """Does ``record`` state a retention, in the field or a legacy spelling?"""
     return any(record.get(name) is not None for name in (FIELD, *LEGACY_FIELDS))
-
-
-def retention_source(job: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
-    """Where a backup job's retention is read (1.232): the job's own when it states one - the form
-    every entry had until 0.35.0 - else its entry's, stated once for the folder all its jobs write."""
-    if states_it(job) or not states_it(entry):
-        return job
-    return {name: entry[name] for name in (FIELD, *LEGACY_FIELDS) if entry.get(name) is not None}
-
-
-def job_entry_disagreement(job: dict[str, Any], entry: dict[str, Any]) -> str:
-    """A job and its entry stating two values for one folder (1.232): which applies is decided, but
-    a reader cannot tell which was meant. ``""`` when they agree or only one states it."""
-    if not (states_it(job) and states_it(entry)):
-        return ""
-    try:
-        mine = parse_per_type(job, context="job")
-        theirs = parse_per_type(entry, context="entry")
-    except CleanupRetentionError:
-        return ""
-    if mine == theirs:
-        return ""
-    return (f"the job states {mine.as_config()!r} and its entry {theirs.as_config()!r}: two answers for one "
-            "folder - the job's applies; state it once, on the entry (upgrade-config step retention-per-type)")
 
 
 def types_a_job_writes(engine: str, job: dict[str, Any]) -> tuple[str, ...] | None:

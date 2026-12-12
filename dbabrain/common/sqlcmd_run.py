@@ -1,5 +1,6 @@
-"""Run one ``sqlcmd`` batch where the SQL Server is: here, on a Linux host over SSH, or on a Windows
-host over WinRM.
+"""Run one script with the engine's own client where the database is: here, on a Linux host over SSH,
+or on a Windows host over WinRM - ``sqlcmd`` for SQL Server; ``psql``, ``mysql`` and ``sqlplus`` for
+PostgreSQL, MySQL and Oracle (ORD 516, E9: the MCP tool ``run-sql-script``).
 
 The SMB restore - the nightly SQL Server restore from a backup share onto another instance - built
 this command in the ``backup_restore`` app and ran it there too. The operator's rule for 0.23.0 is
@@ -20,6 +21,13 @@ stderr to whoever is watching, and stdout of this process is the JSON answer.
 **A timeout is an answer, not an error.** ``timed_out`` true, with what had been read, because the
 caller must tell "the command never started" from "it started and was cut off" - a RESTORE LOG cut
 off mid-way leaves a database whose state has to be inspected, not retried blindly.
+
+**The other engines take the script on stdin** and stop at its first error, as ``sqlcmd -b`` does:
+``psql -v ON_ERROR_STOP=1 -f -``, ``mysql --batch`` (which stops by itself), ``sqlplus -S -L /nolog``
+under ``WHENEVER SQLERROR EXIT FAILURE``. stdin is also how a password travels: ``PGPASSWORD`` and
+``MYSQL_PWD`` are read into the environment from its first line over SSH, as ``SQLCMDPASSWORD`` is;
+``sqlplus`` reads no password variable, so its ``CONNECT`` is the script's first line - never a word
+on a command line.
 """
 
 from __future__ import annotations
@@ -31,6 +39,14 @@ import time
 from typing import Any
 
 VIA = ("local", "ssh", "winrm")
+
+#: The engines and each one's client. SQL Server's is :data:`CONTAINER_SQLCMD` in a container.
+ENGINES = ("sqlserver", "postgresql", "mysql", "oracle")
+CLIENT = {"sqlserver": "sqlcmd", "postgresql": "psql", "mysql": "mysql", "oracle": "sqlplus"}
+_ALIASES = {"mssql": "sqlserver", "postgres": "postgresql", "pg": "postgresql", "mariadb": "mysql"}
+
+#: Where each client reads a password from. sqlplus has none: its CONNECT is on stdin.
+PASSWORD_ENVS = {"sqlserver": "SQLCMDPASSWORD", "postgresql": "PGPASSWORD", "mysql": "MYSQL_PWD"}
 
 #: Where the Microsoft tools install on Linux. `sqlcmd` is not on a login shell's PATH by default.
 _LINUX_TOOL_PATH = "export PATH=$PATH:/opt/mssql-tools/bin:/opt/mssql-tools18/bin; "
@@ -56,6 +72,88 @@ PASSWORD_ENV = "SQLCMDPASSWORD"
 
 def _password(request: dict[str, Any]) -> str:
     return str(request.get("password") or "")
+
+
+def engine_of(request: dict[str, Any]) -> str:
+    """The request's ``db_type``: SQL Server when it names none, as every request before E9 did."""
+    value = str(request.get("db_type") or "sqlserver").strip().lower()
+    value = _ALIASES.get(value, value)
+    if value not in ENGINES:
+        raise SqlcmdRunError(f"db_type must be one of {', '.join(ENGINES)}; got {value!r}.")
+    return value
+
+
+def _host_port(instance: str) -> tuple[str, str]:
+    """``host``, ``host:port`` or ``[v6]:port`` - as the host running the client sees the server."""
+    text = instance.strip()
+    if text.startswith("["):
+        host, _, rest = text[1:].partition("]")
+        return host, rest.lstrip(":")
+    if text.count(":") == 1:
+        host, _, port = text.partition(":")
+        return host, port
+    return text, ""
+
+
+def client_words(request: dict[str, Any]) -> list[str]:
+    """PostgreSQL's, MySQL's or Oracle's client and its arguments - the script is not among them.
+
+    In a ``container`` the client is the container's own (``docker exec -i``, so stdin reaches it),
+    and a password variable is passed by name: its value is in docker's environment, not its argv.
+    """
+    engine = engine_of(request)
+    path = str(request.get("client_path") or "").strip() or CLIENT[engine]
+    container = str(request.get("container") or "").strip()
+    variable = PASSWORD_ENVS.get(engine)
+    head = [path]
+    if container:
+        passes = ["-e", variable] if variable and _password(request) else []
+        head = ["docker", "exec", "-i", *passes, container, path]
+    username = str(request.get("username") or "").strip()
+    host, port = _host_port(str(request.get("instance") or ""))
+    database = str(request.get("database_name") or "").strip()
+    if engine == "postgresql":
+        # -X: no ~/.psqlrc - a DBA's \timing or AUTOCOMMIT off would change what the script does.
+        args = ["-X", "-v", "ON_ERROR_STOP=1"]
+        args += ["-h", host] if host else []
+        args += ["-p", port] if port else []
+        args += ["-U", username] if username else []
+        return [*head, *args, "-d", database or "postgres", "-f", "-"]
+    if engine == "mysql":
+        args = ["--batch"]
+        args += ["-h", host] if host else []
+        args += ["-P", port, "--protocol=TCP"] if port else []
+        args += ["-u", username] if username else []
+        return [*head, *args, *([f"--database={database}"] if database else [])]
+    return [*head, "-S", "-L", "/nolog"]
+
+
+def _oracle_connect(request: dict[str, Any]) -> str:
+    """sqlplus's CONNECT: a login at ``instance`` (Easy Connect, ``host:port/service``), or the
+    operating system's ``/ AS SYSDBA`` when the request gives no login - the container's own."""
+    username = str(request.get("username") or "").strip()
+    password = _password(request)
+    role = str(request.get("role") or "").strip().upper()
+    if role and role not in ("SYSDBA", "SYSOPER", "SYSBACKUP", "SYSDG", "SYSKM"):
+        raise SqlcmdRunError(f"role must be SYSDBA, SYSOPER, SYSBACKUP, SYSDG or SYSKM; got {role!r}.")
+    if not username and not password:
+        return f"CONNECT / AS {role or 'SYSDBA'}"
+    if not username or not password:
+        raise SqlcmdRunError("an Oracle login needs both username and password; give neither for / AS SYSDBA.")
+    if '"' in password or "\n" in password:
+        raise SqlcmdRunError("an Oracle password with a double quote or a line break cannot be given to sqlplus.")
+    instance = str(request.get("instance") or "").strip()
+    return (f'CONNECT {username}/"{password}"' + (f"@{instance}" if instance else "")
+            + (f" AS {role}" if role else ""))
+
+
+def client_input(request: dict[str, Any]) -> str:
+    """What the client reads on stdin: the script - after sqlplus's settings and CONNECT for Oracle."""
+    sql = str(request["sql"]).rstrip() + "\n"
+    if engine_of(request) != "oracle":
+        return sql
+    return ("WHENEVER OSERROR EXIT FAILURE\nWHENEVER SQLERROR EXIT FAILURE\n" + _oracle_connect(request) + "\n"
+            + sql + "EXIT\n")
 
 
 def _auth_args(request: dict[str, Any]) -> list[str]:
@@ -224,6 +322,49 @@ def _run(access: dict[str, Any], command: Any, *, via: str, timeout: int, starte
     return answer(result.exit_code if code is None else code, out, result.stderr or "")
 
 
+def client_ssh_command(request: dict[str, Any]) -> str:
+    """The Linux command for another engine: its password read from stdin's first line, as sqlcmd's."""
+    variable = PASSWORD_ENVS.get(engine_of(request))
+    reads = (f"IFS= read -r {variable}; export {variable}; "
+             if variable and _password(request) else "")
+    return reads + " ".join(shlex.quote(word) for word in client_words(request))
+
+
+def client_winrm_script(request: dict[str, Any]) -> str:
+    """The PowerShell for another engine: the script piped in as UTF-8 (5.1 pipes ASCII), then the exit code."""
+    from dbabrain.lib.powershell import quote_powershell
+
+    variable = PASSWORD_ENVS.get(engine_of(request))
+    words = client_words(request)
+    return "\n".join([
+        "$OutputEncoding = New-Object System.Text.UTF8Encoding $false",
+        *([f"$env:{variable} = {quote_powershell(_password(request))}"] if variable and _password(request) else []),
+        f"$Script = {quote_powershell(client_input(request))}",
+        f"$Client = {quote_powershell(words[0])}",
+        f"$ClientArgs = @({', '.join(quote_powershell(word) for word in words[1:])})",
+        "$Script | & $Client @ClientArgs",
+        f'Write-Output "{EXIT_MARKER}$LASTEXITCODE"',
+    ])
+
+
+def run_client(request: dict[str, Any], *, via: str, host: dict[str, Any], timeout: int,
+               started: float) -> dict[str, Any]:
+    """PostgreSQL's, MySQL's or Oracle's script, run as :func:`run_sqlcmd` runs SQL Server's."""
+    engine = engine_of(request)
+    password = _password(request)
+    variable = PASSWORD_ENVS.get(engine)
+    script = client_input(request)
+    if via == "ssh":
+        first = f"{password}\n" if variable and password else ""
+        return _run(ssh_access(host), client_ssh_command(request), via=via, timeout=timeout, started=started,
+                    stdin=first + script)
+    if via == "winrm":
+        return _run(winrm_access(host), client_winrm_script(request), via=via, timeout=timeout, started=started,
+                    merge=True, script=True)
+    return _run({"method": "local"}, client_words(request), via=via, timeout=timeout, started=started, merge=True,
+                env={variable: password} if variable and password else None, stdin=script)
+
+
 def local_argv(request: dict[str, Any]) -> list[str]:
     return [*sqlcmd_words(request), "-S", str(request["instance"]), "-C",
             *_auth_args(request), *_timeout_args(request), "-b", "-Q", str(request["sql"])]
@@ -234,7 +375,8 @@ def run_sqlcmd(request: dict[str, Any]) -> dict[str, Any]:
     ``duration_ms``. Raises only when it could not run at all - no host to reach, a bad request."""
     if not str(request.get("sql") or "").strip():
         raise SqlcmdRunError("sql is required: the batch to run.")
-    if not str(request.get("instance") or "").strip():
+    engine = engine_of(request)
+    if engine == "sqlserver" and not str(request.get("instance") or "").strip():
         raise SqlcmdRunError("instance is required: the -S that sqlcmd connects to, as the host sees it.")
     via = str(request.get("via") or "local").strip().lower()
     if via not in VIA:
@@ -245,9 +387,11 @@ def run_sqlcmd(request: dict[str, Any]) -> dict[str, Any]:
     if via == "winrm" and str(request.get("container") or "").strip():
         raise SqlcmdRunError(
             "container is for a Linux host (via ssh) or this machine (via local); a Windows host "
-            "runs its own sqlcmd - leave container out.")
+            f"runs its own {CLIENT[engine]} - leave container out.")
     timeout = int(request.get("timeout_seconds") or 0)
     started = time.monotonic()
+    if engine != "sqlserver":
+        return run_client(request, via=via, host=host, timeout=timeout, started=started)
     password = _password(request)
     if via == "ssh":
         return _run(ssh_access(host), ssh_command(request), via=via, timeout=timeout, started=started,

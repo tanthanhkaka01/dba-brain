@@ -60,6 +60,32 @@ probe_health() {
   return 0
 }
 
+# The certificate the listener serves (1.549): what a client is handed, not what some store holds.
+# Expired, or expiring within OS_CERT_WARN_DAYS (30), is WARNING - every TLS client of the endpoint
+# (the database's encrypted connections, WinRM over HTTPS, the application's front door) refuses it
+# on that day, and "certificate expired" is among the commonest causes of an outage there is. Never
+# CRITICAL, as every other finding of the deeper probe. OS_NOW_EPOCH stands for the clock in the
+# tests; nothing sets it on a host.
+cert_warn_days=${OS_CERT_WARN_DAYS:-30}
+now=${OS_NOW_EPOCH:-$(date +%s)}
+cert_check() {
+  local expiry epoch days
+  expiry=$(printf '%s' "$1" | sed -n 's/.*cert_expires=\([^,;]*\).*/\1/p')
+  [ -n "$expiry" ] || return 0
+  epoch=$(date -u -d "$expiry" +%s 2>/dev/null) || return 0
+  if [ "$epoch" -lt "$now" ]; then
+    printf ', cert_expired %s days ago' $(( (now - epoch) / 86400 ))
+    return 1
+  fi
+  days=$(( (epoch - now) / 86400 ))
+  printf ', cert_days_left=%s' "$days"
+  if [ "$days" -lt "$cert_warn_days" ]; then
+    printf ' (under %s days: renew it)' "$cert_warn_days"
+    return 1
+  fi
+  return 0
+}
+
 ports=${OS_TCP_PORTS:-}
 if [ -z "$ports" ]; then
   # No ports configured => nothing to check. Benign OK (not UNKNOWN, which surfaces as WARNING)
@@ -111,6 +137,8 @@ for raw in "${entries[@]}"; do
   if [ "$value" = "OPEN" ] && [ "$scheme" != "tcp" ]; then
     if detail=$(probe_health "$host" "$port" "$scheme"); then
       message="$message probe=$scheme, $detail"
+      if ! certificate=$(cert_check "$detail"); then status="WARNING"; fi
+      message="$message$certificate"
     else
       # The socket is open, so this is not CLOSED - the value stays OPEN and only the status
       # moves. A reader sees "open but not serving", which is the finding.

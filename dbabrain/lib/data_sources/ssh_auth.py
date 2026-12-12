@@ -167,7 +167,7 @@ def ssh_login(
     file name is found in ``data/ssh_keys/``; a password login resolves its password, and a key login
     resolves one only as the key's passphrase, never failing for want of it. Here so an app can turn
     a block into the login a ``common.cli`` request carries without importing ``common`` (rules R03);
-    ``tests/test_an_ssh_login_resolves_as_a_session_would.py`` holds the two to each other.
+    ``tests/lib/test_an_ssh_login_resolves_as_a_session_would.py`` holds the two to each other.
 
     Raises :class:`SshError` for a key that is not there and
     :class:`dbabrain.lib.secret_value.SecretValueError` for a password that does not resolve.

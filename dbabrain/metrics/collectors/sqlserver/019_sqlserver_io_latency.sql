@@ -1,4 +1,11 @@
-WITH io AS
+-- PERFORMANCE_IO_LATENCY (SQL Server 2012+): each file's cumulative I/O totals, stored, graded by nobody
+-- (2.1.0). An average since the engine started cannot clear and cannot catch today (the operator,
+-- 2026-12-11: grade I/O latency over an interval, not since the engine started), so every row is
+-- LOGGING. The grading is two store metrics that difference two of these reads:
+-- SQLSERVER_DATA_FILE_READ_LATENCY_INTERVAL (data files' reads) and PERFORMANCE_LOG_WRITE_INTERVAL (log
+-- writes, from PERFORMANCE_LOG_BY_DATABASE); PERFORMANCE_IO_LATENCY_INTERVAL is the 10-second reading of
+-- now. metric_value stays the since-start average, which the report pages print for what it is.
+;WITH io AS
 (
     SELECT
         CAST(DB_NAME(vfs.database_id) COLLATE DATABASE_DEFAULT AS varchar(256)) AS database_name,
@@ -50,33 +57,13 @@ SELECT
 
     CAST('ms' AS varchar(32)) AS metric_unit,
 
-    -- Graded here, like every other metric. Read what this number is before trusting it: it is the
-    -- average since the ENGINE STARTED, not the latency right now. A file that was slow for one
-    -- afternoon last winter still carries it months later, and a problem that started this morning
-    -- is diluted by every good hour behind it. On 192.0.2.115 this average sat at 12.84 ms while
-    -- individual 15-minute intervals reached 269 ms and 1736 ms during one log-full outage.
-    -- So this CASE catches a file that has
-    -- been slow *on average for as long as the instance has been up*, which is a real condition and
-    -- the only one a single query on the target can see. It does not catch a spike.
-    --
-    -- Between 2026-08-10 and 2026-08-11 the collector graded this metric on the interval between
-    -- two stored samples instead, which does catch spikes. That was withdrawn: it needed a policy
-    -- module and a config file of its own for one metric, and per-metric machinery in the collector
-    -- is the thing this codebase does not do. If interval grading comes back it comes back as a
-    -- declared capability any cumulative metric can use, not as a branch on this metric's code.
-    --
-    -- The thresholds match data files' 200/500 ms, set on 2026-08-11 from measured alert volume.
-    -- A target that needs different numbers sets warning_threshold / critical_threshold in its
-    -- metric_overrides - the same per-target override every other metric uses.
-    CAST(
-        CASE
-            WHEN ISNULL(avg_read_latency_ms, 0) >= 500
-              OR ISNULL(avg_write_latency_ms, 0) >= 500 THEN 'CRITICAL'
-            WHEN ISNULL(avg_read_latency_ms, 0) >= 200
-              OR ISNULL(avg_write_latency_ms, 0) >= 200 THEN 'WARNING'
-            ELSE 'OK'
-        END AS varchar(16)
-    ) AS status,
+    -- Not graded (2.1.0): this average is since the ENGINE STARTED, not the latency right now. On
+    -- 192.0.2.115 it sat at 12.84 ms while individual 15-minute intervals reached 269 ms and 1736 ms
+    -- during one log-full outage, and a file slow one afternoon last winter carried it for months.
+    -- Until 2.1.0 a CASE here graded it (sp_Blitz's 200 / 100 ms after 100 000 operations); the
+    -- interval is graded now, between two stored reads, by the store metrics named at the top - the
+    -- declared capability this file's earlier comment asked for in place of a branch in the collector.
+    CAST('LOGGING' AS varchar(16)) AS status,
 
     CAST(
           'database=' + database_name

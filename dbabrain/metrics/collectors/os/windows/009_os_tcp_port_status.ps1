@@ -37,7 +37,7 @@ function Test-PortOn($TargetHost, $Port) {
 # point of the probe is that a self-signed or expired certificate must not stop it from reporting
 # what the listener answered. One connection, no cmdlet, no global certificate policy to restore.
 function Test-PortHealth($TargetHost, $Port, $Scheme) {
-    $result = [ordered]@{ ok = $true; detail = '' }
+    $result = [ordered]@{ ok = $true; detail = ''; notAfter = $null }
     $client = $null
     $stream = $null
     try {
@@ -51,7 +51,8 @@ function Test-PortHealth($TargetHost, $Port, $Scheme) {
         $expiry = ''
         if ($stream.RemoteCertificate) {
             $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($stream.RemoteCertificate)
-            $expiry = ', cert_expires=' + $cert.NotAfter.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            $result.notAfter = $cert.NotAfter.ToUniversalTime()
+            $expiry = ', cert_expires=' + $result.notAfter.ToString('yyyy-MM-ddTHH:mm:ssZ')
         }
         $result.detail = "tls_ok$expiry"
         if ($Scheme -ne 'https') { return $result }
@@ -101,6 +102,11 @@ try {
         ConvertTo-Json -InputObject @((New-MetricRow 'tcp_port_status' 'not_configured' 'status' 'OK' 'No OS_TCP_PORTS configured; TCP port check skipped for this target.')) -Depth 4 -Compress
         exit 0
     }
+    # The certificate the listener serves (1.549): expired, or expiring within OS_CERT_WARN_DAYS
+    # (30), is WARNING - every TLS client of the endpoint refuses it on that day. Never CRITICAL, as
+    # every other finding of the deeper probe. OS_NOW stands for the clock in the tests.
+    $certWarnDays = if ($env:OS_CERT_WARN_DAYS) { [int]$env:OS_CERT_WARN_DAYS } else { 30 }
+    $now = if ($env:OS_NOW) { ([DateTime]::Parse($env:OS_NOW, [Globalization.CultureInfo]::InvariantCulture)).ToUniversalTime() } else { [DateTime]::UtcNow }
     $defaultHost = if ($env:DBABRAIN_TARGET_HOST) { $env:DBABRAIN_TARGET_HOST.Trim() } else { '127.0.0.1' }
     $rows = @()
     foreach ($entry in $ports) {
@@ -134,6 +140,17 @@ try {
         if ($onHost -and $scheme -ne 'tcp') {
             $health = Test-PortHealth $hostName $port $scheme
             $message += " probe=$scheme, " + $health.detail
+            if ($health.notAfter) {
+                $left = [math]::Floor(($health.notAfter - $now).TotalDays)
+                if ($health.notAfter -lt $now) {
+                    $message += ", cert_expired $([math]::Floor(($now - $health.notAfter).TotalDays)) days ago"
+                    $status = 'WARNING'
+                }
+                else {
+                    $message += ", cert_days_left=$left"
+                    if ($left -lt $certWarnDays) { $message += " (under $certWarnDays days: renew it)"; $status = 'WARNING' }
+                }
+            }
             if (-not $health.ok) {
                 # The socket is open, so this is not CLOSED - the value stays OPEN and only the
                 # status moves. A reader sees "open but not serving", which is the finding.

@@ -104,7 +104,7 @@ def execute_list_all_command_command(
 
     Nothing in the reply is written by hand. A listing that must be edited when a command is added
     is a listing that is wrong the first time somebody forgets — which has already happened twice
-    to the Markdown doc (``tests/test_listing.py`` says so in its own docstring), and that doc at
+    to the Markdown doc (``tests/lib/test_listing.py`` says so in its own docstring), and that doc at
     least has a test guarding it. So this reads the same config the dispatcher reads and describes
     each command from its own entry: arguments from its ``parameters``, clearance from its
     ``command_type``, where it may be typed from ``is_private`` / ``is_group``.

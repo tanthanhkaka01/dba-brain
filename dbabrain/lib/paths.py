@@ -8,7 +8,7 @@ session, to ``lib/data_sources`` when it became a package: the constant still sa
 ``parents[2]`` and the whole reports suite failed on ``dbabrain/data/reports_config.json``.
 
 Computed here and imported everywhere, the depth is stated once, in the one file whose own
-location it depends on. ``tests/test_no_duplicate_definitions.py`` keeps the copies from growing
+location it depends on. ``tests/tree/test_no_duplicate_definitions.py`` keeps the copies from growing
 back.
 
 **The package's location stopped being the answer on 2026-08-21.** A wheel built from this tree
@@ -26,7 +26,7 @@ So the answer now has an order, and the package's own location is the *last* ent
 Step 2 requires a marker rather than accepting any working directory: a user who runs the tool
 from their home directory has said nothing about configuration, and treating that directory as a
 tool root would invent an answer instead of falling through to one. See
-``tests/test_tool_root_resolution.py``.
+``tests/lib/test_tool_root_resolution.py``.
 
 The resolvers take the environment, the working directory and the package location as arguments,
 defaulting to the real ones. That is what lets the rule be tested without a virtualenv and a
@@ -57,7 +57,7 @@ ROOT_MARKERS: tuple[str, ...] = ("data", "config.json")
 #: components need the name and neither owns it: ``dbabrain.db.config_sync`` reads it to decide what
 #: may enter the runtime store, and ``dbabrain.lib.config_bundle`` reads it to decide what crosses
 #: to another machine. Spelled here so those two can never come to disagree about which file they
-#: mean — ``tests/test_no_duplicate_definitions.py`` is what noticed they had started to.
+#: mean — ``tests/tree/test_no_duplicate_definitions.py`` is what noticed they had started to.
 CONFIG_CATALOG_FILENAME = "config_catalog.json"
 
 #: The package's own location: the directory holding ``dbabrain/``. Correct for a dev checkout and
@@ -68,7 +68,7 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 
 #: The package directory itself — ``dbabrain/``. Derived from this file's own location on purpose,
 #: and legitimately: this is the one module allowed to know how deep the package sits (see
-#: ``tests/test_no_self_derived_project_root.py``). It asks "where is my code", which is what a
+#: ``tests/tree/test_no_self_derived_project_root.py``). It asks "where is my code", which is what a
 #: shipped file follows — unlike configuration, which follows the operator.
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
 

@@ -51,7 +51,8 @@ USAGE = (
     "  db-activity     What a server runs now: requests, blocking, waits, top queries (see --help)\n"
     "  query-plan      The estimated plan of one statement, compiled and never run (see --help)\n"
     "  create-table-from-xlsx  Build a table from a spreadsheet and load it (see --help)\n"
-    "  copy-schema     Reproduce one SQL Server schema on another instance; plans first (see --help)\n"
+    "  compare-databases  Two databases side by side, read only: rows per table, tables on one side\n"
+    "  copy-schema     Reproduce one schema on another instance (all four engines); plans first\n"
     "  run-sql         Run SQL on one database target from a JSON request object (see --help)\n"
     "  run-cmd         Run one shell command on a configured host (see --help)\n"
     "  shrink-log      EMERGENCY: shrink one database's log file to N MB (see --help)\n"
@@ -123,7 +124,7 @@ USAGE = (
     "  relay-file       Copy one file from one host straight to another, hash-verified\n"
     "  create-db-docker  Build one lab database Docker instance, here or over SSH (stdin only)\n"
     "  metric-batch     Run one target's metric items, one answer each (stdin only)\n"
-    "  run-sqlcmd       Run one sqlcmd batch where the SQL Server is: here, ssh, winrm (stdin only)\n"
+    "  run-sqlcmd       Run one script with sqlcmd/psql/mysql/sqlplus where the DB is (stdin only)\n"
     "  smb-list         List the files under a folder of a Windows share (stdin only)\n"
     "  smb-get          Fetch one file from a Windows share to here (stdin only)\n"
     "  smb-delete       FORCED: delete ONE stray file on a Windows share (stdin only)\n"
@@ -144,6 +145,7 @@ USAGE = (
     "  standardize-field-names  Move data/*.json to the standard field names; plan first (see --help)\n"
     "  host-service     Start/stop/restart services on a host and wait for the end state (see --help)\n"
     "  host-restart     Restart a host and prove it came back (see --help)\n"
+    "  host-updates     List or install the OS updates a host is waiting for (see --help)\n"
     "  sqlserver-precheck    Is this SQL Server instance safe to patch right now (see --help)\n"
     "  sqlserver-apply-cu    Apply a staged SQL Server cumulative update (see --help)\n"
     "  sqlserver-verify-build  Assert an instance reached an expected build (see --help)\n"
@@ -231,6 +233,30 @@ HOST_SERVICE_USAGE = (
     "  confirm        (required for anything but status) true = the payload means it\n"
     "  dry_run        true = resolve the target and print what would run, change nothing\n"
     "  assume_yes     true = unattended; waives the typed confirmation (see host-restart)\n"
+    "\n"
+    "Prints the gate report as JSON. Exit 0 unless a blocking gate failed.\n"
+)
+
+HOST_UPDATES_USAGE = (
+    "usage: python -m dbabrain.common.cli host-updates <json>|@<file>|- "
+    "[--config ...] [--key ... | --key-base64 ...]\n"
+    "\n"
+    "The operating system updates a host is waiting for. list (the default) only reads: each pending\n"
+    "software update, its size and whether it asks for a reboot. install downloads and installs them\n"
+    "(drivers left out) - on Windows as SYSTEM in a one-off scheduled task, polled until it says DONE;\n"
+    "on Linux with apt or dnf through sudo - then lists what is left and says whether a reboot is needed.\n"
+    "\n"
+    '  {"target": "ACME-192-0-2-250", "operation": "install", "reason": "monthly patch", "confirm": true}\n'
+    "\n"
+    "Fields:\n"
+    "  target/access/policy  as for host-facts (policy.patch_timeout_seconds bounds the install)\n"
+    + STATED_RULES +
+    "  operation       list (default) | install\n"
+    "  confirm         (required for install) true = the payload means it\n"
+    "  reason          why, for the evidence\n"
+    "  dry_run         true = list what install would install, install nothing\n"
+    "  restart         true = when the updates need a reboot, run host-restart (its own question)\n"
+    "  assume_yes, window, ignore_window, services   as for host-restart\n"
     "\n"
     "Prints the gate report as JSON. Exit 0 unless a blocking gate failed.\n"
 )
@@ -816,14 +842,21 @@ EMERGENCY_USAGE = (
     "\n"
     '  shrink-log  {\"target\": \"ACME-192-0-2-115\", \"database\": \"SALESDB\", \"size_mb\": 5120,\n'
     '               \"confirm\": true, \"reason\": \"log filled L:\"}\n'
-    '  kill-spid   {\"target\": \"ACME-192-0-2-115\", \"spid\": 723, \"confirm\": true}\n'
+    '  kill-spid   {\"target\": \"ACME-192-0-2-115\", \"session_id\": 723, \"confirm\": true}\n'
     '  start-job   {\"target\": \"ACME-192-0-2-115\", \"job_name\": \"Backup_Log\", \"confirm\": true}\n'
     '  disable-job {\"target\": \"ACME-192-0-2-115\", \"job_name\": \"OptimizeIndex_Weekly\",\n'
     '               \"confirm\": true, \"reason\": \"filling L: again\"}\n'
     "\n"
-    "disable-job is the only one of these that is not SQL Server-only: it disables an Agent job,\n"
-    "an Oracle DBMS_SCHEDULER or DBMS_JOB entry, or a pg_cron row, dispatching on what list-jobs\n"
-    "says owns the name. It stops future runs only - a run already in progress keeps going.\n"
+    "kill-spid kills on PostgreSQL (pg_terminate_backend), Oracle (ALTER SYSTEM KILL SESSION with\n"
+    "the serial# it read) and MySQL (KILL CONNECTION) too; session_id is the pid, SID or connection\n"
+    "id (spid, its former name, is still answered), and the engine's own sessions are refused.\n"
+    "shrink-log is SQL Server's; start-job starts an Agent job or an Oracle scheduler job\n"
+    "(RUN_JOB in its own session; NEXT_DATE now for a DBMS_JOB entry). Each refuses another\n"
+    "engine, saying why - pg_cron and MySQL events have no run-now.\n"
+    "disable-job is not SQL Server-only either: it disables an Agent job, an Oracle\n"
+    "DBMS_SCHEDULER (named with its owner) or DBMS_JOB entry, a pg_cron row, or a MySQL event\n"
+    "(its definer restated), dispatching on what list-jobs says owns the name. It stops future\n"
+    "runs only - a run already in progress keeps going.\n"
     "\n"
     "Each request above also carries \"connection\" (the SQL login) and \"rules\" - see below.\n"
     "\n"

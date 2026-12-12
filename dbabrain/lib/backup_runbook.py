@@ -543,8 +543,7 @@ def backup_runbook(entry: dict[str, Any], *, node: Node, twins: Mapping[str, dic
         active = entry_active and raw.get("active", True) is not False
         level, scope, schedule = _level(raw), _scope(raw, engine), _schedule(raw, now)
         stream = _is_log_stream(raw, engine)
-        retention = cleanup_retention.describe_config(
-            cleanup_retention.retention_source(raw, entry).get(cleanup_retention.FIELD))
+        retention = cleanup_retention.describe_config(entry.get(cleanup_retention.FIELD))
         jobs.append({"job": name, "active": active,
                      "level": (f"{level} - the engine's log stream, no full / diff choice" if stream and level
                                else "the engine's log stream, no full / diff choice" if stream

@@ -60,7 +60,8 @@ class RunAlreadyClaimed(errors.Refused):
     """
 
 
-SCHEMA_VERSION = 6
+#: 7 (2.1.0, 1.531): the reports' and Telegram tables' foreign keys on PostgreSQL - dbabrain.db.store_keys.
+SCHEMA_VERSION = 7
 
 #: Columns copied verbatim when a job_runs row ages into job_runs_history. Listed rather than
 #: `SELECT *` so a future column added to job_runs fails loudly here instead of silently

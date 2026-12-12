@@ -91,6 +91,8 @@ FIELD_MERGED_ON_DEPLOY: tuple[tuple[str, str, tuple[str, ...], tuple[tuple[str, 
             ("metrics", "enabled"),
             ("metrics", "disabled_collector_types"),
             ("metrics", "metric_overrides"),
+            # Why and since when the two above are off (G-15): written by the same toggle, so owned with them.
+            ("metrics", "off_notes"),
             ("report_policy", "disabled_metric_codes"),
         ),
     ),
@@ -750,6 +752,171 @@ def pull_data_config(
 
     verb = "would copy" if dry_run else "copied"
     print(f"\n{verb} {len(copied)} file(s); skipped {len(skipped)}.", flush=True)
+    return 0
+
+
+#: What a compared file came to, as :func:`compare_data_config` prints it.
+SAME, CONTENT_SAME, DIFFERS, MASTER_ONLY, WORKER_ONLY = "same", "same-content", "DIFFERS", "MASTER-ONLY", "WORKER-ONLY"
+
+
+def compare_one(name: str, master: bytes | None, worker: bytes | None) -> dict[str, str]:
+    """One file's verdict: byte-equal, equal in meaning, or what differs - never a guess."""
+    import hashlib
+
+    if master is None and worker is None:
+        return {"file": name, "state": "absent", "detail": "on neither side"}
+    if worker is None:
+        return {"file": name, "state": MASTER_ONLY, "detail": "not on the worker"}
+    if master is None:
+        return {"file": name, "state": WORKER_ONLY, "detail": "not on the master"}
+    sha_m, sha_w = hashlib.sha256(master).hexdigest(), hashlib.sha256(worker).hexdigest()
+    if sha_m == sha_w:
+        return {"file": name, "state": SAME, "detail": f"sha256 {sha_m[:16]}"}
+    try:
+        on_master, on_worker = json.loads(master.decode("utf-8-sig")), json.loads(worker.decode("utf-8-sig"))
+    except ValueError:
+        return {"file": name, "state": DIFFERS, "detail": "bytes differ; one side is not readable as JSON"}
+    if on_master == on_worker:
+        return {"file": name, "state": CONTENT_SAME, "detail": "formatting only (same content)"}
+    return {"file": name, "state": DIFFERS, "detail": _what_differs(name, on_master, on_worker)}
+
+
+def _what_differs(name: str, on_master: object, on_worker: object) -> str:
+    """The records that differ, by their key where the catalogue declares one, else the top-level keys."""
+    try:
+        from dbabrain.db import config_sync
+
+        changed = config_sync._changed_keys(config_sync.spec_for(name), on_master, on_worker)
+    except Exception:  # noqa: BLE001 - not catalogued: fall back to the top-level keys.
+        changed = []
+    if not changed and isinstance(on_master, dict) and isinstance(on_worker, dict):
+        changed = sorted(key for key in set(on_master) | set(on_worker) if on_master.get(key) != on_worker.get(key))
+    shown = ", ".join(str(item) for item in changed[:6])
+    return ("content differs" + (f": {shown}" if shown else "")
+            + (f" and {len(changed) - 6} more" if len(changed) > 6 else ""))
+
+
+def compare_data_config(
+    *,
+    host: str,
+    user: str,
+    password: str | None,
+    port: int = 22,
+    from_worker_path: str = DEFAULT_WORKER_DATA_PATH,
+    master_path: str | None = None,
+    files: list[str] | None = None,
+    secret_key: str | None = None,
+    out=None,
+) -> int:
+    """Are the master's ``data/*.json`` and the worker's the same? Reads both; changes nothing on either.
+
+    The operator, 2026-12-07: *master and worker data/ must not differ.* Proving it took a pull of every file into a
+    scratch folder and a ``sha256sum`` inside the container, by hand, before every push (sessions of 12-07 to 12-11).
+    Every file the manifest lets travel is read from the worker - on a sealed worker its opened copy, as the pull
+    reads it - and held to the master's: byte-equal, equal in meaning, or the records that differ. The secret store
+    is left out: it is encrypted per write, so its bytes never match; ``deploy --merge`` compares its refs.
+    Exit 0 when nothing differs, 1 when something does.
+    """
+    stream = out or sys.stdout
+    master_dir = Path(master_path or DEFAULT_MASTER_DATA_PATH)
+    if files:
+        names = list(files)
+    else:
+        from dbabrain.lib.data_files import TRANSFER_LOCAL, load_manifest
+
+        # Every file that travels, either way - not only the runtime-written ones a pull takes back.
+        names = [item.file for item in load_manifest(master_dir)
+                 if item.transfer != TRANSFER_LOCAL and item.file not in SECRET_FILES]
+    client = worker_connect(host, user, password, port, remote_dir=_tool_root_of(from_worker_path),
+                            passphrase=secret_key or None)
+    results: list[dict[str, str]] = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="dbabrain_compare_") as scratch:
+            for name in names:
+                remote = f"{from_worker_path.rstrip('/')}/{name}"
+                worker_bytes = None
+                try:
+                    client.stat(remote)
+                except IOError:
+                    pass
+                else:
+                    local = Path(scratch) / name
+                    client.get(remote, str(local))
+                    worker_bytes = local.read_bytes()
+                master_file = master_dir / name
+                master_bytes = master_file.read_bytes() if master_file.is_file() else None
+                results.append(compare_one(name, master_bytes, worker_bytes))
+    finally:
+        client.close()
+
+    print(f"# compare {master_dir} with {user}@{host}:{from_worker_path} (read only)", file=stream, flush=True)
+    for item in results:
+        if item["state"] != "absent":
+            print(f"  {item['state']:<12} {item['file']:<40} {item['detail']}", file=stream, flush=True)
+    differing = [item for item in results if item["state"] in (DIFFERS, MASTER_ONLY, WORKER_ONLY)]
+    same = sum(1 for item in results if item["state"] in (SAME, CONTENT_SAME))
+    print(f"\n{same} file(s) the same, {len(differing)} differing"
+          + (": " + ", ".join(item["file"] for item in differing) if differing else "") + ".", file=stream, flush=True)
+    return 1 if differing else 0
+
+
+#: Where ``--root-config`` puts the worker's ``config.json`` unless told: under ``runtime/`` (generated,
+#: never committed), beside the master's own and never over it.
+DEFAULT_WORKER_ROOT_CONFIG_COPY = "runtime/worker_config.json"
+
+
+def pull_root_config(
+    *,
+    host: str,
+    user: str,
+    password: str | None,
+    port: int = 22,
+    from_worker_path: str = DEFAULT_WORKER_DATA_PATH,
+    to_path: str | Path | None = None,
+    secret_key: str | None = None,
+    overwrite: bool = False,
+    dry_run: bool = False,
+) -> int:
+    """Copy the worker's tool-root ``config.json`` to *to_path* on the master (G-17, 2.1).
+
+    Reading it for 1.505 took a hand-written command inside the container: this pull reached only
+    ``data/``, while the push side has had ``deploy --type config.json`` since 91177d5a. On a sealed
+    worker the file is ``sealed/config.json.age`` and is opened here (``worker_connect``), with the
+    passphrase. The master's own ``config.json`` is refused as the destination: the two are different
+    files - each names its own store and paths - and a pull that replaced the master's would point it
+    at the worker's.
+    """
+    from dbabrain.lib.paths import TOOL_ROOT
+
+    tool_root = _tool_root_of(from_worker_path)
+    destination = Path(to_path or (Path(TOOL_ROOT) / DEFAULT_WORKER_ROOT_CONFIG_COPY))
+    if destination.resolve() == (Path(TOOL_ROOT) / "config.json").resolve():
+        print(f"ERROR: {destination} is the master's own config.json; the worker's is read beside it "
+              f"(default {DEFAULT_WORKER_ROOT_CONFIG_COPY}), never over it.", flush=True)
+        return 2
+    remote = f"{tool_root.rstrip('/')}/config.json"
+    client = worker_connect(host, user, password, port, remote_dir=tool_root, passphrase=secret_key or None)
+    try:
+        print(f"# pull {user}@{host}:{remote} -> {destination} ({'dry-run' if dry_run else 'copy'})", flush=True)
+        try:
+            remote_stat = client.stat(remote)
+        except IOError:
+            print("  MISSING  config.json (not on worker)", flush=True)
+            return 1
+        if destination.exists() and not overwrite:
+            print(f"  SKIP     config.json ({destination} exists; pass --overwrite)", flush=True)
+            return 0
+        size = getattr(remote_stat, "st_size", None)
+        if size is None:
+            size = getattr(remote_stat, "size", "?")
+        if dry_run:
+            print(f"  WOULD    config.json ({size} bytes)", flush=True)
+            return 0
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        client.get(remote, str(destination))
+        print(f"  COPIED   config.json ({size} bytes) -> {destination}", flush=True)
+    finally:
+        client.close()
     return 0
 
 

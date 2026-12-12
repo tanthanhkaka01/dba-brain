@@ -200,7 +200,40 @@ SETTINGS_FIELDS: tuple[FieldSpec, ...] = (
        "The backup_runbook tool: how to run one backup or restore entry by hand - the exact command "
        "lines, the worker form and the Telegram command, built from the entry's own configuration; a "
        "line that changes something only for an asker whose Telegram level may run it."),
+    # 2.1 (1.569), the operator, 2026-12-11: *give it the full set of tools, read-only*. The MCP server's tools
+    # that only read, run as the MCP server runs them (lib.mcp_calls) - its node file switches one off for both.
+    _f("mcp_read_tools_enabled", "bool", True,
+       "The MCP server's read-only tools (list-targets, list-objects, read-instance, read-object, read-host, "
+       "check-config, check-instance ...): every tool data/mcp_tools.json offers and marks read-only, run as the MCP "
+       "server runs it, read-store left out (store_query is that read). A tool that changes something is never "
+       "offered."),
+    # 2.1 (1.569), the operator, 2026-12-11: *attach the AI Q&A and the feedback box to the report pages*.
+    _f("web_min_level", "int_or_null", 90,
+       "The web console level a signed-in reader needs for the corner box on the report pages - ask the "
+       "assistant, leave feedback, report a page's bug; the box is not drawn for a lower level and its routes "
+       "refuse one. null = no box. The assistant reads the estate's servers, logs and configuration, so the "
+       "shipped level is the console's admin level.", minimum=1, maximum=100),
+    _f("web_answer_wait_seconds", "int", 300,
+       "How long the console waits for the assistant's job to answer a question asked in the box; a question "
+       "not taken by then is withdrawn, and the reader is told.", minimum=10, maximum=3600),
+    _f("web_user_budget_usd_month", "number_or_null", 5.0,
+       "One console reader's money per calendar month, asked from the box; null = none. The system's limits "
+       "hold as well.", minimum=0),
+    _f("web_feedback_per_hour", "int", 5,
+       "Messages one console reader may leave in the box's feedback and bug tabs in an hour.", minimum=1),
 )
+
+#: The chat and user ids of a question asked in the report pages' corner box: ``web:<console username>``
+#: (2.1, 1.569). Never a Telegram id - those are numbers - so the two never share a conversation or a limit.
+WEB_PREFIX = "web:"
+
+
+def web_user(settings: "AiAssistSettings", username: str, name: str) -> "AiUser":
+    """The limits of a console reader asking from the box: ``web_user_budget_usd_month``, nothing else stated -
+    the system's limits and the question's own hold as for everyone."""
+    return AiUser(telegram_user_id=WEB_PREFIX + str(username), name=str(name or username), active=True,
+                  budget_usd_month=settings.values["web_user_budget_usd_month"], budget_usd_day=None,
+                  tokens_month=None, tokens_day=None, requests_day=None)
 
 PRICE_FIELDS: tuple[FieldSpec, ...] = (
     _f("model", "str", "", "The model this row prices."),

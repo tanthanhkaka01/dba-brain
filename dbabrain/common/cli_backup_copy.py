@@ -187,6 +187,20 @@ def _open(login: Any, *, role: str):
 
     if not isinstance(login, dict) or not str(login.get("host") or "").strip():
         raise ValueError(f"{role} must be an object with host, username and a password or key_file.")
+    from dbabrain.common import filecopy
+
+    try:
+        method = filecopy.login_method(login, role=role)
+    except filecopy.FileCopyError as exc:
+        raise ValueError(str(exc)) from None
+    if method == "winrm":
+        # A Windows host reached by WinRM alone (1.510): its staging is made, marked and timed over
+        # PowerShell remoting (remote_exec.WinrmFiles); the files themselves arrive by
+        # fetch-decrypted-file, streamed. It can be a restore's target only, never a copy's source.
+        if role != "target":
+            raise ValueError(f"{role}: a winrm login can be a restore's target only - a copy reads its source over "
+                             "SFTP, which WinRM does not have.")
+        return filecopy._winrm(login, role=role)
     key_file = str(login.get("key_file") or "").strip()
     access: dict[str, Any] = {
         "method": "ssh", "host": str(login["host"]).strip(), "port": int(login.get("port") or 22),

@@ -1,4 +1,9 @@
-WITH io AS
+-- PERFORMANCE_IO_LATENCY (SQL Server 2008 R2): each file's cumulative I/O totals, stored, graded by
+-- nobody (2.1.0) - the same as the modern variant, every row LOGGING. The grading is two store metrics
+-- that difference two of these reads: SQLSERVER_DATA_FILE_READ_LATENCY_INTERVAL (data files' reads) and
+-- PERFORMANCE_LOG_WRITE_INTERVAL (log writes, from PERFORMANCE_LOG_BY_DATABASE). metric_value stays
+-- the since-start average, which the report pages print for what it is.
+;WITH io AS
 (
     SELECT
         CAST(DB_NAME(vfs.database_id) COLLATE DATABASE_DEFAULT AS varchar(256)) AS database_name,
@@ -43,19 +48,10 @@ SELECT
 
     CAST('ms' AS varchar(32)) AS metric_unit,
 
-    -- Graded here, on the same thresholds and with the same caveat as the modern variant: this is
-    -- the average since the engine started, so it catches a persistently slow file and not a spike.
-    -- Keep the two files' CASE identical - a 2008 R2 instance grading differently from the rest of
-    -- the estate is a difference nobody would look for when comparing two servers' reports.
-    CAST(
-        CASE
-            WHEN ISNULL(avg_read_latency_ms, 0) >= 500
-              OR ISNULL(avg_write_latency_ms, 0) >= 500 THEN 'CRITICAL'
-            WHEN ISNULL(avg_read_latency_ms, 0) >= 200
-              OR ISNULL(avg_write_latency_ms, 0) >= 200 THEN 'WARNING'
-            ELSE 'OK'
-        END AS varchar(16)
-    ) AS status,
+    -- Not graded (2.1.0), as the modern variant: the average since the engine started neither clears
+    -- nor catches today. Keep the two files alike - a 2008 R2 instance stored differently from the rest
+    -- of the estate is a difference nobody would look for when comparing two servers' reports.
+    CAST('LOGGING' AS varchar(16)) AS status,
 
     CAST(
           'database=' + database_name

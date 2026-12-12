@@ -6,9 +6,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from dbabrain.lib import event_policy, health_model
+from dbabrain.lib import event_policy, health_model, metric_status
 from dbabrain.lib.config import StoreConfig
 from dbabrain.db import backend as backend_mod
+from dbabrain.db import store_keys
 from dbabrain.db.backend import StoreTarget
 from dbabrain.db.store import utc_now_text
 from dbabrain.db.metric_results import MetricResult
@@ -16,7 +17,11 @@ from dbabrain.db.metric_results import MetricResult
 
 #: Bumped when this store's tables or additive migrations change, so
 #: dbabrain.db.backend.remote_schema_is_current can skip the DDL when nothing has.
-METRIC_SCHEMA_VERSION = 3
+METRIC_SCHEMA_VERSION = 6
+#: Version 5 (2.1.0): metric_results.status held to dbabrain.lib.metric_status.RESULT_STATUSES by a
+#: CHECK - see hold_results_to_the_stored_statuses.
+#: Version 6 (2.1.0, 1.531): the metric tables' foreign keys to metric_runs - dbabrain.db.store_keys.
+STATUS_CHECK = "ck_metric_results_status"
 
 
 class MetricStore:
@@ -99,7 +104,13 @@ class MetricStore:
                 from dbabrain.db.archive_keys import key_sqlite_archives
 
                 key_sqlite_archives(conn)
-            backend_mod.record_schema_version(conn, "MetricStore", METRIC_SCHEMA_VERSION)
+                held = True
+            else:
+                held = hold_results_to_the_stored_statuses(conn)
+                held = store_keys.hold_foreign_keys(conn, store_keys.METRIC_TABLES) and held
+            # A CHECK or key not yet in place leaves the version where it was, so the next process tries again.
+            if held:
+                backend_mod.record_schema_version(conn, "MetricStore", METRIC_SCHEMA_VERSION)
         backend_mod.mark_schema_ready("MetricStore", self.target)
 
     # ------------------------------------------------------------------ #
@@ -653,41 +664,143 @@ class MetricStore:
             ).fetchone()
         return str(row["collected_at"]) if row else None
 
-    def fetch_previous_read(self, *, target_id: str, metric_code: str, before: str) -> list[sqlite3.Row]:
-        """The rows of the newest read of one metric on one target made before ``before`` - the
-        baseline a change alert holds the new read to (``lib.change_alert``, 0.38.0).
+    def fetch_reads(
+        self,
+        *,
+        metric_code: str,
+        target_id: str | None = None,
+        server_id: str | None = None,
+        items: list[str] | None,
+        statuses: list[str],
+        reads: int,
+        newer_than: str,
+        before: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """The rows of the newest ``reads`` reads of one metric - what a ``store_reads`` declaration hands a
+        collector (2.1.0, plan 20261211_plan_metrics_read_from_the_store.md).
 
-        A read that failed is never a baseline: its one row has no item and is not OK, and comparing
-        against it would report every item as new on the next good read. An **empty** good read
-        (itemless, OK - ``empty_result_is_ok``) is one: nothing was there. Change rows written by an
-        earlier comparison are events, not inventory, and are left out of both the choice and the rows.
+        One generic read, no metric named in it: by ``target_id`` (``same``) or by ``server_id``
+        (``same_server``), so ``ix_metric_results_target_metric_time`` or
+        ``ix_metric_results_server_metric_time`` answers it. A read is one ``collected_at``; only rows of
+        ``statuses`` and of ``items`` (``None``: every item) count, collected at ``newer_than`` or later and
+        before ``before`` when given. A failed read - its one row has no item and is not OK - is never a
+        read, whatever ``statuses`` say. The live table only: what a collector compares is recent, and
+        ``metric_results_archive`` holds what is older than any declaration may ask for.
+
+        Rows newest read first, each read's rows in the order they were stored:
+        ``{result_id, target_id, collected_at, metric_code, metric_item, metric_value, metric_unit, status,
+        message}``.
         """
+        if bool(target_id) == bool(server_id):
+            raise ValueError("fetch_reads takes target_id or server_id, one of them.")
+        wanted = sorted({str(status).strip().upper() for status in statuses if str(status).strip()})
+        if reads < 1 or not wanted:
+            return []
+        conditions = ["target_id = ?" if target_id else "server_id = ?", "metric_code = ?", "collected_at >= ?"]
+        params: list[Any] = [target_id or server_id, metric_code, newer_than]
+        if before:
+            conditions.append("collected_at < ?")
+            params.append(before)
+        conditions.append(f"upper(COALESCE(status, '')) IN ({', '.join('?' for _ in wanted)})")
+        params.extend(wanted)
+        conditions.append("(metric_item IS NOT NULL OR upper(COALESCE(status, '')) IN ('OK', 'LOGGING'))")
+        if items is not None:
+            names = sorted({str(item) for item in items})
+            if not names:
+                return []
+            conditions.append(f"metric_item IN ({', '.join('?' for _ in names)})")
+            params.extend(names)
+        where = " AND ".join(conditions)
         self.initialize()
         with self.connect() as conn:
-            newest = conn.execute(
-                """
+            moments = [row["collected_at"] for row in conn.execute(
+                f"""
                 SELECT collected_at
                 FROM metric_results
-                WHERE target_id = ? AND metric_code = ? AND collected_at < ?
-                  AND COALESCE(metric_unit, '') <> 'change'
-                  AND (metric_item IS NOT NULL OR upper(COALESCE(status, '')) IN ('OK', 'LOGGING'))
-                ORDER BY collected_at DESC, result_id DESC
-                LIMIT 1;
+                WHERE {where}
+                GROUP BY collected_at
+                ORDER BY collected_at DESC
+                LIMIT ?;
                 """,
-                (target_id, metric_code, before),
-            ).fetchone()
-            if not newest:
+                (*params, int(reads)),
+            ).fetchall()]
+            if not moments:
                 return []
+            rows = conn.execute(
+                f"""
+                SELECT result_id, target_id, collected_at, metric_code, metric_item, metric_value,
+                       metric_unit, status, message
+                FROM metric_results
+                WHERE {where} AND collected_at IN ({', '.join('?' for _ in moments)})
+                ORDER BY collected_at DESC, result_id;
+                """,
+                (*params, *moments),
+            ).fetchall()
+        return [{key: row[key] for key in ("result_id", "target_id", "collected_at", "metric_code", "metric_item",
+                                           "metric_value", "metric_unit", "status", "message")} for row in rows]
+
+    def reported_event_items(self, *, target_id: str, metric_code: str, items: list[str]) -> set[str]:
+        """The ``event`` items among ``items`` an earlier report already told for this target and metric.
+
+        An event row names something that happened once - a restart, keyed by when it came back up - and
+        its collector reads it again on every pass while it stays in its look-back window, each read stored
+        like any read. Telling it once is the report side's (the operator, 2026-12-11): a level report marks
+        the rows it told (``daily_report_created``), and an event whose item a marked row already holds was
+        told. Rows moved to ``metric_results_archive`` are older than any look-back the event collectors
+        state, so this table alone is asked.
+        """
+        wanted = sorted({str(item) for item in items if item})
+        if not wanted:
+            return set()
+        self.initialize()
+        marks = ", ".join("?" for _ in wanted)
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT DISTINCT metric_item
+                FROM metric_results
+                WHERE target_id = ? AND metric_code = ? AND metric_unit = 'event'
+                  AND daily_report_created = TRUE AND metric_item IN ({marks});
+                """,
+                (target_id, metric_code, *wanted),
+            ).fetchall()
+        return {str(row["metric_item"]) for row in rows}
+
+    def restart_event_rows(self, *, since: str, server_id: str | None = None) -> list[sqlite3.Row]:
+        """The restart events (``HOST_RESTART`` / ``INSTANCE_RESTART``, unit ``event``) stored since
+        ``since``, of one server or all - what a restart message counts as "told before" and what the
+        pages' red block lists (1.557)."""
+        self.initialize()
+        sql = """
+            SELECT result_id, target_id, server_id, ip, db_type, metric_code, metric_item, metric_value,
+                   metric_unit, status, message, collected_at
+            FROM metric_results
+            WHERE metric_code IN ('HOST_RESTART', 'INSTANCE_RESTART') AND metric_unit = 'event'
+              AND collected_at >= ?
+        """
+        params: list[Any] = [since]
+        if server_id:
+            sql += " AND server_id = ?"
+            params.append(server_id)
+        with self.connect() as conn:
+            return list(conn.execute(sql + " ORDER BY collected_at, result_id;", tuple(params)).fetchall())
+
+    def failed_rows_between(self, *, server_id: str, start: str, end: str, limit: int = 2000) -> list[sqlite3.Row]:
+        """One server's reads that were not OK between two moments - the alerts a restart caused, which
+        its message names as part of it (1.557)."""
+        self.initialize()
+        with self.connect() as conn:
             return list(conn.execute(
                 """
-                SELECT collected_at, metric_item, metric_value, metric_unit, status, message
+                SELECT metric_code, metric_unit, metric_item, status, message, collected_at
                 FROM metric_results
-                WHERE target_id = ? AND metric_code = ? AND collected_at = ?
-                  AND COALESCE(metric_unit, '') <> 'change'
-                ORDER BY result_id;
+                WHERE server_id = ? AND collected_at >= ? AND collected_at <= ?
+                  AND upper(COALESCE(status, '')) NOT IN ('OK', 'LOGGING')
+                ORDER BY collected_at
+                LIMIT ?;
                 """,
-                (target_id, metric_code, newest["collected_at"]),
-            ))
+                (server_id, start, end, int(limit)),
+            ).fetchall())
 
     def latest_successful_result_time(self, *, target_id: str, metric_code: str) -> str | None:
         self.initialize()
@@ -809,10 +922,29 @@ class MetricStore:
         self.initialize()
         with self.connect() as conn:
             rows = conn.execute(
+                # A collection that failed writes its row with no item: it names no database, and
+                # str(None) would have been read as one called "None" (1.533).
                 "SELECT server_id, metric_item, metric_value FROM metric_results "
-                "WHERE metric_code = ? AND collected_at >= ? ORDER BY collected_at, result_id;",
+                "WHERE metric_code = ? AND collected_at >= ? AND metric_item IS NOT NULL "
+                "ORDER BY collected_at, result_id;",
                 (metric_code, since)).fetchall()
         return {(str(row["server_id"]), str(row["metric_item"])): str(row["metric_value"] or "") for row in rows}
+
+    def mount_readings(self, *, server_ids: list[str], since: str) -> list[sqlite3.Row]:
+        """Every ``OS_DISK_USAGE`` reading of a mount (an item that is a path) of the given hosts since ``since``,
+        oldest first: ``server_id``, ``metric_item``, ``message``, ``collected_at``. The backup and restore pages
+        read their repositories' size and the filesystem's growth from it (2.1, 1.564) - only the repository
+        hosts', never every server's disks."""
+        if not server_ids:
+            return []
+        self.initialize()
+        marks = ",".join("?" for _ in server_ids)
+        with self.connect() as conn:
+            return conn.execute(
+                "SELECT server_id, metric_item, message, collected_at FROM metric_results "
+                f"WHERE metric_code = 'OS_DISK_USAGE' AND server_id IN ({marks}) AND collected_at >= ? "
+                "AND metric_item LIKE '/%' ORDER BY collected_at, result_id;",
+                (*server_ids, since)).fetchall()
 
     def fetch_alert_results(
         self,
@@ -1057,6 +1189,74 @@ ARCHIVE_HISTORY_INDEX = "ix_metric_results_archive_server_metric_time"
 ARCHIVE_HISTORY_INDEX_COLUMNS = "server_id, metric_code, collected_at"
 
 
+#: The non-stored statuses the live table held when the CHECK came (2026-12-10: 4072 WARN), and what
+#: each is stored as. UNKNOWN is history from before 2026-07-28 that the readers always took for a
+#: warning; NULL never occurred and would be a collection with nothing to say.
+LEGACY_STATUS_AS = {"WARN": "WARNING", "UNKNOWN": "WARNING", None: "NO_DATA"}
+
+
+def hold_results_to_the_stored_statuses(conn: Any) -> bool:
+    """Bring a PostgreSQL store's ``metric_results.status`` to one vocabulary and hold it there.
+
+    ``CREATE TABLE IF NOT EXISTS`` leaves a table made before version 5 without the CHECK, so it is
+    added here - run twice, it changes nothing. In order:
+
+    1. Every status the table holds, read through ``ix_metric_results_status`` one value at a time
+       (a loose index scan: a handful of index probes, never the 19 GB table).
+    2. Each one outside :data:`metric_status.RESULT_STATUSES` rewritten through the same index
+       (:data:`LEGACY_STATUS_AS`; any other word to ``ERROR``). This comes first because a CHECK
+       added ``NOT VALID`` is still checked on every UPDATE - and the report marks old rows
+       (``daily_report_created``), which a single row left ``WARN`` would then fail.
+    3. The CHECK added ``NOT VALID``: from then on every insert and update is held to it, and step 2
+       has already made the old rows pass. ``VALIDATE CONSTRAINT`` would read the whole table to
+       prove it again, so it is not run here; an operator can, in a quiet hour.
+
+    ``ALTER TABLE`` needs the table's strongest lock for an instant, and the table is written all
+    the time: behind a long report read, every insert would queue behind the ALTER. So it waits at
+    most five seconds, in a savepoint, and gives up rather than stall collection - answering False,
+    and the caller leaves the schema version alone so the next process tries again.
+
+    The archive is left as it is: it has no index on ``status`` to rewrite it by, nothing writes to
+    its old rows, and every row it gains from now on comes from the live table, already held.
+    """
+    present = conn.execute(
+        "SELECT 1 AS present FROM pg_constraint WHERE conname = ? AND conrelid = 'metric_results'::regclass",
+        (STATUS_CHECK,)).fetchone()
+    if present:
+        return True
+    held_by_index = conn.execute(
+        "WITH RECURSIVE seen AS ("
+        " SELECT min(status) AS status FROM metric_results"
+        " UNION ALL"
+        " SELECT (SELECT min(status) FROM metric_results WHERE status > seen.status) FROM seen"
+        " WHERE seen.status IS NOT NULL)"
+        " SELECT status FROM seen WHERE status IS NOT NULL").fetchall()
+    statuses: list[str | None] = [row["status"] for row in held_by_index]
+    if conn.execute("SELECT 1 AS present FROM metric_results WHERE status IS NULL LIMIT 1").fetchone():
+        statuses.append(None)
+    for status in statuses:
+        if metric_status.is_stored(status):
+            continue
+        stored = LEGACY_STATUS_AS.get(status)
+        if stored is None:
+            normalized = metric_status.normalize(status)
+            stored = normalized if metric_status.is_stored(normalized) else "ERROR"
+        if status is None:
+            conn.execute("UPDATE metric_results SET status = ? WHERE status IS NULL", (stored,))
+        else:
+            conn.execute("UPDATE metric_results SET status = ? WHERE status = ?", (stored, status))
+    conn.execute("SAVEPOINT metric_status_check")
+    try:
+        conn.execute("SET LOCAL lock_timeout = '5s'")
+        conn.execute(f"ALTER TABLE metric_results ADD CONSTRAINT {STATUS_CHECK} "
+                     f"CHECK ({metric_status.check_sql()}) NOT VALID")
+    except Exception:  # noqa: BLE001 - a lock not had in 5 s; the next process tries again
+        conn.execute("ROLLBACK TO SAVEPOINT metric_status_check")
+        return False
+    conn.execute("RELEASE SAVEPOINT metric_status_check")
+    return True
+
+
 def history_view_sql(*, sqlite: bool) -> str:
     """The view's DDL - SQLite has no ``OR REPLACE`` for a view, PostgreSQL no ``IF NOT EXISTS``."""
     head = f"CREATE VIEW IF NOT EXISTS {HISTORY_VIEW}" if sqlite else f"CREATE OR REPLACE VIEW {HISTORY_VIEW}"
@@ -1095,7 +1295,9 @@ CREATE TABLE IF NOT EXISTS metric_results
     metric_item VARCHAR(4000),
     metric_value VARCHAR(4000),
     metric_unit VARCHAR(4000),
-    status VARCHAR(4000),
+    -- One vocabulary, dbabrain.lib.metric_status.RESULT_STATUSES (version 5, 2.1.0).
+    status VARCHAR(4000) NOT NULL CONSTRAINT ck_metric_results_status
+        CHECK (status IS NOT NULL AND status IN ('OK', 'LOGGING', 'WARNING', 'CRITICAL', 'ERROR', 'NO_DATA')),
     importance INTEGER,
     message TEXT,
     collected_at TIMESTAMPTZ NOT NULL,
@@ -1115,6 +1317,12 @@ CREATE INDEX IF NOT EXISTS ix_metric_results_target_id ON metric_results(target_
 CREATE INDEX IF NOT EXISTS ix_metric_results_metric_code ON metric_results(metric_code);
 CREATE INDEX IF NOT EXISTS ix_metric_results_server_metric_time
     ON metric_results(server_id, metric_code, collected_at);
+-- Which metric is due reads the newest row of each (target, metric) (latest_result_times). Without this
+-- index PostgreSQL walks ix_metric_results_collected_at backwards for it: instant while every pair
+-- has a recent row, a scan of the whole table (~15 million rows) for a pair that has none - a new
+-- metric. INSTANCE_CLOCK, 2026-12-05, held all four metrics passes for 13 minutes on it.
+CREATE INDEX IF NOT EXISTS ix_metric_results_target_metric_time
+    ON metric_results(target_id, metric_code, collected_at);
 CREATE INDEX IF NOT EXISTS ix_metric_results_status ON metric_results(status);
 CREATE INDEX IF NOT EXISTS ix_metric_results_importance ON metric_results(importance);
 

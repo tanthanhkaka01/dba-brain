@@ -150,7 +150,8 @@ def read_answer(answer: Mapping[str, Any] | None, items: list[dict[str, Any]], *
     """A ``delete-verified-files`` (or ``delete-empty-folders``) answer, per item asked for.
 
     ``{"deleted": [...], "already_gone": [...], "not_deleted": [{"path", "status", "reason"}]}`` -
-    an item the answer does not mention is ``not answered``, never assumed done.
+    an item the answer does not mention is ``not answered``, never assumed done. A ``not_deleted`` item
+    also carries ``size_bytes_found`` / ``sha256_found`` when the host read them.
     """
     lines = {str(line.get("path")): line for line in
              ((answer or {}).get("files") or (answer or {}).get("folders") or [])}
@@ -165,6 +166,12 @@ def read_answer(answer: Mapping[str, Any] | None, items: list[dict[str, Any]], *
         elif status == "skipped":
             out.setdefault("would_delete", []).append(item["path"])
         else:
-            out["not_deleted"].append({"path": item["path"], "status": status or "not answered",
-                                       "reason": str(line.get("reason") or error or "")})
+            kept = {"path": item["path"], "status": status or "not answered",
+                    "reason": str(line.get("reason") or error or "")}
+            # What the host found where the file lies, when it read it (1.510): a caller records a copy
+            # whose bytes no longer match by the hash itself, never by reading the reason's words.
+            for found in ("size_bytes_found", "sha256_found"):
+                if line.get(found) is not None:
+                    kept[found] = line[found]
+            out["not_deleted"].append(kept)
     return out

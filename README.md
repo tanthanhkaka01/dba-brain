@@ -55,7 +55,7 @@ is behind a bearer token. What leaves in each case, and what is redacted first:
 | --- | --- |
 | **Health metrics** | Over a hundred metrics across four engines: availability, capacity, performance, recoverability, security, maintenance. Collected and normalised into one shape. |
 | **Graded, not dumped** | Every measurement is graded against a policy you wrote. You read a verdict (OK, WARNING, CRITICAL) and pull the evidence only for what came back bad. |
-| **Backups proven by restore** | Runs backups, restores them onto a disposable target, verifies the result and records what was proven and when. The restore is the proof. |
+| **Backups proven by restore** | Proven Backup: runs backups, copies them off the database host and seals them, re-reads what it keeps, restores them onto a disposable target, verifies the result and records what was proven and when. The restore is the proof. |
 | **Scheduled SQL** | Your own SQL, on a schedule or on request, against approved targets, delivered as text or a spreadsheet. The SQL is a reviewable file, never a string in configuration. |
 | **Reports** | Fleet inventory, per-server metrics, index usage and SLA pages, with a freshness gate so a stale number is never reported as a current one. |
 | **SLA / SLO** | Indicators computed from stored measurement history, objectives evaluated with an error budget, and how much of it is left. |
@@ -184,7 +184,7 @@ store, and reports and alerts are built from there.
 
 <!-- Every picture in this file is named by its full URL, on purpose: PyPI shows this page too, and
      a relative image path renders there as a broken picture.
-     `tests/test_the_readme_shows_pictures_that_ship.py` holds each URL to a file under docs/img. -->
+     `tests/tree/test_the_readme_shows_pictures_that_ship.py` holds each URL to a file under docs/img. -->
 ![One run, end to end: a caller starts an app, the app asks transport, transport starts common.cli, common.cli reaches your estate; results land in the runtime store, and reports are built from it](https://raw.githubusercontent.com/tanthanhkaka01/dba-brain/main/docs/img/one-run-end-to-end.svg)
 
 Every command answers in the same envelope, whether the work succeeded or not:
@@ -207,11 +207,18 @@ Every command answers in the same envelope, whether the work succeeded or not:
 | --- | --- | --- | --- | --- |
 | over a hundred metrics, four engines | one shape for every engine | against your policy in `data/*.json` | the runtime store | by severity and error budget |
 
-### A backup is proven by restoring it
+### Proven Backup: a backup counts once it is restored
 
-| 1. Backup | 2. Copy | 3. Restore | 4. Verify | 5. Record | 6. Clean up |
-| --- | --- | --- | --- | --- | --- |
-| full / diff / log | to a disposable target | latest or a point in time | the result | what was proven, and when | and apply retention |
+dbabrain's backup and restore model is **Proven Backup**: five stages, each proven by bytes and SHA-256,
+the last by the engine itself.
+
+| 1. Backup | 2. Offload | 3. Seal | 4. Scrub | 5. Restore drill |
+| --- | --- | --- | --- | --- |
+| full / diff / log, each file catalogued with its bytes and SHA-256 | copied off the database host to a repository, hashed there; the source released only after | encrypted with `age` for a public key the repository cannot decrypt with, decrypted back to prove it | older files re-hashed, ransomware markers looked for; a hit locks every delete | restored onto a disposable target, latest or a point in time, the databases opened and checked by the engine, the result recorded |
+
+What it meets and what it does not - CIS Controls v8 Control 11 and the 3-2-1-1-0 rule - is in
+[docs/08](./docs/08_backup_restore_app.md#the-model-proven-backup): the copies are off-host and sealed,
+not yet isolated or immutable.
 
 Each engine, step by step on dbabrain.dev:
 [SQL Server](https://dbabrain.dev/en/sql-server-backup-verification/) ·
@@ -242,14 +249,14 @@ Ordered to match the reference docs; the **ORD** number links to each one.
 | [12](./docs/12_webhost_app.md) | Web host | app | `dbabrain/webhost`, `data/webhost_config.json` | Serves the rendered reports over HTTP and hosts the console. Publishes files; never generates them. |
 | [13](./docs/13_common.md) | **Common** — shared operations | shared layer | `dbabrain/common` | Reaching a host, running SQL, moving a file, rotating a password, confirming something dangerous. Every command takes one JSON object. **Invoked as a CLI, never imported.** |
 | [14](./docs/14_lib.md) | **Lib** — shared rules | shared layer | `dbabrain/lib` | Values and rules that are pure functions of their arguments: time windows, notify routing, severity, formatting. Imports nothing from the rest of the project. **Only ever imported, never run as a CLI.** |
-| [16](./docs/16_mcp_app.md) | MCP server | app | `dbabrain/mcp`, `data/mcp_tools.json` | dbabrain for Claude Desktop and Claude Code on your own machine: the `common.cli` commands (grouped where one request serves several - 94 tools in 1.3.0) and the runtime store as MCP tools, each command's own gate kept, every answer redacted and capped. |
+| [16](./docs/16_mcp_app.md) | MCP server | app | `dbabrain/mcp`, `data/mcp_tools.json` | dbabrain for Claude Desktop and Claude Code on your own machine: the `common.cli` commands and the runtime store as 49 MCP tools, one per object (`<verb>-<object>`, each command an operation of one), each command's own gate kept, every answer redacted and capped. |
 | [15](./docs/15_transport.md) | **Transport** — the one client | shared layer | `dbabrain/transport` | Starts `common.cli` and `db.cli` for every component: `lib` builds the command and reads the answer, this runs the process between them. Imports only `lib`. |
 
 **Sixteen components, and the list is closed.** Eleven apps and five shared layers, as the Kind column
 says; anything new is one of them or a seventeenth ORD with its own directory and its own doc.
 
 > **Every component has a doc, and every doc has a component.** One `docs/NN_*.md` per package,
-> both directions, enforced by `tests/test_docs_cover_every_component.py`. A component is not
+> both directions, enforced by `tests/tree/test_docs_cover_every_component.py`. A component is not
 > finished until its doc exists.
 >
 > That is a claim few projects can make, and it was written the hard way: one shared layer reached
@@ -275,9 +282,10 @@ python -m venv .venv
 | `[oracle]` | Oracle — no client library needed for 12.1 and newer |
 | `[mssql]` | SQL Server — **also needs Microsoft's system ODBC driver** |
 | `[ssh]`, `[winrm]` | OS-level metrics and maintenance on Linux / Windows targets |
+| `[wmi]` | old Windows hosts with neither SSH nor WinRM (Windows Server 2003), over WMI (`cmd_access.method: "wmi"`) - a Linux node only |
 | `[ai]` | the AI assistant |
 | `[mcp]` | `dbabrain mcp serve` and `dbabrain mcp connect` |
-| `[all]` | everything |
+| `[all]` | everything but `[wmi]` |
 
 Full instructions, including the two prerequisites that are not pip-installable and the container
 image: **[`docs/installation.md`](./docs/installation.md)**.
@@ -323,8 +331,8 @@ connections.*
 cover.*
 
 A repository cannot show you an HTML page — GitHub renders `.html` as source — so they are published
-as a site by [`.github/workflows/pages.yml`](./.github/workflows/pages.yml), or you can serve the
-folder yourself:
+at [dbabrain.dev/reports/](https://dbabrain.dev/reports/) (from 2.1; GitHub Pages served them before), or you can serve
+the folder yourself:
 
 ```bash
 cd examples/showcase
@@ -699,9 +707,15 @@ The suite is **offline**: no database, no network, no delivery. That is why it r
 why you can refactor with it.
 
 ```bash
-.venv/bin/python -m pytest tests -q                    # full suite
-.venv/bin/python -m pytest tests/test_<area>.py -q     # while developing
+.venv/bin/python -m pytest tests -q                         # full suite
+.venv/bin/python -m pytest tests/<component> -q             # one component: tests/metrics, tests/mcp ...
+.venv/bin/python -m pytest tests -q -m guard                # the guards of docs/rules.md
 ```
+
+Each file sits in the folder of the `dbabrain` package it tests (`tests/<package>/`), the guards of the tree as a whole
+in `tests/tree/`. Each test also carries its file's kind as a marker - `guard` (named in `docs/rules.md`), `contract`
+(a shape others rely on), `case` (written for one ORD, incident or bench case) or `unit` - read by `tests/kinds.py`
+from what the tree already says, never written on a test by hand.
 
 Tests read as prose — a module docstring explaining *why the behaviour matters*, then test names
 that are sentences.

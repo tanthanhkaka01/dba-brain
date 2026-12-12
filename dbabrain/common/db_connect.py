@@ -425,7 +425,7 @@ def parameter_style(db_type: str, connection: Any = None) -> str:
 
     Lives here rather than next to the caller that binds values because it is a fact about the
     *driver*, and which driver answers is this module's decision — the guard in
-    ``tests/test_app_database_drivers.py`` exists to stop that knowledge being copied a third
+    ``tests/common/test_app_database_drivers.py`` exists to stop that knowledge being copied a third
     time.
 
     **Pass the connection.** The style is a property of the driver that actually answered, and

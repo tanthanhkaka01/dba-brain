@@ -59,8 +59,8 @@ rman_out="$(printf '%s\n' "$RMAN_IN" | $DOCKER exec -i "$container" bash -lc 'rm
 read -r -d '' SQL_IN <<'SQLEOF'
 set head off feedback off pagesize 0 lines 400 trimspool on serveroutput off echo off
 select 'DBROW|'||open_mode||'|'||database_role||'|'||log_mode||'|'||force_logging||'|'||name from v$database;
-select 'FRA|'||nvl(to_char(round(space_used/nullif(space_limit,0)*100,1)),'0')||'|'||nvl(to_char(round(space_limit/1024/1024)),'0') from v$recovery_file_dest;
-select 'DBBK|'||nvl(to_char(max(completion_time),'YYYY-MM-DD HH24:MI'),'NONE')||'|'||nvl(to_char(round((sysdate-max(completion_time))*24,1)),'-1') from v$backup_set where backup_type in ('D','I');
+select 'FRA|'||nvl(to_char(round((space_used-space_reclaimable)/nullif(space_limit,0)*100,1)),'0')||'|'||nvl(to_char(round(space_limit/1024/1024)),'0')||'|'||nvl(to_char(round(space_used/nullif(space_limit,0)*100,1)),'0') from v$recovery_file_dest;
+select 'DBBK|'||nvl(to_char(max(completion_time),'YYYY-MM-DD HH24:MI'),'NONE')||'|'||nvl(to_char(round((sysdate-max(completion_time))*24,1)),'-1') from v$backup_datafile where file# > 0;
 select 'ARCHBK|'||nvl(to_char(max(s.completion_time),'YYYY-MM-DD HH24:MI'),'NONE')||'|'||nvl(to_char(round((sysdate-max(s.completion_time))*24,1)),'-1') from v$backup_set s where s.backup_type='L';
 select 'CTLBK|'||nvl(to_char(max(completion_time),'YYYY-MM-DD HH24:MI'),'NONE')||'|'||nvl(to_char(round((sysdate-max(completion_time))*24,1)),'-1') from v$backup_set where controlfile_included='YES';
 select 'EXPBK|'||to_char(count(*)) from v$backup_piece where status='X';
@@ -103,13 +103,23 @@ st="WARNING"; [ "$force_logging" = "YES" ] && st="OK"
 add_row "force_logging" "$force_logging" "null" "$st" "force_logging=${force_logging}"; bump "$st"
 
 # --- FRA usage ---
-fra="$(get FRA)"; fra_pct="${fra%%|*}"; fra_limit="${fra#*|}"
+# Graded on what Oracle cannot free (used - reclaimable), as LOG_FILE_SPACE's 007 does (2.1.0). The
+# recovery area is meant to fill: Oracle deletes reclaimable files (obsolete backups, archived logs
+# already backed up) when it needs the room, and its own FRA alert counts them as free. Graded on the
+# gross figure, a healthy FRA keeping obsolete backups until needed read CRITICAL. The gross percent
+# stays in the message. Thresholds are the metric's collector_env (85 / 95, 007's numbers).
+fra_warn="${ORACLE_FRA_WARN_PCT:-85}"; fra_crit="${ORACLE_FRA_CRIT_PCT:-95}"
+fra="$(get FRA)"; IFS='|' read -r fra_pct fra_limit fra_gross <<< "$fra"
 st="OK"
-if awk "BEGIN{exit !((${fra_pct:-0})+0 >= 90)}"; then st="CRITICAL";
-elif awk "BEGIN{exit !((${fra_pct:-0})+0 >= 80)}"; then st="WARNING"; fi
-add_row "fra_pct" "${fra_pct:-0}" "percent" "$st" "FRA ${fra_pct:-0}% of ${fra_limit:-0} MB"; bump "$st"
+if awk "BEGIN{exit !((${fra_pct:-0})+0 >= ${fra_crit})}"; then st="CRITICAL";
+elif awk "BEGIN{exit !((${fra_pct:-0})+0 >= ${fra_warn})}"; then st="WARNING"; fi
+add_row "fra_pct" "${fra_pct:-0}" "percent" "$st" "FRA ${fra_pct:-0}% unreclaimable (${fra_gross:-0}% used, reclaimable files included) of ${fra_limit:-0} MB; warning ${fra_warn}%, critical ${fra_crit}%"; bump "$st"
 
 # --- Backup ages (hours). age=-1 means no backup found. ---
+# The database backup is the newest datafile backup (v$backup_datafile, file# > 0) since 2.1.0, as
+# BACKUP_AGE's 005 reads it. v$backup_set type 'D' also holds controlfile and spfile autobackups,
+# which with CONTROLFILE AUTOBACKUP ON follow every archivelog backup - so the "database backup"
+# read minutes old for ever while no datafile had been backed up.
 age_row() { # item raw_key warn_hours crit_hours label none_status
     local item="$1" key="$2" warn="$3" crit="$4" label="$5" none_status="$6"
     local raw ts age st

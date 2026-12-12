@@ -104,7 +104,7 @@ DEFAULT_POST_START_TIMEOUT = 900
 # health + post-start budget must finish inside that, with room left for the image pull and
 # `compose up` — otherwise the run is killed mid-step and the operator gets a blunt "timed
 # out" instead of the provisioner's own message saying which step failed and how to resume.
-# Kept in sync by tests/test_docker_db_oracle_remote.py.
+# Kept in sync by tests/common/test_docker_db_oracle_remote.py.
 CALLER_BUDGET_SECONDS = 3600
 PULL_AND_STARTUP_ALLOWANCE = 600
 

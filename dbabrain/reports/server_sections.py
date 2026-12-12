@@ -723,7 +723,7 @@ def build_server_detail(model: dict | None) -> dict:
     query is added. Where the inventory prints a few of a block's fields (the host: five), this
     prints every field the block holds.
 
-    ``tests/test_the_server_page_carries_everything_the_inventory_says_about_a_server.py`` holds
+    ``tests/reports/test_the_server_page_carries_everything_the_inventory_says_about_a_server.py`` holds
     the page to every per-server field the inventory's template reads.
     """
     m = model or {}

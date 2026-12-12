@@ -14,7 +14,7 @@ it, the same rule every shared operation follows.
 **It describes; it does not decide.** Nothing in the scheduler, the parsers or the validators reads
 this file, and editing it changes nothing an app does. That makes it exactly the kind of file
 ``data/README.md`` warns about — config nothing acts on — which is why
-``tests/test_shared_config_objects_reference.py`` checks it against the code it describes: a field
+``tests/lib/test_shared_config_objects_reference.py`` checks it against the code it describes: a field
 added to :class:`dbabrain.lib.time_window.TimeWindow` and not to this file fails the suite. A
 reference that cannot drift is worth having; one that can is a lie with a schema.
 """
@@ -453,10 +453,10 @@ def site_file(root: Path, site: dict[str, Any]) -> Path | None:
     return next((home for home in homes if home.is_file()), None)
 
 
-def retention_disagreements(root: Path) -> list[dict[str, str]]:
-    """A backup job and its entry stating two different ``cleanup_retention`` values for one folder
-    (0.35.0, 1.232): the job's applies, and a reader cannot tell which was meant."""
-    from dbabrain.lib import cleanup_retention
+def misplaced_backup_fields(root: Path) -> list[dict[str, str]]:
+    """A backup job stating a field of its entry (1.518, which replaced 1.232's job / entry retention
+    disagreement): read on the entry only, so the job's copy is refused in its run."""
+    from dbabrain.lib.restore import stated as restore_stated
 
     path = root / "restore_config.json"
     if not path.is_file():
@@ -472,10 +472,12 @@ def retention_disagreements(root: Path) -> list[dict[str, str]]:
         for job in entry.get("jobs") or []:
             if not isinstance(job, dict):
                 continue
-            why = cleanup_retention.job_entry_disagreement(job, entry)
-            if why:
+            # One place per field (1.518): an entry's field on its job is refused in that job's run.
+            for name in restore_stated.misplaced(job, kind=restore_stated.BACKUP_JOB):
                 found.append(_finding("value", f"restore_config.json:backups[{entry.get('backup_id')}]"
-                                               f".jobs[{job.get('job')}]", cleanup_retention.FIELD, why))
+                                               f".jobs[{job.get('job')}]", name,
+                                      "an entry's field stated on its job - it is read on the entry only; "
+                                      "upgrade-config step one-place moves it"))
     return found
 
 
@@ -553,7 +555,7 @@ def check_data_dir(data_dir: str | Path | None = None) -> dict[str, Any]:
 
     # A violation since 0.27.0 (rules R50): the record is refused where it is used.
     findings.extend(fallbacks(root))
-    findings.extend(retention_disagreements(root))
+    findings.extend(misplaced_backup_fields(root))
     return {
         "data_dir": str(root),
         "records_walked": checked_records,

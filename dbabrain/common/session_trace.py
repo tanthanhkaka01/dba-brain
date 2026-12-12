@@ -26,6 +26,12 @@ Nothing here is AX-specific except the `context_info` convention: the DMV half w
 Server, and a session whose `context_info` is empty simply reports no application identity.
 
 Read-only by construction: it runs through :func:`dbabrain.common.sql_run.run_sql`, which rolls back.
+
+**PostgreSQL, Oracle and MySQL** (ORD 516, E2 - 2026-12-08): the same question - every open transaction, oldest
+first, with its age, what it holds, whom it blocks and its last statement - from each engine's own views
+(``_OTHER_ENGINES``). What names the application user there: PostgreSQL's ``application_name``, Oracle's
+``CLIENT_IDENTIFIER`` / ``MODULE`` / ``ACTION`` (``DBMS_SESSION`` / ``DBMS_APPLICATION_INFO``); MySQL has no such
+field. The ``context_info`` reading is SQL Server's alone.
 """
 
 from __future__ import annotations
@@ -34,6 +40,7 @@ from dbabrain.lib import errors
 from typing import Any
 
 from dbabrain.common import sql_run
+from dbabrain.lib.sql_access import normalize_db_type
 
 
 #: The session blocks at least one request.
@@ -96,6 +103,78 @@ ORDER BY tran_age_seconds DESC;
 """
 
 
+#: One statement per engine, in SQL Server's shape where the engine has the same fact. ``{filters}`` takes the
+#: request's filters, written with the three expressions of the engine's entry in ``_FILTERS``. Each was run on a lab
+#: (PostgreSQL 16, Oracle 23ai Free, MySQL 8.4) with an open transaction blocking a second session, 2026-12-08.
+_OTHER_ENGINES = {
+    # xact_start is set while a transaction is open, `idle in transaction` included; this session's own is left out.
+    "postgresql": """
+SELECT a.pid AS session_id, a.usename AS login_name, a.client_hostname AS client_host,
+       a.application_name AS program_name, host(a.client_addr) AS client_net_address,
+       to_char(a.backend_start, 'YYYY-MM-DD"T"HH24:MI:SSOF') AS login_time, a.state AS session_status,
+       a.wait_event_type || ':' || a.wait_event AS wait_type, (pg_blocking_pids(a.pid))[1] AS blocking_session_id,
+       a.datname AS database_name, to_char(a.xact_start, 'YYYY-MM-DD"T"HH24:MI:SSOF') AS transaction_begin_time,
+       round(extract(epoch FROM now() - a.xact_start))::bigint AS tran_age_seconds,
+       (SELECT count(*) FROM pg_locks l WHERE l.pid = a.pid AND l.granted) AS locks_held,
+       (SELECT string_agg(b.pid::text, ',' ORDER BY b.pid) FROM pg_stat_activity b
+         WHERE a.pid = ANY (pg_blocking_pids(b.pid))) AS blocked_session_ids,
+       left(a.query, 400) AS last_sql
+FROM pg_stat_activity a
+WHERE a.xact_start IS NOT NULL AND a.backend_type = 'client backend' AND a.pid <> pg_backend_pid()
+  {filters}
+ORDER BY a.xact_start
+""",
+    # v$transaction has a row only while a transaction holds undo - a SELECT opens none, so this session is not in it.
+    "oracle": """
+SELECT s.sid AS session_id, s.serial# AS serial, s.username AS login_name, s.machine AS client_host,
+       s.program AS program_name, s.osuser AS os_user, TO_CHAR(s.logon_time, 'YYYY-MM-DD"T"HH24:MI:SS') AS login_time,
+       s.status AS session_status, s.event AS wait_type, s.blocking_session AS blocking_session_id,
+       s.client_identifier AS app_user, s.module AS app_module, s.action AS app_action,
+       TO_CHAR(t.start_date, 'YYYY-MM-DD"T"HH24:MI:SS') AS transaction_begin_time,
+       ROUND((SYSDATE - t.start_date) * 86400) AS tran_age_seconds, t.used_urec AS undo_records,
+       (SELECT COUNT(*) FROM v$lock l WHERE l.sid = s.sid) AS locks_held,
+       (SELECT LISTAGG(b.sid, ',') WITHIN GROUP (ORDER BY b.sid) FROM v$session b
+         WHERE b.blocking_session = s.sid) AS blocked_session_ids,
+       (SELECT SUBSTR(q.sql_text, 1, 400) FROM v$sql q
+         WHERE q.sql_id = NVL(s.sql_id, s.prev_sql_id) AND ROWNUM = 1) AS last_sql
+FROM v$transaction t JOIN v$session s ON s.taddr = t.addr
+WHERE s.type = 'USER'
+  {filters}
+ORDER BY t.start_date
+""",
+    # innodb_trx lists a transaction once it has touched InnoDB. Its own query is NULL while the session idles, so
+    # the last statement comes from performance_schema (its statements consumer ships ON; empty where it is off).
+    "mysql": """
+SELECT t.trx_mysql_thread_id AS session_id, p.user AS login_name, p.host AS client_host, p.db AS database_name,
+       p.command AS session_status, t.trx_state AS transaction_state,
+       DATE_FORMAT(t.trx_started, '%Y-%m-%dT%H:%i:%s') AS transaction_begin_time,
+       TIMESTAMPDIFF(SECOND, t.trx_started, NOW()) AS tran_age_seconds, t.trx_rows_locked AS rows_locked,
+       t.trx_rows_modified AS rows_modified, t.trx_lock_structs AS lock_structs,
+       (SELECT w.blocking_pid FROM sys.innodb_lock_waits w WHERE w.waiting_pid = t.trx_mysql_thread_id
+         LIMIT 1) AS blocking_session_id,
+       (SELECT GROUP_CONCAT(w.waiting_pid ORDER BY w.waiting_pid) FROM sys.innodb_lock_waits w
+         WHERE w.blocking_pid = t.trx_mysql_thread_id) AS blocked_session_ids,
+       LEFT(COALESCE(t.trx_query, e.sql_text), 400) AS last_sql
+FROM information_schema.innodb_trx t
+LEFT JOIN information_schema.processlist p ON p.id = t.trx_mysql_thread_id
+LEFT JOIN performance_schema.threads th ON th.processlist_id = t.trx_mysql_thread_id
+LEFT JOIN performance_schema.events_statements_current e ON e.thread_id = th.thread_id
+WHERE t.trx_mysql_thread_id <> CONNECTION_ID()
+  {filters}
+ORDER BY t.trx_started
+""",
+}
+#: Per engine: (its session id, its transaction's age in seconds, "this session blocks another").
+_FILTERS = {
+    "postgresql": ("a.pid", "extract(epoch FROM now() - a.xact_start)",
+                   "EXISTS (SELECT 1 FROM pg_stat_activity b WHERE a.pid = ANY (pg_blocking_pids(b.pid)))"),
+    "oracle": ("s.sid", "(SYSDATE - t.start_date) * 86400",
+               "EXISTS (SELECT 1 FROM v$session b WHERE b.blocking_session = s.sid)"),
+    "mysql": ("t.trx_mysql_thread_id", "TIMESTAMPDIFF(SECOND, t.trx_started, NOW())",
+              "EXISTS (SELECT 1 FROM sys.innodb_lock_waits w WHERE w.blocking_pid = t.trx_mysql_thread_id)"),
+}
+
+
 def _parse_app_context(text: str) -> dict[str, str]:
     """Split the ``context_info`` convention into fields, without insisting on it.
 
@@ -155,14 +234,14 @@ def trace_sessions(request: Any) -> dict[str, Any]:
         connection = sql_run.stated_connection(request, what="trace-session")
     except sql_run.SqlRunError as exc:
         raise SessionTraceError(str(exc)) from exc
-    # SQL Server's DMVs only. Run on PostgreSQL it failed with a syntax error at "XML" (found
-    # 2026-11-11 through MCP on the demo's lab) - a sentence about the engine, before any SQL.
-    engine = str(connection.get("db_type") or "sqlserver").strip().lower()
-    if engine not in ("sqlserver", "mssql"):
-        raise SessionTraceError(
-            f"trace-session reads SQL Server's sessions (sys.dm_tran_*, sys.dm_exec_*); this target is {engine}. "
-            "On PostgreSQL, run-sql on pg_stat_activity shows the open transactions; on Oracle, v$session and "
-            "v$transaction.")
+    # Each engine's own views; one the module does not know is a sentence about the engine, before any SQL (run on
+    # PostgreSQL, SQL Server's statement failed with a syntax error at "XML" - found 2026-11-11 through MCP).
+    engine = normalize_db_type(str(connection.get("db_type") or "sqlserver"))
+    if engine != "sqlserver" and engine not in _OTHER_ENGINES:
+        raise SessionTraceError(f"trace-session reads SQL Server, PostgreSQL, Oracle and MySQL; this target is "
+                                f"{engine}.")
+    session_column, age, blocks = _FILTERS.get(engine, ("s.session_id", "DATEDIFF(second, at.transaction_begin_time, "
+                                                                        "GETDATE())", _BLOCKS))
 
     filters = []
     session_id = request.get("session_id")
@@ -175,7 +254,7 @@ def trace_sessions(request: Any) -> dict[str, Any]:
     except (TypeError, ValueError):
         raise SessionTraceError(f"session_id must be a number, got {session_id!r}.") from None
     if session_id is not None:
-        filters.append(f"AND s.session_id = {session_id}")
+        filters.append(f"AND {session_column} = {session_id}")
     else:
         try:
             min_age = int(request.get("min_tran_seconds", DEFAULT_MIN_TRAN_SECONDS))
@@ -184,34 +263,39 @@ def trace_sessions(request: Any) -> dict[str, Any]:
         # A session that blocks another is listed whatever its age: the Claude bench's S09 (2026-12-03) asked who
         # blocked whom 40 seconds after the head's UPDATE, and this answered "no open transaction older than the
         # threshold" with the head holding two sessions - the agent went on to write the DMV queries by hand.
-        filters.append(f"AND (DATEDIFF(second, at.transaction_begin_time, GETDATE()) >= {min_age} OR {_BLOCKS})")
+        filters.append(f"AND ({age} >= {min_age} OR {blocks})")
     if request.get("blocking_only"):
-        filters.append(f"AND {_BLOCKS}")
+        filters.append(f"AND {blocks}")
 
     run_request = {
         key: value for key, value in request.items()
         if key in {"target", "connection", "database", "timeout_seconds"}
     }
-    run_request["sql"] = _TRACE_SQL.format(filters="\n  ".join(filters))
+    statement = _OTHER_ENGINES.get(engine, _TRACE_SQL)
+    run_request["sql"] = statement.format(filters="\n  ".join(filters))
     result = sql_run.run_sql(run_request)
 
     columns = [str(name) for name in (result.get("columns") or [])]
     sessions: list[dict[str, Any]] = []
     for row in result.get("rows") or []:
-        record = {columns[i]: row[i] for i in range(min(len(columns), len(row)))}
-        record.update(_parse_app_context(record.pop("app_context", "")))
+        # Oracle answers its aliases upper-case.
+        record = {columns[i].lower(): row[i] for i in range(min(len(columns), len(row)))}
+        if engine == "sqlserver":
+            record.update(_parse_app_context(record.pop("app_context", "")))
         sessions.append(record)
 
-    names = _user_names(request=run_request,
-                        user_ids=[str(s["app_user"]) for s in sessions if s.get("app_user")])
-    for record in sessions:
-        record["app_user_name"] = names.get(str(record.get("app_user") or ""), "")
+    if engine == "sqlserver":
+        names = _user_names(request=run_request,
+                            user_ids=[str(s["app_user"]) for s in sessions if s.get("app_user")])
+        for record in sessions:
+            record["app_user_name"] = names.get(str(record.get("app_user") or ""), "")
 
     # One row per *transaction*, not per session: `sys.dm_tran_session_transactions` returns a row
     # for each, and a session with nested transactions legitimately appears more than once (SPID 135
     # did, live, with two). Counting them as sessions would have reported "2 sessions" for one.
     return {
         "ok": True,
+        "db_type": engine,
         "server_id": result.get("server_id", ""),
         "database_name": result.get("database_name", ""),
         "transaction_count": len(sessions),
