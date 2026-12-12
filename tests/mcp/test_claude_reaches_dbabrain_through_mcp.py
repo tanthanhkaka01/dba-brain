@@ -237,7 +237,7 @@ def test_upgrade_config_gives_a_node_the_file_and_fills_what_one_lacks(tmp_path)
 # The SDK's server
 # --------------------------------------------------------------------------- #
 def test_the_sdk_server_offers_each_tool_with_its_hints_and_only_its_own_parameters(tmp_path):
-    pytest.importorskip("mcp")
+    pytest.importorskip("mcp.server")
     server = S.build_server(_node(tmp_path))
     tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
     assert tools["kill-session"].annotations.destructive_hint is True
@@ -316,7 +316,7 @@ def _frame(rid, body, user="person@example.com"):
 
 
 def test_a_node_answers_each_frame_with_the_sdks_own_server_and_says_who_asked(tmp_path, logged, monkeypatch):
-    pytest.importorskip("mcp")
+    pytest.importorskip("mcp.server")
     from dbabrain.mcp import relay
 
     # read-store opens the node's config.json before its read-only check; in the operator's checkout
@@ -345,7 +345,7 @@ def test_a_node_answers_each_frame_with_the_sdks_own_server_and_says_who_asked(t
 
 
 def test_a_refused_node_token_stops_the_node_with_the_sentence_that_says_so(tmp_path):
-    pytest.importorskip("mcp")
+    pytest.importorskip("mcp.server")
     from dbabrain.mcp import relay
 
     class _Refused(Exception):
@@ -481,7 +481,7 @@ def test_a_recorded_call_carries_the_account_that_asked(tmp_path, monkeypatch):
 
 
 def test_a_call_through_a_node_is_recorded_with_the_account_the_worker_named(tmp_path, monkeypatch):
-    pytest.importorskip("mcp")
+    pytest.importorskip("mcp.server")
     from dbabrain.mcp import relay
 
     recorded = []

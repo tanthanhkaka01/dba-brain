@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("mcp")
+pytest.importorskip("mcp.server")
 
 from dbabrain.lib import mcp_tools as M  # noqa: E402
 from dbabrain.mcp import server  # noqa: E402

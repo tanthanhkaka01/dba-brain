@@ -21,6 +21,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -196,6 +197,7 @@ def _powershell(script: str, tmp_path: Path, **fixtures) -> dict[str, dict]:
 SYSTEM = [{"since": BOOT, "uptime_s": "86400"}]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell's own number handling, on Windows")
 def test_windows_disk_counters_take_the_64_bit_time_sums_not_the_32_bit_timer(tmp_path):
     volumes = [{"Name": "C:", "DiskReadsPersec": 4000, "DiskWritesPersec": 1000,
                 "AvgDiskReadQueueLength": 120000000, "AvgDiskWriteQueueLength": 50000000},

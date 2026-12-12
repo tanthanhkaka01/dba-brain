@@ -96,7 +96,7 @@ def test_a_required_field_is_required_in_the_schema(entries):
 
 
 def test_the_sdk_advertises_the_schema_and_the_description_no_longer_lists_fields(tmp_path):
-    pytest.importorskip("mcp")
+    pytest.importorskip("mcp.server")
     node = _node(tmp_path)
     server = S.build_server(node)
     tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}

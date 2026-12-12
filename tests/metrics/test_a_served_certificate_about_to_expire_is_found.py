@@ -23,6 +23,7 @@ import shutil
 import socket
 import ssl
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -91,8 +92,8 @@ def _bash(port: int, **env: str) -> dict:
 
 
 def _powershell(port: int, **env: str) -> dict:
-    if not POWERSHELL:
-        pytest.skip("needs PowerShell")
+    if not POWERSHELL or sys.platform != "win32":
+        pytest.skip("the Windows script reads a served certificate as Windows PowerShell does, on Windows")
     environment = {**os.environ, "OS_TCP_PORTS": f"127.0.0.1:{port}/tls", "DBABRAIN_TARGET_HOST": "127.0.0.1", **env}
     done = subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
                            str(WINDOWS)], capture_output=True, text=True, timeout=120, env=environment)

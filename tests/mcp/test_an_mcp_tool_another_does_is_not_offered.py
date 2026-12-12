@@ -395,7 +395,7 @@ def _over_mcp(node, name, arguments):
     ("delete-verified-file", {"request": {}}, "not an MCP tool"),
 ])
 def test_an_old_or_covered_name_called_over_mcp_says_which_tool_and_runs_nothing(tmp_path, ran, name, arguments, says):
-    pytest.importorskip("mcp")
+    pytest.importorskip("mcp.server")
     _S, node = _node(tmp_path)
     result = _over_mcp(node, name, arguments)
     text = result["content"][0]["text"]
@@ -404,14 +404,14 @@ def test_an_old_or_covered_name_called_over_mcp_says_which_tool_and_runs_nothing
 
 
 def test_a_tool_switched_off_called_over_mcp_says_so(tmp_path, ran):
-    pytest.importorskip("mcp")
+    pytest.importorskip("mcp.server")
     _S, node = _node(tmp_path, disabled_tools=["run-cmd"])
     text = _over_mcp(node, "run-cmd", {"request": {"server_id": "X"}})["content"][0]["text"]
     assert "switched off" in text and ran == []
 
 
 def test_a_registered_tool_called_over_mcp_still_runs_its_command(tmp_path, ran):
-    pytest.importorskip("mcp")
+    pytest.importorskip("mcp.server")
     _S, node = _node(tmp_path)
     result = _over_mcp(node, "list-targets", {"request": {}})
     assert result.get("isError") is not True and json.loads(result["content"][0]["text"])["success"] is True

@@ -122,7 +122,7 @@ def test_the_mcp_answers_run_sql_on_one_line_with_the_rows_once(tmp_path, monkey
 
 
 def test_the_mcp_tools_answer_as_text_with_no_structured_wrapper(tmp_path):
-    pytest.importorskip("mcp")
+    pytest.importorskip("mcp.server")
     server = S.build_server(_node(tmp_path))
     tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
     assert tools["run-select"].output_schema is None, "a structured wrapper sends the JSON again as an escaped string"

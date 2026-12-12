@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -24,7 +25,8 @@ ROOT = Path(__file__).resolve().parents[2]
 WINDOWS = ROOT / "dbabrain" / "metrics" / "collectors" / "os" / "windows"
 POWERSHELL = shutil.which("powershell") or shutil.which("pwsh")
 
-pytestmark = pytest.mark.skipif(not POWERSHELL, reason="needs PowerShell")
+pytestmark = pytest.mark.skipif(not POWERSHELL or sys.platform != "win32",
+                                reason="the scripts read Windows' own services and w32tm: Windows PowerShell on Windows")
 
 
 def _fixture(tmp_path: Path, name: str, data) -> str:
