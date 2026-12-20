@@ -38,7 +38,7 @@ class _FakeMetricStore:
     def __init__(self, rows):
         self._rows = rows
 
-    def fetch_health_metrics(self, **_):
+    def fetch_newest_collections(self, **_):
         return self._rows
 
 

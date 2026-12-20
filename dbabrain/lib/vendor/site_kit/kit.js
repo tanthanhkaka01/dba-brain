@@ -1,4 +1,4 @@
-// Site kit 1.19.2: the shared behaviour of a family of static sites (and, from 1.2.0, of app pages: the k-app frame).
+// Site kit 1.22.0: the shared behaviour of a family of static sites (and, from 1.2.0, of app pages: the k-app frame).
 // Load it in <head> WITHOUT defer or async: it sets the light/dark theme before the page paints,
 // then wires the page up once the document is parsed. Its own network request (1.14.0) is the site's version file,
 // on a page the build marked <html data-k-build data-k-version-source>; the only other one it can cause is a
@@ -23,7 +23,7 @@
     root.setAttribute('data-theme', LOCK || stored() || system());
     // The kit's own version (independent of the page's): on <html data-kit-version>, and written into every element
     // marked data-k-kit-version (e.g. the app frame's menu foot), so a page always shows which kit it runs on.
-    const KIT_VERSION = '1.19.2';
+    const KIT_VERSION = '1.22.0';
     root.setAttribute('data-kit-version', KIT_VERSION);
     // The app frame's side menu folded to its icons (k-app, 1.2.0): set before the page paints.
     try { if (localStorage.getItem('k-side') === 'folded') root.setAttribute('data-k-side', 'folded'); } catch (e) { /* not kept */ }
@@ -95,28 +95,36 @@
         spacing: 5,
         wrapperBorderRadius: 'var(--k-radius-sm)',
     }, params || {}));
-    // 1.17.5: charts (petweb's reports, the owner 2026-12-09: "mẫu báo cáo đẹp, rõ ràng, dễ nhìn"). After
-    // kitLoad('echarts') (Apache ECharts 5.6.0, lib/echarts/), kitChart(el, option) draws option in the kit's look and
-    // returns the chart: SVG (sharp in print), the series in a fixed order of eight hues checked for colour-blind readers
-    // (worst neighbouring pair ΔE 11.8 light / 10.1 dark, each mode its own steps), text, axes, grid and tooltip on the
-    // kit's tokens. It draws again when the theme changes and follows the element's size; a second call on the same
-    // element replaces its option. kitChartColors() gives the hues of the theme in force, and ok / warn / bad (the
-    // status colours, never a series').
-    const CHART_HUES = {
-        light: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'],
-        dark: ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'],
-    };
+    // 1.17.5: charts (petweb's reports; the owner, 2026-12-09: "report templates that are good-looking, clear, easy to
+    // read"). After kitLoad('echarts') (Apache ECharts 5.6.0, lib/echarts/), kitChart(el, option) draws option in the
+    // kit's look and returns the chart: SVG (sharp in print), the series in the kit's colours in their fixed order, text,
+    // axes, grid and tooltip on the kit's tokens. It draws again when the theme changes and follows the element's size; a
+    // second call on the same element replaces its option. kitChartColors(el) gives the colours in force at el (the page
+    // when none): the twenty of kit.css (--k-c1 .. --k-c20, 1.22.0 - until then eight hues of this file's own), or the
+    // set a [data-k-palette] around el names, and ok / warn / bad (the status colours, never a series').
     const token = (name) => getComputedStyle(root).getPropertyValue(name).trim();
-    window.kitChartColors = () => ({
-        series: CHART_HUES[effective() === 'dark' ? 'dark' : 'light'].slice(),
-        ok: token('--k-ok'), warn: token('--k-warn'), bad: token('--k-bad'),
-        text: token('--k-text'), muted: token('--k-muted'), line: token('--k-line'), surface: token('--k-surface'),
-    });
-    const chartTheme = () => {
-        const c = window.kitChartColors();
+    // A colour token carries its light and its dark value (light-dark()); a probe drawn at el resolves the one in force.
+    const colours = (el, names) => {
+        const probe = document.createElement('i');
+        probe.hidden = true;
+        (el && el.isConnected ? el : root).appendChild(probe);
+        const out = names.map((name) => { probe.style.color = 'var(' + name + ')'; return getComputedStyle(probe).color; });
+        probe.remove();
+        return out;
+    };
+    const SERIES = Array.from({ length: 20 }, (_, i) => '--k-c' + (i + 1));
+    const ROLES = ['--k-ok', '--k-warn', '--k-bad', '--k-text', '--k-muted', '--k-line', '--k-line-strong', '--k-surface', '--k-ink'];
+    window.kitChartColors = (el) => {
+        const c = colours(el, SERIES.concat(ROLES));
+        const r = c.slice(SERIES.length);
+        return { series: c.slice(0, SERIES.length), ok: r[0], warn: r[1], bad: r[2], text: r[3], muted: r[4], line: r[5],
+            lineStrong: r[6], surface: r[7], ink: r[8] };
+    };
+    const chartTheme = (el) => {
+        const c = window.kitChartColors(el);
         const font = token('--k-font-sans') || 'sans-serif';
         const axis = {
-            axisLine: { show: true, lineStyle: { color: token('--k-line-strong') || c.line } },
+            axisLine: { show: true, lineStyle: { color: c.lineStrong } },
             axisTick: { show: false },
             axisLabel: { color: c.muted, fontSize: 11 },
             splitLine: { show: true, lineStyle: { color: c.line } },
@@ -126,7 +134,7 @@
             color: c.series,
             backgroundColor: 'transparent',
             textStyle: { fontFamily: font, color: c.text },
-            title: { textStyle: { color: token('--k-ink'), fontWeight: 600, fontSize: 14 }, subtextStyle: { color: c.muted } },
+            title: { textStyle: { color: c.ink, fontWeight: 600, fontSize: 14 }, subtextStyle: { color: c.muted } },
             legend: { textStyle: { color: c.text }, icon: 'roundRect', itemWidth: 12, itemHeight: 8 },
             tooltip: {
                 backgroundColor: c.surface, borderColor: c.line, borderWidth: 1, textStyle: { color: c.text, fontSize: 12 },
@@ -152,7 +160,7 @@
         }
         let entry = charts.get(el);
         if (!entry) {
-            const chart = window.echarts.init(el, chartTheme(), { renderer: 'svg' });
+            const chart = window.echarts.init(el, chartTheme(el), { renderer: 'svg' });
             const watch = window.ResizeObserver ? new ResizeObserver(() => { if (el.isConnected) chart.resize(); }) : null;
             if (watch) watch.observe(el);
             entry = { chart, option, watch };
@@ -167,7 +175,7 @@
         for (const [el, entry] of charts) {
             entry.chart.dispose();
             if (!el.isConnected) { if (entry.watch) entry.watch.disconnect(); charts.delete(el); continue; }
-            entry.chart = window.echarts.init(el, chartTheme(), { renderer: 'svg' });
+            entry.chart = window.echarts.init(el, chartTheme(el), { renderer: 'svg' });
             entry.chart.setOption(entry.option, true);
         }
     }).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
@@ -348,8 +356,8 @@
         // Print and picture (1.18.0). The owner, 2026-12-11, on dbabrain's report pages: a button on every page to save it
         // as a PDF or a picture, as dbabrain's engine viewer has. [data-k-print] prints: kit.css keeps the page's own colours
         // (print-color-adjust), and while the dialog is open the page is light, put back after. A <details> prints as the
-        // reader left it (1.19.2; the owner, 2026-12-11, on dbabrain's restore page: "đã hide rồi, nhưng lúc print lại print
-        // hết" - what was folded on the screen came out on paper; 1.18.0 opened every one). [data-k-capture] saves the page as a PNG, drawn by the browser
+        // reader left it (1.19.2; the owner, 2026-12-11, on dbabrain's restore page: "it was hidden, but printing printed
+        // everything" - what was folded on the screen came out on paper; 1.18.0 opened every one). [data-k-capture] saves the page as a PNG, drawn by the browser
         // itself: the page cloned into an SVG <foreignObject> in a data: URL (a blob: URL taints the canvas in Chromium),
         // which works for a page that carries its own styles and fonts - the kit's report pages do. A canvas in the page
         // (a chart) is copied as its picture. A canvas has at most ~32,000 px a side: a longer page is taken from its top,
@@ -434,40 +442,115 @@
             }
         }));
 
-        // A .k-cal day's text kept on the screen (1.17.6). kit.css can only count where a day is in its calendar; a short
-        // calendar at the right of a wide row opened its text past the window, cut, with a scroll bar along the page (the
-        // owner, on dbabrain's restore page). Measured when the pointer or the focus reaches the day: centred over it if
-        // that fits, else moved just enough to stay inside the window and every box on the way up that clips it; a text
-        // wider than all of that room wraps (--k-cal-tip-max). Below 992 px kit.css shows it as a bar along the screen's foot.
+        // A .k-cal day's text kept in sight (1.17.6; 1.22.0 every side). kit.css can only count where a day is in its
+        // calendar. Measured when the pointer or the focus reaches the day, the text goes where nothing hides it: inside
+        // the window and every box on the way up that clips it (1.17.6), and - 1.22.0 - clear of any part of the page
+        // that lies over it: a side menu, a top bar, a sticky head, a corner button (the owner, on dbabrain's restore
+        // page: the text ran under the side menu; "it is not the screen that covers it but a part of the page - think of
+        // top, bottom, left and right"). A point is covered when the element drawn there sits in something fixed or
+        // sticky that does not hold the day. Above the day if the text fits there, else below; centred over the day if
+        // that fits, else moved just enough; wrapped (--k-cal-tip-max) when wider than the room. Below 992 px kit.css shows
+        // it as a bar along the screen's foot: lifted (--k-cal-bar-bottom) over whatever is fixed there.
         let measure = null;
-        const ROOM = 8;
-        const placeTip = (event) => {
-            const day = event.target && event.target.closest ? event.target.closest('.k-cal__day[aria-label]') : null;
-            if (!day) return;
+        const ROOM = 8;     // kept between the text and an edge
+        const GAP = 6;      // between the day and its text (kit.css: calc(100% + 6px))
+        const STEP = 6;     // px between two points tried along an edge
+        const narrow = window.matchMedia ? matchMedia('(max-width: 991.98px)') : null;
+        const coveredAt = (x, y, day) => {
+            const hit = document.elementFromPoint(x, y);
+            if (!hit) return true;
+            for (let el = hit; el && el !== root; el = el.parentElement) {
+                const position = getComputedStyle(el).position;
+                if ((position === 'fixed' || position === 'sticky') && !el.contains(day)) return true;
+            }
+            return false;
+        };
+        // The free stretch of the rows ys around x, inside [left, right].
+        const freeSpan = (x, ys, left, right, day) => {
+            const clear = (at) => ys.every((y) => !coveredAt(at, y, day));
+            let from = Math.max(left, Math.min(right, x));
+            let to = from;
+            if (!clear(from)) return [from, from];
+            while (from - STEP >= left && clear(from - STEP)) from -= STEP;
+            while (to + STEP <= right && clear(to + STEP)) to += STEP;
+            return [from === left ? left : from, to === right ? right : to];
+        };
+        const measured = (text, max) => {
             if (!measure) {
                 measure = document.createElement('span');
                 measure.className = 'k-cal__tip-measure';
                 measure.setAttribute('aria-hidden', 'true');
                 document.body.append(measure);
             }
-            measure.textContent = day.getAttribute('aria-label');
-            const width = measure.getBoundingClientRect().width;
-            let left = 0;
-            let right = root.clientWidth;
-            for (let box = day.parentElement; box && box !== document.body && box !== root; box = box.parentElement) {
-                if (getComputedStyle(box).overflowX === 'visible') continue;
-                const edge = box.getBoundingClientRect();
-                left = Math.max(left, edge.left);
-                right = Math.min(right, edge.right);
-            }
-            const room = Math.max(0, right - left - 2 * ROOM);
+            measure.textContent = text;
+            measure.style.maxWidth = max ? max + 'px' : '';
+            measure.style.whiteSpace = max ? 'pre-wrap' : 'pre';
+            return measure.getBoundingClientRect();
+        };
+        const placeTip = (event) => {
+            const day = event.target && event.target.closest ? event.target.closest('.k-cal__day[aria-label]') : null;
+            if (!day) return;
+            const text = day.getAttribute('aria-label');
             const cell = day.getBoundingClientRect();
-            const shown = Math.min(width, room);
-            const centred = cell.left + cell.width / 2 - shown / 2;
-            const x = Math.min(Math.max(centred, left + ROOM), right - ROOM - shown);
+            if (narrow && narrow.matches) {
+                // The bar along the foot: narrowed past anything fixed at its ends (a rail, a corner button), lifted
+                // over anything fixed across it (a bottom bar).
+                const width = root.clientWidth;
+                let left = 12, right = width - 12, bottom = root.clientHeight - 12;
+                for (let tries = 0; tries < 8; tries++) {
+                    const height = measured(text, right - left).height;
+                    const ys = [bottom - 1, bottom - height / 2, bottom - height + 1];
+                    const [from, to] = freeSpan(width / 2, ys, 12, width - 12, day);
+                    if (from <= left && to >= right) break;
+                    if (to - from >= Math.min(240, (width - 24) * 0.6)) { left = Math.max(left, from); right = Math.min(right, to); continue; }
+                    let lift = null;
+                    for (let x = left; x <= right; x += STEP * 4) {
+                        for (const y of ys) {
+                            if (!coveredAt(x, y, day)) continue;
+                            const over = document.elementFromPoint(x, y).getBoundingClientRect();
+                            lift = lift === null ? over.top : Math.min(lift, over.top);
+                        }
+                    }
+                    if (lift === null || lift - GAP < height) break;
+                    bottom = lift - GAP;
+                    left = 12; right = width - 12;
+                }
+                day.style.setProperty('--k-cal-bar-bottom', Math.round(root.clientHeight - bottom) + 'px');
+                day.style.setProperty('--k-cal-bar-left', Math.round(left) + 'px');
+                day.style.setProperty('--k-cal-bar-right', Math.round(width - right) + 'px');
+                return;
+            }
+            let left = 0, right = root.clientWidth, top = 0, foot = root.clientHeight;
+            for (let box = day.parentElement; box && box !== document.body && box !== root; box = box.parentElement) {
+                const style = getComputedStyle(box);
+                const edge = box.getBoundingClientRect();
+                if (style.overflowX !== 'visible') { left = Math.max(left, edge.left); right = Math.min(right, edge.right); }
+                if (style.overflowY !== 'visible') { top = Math.max(top, edge.top); foot = Math.min(foot, edge.bottom); }
+            }
+            const centre = cell.left + cell.width / 2;
+            const natural = measured(text, 0);
+            // Each side's room: the free stretch along the rows the text would take, then its height at that width.
+            const side = (below) => {
+                const rows = (h) => (below ? [cell.bottom + GAP + 1, cell.bottom + GAP + h / 2, cell.bottom + GAP + h - 1]
+                    : [cell.top - GAP - 1, cell.top - GAP - h / 2, cell.top - GAP - h + 1]).filter((y) => y > top && y < foot);
+                let [from, to] = freeSpan(centre, rows(natural.height), left + ROOM, right - ROOM, day);
+                let width = Math.min(natural.width, Math.max(0, to - from));
+                let height = width < natural.width ? measured(text, width).height : natural.height;
+                if (height > natural.height) {   // wrapped: taller, so the rows it takes are tried again
+                    [from, to] = freeSpan(centre, rows(height), left + ROOM, right - ROOM, day);
+                    width = Math.min(natural.width, Math.max(0, to - from));
+                    height = measured(text, width).height;
+                }
+                const vertical = below ? foot - (cell.bottom + GAP) : (cell.top - GAP) - top;
+                return { below, from, to, width, height, fits: height <= vertical && width >= Math.min(natural.width, 120), room: vertical };
+            };
+            const above = side(false);
+            const under = above.fits ? null : side(true);
+            const pick = above.fits ? above : under.fits ? under : (under.room > above.room ? under : above);
+            const x = Math.min(Math.max(centre - pick.width / 2, pick.from), pick.to - pick.width);
             day.style.setProperty('--k-cal-tip-x', Math.round(x - cell.left) + 'px');
-            day.style.setProperty('--k-cal-tip-max', Math.floor(room) + 'px');
-            day.setAttribute('data-k-tip', '');
+            day.style.setProperty('--k-cal-tip-max', Math.max(80, Math.floor(pick.width)) + 'px');
+            day.setAttribute('data-k-tip', pick.below ? 'below' : 'above');
         };
         document.addEventListener('pointerover', placeTip, { passive: true });
         document.addEventListener('focusin', placeTip);
@@ -535,8 +618,8 @@
         mark();
     };
 
-    // A newer build on the server (1.14.0, kit-bs 1.13.0's rule from petweb, the owner 2026-12-04: "các file tĩnh phải gắn version
-    // như petweb, để tự lấy file mới nhất"). Every file a page names carries its content's stamp, so a page loaded afresh never
+    // A newer build on the server (1.14.0, kit-bs 1.13.0's rule from petweb, the owner 2026-12-04: "static files must carry a version
+    // like petweb's, so the newest file is fetched by itself"). Every file a page names carries its content's stamp, so a page loaded afresh never
     // mixes versions; this is for the page already open - an app left open for days (ops) or a guide in a back tab.
     // scripts/build.py marks every page <html data-k-build="<hash of the whole build>" data-k-version-source="/kit/site-version.json">
     // and writes that file ({site, version, build}, never cached). Asked when the tab comes back and every 15 minutes while
@@ -600,8 +683,8 @@
         ask();
     };
 
-    // The corner box (1.19.0, k-assist; the owner, 2026-12-11: "nên có thêm chức năng, để lại ý kiến, chat với trợ lý dbabrain ...
-    // giống này (góc phải)"): a button at the bottom right opens a panel of four tabs - ask the site's assistant, leave feedback,
+    // The corner box (1.19.0, k-assist; the owner, 2026-12-11: "add a way to leave feedback and chat with the dbabrain assistant ...
+    // like this (bottom right)"): a button at the bottom right opens a panel of four tabs - ask the site's assistant, leave feedback,
     // report a bug on this page, the ways to get in touch. Only on a page the build marked <html data-k-assist="<api>/"> (site.json
     // "assist"), its contact list in <script type="application/json" id="k-assist">. The site answers <api>chat {messages, lang,
     // page} -> {text} or {reason}, and <api>feedback {kind, message, email, page, lang, nonce} -> {state}. The talk is kept in this
@@ -802,6 +885,20 @@
         }));
         tab(kept('k-assist-tab', 0));
         if (kept('k-assist-open', false)) show(true, false);  // open again on the next page, without taking the focus
+        // 1.19.3 (the owner, 2026-12-11: "the AI assistant item should go under Contact above"): the family menu's "Ask the assistant"
+        // is a link to <site>/#assist - on a page with the box it opens the box at its chat, in place (the menu closes itself on a
+        // link's click, init above); from a site without one it lands here and opens it the same way.
+        const chat = () => { tab(0); show(true); };
+        document.addEventListener('click', (event) => {
+            const a = event.target.closest && event.target.closest('a[href]');
+            if (!a || a.hash !== '#assist' || a.origin !== location.origin || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
+            event.preventDefault();
+            chat();
+        });
+        if (location.hash === '#assist') {
+            history.replaceState(null, '', location.pathname + location.search);
+            chat();
+        }
     };
 
     if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', init); document.addEventListener('DOMContentLoaded', app); document.addEventListener('DOMContentLoaded', fresh); document.addEventListener('DOMContentLoaded', assist); }

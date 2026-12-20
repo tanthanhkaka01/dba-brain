@@ -108,7 +108,8 @@ def test_the_oracle_sid_is_exported_after_the_login_profile_has_run(rman, script
     """
     code = statements(rman[script])
 
-    assert "sid_export=\"export ORACLE_SID='${oracle_sid}'; \"" in code
+    # After the home on the host itself (2.2, 1.606): ${home_export} is empty in a container.
+    assert "sid_export=\"${home_export}export ORACLE_SID='${oracle_sid}'; \"" in code
     assert '"${sid_export}rman target / log /dev/stdout 2>&1"' in code
     assert "exec -e" not in code
 
@@ -314,7 +315,7 @@ def test_the_oracle_native_path_keeps_the_login_shell():
     code = statements(read(ORACLE_DB))
 
     assert 'bash -lc' in code
-    assert 'run_db "command -v rman' in code
+    assert 'run_db "${home_export}command -v rman' in code
 
 
 # --------------------------------------------------------------------------- #

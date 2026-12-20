@@ -35,10 +35,14 @@ Or every file under a folder instead of `paths` (0.34.0, 1.215 - a catalog backf
    "host": {...}}
 
 data: {"algorithm", "host", "files": [{"path", "sha256", "size_bytes", "mtime_utc"}], "missing",
+       "unreadable": [{"path", "sha256": null, "size_bytes", "mtime_utc", "reason"}],
        "file_count", "bytes_total"} - with a folder also "folder", "host_folder" (the paths in
        files are under it), "folder_found", "listed", "truncated"
 A file that is not there is listed under `missing`, not an error: the caller decides what a missing
-backup means. Windows hashes through .NET, so PowerShell 2.0 (Server 2008 R2) works too.
+backup means. A file opened whose bytes could not be read (a bad block, a CRC error) is listed under
+`unreadable` with the host's words, each file on its own - the rest of the batch is hashed. A file
+that cannot be opened (access denied, held by another process) still fails the request. Windows
+hashes through .NET, so PowerShell 2.0 (Server 2008 R2) works too.
 """
 
 
@@ -63,10 +67,12 @@ def run(operation: str, argv: list[str], *, read_request: Any) -> int:
         return response.emit(response.fail(operation, str(exc)))
 
     missing = len(data["missing"])
+    unreadable = len(data["unreadable"])
     return response.emit(response.ok(
         operation,
         message=(f"Hashed {data['file_count']} file(s), {data['bytes_total']} bytes, on {data['host']}"
-                 + (f"; {missing} missing." if missing else ".")),
+                 + (f"; {missing} missing" if missing else "")
+                 + (f"; {unreadable} UNREADABLE - their bytes could not be read" if unreadable else "") + "."),
         data=data,
         metrics={"duration_ms": int((time.monotonic() - started) * 1000),
                  "size_bytes": data["bytes_total"]},

@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from dbabrain.lib import chain_coordinates, errors
+from dbabrain.lib import chain_coordinates, coerce, errors
 
 SHA256 = "sha256"
 ALGORITHMS = (SHA256,)
@@ -61,10 +61,27 @@ FILE_TYPES = (
     "CERT",                                                 # a backup certificate a restore stages
 )
 
+#: The restore operation each file type goes in by (2.5.0, item 2.2.0.5): what a restore's step 0 reads a chain it has
+#: not staged yet by, to name each step by the types it applies. A type not here travels with its chain and is
+#: applied by no operation of its own - a PostgreSQL manifest, an RMAN controlfile or spfile piece, a certificate.
+APPLIED_BY = {
+    "FULL": "restore-full", "DIFF": "restore-diff", "LOG": "restore-log",
+    "FULL_BASE": "restore-full", "INCR_BASE": "restore-diff", "WAL": "restore-log",
+    "RMAN_L0": "restore-full", "RMAN_L1": "restore-diff", "ARCHIVELOG": "restore-log",
+    "EXP_DUMP": "restore-full", "EXPDP_DUMP": "restore-full",
+}
+
 #: File types never copied to the repository (0.37.0, the operator 2026-11-10): *certificates and
 #: keys are not kept where the backups are* - a stolen repository must not hold both the encrypted
 #: backups and what decrypts them. They are kept apart, encrypted, by dbabrain.
 NEVER_ON_REPOSITORY = ("CERT",)
+#: The fields of a backup file row that never change after it is written - what its row_hash covers
+#: (1.224, the plan of 2026-10-29, A3.7), and what its signature signs (2.4.0.1). The state, the checks and the
+#: offload move afterwards and are not in it: they are the record of what happened later, not of what the backup
+#: wrote. One tuple here, read by ``db.backup_catalog`` (the hash) and ``db.data_signing`` (the signature): two
+#: copies held equal by a test was a duplicate the tree's guard refused in 2.6.0's public suite.
+CHAIN_FIELDS = ("backup_id", "server_id", "database_name", "engine", "file_name", "file_type", "file_path",
+                "size_bytes", "checksum_after_backup", "backup_started_at", "backup_ended_at", "baseline")
 #: The database level of a repository path for a row that names no database. A PostgreSQL row is
 #: not one: its receipts name it ``cluster`` (a base backup and its WAL are the whole cluster's), and
 #: ``<server_id>/cluster/`` is where those copies live.
@@ -85,7 +102,12 @@ ENGINE_VERIFY_RESULTS = ("passed", "failed", "not_run")
 #: ``size_failed``: hashed, but its size in bytes could not be read - every file records its size
 #: (the operator, 2026-10-29), and a file that does not is not ``ok``.
 BACKUP_FILE_VERDICTS = ("ok", "verify_failed", "hash_failed", "size_failed")
-BACKUP_FILE_STATES = ("present", "pruned", "missing", "mismatch")
+#: ``damaged`` (2026-12-18): the file is on its server and its bytes could not be read there - a bad block, a CRC
+#: error (``file-checksum``'s ``unreadable``). Said once, CRITICAL, and never read again by a scrub; no restore and
+#: no copy takes it (they take ``present`` files). Its reason and moment are ``damaged_why`` / ``damaged_at``.
+#: The state a file its server cannot read is in - named once: the scrub writes it, the pages read it (2.4.0.2).
+DAMAGED_STATE = "damaged"
+BACKUP_FILE_STATES = ("present", "pruned", "missing", "mismatch", DAMAGED_STATE)
 BASELINES = ("backup", "backfill")
 
 CHECK_RESULTS = ("match", "mismatch", "missing")
@@ -212,6 +234,21 @@ def tuning_value(record: dict[str, Any] | None, name: str, *, ran_on: Any, low: 
         kind = "a whole number" if whole else "a number"
         raise IntegrityConfigError(f"{label}: {name} must be {kind} from {low:g} to {high:g}; got {value!r}.")
     return value
+
+
+def recovery_windows(entry: dict[str, Any] | None, *, label: str) -> dict[str, int | None]:
+    """An entry's two windows for what its run left unproven (2.5.0, 2.2.0.5): ``late_hash_window_seconds`` (a file its
+    run could not hash, hashed by a later pass) and ``unrecorded_recover_window_seconds`` (a run the catalog could not
+    be written for, recorded by a later backup). Each only as the entry states it - one it leaves out is None, and
+    whoever needs it refuses by name (the operator, 2026-12-17: *no hard code*). The second below the first is refused:
+    a run in between would be too old to hash and too old to record, and still neither."""
+    held = {name: tuning_value(entry, name, ran_on=0, low=0, high=604800, label=label) if name in (entry or {}) else None
+            for name in ("late_hash_window_seconds", "unrecorded_recover_window_seconds")}
+    late, recover = held.values()
+    if late is not None and recover is not None and recover < late:
+        raise IntegrityConfigError(f"{label}: unrecorded_recover_window_seconds ({recover}) is below "
+                                   f"late_hash_window_seconds ({late}).")
+    return held
 
 
 def scrub_files_per_run(entry: dict[str, Any] | None, *, label: str = "backup") -> int:
@@ -430,21 +467,14 @@ def state_restore_integrity(document: dict[str, Any]) -> list[dict[str, str]]:
 # --------------------------------------------------------------------------- #
 # The receipt a backup script prints for each file it wrote (0.34.0, 1.212)
 # --------------------------------------------------------------------------- #
-#: One line per file, tab-separated, the path LAST so a space in it needs no quoting:
-#:   FILE<TAB>db=APPDB<TAB>type=FULL<TAB>size=123<TAB>sha256=<hex><TAB>verify=passed<TAB>
-#:       host_path=/opt/backup/APPDB/x.bak<TAB>container=mssql<TAB>path=/var/opt/mssql/backup/APPDB/x.bak
-#: ``verify`` is passed | failed | not_run, and ``note=`` (optional, before path) says why.
-#: ``encrypted`` is yes | no - what the script wrote the file with; absent (an older script) is
-#: unknown, never "no".
-#: ``path`` is where the engine wrote it (inside ``container`` when there is one); ``host_path`` the
-#: same file on the server itself, through the container's mount - empty for a file in no mount.
-#: ``start`` (0.35.0, 1.254) is when that file's backup began, UTC ``YYYY-MM-DDTHH:MM:SSZ``: the run's
-#: start is the first database's, and a run of twenty databases put hours between the two. Absent
-#: (an older script, a WAL segment the server archived itself) is unknown.
-#: Its place in the engine's log sequence (2.1.0, 1.570; :func:`dbabrain.lib.chain_coordinates.from_receipt`):
-#: ``chain=`` - six comma-separated numbers, empty where unknown - and a PostgreSQL base backup's ``wal_ranges=`` /
-#: ``parent_wal_ranges=`` (its manifest's WAL-Ranges and its parent's); a WAL segment's is its name and size.
-FILE_LINE_PREFIX = "FILE\t"
+#: One compact JSON line per file since 2.2 (1.620; dbabrain.lib.script_receipt), the declared
+#: ``output_receipt_backup_file`` under ``{"backup_file": ...}``: ``db``, ``type``, ``size``, ``sha256``,
+#: ``verify`` (passed | failed | not_run) and ``note`` (why), ``encrypted`` (true | false; null unknown),
+#: ``start`` (UTC ``YYYY-MM-DDTHH:MM:SSZ``, when that file's backup began - the run's start is the first
+#: database's), ``chain`` (``output_receipt_chain``: its place in the engine's log sequence) or a PostgreSQL
+#: base backup's ``wal_ranges`` / ``parent_wal_ranges``, ``path`` where the engine wrote it (inside
+#: ``container`` when there is one) and ``host_path`` the same file on the server itself, through the
+#: container's mount - empty for a file in no mount. It was ``FILE<TAB>key=value`` text until 1.620.
 _UTC_STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 #: What level a file's type belongs to - a run's level is its files'. An Oracle export's dump
@@ -455,49 +485,205 @@ LEVEL_OF_FILE_TYPE = {
     "LOG": "log", "WAL": "log", "ARCHIVELOG": "log",
 }
 
+#: The file types each shipped backup script writes, by its name without the extension - SQL Server's by the level
+#: its job asks for (``SQLSERVER_FILE_TYPES``). What a dead run's files are adopted by (2.2, 1.609), and what
+#: ``upgrade-config`` reads a job's level from where its job names none (2.5.0, 2.2.0.5 Q10): a script that writes
+#: only one level's files takes that level.
+SQLSERVER_FILE_TYPES = {"full": frozenset({"FULL", "CERT"}), "diff": frozenset({"DIFF"}), "log": frozenset({"LOG"})}
+SQLSERVER_SCRIPT = "mssql_backup_database"
+SCRIPT_FILE_TYPES = {
+    "pg_basebackup_database": frozenset({"FULL_BASE", "INCR_BASE"}),
+    "pg_archive_wal": frozenset({"WAL"}),
+    "oracle_rman_database": frozenset({"RMAN_L0", "RMAN_L1", "ARCHIVELOG", "CONTROLFILE", "SPFILE"}),
+    "oracle_rman_archivelog": frozenset({"ARCHIVELOG", "CONTROLFILE"}),
+}
+
+
+def script_stem(script: Any) -> str:
+    """A job's script by its name without folder or extension: ``pg_archive_wal``."""
+    return str(script or "").replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
+
+#: The files a point-in-time chain is walked through, one after the other (2026-12-18): one lost breaks the chain
+#: from its own start to the next full or differential of its database - SQL Server's log, PostgreSQL's WAL, an
+#: Oracle archivelog.
+CHAIN_LOG_TYPES = ("LOG", "WAL", "ARCHIVELOG")
+#: What a broken chain starts again from: a full or a differential of the same database. An Oracle export's dump is
+#: a whole backup of its own and no base of the RMAN chain.
+CHAIN_BASE_TYPES = tuple(file_type for file_type, level in LEVEL_OF_FILE_TYPE.items()
+                         if level in ("full", "diff") and file_type not in ("EXP_DUMP", "EXPDP_DUMP"))
+
+
+def _utc_said(value: Any) -> str | None:
+    """A stored moment as ``YYYY-MM-DDTHH:MM:SSZ`` - text on SQLite, a datetime on the typed store - or None."""
+    moment = coerce.as_utc_datetime(value.isoformat() if hasattr(value, "isoformat") else value)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ") if moment is not None else None
+
+
+#: The engine whose log each chain file type is - the rule its numbers are read by.
+_ENGINE_OF_LOG = {"LOG": "sqlserver", "WAL": "postgresql", "ARCHIVELOG": "oracle"}
+
+
+def _held_sound(row: dict[str, Any]) -> bool:
+    """A catalogued file a restore can use: its verdict ok, on its server or proven on the repository."""
+    return (str(row.get("verdict") or "").lower() == "ok"
+            and (str(row.get("state") or "").lower() == "present"
+                 or str(row.get("offload_state") or "").lower() == "verified"))
+
+
+def _began(row: dict[str, Any]) -> str | None:
+    return _utc_said(row.get("backup_started_at") or row.get("run_started_at") or row.get("backup_ended_at"))
+
+
+def _ended(row: dict[str, Any]) -> str | None:
+    return _utc_said(row.get("backup_ended_at") or row.get("created_at"))
+
+
+def _chain_loss(lost: dict[str, Any], rows: Any) -> tuple[dict[str, Any] | None, str]:
+    """``(the gap, why the chain is whole without the file)`` - at most one of the two, neither for a file that is no
+    log or whose repository copy is proven. :func:`chain_gap` and :func:`chain_whole_said` are its two halves."""
+    file_type = str(lost.get("file_type") or "").upper()
+    if file_type not in CHAIN_LOG_TYPES or str(lost.get("offload_state") or "").lower() == "verified":
+        return None, ""
+    engine = _ENGINE_OF_LOG[file_type]
+    word = chain_coordinates.WORD[engine]
+    database, name = str(lost.get("database_name") or ""), str(lost.get("file_name") or "")
+    own = _utc_said(lost.get("backup_started_at") or lost.get("run_started_at") or lost.get("backup_ended_at")
+                    or lost.get("created_at"))
+    gap = {"database_name": database, "file": name, "file_type": file_type, "placed": True, "lost_from": own,
+           "next_base": None, "next_base_started_at": None}
+    at = chain_coordinates.of(lost)
+    if not chain_coordinates.placed_log(engine, at):
+        return {**gap, "placed": False}, ""
+    if engine == "sqlserver" and at.first == at.last:
+        return None, (f"it held no change of {database or 'its database'} (its first and last {word} are both "
+                      f"{at.first}): the {file_type} chain is whole without it")
+    sound = [(row, chain_coordinates.of(row)) for row in rows or ()
+             if str(row.get("database_name") or "") == database and str(row.get("file_name") or "") != name
+             and _held_sound(row)]
+    sound = [(row, c) for row, c in sound if chain_coordinates.same_line(at, c)]
+    thread = chain_coordinates.thread_of(engine, at)
+    logs = [(row, c) for row, c in sound if str(row.get("file_type") or "").upper() == file_type
+            and chain_coordinates.placed_log(engine, c) and chain_coordinates.thread_of(engine, c) == thread]
+    if engine == "oracle":
+        # By sequence (2.6.0.4): every sequence it held is in another sound set of its thread.
+        held = {n for _row, c in logs for n in range(c.seq_first, c.seq_last + 1)}
+        whole = all(n in held for n in range(at.seq_first, at.seq_last + 1))
+    else:
+        walked, _stopped, _why = chain_coordinates.walk_one(engine, at.first, at, [(row, c, True) for row, c in logs])
+        whole = bool(walked) and chain_coordinates.of(walked[-1]).last >= at.last
+    if whole:
+        return None, (f"every change it held is in other {file_type} backups: the {file_type} chain of "
+                      f"{database or 'its database'} is whole without it")
+    bases = [(chain_coordinates.roll_from(engine, c), row) for row, c in sound
+             if str(row.get("file_type") or "").upper() in CHAIN_BASE_TYPES]
+    bases = [(point, row) for point, row in bases if point is not None]
+    # The last moment a restore still reaches without it: the end of the log that ends where it begins, else of a base
+    # taken inside its range. The numbers choose the file; its time is only what is said of it.
+    before = ([_ended(row) for row, c in logs if (c.seq_last == at.seq_first - 1 if engine == "oracle"
+                                                  else c.last == at.first)]
+              or [_ended(row) for point, row in bases if at.first <= point < at.last])
+    gap["lost_from"] = max((moment for moment in before if moment), default=own)
+    # And the first base whose own roll-forward starts at or past its end: nothing of it is needed from there on.
+    after = sorted(((point, _began(row) or "", str(row.get("file_name") or "")) for point, row in bases
+                    if point >= at.last))
+    if after:
+        gap["next_base"], gap["next_base_started_at"] = after[0][2], after[0][1] or None
+    return gap, ""
+
+
+def chain_gap(lost: dict[str, Any], rows: Any) -> dict[str, Any] | None:
+    """What losing ``lost`` - a catalog row - costs its point-in-time chain, or None when it costs none (2026-12-18).
+
+    The operator, 2026-12-18, after a LOG landed on a bad block: *a damaged stored file is a broken backup chain*.
+    A log, a WAL segment or an archivelog is walked one after the other: with one lost, no moment past the file it
+    follows is reached until a full or a differential of the same database that needs nothing of it. None for a full or
+    a differential (a later log still rolls from the one before it), and for a file whose repository copy is proven
+    (``offload_state`` verified) - that copy carries the chain.
+
+    **Read by the engine's numbers only** (2.5.0.4, the rule of 2.5.0.1: *never by the time*). It was the first full
+    or differential that began after the file, so the file it was made for was said to break eight hours of a
+    database that wrote nothing in them: a SQL Server log whose first and last LSN are the same holds no change, and
+    the next log begins at the same LSN - the restore page drew that chain whole, rightly, while the alert said BROKEN.
+    None too, then, for a SQL Server log that holds nothing, and for one whose whole range other sound logs carry
+    (:func:`chain_whole_said` says which). The next base is the sound one (``verdict`` ok, on its server or proven on
+    the repository) whose roll-forward point is at or past the file's end.
+
+    ``rows``: the catalog's files of the same server (``position_rows``, each with its run's ``run_started_at``).
+    Answers ``output_chain_gap``: ``lost_from`` the end of the log it follows (of the base taken inside its range, its
+    own start when the catalog holds neither); ``next_base`` / ``next_base_started_at`` null when none has been taken
+    since; ``placed`` false for a file the catalog holds no numbers of - what it breaks is not known, never guessed
+    from its time."""
+    return _chain_loss(lost, rows)[0]
+
+
+def chain_whole_said(lost: dict[str, Any], rows: Any) -> str:
+    """Why a lost log breaks nothing, in one sentence (2.5.0.4); "" when it breaks its chain, is no log, or its
+    repository copy carries it."""
+    return _chain_loss(lost, rows)[1]
+
+
+def chain_gap_said(gap: dict[str, Any]) -> str:
+    """One sentence for a chain gap (:func:`chain_gap`): where it breaks, what it loses, and what mends it."""
+    database = gap["database_name"] or "its database"
+    if not gap["placed"]:
+        word = chain_coordinates.WORD[_ENGINE_OF_LOG[gap["file_type"]]]
+        return (f"{gap['file']} has no {word} in the catalog: what its loss breaks of the {gap['file_type']} chain of "
+                f"{database} is not known until catalog-chain-coordinates reads it from the source")
+    head = (f"the {gap['file_type']} chain of {database} is BROKEN at {gap['file']}: "
+            f"no point in time from {gap.get('lost_from') or 'its start'}")
+    if gap.get("next_base"):
+        return (f"{head} to {gap['next_base_started_at']} can be restored - {gap['next_base']}, the next full or "
+                "differential, starts it again")
+    return f"{head} on can be restored, and it stays broken until a full or differential of {database} is taken"
+
 
 def parse_file_lines(text: str) -> list[dict[str, Any]]:
-    """Every ``FILE`` line of a backup script's output, as the catalog's own words.
+    """Every file a backup script's receipt names, as the catalog's own words.
 
-    A line whose hash is missing or not 64 hex characters keeps ``sha256: None`` - the script could
-    not hash what it wrote, and the catalog records that as ``hash_failed`` rather than dropping
-    the file: a backup nobody can verify is a finding, not a gap.
+    Read from its ``{"backup_file": ...}`` lines (:func:`dbabrain.lib.script_receipt.read`). A line that breaks
+    its declaration is still read here - the file is on disk and the catalog records it - and the caller fails
+    the run on the same line (``script_receipt.read`` names it). A hash that is not 64 hex characters keeps
+    ``sha256: None``: the catalog records that as ``hash_failed`` rather than dropping the file - a backup
+    nobody can verify is a finding, not a gap.
     """
+    from dbabrain.lib import script_receipt
+
     files: list[dict[str, Any]] = []
-    for raw in str(text or "").splitlines():
-        line = raw.rstrip("\r")
-        if not line.startswith(FILE_LINE_PREFIX):
+    for item in script_receipt.read(text, where="backup receipt")["backup_files"]:
+        path = str(item.get("path") or "")
+        if not path:
             continue
-        head, sep, path = line.partition("\tpath=")
-        if not sep or not path:
-            continue
-        fields = dict(part.partition("=")[::2] for part in head.split("\t")[1:])
-        sha = str(fields.get("sha256") or "").strip().lower()
+        sha = str(item.get("sha256") or "").strip().lower()
         valid = len(sha) == CHECKSUM_LENGTH[SHA256] and all(c in "0123456789abcdef" for c in sha)
-        size = str(fields.get("size") or "").strip()
-        verify = str(fields.get("verify") or "not_run").strip().lower()
-        encrypted = str(fields.get("encrypted") or "").strip().lower()
-        started = str(fields.get("start") or "").strip()
-        file_type = str(fields.get("type") or "").strip().upper()
+        size = item.get("size")
+        size = size if isinstance(size, int) and not isinstance(size, bool) and size >= 0 else None
+        verify = str(item.get("verify") or "not_run").strip().lower()
+        encrypted = item.get("encrypted")
+        started = str(item.get("start") or "").strip()
+        file_type = str(item.get("type") or "").strip().upper()
         files.append({
             "path": path,
             "file_name": catalog_name(path),
             "file_folder": path.replace("\\", "/").rstrip("/").rsplit("/", 1)[0] if "/" in path.replace("\\", "/") else "",
-            "database_name": str(fields.get("db") or ""),
+            "database_name": str(item.get("db") or ""),
             # No container: the path the engine wrote IS the server's own.
-            "host_path": str(fields.get("host_path") if "host_path" in fields else path),
-            "container_name": str(fields.get("container") or ""),
-            "file_type": str(fields.get("type") or "").strip().upper(),
-            "size_bytes": int(size) if size.isdigit() else None,
+            "host_path": str(item["host_path"] if item.get("host_path") is not None and "host_path" in item else path),
+            "container_name": str(item.get("container") or ""),
+            "file_type": file_type,
+            "size_bytes": size,
             "sha256": sha if valid else None,
-            "engine_verify": verify if verify in ENGINE_VERIFY_RESULTS else "not_run",
-            "engine_verify_text": str(fields.get("note") or ""),
-            "encrypted": {"yes": 1, "no": 0}.get(encrypted),
+            # A verify the script named in a word this reader does not know is a verify that did not pass
+            # (2.2, 1.615): read as not_run, the file was graded ok.
+            "engine_verify": verify if verify in ENGINE_VERIFY_RESULTS else "failed",
+            "engine_verify_text": (str(item.get("note") or "") if verify in ENGINE_VERIFY_RESULTS else
+                                   f"the script said verify={verify}, which is none of "
+                                   f"{', '.join(ENGINE_VERIFY_RESULTS)}. {item.get('note') or ''}".strip()),
+            # A boolean, as the catalog's column is (1.616: it was 1 / 0); null is unknown, never false.
+            "encrypted": encrypted if isinstance(encrypted, bool) else None,
             # Anything but a UTC stamp is unknown, never a guess: the catalog falls back to the run's.
             "backup_started_at": started if _UTC_STAMP.match(started) else None,
             # Where the file sits in its engine's log sequence (2.1.0, 1.570): absent when unknown.
-            **chain_coordinates.from_receipt(fields, file_type=file_type, file_name=path,
-                                             size_bytes=int(size) if size.isdigit() else None),
+            **chain_coordinates.from_receipt(item, file_type=file_type, file_name=path, size_bytes=size),
         })
     return files
 

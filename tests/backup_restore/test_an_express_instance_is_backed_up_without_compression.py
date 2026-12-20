@@ -97,3 +97,26 @@ def test_the_powershell_script_still_parses():
     done = subprocess.run([powershell, "-NoProfile", "-Command", command], capture_output=True, text=True, timeout=120)
 
     assert done.stdout.strip() == "0", done.stdout + done.stderr
+
+
+def test_a_line_sqlcmd_wrote_to_stderr_is_not_a_row(tmp_path):
+    """2.2, 1.615: Get-SqlRows read stdout and stderr as one list, so a warning printed before the answer
+    became the edition - or the count of FULL backups that decides the weekly full."""
+    powershell = shutil.which("powershell.exe") or shutil.which("pwsh")
+    if not powershell:
+        pytest.skip("no PowerShell on this machine")
+    fake = tmp_path / "sqlcmd.cmd"
+    fake.write_text("@echo off\r\necho Warning: a deprecated option 1>&2\r\necho 4\r\nexit /b 0\r\n", encoding="ascii")
+    text = POWERSHELL.read_text(encoding="utf-8")
+    function = text[text.index("function Get-SqlRows($query) {"):]
+    function = function[:function.index("\n}\n") + 3]
+    harness = "\n".join([
+        f"$sqlcmdPath = '{fake}'", "$server = 'x'; $runHost = @(); $mssqlUser = ''",
+        "function Get-TrustFlag { return @() }", "function Die($m) { Write-Output \"DIED $m\"; exit 2 }",
+        function, "$rows = @(Get-SqlRows 'SELECT 1')", "Write-Output (\"ROWS=\" + ($rows -join '|'))"])
+    script = tmp_path / "harness.ps1"
+    script.write_text(harness, encoding="utf-8")
+    result = subprocess.run([powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                            capture_output=True, timeout=120)
+
+    assert b"ROWS=4" in result.stdout, result.stdout + result.stderr

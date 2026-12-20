@@ -27,7 +27,10 @@ DB = Path(__file__).resolve().parents[2] / "dbabrain" / "db"
 #: The free text that stays unbounded ``TEXT``: an answer, an error, a command's output.
 FREE_TEXT = {"answer_text", "command_text", "context_text", "description", "error_text", "message",
              "message_text", "note", "output_text", "question", "raw_stderr", "raw_stdout", "reason",
-             "refused_reason", "report_text", "text", "offload_error", "av_scan_result_text"}
+             "refused_reason", "report_text", "text", "offload_error", "av_scan_result_text",
+             # 2.5.0: what in the store proves a run's corrected value, why dbabrain.dev recorded a node's build as it
+             # did, and the node's certificate as dbabrain.dev signed it - each said or kept whole, never cut.
+             "proof", "why", "certificate"}
 _COLUMN = re.compile(r"^\s+([a-z_][a-z_0-9]*)\s+([A-Z]+)\b")
 _CREATE = re.compile(r"CREATE TABLE(?: IF NOT EXISTS)?\s+([a-z_0-9]+)")
 

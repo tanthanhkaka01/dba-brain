@@ -25,6 +25,11 @@ turning delivery on actually takes.
   pip install -e '.[postgres]'        # from the repository root
   ```
 
+  Installed from PyPI instead (`pip install 'dbabrain[postgres]'`, in an activated venv), this
+  directory is not in the package: `git clone --depth 1 https://github.com/tanthanhkaka01/dba-brain.git`
+  (add `--branch v<version>` to match `dbabrain --version`) and run from
+  `dba-brain/examples/postgres-quickstart`.
+
   The `postgres` extra is `pg8000`, a pure-Python driver — no client library to install. See
   [`docs/installation.md`](../../docs/installation.md).
 

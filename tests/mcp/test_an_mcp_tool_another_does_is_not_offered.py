@@ -26,6 +26,7 @@ import re
 from pathlib import Path
 
 import pytest
+from conftest import run_locally_as_an_admin
 
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib import shared_objects
@@ -60,8 +61,9 @@ OLD_TO_NEW = {
     "probe-host": ("read-host", "ports"), "pull-file": ("fetch-file", "archive"), "push-file": ("send-file", "archive"),
     "query-plan": ("read-query-plan", ""), "relay-file": ("copy-files", "relay"),
     "remote-credential-add": ("manage-credential", "add-host-login"),
-    "report-server-remove": ("manage-instance", "remove-from-report"), "restore": ("run-restore", "full"),
-    "restore-key": ("run-restore", "key"), "restore-metadata": ("run-restore", "metadata"),
+    "report-server-remove": ("manage-instance", "remove-from-report"), "restore": ("run-restore", "entry"),
+    # 2.2 (1.593): the steps are one restore by its entry.
+    "restore-key": ("run-restore", "entry"), "restore-metadata": ("run-restore", "entry"),
     "rotate-password": ("manage-credential", "rotate-password"), "run-sqlcmd": ("run-sql-script", ""), "run-sql": ("run-select", ""),
     "seal-ssh-key": ("manage-credential", "seal-ssh-key"), "self-status": ("read-node", "status"),
     "smb-credential": ("manage-credential", "add-share-login"), "smb-delete": ("delete-files", "share-file"),
@@ -90,6 +92,7 @@ def _node(tmp_path, **settings):
 
     node = S.Node(data_dir=tmp_path, config_path=None, settings=M.parse_mcp_tools({**M.DEFAULTS, **settings}),
                   reference=shared_objects.load(), operations=M.operation_commands(_catalogue()))
+    run_locally_as_an_admin(node)
     return S, node
 
 
@@ -129,7 +132,8 @@ def test_every_command_is_one_operation_of_one_tool_or_not_offered_for_a_named_r
     placed = [operation.command for spec in M.TOOLS.values() for operation in spec.operations.values()]
     secret_only = {command for command, entry in entries.items()
                    if M.takes_a_secret_only(command, entry, filled=request_fill.FILLS.get(command, ()))}
-    not_offered = set(M.COVERED_TOOLS) | M.TERMINAL_TOOLS | M.NODE_ONLY_TOOLS | M.OFF_MCP_TOOLS | secret_only
+    not_offered = (set(M.COVERED_TOOLS) | M.TERMINAL_TOOLS | M.NODE_ONLY_TOOLS | M.OFF_MCP_TOOLS | M.ENTRY_ONLY_OVER_MCP
+                   | secret_only)
 
     assert set(entries) - set(placed) - not_offered == set()
     assert not (set(placed) - {M.SQL_WRITE_TOOL, *M.STORE_TOOLS}) - set(entries), "an operation names no command"
@@ -186,7 +190,6 @@ def test_a_tools_hints_come_from_its_commands_never_from_its_name(tmp_path):
     ("manage-job", {"operation": "disable", "server_id": "S", "job_name": "j"}, "disable-job", {}),
     ("read-instance", {"view": "top-queries", "server_id": "S"}, "db-activity", {"view": "top_queries"}),
     ("read-instance", {"view": "status", "server_id": "S"}, "db-status", {}),
-    ("run-restore", {"operation": "log", "db_type": "sqlserver", "server_id": "S"}, "restore-log", {}),
     ("list-objects", {"view": "schemas", "server_id": "S"}, "list-schemas", {}),
     ("check-config", {"check": "references"}, "check-references", {}),
     ("check-instance", {"check": "patch-build", "server_id": "S"}, "sqlserver-verify-build", {}),
@@ -295,12 +298,11 @@ def test_a_command_that_is_not_a_tool_is_not_offered_even_when_nothing_is_switch
 def test_a_name_switched_off_keeps_exactly_its_operation_off(tmp_path, ran, monkeypatch):
     """This master's file switches instance-add off and leaves instance-remove on: manage-instance offers remove,
     and add answers that it is switched off."""
-    S, node = _node(tmp_path, disabled_tools=["instance-add", "restore-log", "store_query"])
+    S, node = _node(tmp_path, disabled_tools=["instance-add", "store_query"])
     _allowed(monkeypatch, node)
     tools = {tool["name"]: tool for tool in S.tool_list(node)}
     assert "add" not in tools["manage-instance"]["request_schema"]["properties"]["operation"]["enum"]
     assert "remove" in tools["manage-instance"]["operations"]
-    assert tools["run-restore"]["operations"] == ["full", "diff", "key", "metadata"]
     assert tools["read-store"]["operations"] == ["schema"]
     answer = json.loads(S.call_tool(node, "manage-instance", {"request": {"operation": "add", "server_id": "X"}}))
     assert answer["success"] is False and "switched off" in answer["error"] and ran == []
@@ -309,7 +311,7 @@ def test_a_name_switched_off_keeps_exactly_its_operation_off(tmp_path, ran, monk
 def test_an_old_group_name_switched_off_keeps_all_it_was_off(tmp_path):
     S, node = _node(tmp_path, disabled_tools=["restore", "sqlserver-cu-check", "list-backup-files"])
     tools = {tool["name"]: tool for tool in S.tool_list(node)}
-    assert tools["run-restore"]["operations"] == ["key", "metadata"]
+    assert "run-restore" not in tools   # 2.2: its one operation, entry, is what `restore` was
     assert tools["check-instance"]["operations"] == ["restore", "metadata", "compare-databases"]
     assert "backup-sets" not in tools["list-files"]["operations"] and "prune-plan" not in tools["list-files"]["operations"]
 
@@ -353,8 +355,11 @@ def test_an_operation_is_not_offered_another_commands_field_of_a_shared_request(
     assert "write" not in tools["read-guide"]["request_schema"]["properties"]
 
 
-def test_the_store_is_one_tool_and_its_old_names_answer_it(tmp_path):
+def test_the_store_is_one_tool_and_its_old_names_answer_it(tmp_path, monkeypatch):
     S, node = _node(tmp_path)
+    # Every call is logged in job_runs, and a row that cannot be written answers that failure (2.3): never the
+    # store config.json names here.
+    monkeypatch.setattr(S, "_log", lambda node, **row: None)
     names = _names(S, node)
     assert "read-store" in names and not {"store_schema", "store_query", "store-schema", "store-query"} & names
     assert all("_" not in name for name in names), "every tool name is kebab-case"
@@ -390,7 +395,7 @@ def _over_mcp(node, name, arguments):
 @pytest.mark.parametrize("name, arguments, says", [
     ("store_query", {"sql": "select 1"}, "read-store with view 'query'"),
     ("list-databases", {"request": {"server_id": "X"}}, "list-objects with view 'databases'"),
-    ("restore-log", {"request": {}}, "run-restore with operation 'log'"),
+    ("restore-log", {"request": {}}, "run-restore with operation 'entry'"),
     ("db-status", {"request": {}}, "read-instance with view 'status'"),
     ("delete-verified-file", {"request": {}}, "not an MCP tool"),
 ])

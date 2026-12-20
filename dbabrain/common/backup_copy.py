@@ -26,7 +26,8 @@ What stays here is everything a staging needs *besides* its bytes, moved as it w
 * :func:`finish_staging` - each copied file given its source's time (the skip rule above reads it on
   the next run, and PostgreSQL dates a backup by its manifest's), and the folder opened for the
   engine that restores from it.
-* the chain: which parts of a backup directory a restore needs, per engine.
+* the chain: which parts of an RMAN backup directory a restore needs, asked of RMAN (PostgreSQL and SQL Server
+  chains are stated by the restore as `include`, read by LSN from the catalog - 2.2.0).
 
 The cost of the split is round trips: a PostgreSQL base backup is thousands of small files (a
 362 MB set measured here was 3901), and one ``tar`` stream paid the latency once where a copy per
@@ -37,7 +38,6 @@ lands.
 from __future__ import annotations
 
 from dbabrain.lib import errors
-import datetime as dt
 import errno
 import posixpath
 import re
@@ -643,74 +643,63 @@ def open_for_the_engine(target_session, directory: str, *, log: Any = None) -> b
 
 
 def chain_include(db_type: str, source_session, *, source_dir: str, backup_dir: str = "",
-                  container: str = "", point_in_time: str = "", databases: tuple[str, ...] = (),
-                  log: Any = None) -> tuple[str, ...]:
-    """Which parts of the source backup directory a restore needs, as path prefixes.
+                  container: str = "", oracle_home: str = "", oracle_sid: str = "", point_in_time: str = "",
+                  databases: tuple[str, ...] = (), log: Any = None) -> tuple[str, ...]:
+    """Which parts of an RMAN backup directory a restore needs, as file names - asked of RMAN.
 
-    An empty tuple means "everything" - a point in time, or a SQL Server layout the names cannot be
-    read from.
+    **Only Oracle's RMAN is asked here.** PostgreSQL's and SQL Server's chains are never chosen from a folder: the
+    restore reads them by LSN from the backup catalog (``lib.restore.position_chain``) and states them as
+    ``include`` (2.2.0, 1.592). The rules this function had are gone - PostgreSQL's newest ``_FULL`` and every
+    ``_INCR`` sorting after it BY NAME with ``wal/`` whole, SQL Server's newest FULL / DIFF / LOGs by the stamp in
+    each name (or the file's mtime) under ``<database>/FULL|DIFF|LOG/``, and the whole folder for a layout it could
+    not read: a name is whatever wrote the file, and drill 5 of ORD 531 (2026-12-13) copied a log named after its
+    differential whose LSNs ended where the differential ended. The operator, 2026-12-14: *remove the rule by
+    name*, *never a fallback*. Asked for either chain, this refuses.
 
-    SQL Server's layout states the chain too (``<database>/FULL|DIFF|LOG/<name>_<stamp>Z.bak``):
-    each database's newest FULL, its newest DIFF and the LOGs after them, by the rule the share
-    copy already follows (:mod:`dbabrain.lib.sqlserver_backup_chain`). Until 2026-10-03 a SQL Server
-    copy to another machine took the whole directory, whatever its entry's ``copy_selection`` said.
-
-    PostgreSQL's directory layout states the chain, so it is read from the names (see
-    :func:`postgresql_chain_include`). An RMAN directory does not - level 0, level 1, archivelogs,
-    controlfile autobackups and spfiles all sit side by side under generated names - so Oracle is
-    narrowed by *asking RMAN*, never by parsing those names (:func:`oracle_chain_include`).
-
-    **A point in time takes the chain that reaches the moment** (0.39.0, 1.360). The newest chain
-    cannot: a moment before the newest full needs an older one (found splitting the copy into its own
-    command, 2026-09-25), so a point in time used to copy the whole directory - from the repository,
-    every file of every chain, and one newest log not yet sealed there refused the run. SQL Server
-    takes, per database, the newest FULL at or before the moment, the newest DIFF after it and before
-    the moment, and the LOGs from there up to the first that reaches it; PostgreSQL the newest
-    ``_FULL`` at or before the moment, its ``_INCR`` s before it, and ``wal/``. Oracle copies the whole
-    directory still: RMAN decides what a moment needs.
-
-    **``databases`` narrows a SQL Server chain to the databases the restore takes** (0.39.0, 1.362).
-    The folder holds every database the server backs up; a restore entry names the ones it restores,
-    and the copy took them all - the others' chains copied (and, from an encrypted repository,
-    decrypted) for nothing, and a point in time refused the whole copy when a database nobody asked
-    for had no full before the moment. PostgreSQL and Oracle hold a whole cluster / instance: naming
-    databases there is refused, never read and ignored.
+    An RMAN directory names nothing either - level 0, level 1, archivelogs, controlfile autobackups and spfiles side
+    by side under generated names - so it is narrowed by *asking RMAN*, never by parsing those names
+    (:func:`oracle_chain_include`). A point in time copies the whole RMAN directory: RMAN decides what a moment
+    needs. An RMAN directory holds a whole instance: naming ``databases`` is refused, never read and ignored.
     """
     engine = str(db_type or "").strip().lower()
-    if databases and engine not in {"sqlserver", "mssql"}:
+    if engine in {"postgresql", "postgres", "sqlserver", "mssql"}:
+        name = "a PostgreSQL" if engine.startswith("postgres") else "a SQL Server"
+        raise ChainUnknownError(f"{name} chain is not chosen from the folder's names: the restore states its "
+                                "files as `include`, read by LSN from the backup catalog (2.2.0) - nothing was copied.")
+    if databases:
         raise ChainUnknownError(f"chain.databases names {len(databases)} database(s), and a {engine or 'backup'} "
-                                "directory holds a whole cluster / instance - there is no chain of one database "
-                                "to choose in it.")
-    until = _moment_epoch(point_in_time) if point_in_time else None
-    if point_in_time and engine not in {"postgresql", "postgres", "sqlserver", "mssql"}:
+                                "directory holds a whole instance - there is no chain of one database to choose in it.")
+    if point_in_time:
         if log:
             log(f"point in time {point_in_time}: copying the whole backup directory - RMAN decides what "
                 "the moment needs")
         return ()
-    if engine in {"postgresql", "postgres"}:
-        return postgresql_chain_include(source_session, source_dir=source_dir, log=log, until=until)
-    if engine in {"sqlserver", "mssql"}:
-        return sqlserver_chain_include(source_session, source_dir=source_dir, log=log, until=until,
-                                       databases=databases)
     if engine == "oracle":
-        if not container:
-            # RMAN is asked inside the source container; without it the chain is unknown, and
-            # copying the whole directory instead was a fallback (review 0.25.0, G2.9).
-            raise ChainUnknownError("the Oracle source names no container to ask RMAN in.")
-        return oracle_chain_include(source_session, backup_dir=backup_dir or source_dir,
-                                    container=container, log=log)
+        if not container and not oracle_home:
+            # RMAN is asked inside the source container, or on the host itself with the instance's home (2.2, 1.608:
+            # rac01's Oracle is installed on its host, and this asked only a container). Without either the chain is
+            # unknown, and copying the whole directory instead was a fallback (review 0.25.0, G2.9).
+            raise ChainUnknownError("the Oracle source names no container to ask RMAN in, and no oracle_home to ask it "
+                                    "on the host itself.")
+        return oracle_chain_include(source_session, backup_dir=backup_dir or source_dir, container=container,
+                                    prefix=_oracle_prefix(oracle_home if not container else "", oracle_sid), log=log)
     return ()
 
 
-def _utc_text(epoch: float) -> str:
-    return dt.datetime.fromtimestamp(epoch, tz=dt.timezone.utc).isoformat().replace("+00:00", "Z")
+# How long one RMAN / sqlplus query on the source may stay silent (RESTORE ... PREVIEW reads the controlfile only).
+ORACLE_QUERY_TIMEOUT_SECONDS = 600
 
 
-def _moment_epoch(point_in_time: str) -> float:
-    """A restore's moment as epoch seconds: an offset is honoured, a bare moment read as UTC."""
-    from dbabrain.lib.restore.moment import parse_moment
-
-    return parse_moment(point_in_time).replace(tzinfo=dt.timezone.utc).timestamp()
+def _oracle_prefix(oracle_home: str, oracle_sid: str) -> str:
+    """What every RMAN / sqlplus call runs after the login profile: the instance's home with its ``bin`` first on
+    ``PATH`` (on the host itself) and its SID - as the backup scripts export them (2.2, 1.606 / 1.608)."""
+    home, sid = str(oracle_home or "").strip(), str(oracle_sid or "").strip()
+    if home and (not home.startswith("/") or not re.fullmatch(r"[A-Za-z0-9_./-]+", home)):
+        raise ChainUnknownError(f"oracle_home must be an absolute path of letters, digits, _ . / -: {home!r}.")
+    if sid and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,29}", sid):
+        raise ChainUnknownError(f"oracle_sid must be an Oracle SID: {sid!r}.")
+    return ((f"export ORACLE_HOME={home} PATH={home}/bin:$PATH; " if home else "")
+            + (f"export ORACLE_SID={sid}; " if sid else ""))
 
 
 class ChainUnknownError(errors.OperationFailed):
@@ -719,128 +708,6 @@ class ChainUnknownError(errors.OperationFailed):
     It used to copy the whole directory instead. Owner decision 2026-10-01 (review 0.25.0, G2.9):
     no fallback - a set nobody chose is not copied, and the restore fails with the reason.
     """
-
-
-def sqlserver_chain_include(source_session, *, source_dir: str, log: Any = None,
-                            until: float | None = None, databases: tuple[str, ...] = ()) -> tuple[str, ...]:
-    """Each database's restore chain, as relative paths.
-
-    Read from the layout the backup jobs write - ``<database>/FULL|DIFF|LOG/<file>``, the time in
-    the name (or the file's mtime when the name carries none) - with the share copy's own rule, so
-    both ways to a target copy the same backups. ``_cert/`` never travels (0.37.0): the certificate
-    an encrypted backup needs is imported on the target from dbabrain's vault.
-
-    A database with no FULL is copied whole, and a layout with no ``FULL`` / ``DIFF`` / ``LOG``
-    folders at all is copied whole - what every SQL Server copy did before: a narrowed copy that
-    guessed wrong fails the restore, a wide one only costs time.
-    """
-    from dbabrain.lib import sqlserver_backup_chain as chain_rule
-
-    command = (f"cd {shlex.quote(source_dir.rstrip('/'))} && "
-               "find . -type f -printf '%P|%T@\\n' 2>/dev/null")
-    _stdin, stdout, _stderr = source_session.open_stream(command)
-    candidates = []
-    for line in stdout.read().decode("utf-8", "replace").splitlines():
-        rel, _sep, stamp = line.strip().rpartition("|")
-        parts = rel.split("/")
-        if len(parts) < 3 or not chain_rule.kind_from_folder(parts[-2]):
-            continue
-        try:
-            mtime = float(stamp)
-        except ValueError:
-            mtime = 0.0
-        candidates.append(chain_rule.Candidate(
-            item=rel, database=parts[-3], kind=chain_rule.kind_from_folder(parts[-2]),
-            timestamp=chain_rule.backup_time_from_name(parts[-1]) or mtime))
-    if not candidates:
-        if databases:
-            # Named, and the layout cannot say which files are theirs: a whole-directory copy would
-            # take every database the caller did not ask for.
-            raise ChainUnknownError(f"no FULL / DIFF / LOG folders under {source_dir}: the backups of "
-                                    f"{', '.join(databases)} cannot be told from the others there.")
-        if log:
-            log(f"no FULL / DIFF / LOG folders under {source_dir}: copying the whole directory")
-        return ()
-    if databases:
-        # Only the databases the restore takes (0.39.0, 1.362). One it names and the folder does not
-        # hold is said here, by name - not found later as "no full backup" after the others travelled.
-        wanted = {name.lower(): name for name in databases}
-        held = {str(c.database).lower() for c in candidates}
-        absent = sorted(name for key, name in wanted.items() if key not in held)
-        if absent:
-            raise ChainUnknownError(f"no backup of {', '.join(absent)} under {source_dir} - the folder holds "
-                                    f"{', '.join(sorted({str(c.database) for c in candidates})) or 'no database'}.")
-        left_out = len({str(c.database).lower() for c in candidates} - set(wanted))
-        candidates = [c for c in candidates if str(c.database).lower() in wanted]
-        if log and left_out:
-            log(f"{left_out} other database(s) under {source_dir} are not part of this restore: not copied")
-    choice = chain_rule.restore_chain(candidates, until=until)
-    if until is not None and choice.unresolved:
-        # A point in time before a database's first full has no chain (0.39.0, 1.363): copied whole, the
-        # restore read 198 files to fail on the first database - and its dry run said it would run. The
-        # moment a person can ask for begins at each database's oldest full, so that is what is said.
-        oldest = {}
-        for c in candidates:
-            if c.kind == "FULL" and c.database in choice.unresolved:
-                oldest[c.database] = min(oldest.get(c.database, c.timestamp), c.timestamp)
-        when = "; ".join(
-            f"{name}: its oldest FULL ends {_utc_text(oldest[name])}" if name in oldest else f"{name}: no FULL at all"
-            for name in sorted(choice.unresolved))
-        raise ChainUnknownError(f"no FULL at or before the moment for {', '.join(sorted(choice.unresolved))} - "
-                                f"the earliest point it can be restored to is after its oldest full ({when}).")
-    folders = {str(c.item).rsplit("/", 2)[0]: c.database for c in candidates}
-    whole = sorted(f"{folder}/" for folder, database in folders.items()
-                   if database in choice.unresolved)
-    if log:
-        for line in choice.lines:
-            log(line.replace("copied by its window instead", "copied whole"))
-    return tuple(sorted(str(item) for item in choice.selected)) + tuple(whole)
-
-
-def postgresql_chain_include(source_session, *, source_dir: str, log: Any = None,
-                             until: float | None = None) -> tuple[str, ...]:
-    """``("base/<newest _FULL>", "base/<each _INCR after it>", "wal/")``.
-
-    The restore combines exactly this set (``pg_combinebackup`` over the newest ``_FULL`` plus
-    every ``_INCR`` whose stamp sorts after it), so anything else in ``base/`` is a chain the
-    drill will not touch. Deciding it here, on the source, is what keeps those older chains from
-    being copied and then pruned on every run.
-
-    A listing with no ``_FULL`` raises :class:`ChainUnknownError`: there is no chain to restore,
-    and copying the whole directory instead was a fallback (review 0.25.0, G2.9).
-    """
-    base = f"{source_dir.rstrip('/')}/base"
-    command = f"ls -1d {shlex.quote(base)}/*_FULL {shlex.quote(base)}/*_INCR 2>/dev/null | sort"
-    _stdin, stdout, _stderr = source_session.open_stream(command)
-    names = [line.strip().rsplit("/", 1)[-1]
-             for line in stdout.read().decode("utf-8", "replace").splitlines() if line.strip()]
-    if until is not None:
-        # A point in time (0.39.0, 1.360): only what was taken at or before the moment can lead to it.
-        names = [name for name in names if (_pg_stamp(name) or 0.0) <= until]
-    fulls = [name for name in names if name.endswith("_FULL")]
-    if not fulls:
-        raise ChainUnknownError(
-            f"no _FULL backup under {base} on the source"
-            + (" taken at or before the moment" if until is not None else "")
-            + " - there is no chain to restore from. Run the full backup job first.")
-    newest_full = fulls[-1]
-    chain = [newest_full] + [name for name in names
-                             if name.endswith("_INCR") and name > newest_full]
-    # wal/ always travels whole: recovery replays forward from the base backup, and which
-    # segments it needs is decided by PostgreSQL at replay time, not by us here.
-    include = tuple([f"base/{name}" for name in chain] + ["wal/"])
-    if log:
-        log(f"transfer narrowed to the restore chain: {len(chain)} backup(s) + wal/ "
-            f"(source holds {len(names)} backup directories)")
-    return include
-
-
-def _pg_stamp(name: str) -> float | None:
-    """``20260925T004710Z_FULL`` -> epoch seconds; ``None`` for a name that carries no stamp."""
-    try:
-        return dt.datetime.strptime(name[:16], "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
-    except ValueError:
-        return None
 
 
 # The restore needs every piece from the newest usable level 0 onward: that level 0, the level 1s
@@ -860,8 +727,11 @@ _ORACLE_PREVIEW = "RESTORE DATABASE PREVIEW;\nEXIT;\n"
 # No `%` anywhere in it: the text reaches sqlplus through `printf`, which reads `%` as a format, and
 # a `LIKE '<dir>/%'` failed the query on the lab - the chain then quietly fell back to the newest
 # level 0. INSTR says "starts with" without one.
-_ORACLE_NEWEST_LOG_SQL = """set pagesize 0 feedback off heading off
-SELECT MAX(r.next_change#)
+# The answer is the declared object output_oracle_newest_log_scn, built by the database (2.2, 1.615): read as a
+# line of digits, an SCN sqlplus printed in E-notation (a NUMWIDTH too narrow) was no SCN at all. TM9 is
+# Oracle's own text of the number, whole.
+_ORACLE_NEWEST_LOG_SQL = """set pagesize 0 feedback off heading off linesize 200
+SELECT '{{"next_change":' || NVL(TO_CHAR(MAX(r.next_change#), 'TM9'), 'null') || '}}'
 FROM v$backup_redolog r
 JOIN v$backup_piece p ON p.set_stamp = r.set_stamp AND p.set_count = r.set_count
 WHERE p.status = 'A' AND INSTR(p.handle, '{directory}/') = 1;
@@ -883,7 +753,8 @@ EXIT;
 """
 
 
-def oracle_chain_include(source_session, *, backup_dir: str, container: str,
+
+def oracle_chain_include(source_session, *, backup_dir: str, container: str, prefix: str = "",
                          log: Any = None) -> tuple[str, ...]:
     """The basenames of every backup piece from the newest level 0 onward.
 
@@ -907,14 +778,14 @@ def oracle_chain_include(source_session, *, backup_dir: str, container: str,
     (review 0.25.0, G2.9): RMAN could not name the chain, so neither can this.
     """
     directory = backup_dir.rstrip("/")
-    until_scn = _oracle_newest_log_scn(source_session, container, directory)
-    handles = _oracle_preview_handles(source_session, container, until_scn=until_scn, log=log)
+    until_scn = _oracle_newest_log_scn(source_session, container, directory, prefix=prefix)
+    handles = _oracle_preview_handles(source_session, container, until_scn=until_scn, prefix=prefix, log=log)
     if not handles:
         raise ChainUnknownError(
-            f"RMAN preview in {container} named no backup pieces - the restore chain is unknown.")
+            f"RMAN preview in {container or 'the host itself'} named no backup pieces - the restore chain is unknown.")
 
     quoted = ", ".join("'" + h.replace("'", "''") + "'" for h in handles)
-    rows = _oracle_sql(source_session, container, _ORACLE_CHAIN_SQL.format(handles=quoted))
+    rows = _oracle_sql(source_session, container, _ORACLE_CHAIN_SQL.format(handles=quoted), prefix=prefix)
     names: list[str] = []
     for line in rows:
         line = line.strip()
@@ -932,25 +803,33 @@ def oracle_chain_include(source_session, *, backup_dir: str, container: str,
     return tuple(sorted(set(names)))
 
 
-def _oracle_newest_log_scn(source_session, container: str, directory: str) -> int | None:
-    """The SCN the newest archived-log backup in ``directory`` reaches, or ``None`` if it holds none."""
+def _oracle_newest_log_scn(source_session, container: str, directory: str, *, prefix: str = "") -> int | None:
+    """The SCN the newest archived-log backup in ``directory`` reaches, or ``None`` if it holds none.
+
+    A source that gave no declared answer raises :class:`ChainUnknownError`: not asked is not "no log"."""
+    from dbabrain.lib import shared_objects
+
     rows = _oracle_sql(source_session, container,
-                       _ORACLE_NEWEST_LOG_SQL.format(directory=directory.replace("'", "''")))
-    for line in rows:
-        if line.strip().isdigit():
-            return int(line.strip())
-    return None
+                       _ORACLE_NEWEST_LOG_SQL.format(directory=directory.replace("'", "''")), prefix=prefix)
+    answers = shared_objects.declared_lines("output_oracle_newest_log_scn", "\n".join(rows), where="sqlplus's answer")
+    if not answers:
+        raise ChainUnknownError(
+            f"the source did not say which SCN its newest log backup reaches - sqlplus answered: "
+            f"{' '.join(rows)[-300:] or 'nothing'}")
+    return answers[-1]["next_change"]
 
 
 def _oracle_preview_handles(source_session, container: str, *, until_scn: int | None = None,
-                            log: Any = None) -> list[str]:
+                            prefix: str = "", log: Any = None) -> list[str]:
     """The datafile piece handles from ``RESTORE DATABASE PREVIEW`` - RMAN's own answer, for the
     point the restore will recover to when the backup location holds a log backup to stop at."""
     script = (f"RESTORE DATABASE UNTIL SCN {until_scn} PREVIEW;\nEXIT;\n" if until_scn
               else _ORACLE_PREVIEW)
     out = _run_in_container(
         source_session, container,
-        f"printf {shlex.quote(script)} | rman target / log /dev/stdout 2>&1",
+        # The exports come first: piped into `export ...; rman`, the script went to `export` and rman sat on
+        # an empty stdin for ever (rac01, 2026-12-15 - the first chain on the host itself never recorded).
+        f"{prefix}printf {shlex.quote(script)} | rman target / log /dev/stdout 2>&1",
     )
     handles = []
     for line in out.splitlines():
@@ -962,20 +841,33 @@ def _oracle_preview_handles(source_session, container: str, *, until_scn: int | 
     return handles
 
 
-def _oracle_sql(source_session, container: str, script: str) -> list[str]:
+def _oracle_sql(source_session, container: str, script: str, *, prefix: str = "") -> list[str]:
     out = _run_in_container(
         source_session, container,
-        f"printf {shlex.quote(script)} | sqlplus -s -L / as sysdba 2>&1",
+        f"{prefix}printf {shlex.quote(script)} | sqlplus -s -L / as sysdba 2>&1",
     )
     return [line for line in out.splitlines() if line.strip()]
 
 
 def _run_in_container(source_session, container: str, command: str) -> str:
-    """Run a read-only query inside the source database container over the host's SSH access."""
+    """Run a read-only query inside the source database container over the host's SSH access - or, with no
+    container, on the host itself under the login shell (2.2, 1.608), as the SSH user that owns the engine."""
     from dbabrain.lib.shell import docker_cli
 
-    # Plain docker first, sudo only as the fallback (dbabrain.lib.shell.docker_cli): `sudo` alone fails
-    # where sudo wants a password, and the SSH user is usually in the docker group.
-    inner = f"{docker_cli(True)} exec -i {shlex.quote(container)} bash -lc {shlex.quote(command)}"
-    _stdin, stdout, _stderr = source_session.open_stream(inner)
-    return stdout.read().decode("utf-8", "replace")
+    if not container:
+        inner = f"bash -lc {shlex.quote(command)}"
+    else:
+        # Plain docker first, sudo only as the fallback (dbabrain.lib.shell.docker_cli): `sudo` alone fails
+        # where sudo wants a password, and the SSH user is usually in the docker group.
+        inner = f"{docker_cli(True)} exec -i {shlex.quote(container)} bash -lc {shlex.quote(command)}"
+    # Bounded (2.2, 1.611): a query that hangs - rac01's rman, waiting on a stdin nothing wrote to - held the
+    # backup run with it; past the bound the chain is unknown, said so, and the run goes on to catalogue.
+    stdin, stdout, _stderr = source_session.open_stream(inner, timeout_seconds=ORACLE_QUERY_TIMEOUT_SECONDS)
+    if stdin is not None:
+        stdin.close()
+    try:
+        return stdout.read().decode("utf-8", "replace")
+    except (TimeoutError, OSError) as exc:
+        raise ChainUnknownError(f"an RMAN / sqlplus query on the source gave no answer within "
+                                f"{ORACLE_QUERY_TIMEOUT_SECONDS} s ({type(exc).__name__}) - the restore chain is "
+                                "unknown.") from exc

@@ -64,12 +64,9 @@ def test_the_plan_refuses_a_hole_before_any_step(monkeypatch):
     from dbabrain.backup_restore import restore_by_id
 
     def listed(request):
-        kind = request["kinds"][0]
-        if kind == "full":
-            return {"files": [{"path": "/b/base/20261020T010000Z_FULL", "start_wal": seg(0, 2)}],
-                    "newest_finished_at": "2026-10-20 01:10:00"}
-        if kind == "diff":
-            return {"files": [{"path": "/b/base/20261021T010000Z_INCR", "start_wal": seg(0, 5)}],
+        if "full" in request["kinds"]:
+            return {"files": [{"path": "/b/base/20261020T010000Z_FULL", "start_wal": seg(0, 2)},
+                              {"path": "/b/base/20261021T010000Z_INCR", "start_wal": seg(0, 5)}],
                     "newest_finished_at": "2026-10-21 01:10:00"}
         assert request.get("wal_segments") is True
         return {"files": [{"path": "/b/wal", "wal_segments": [seg(0, 5), seg(0, 6), seg(0, 8)]}],
@@ -77,6 +74,9 @@ def test_the_plan_refuses_a_hole_before_any_step(monkeypatch):
 
     monkeypatch.setattr(restore_by_id, "_list_backup_files", listed)
     monkeypatch.setattr(restore_by_id, "_visible_dir", lambda job: "/b")
+    # The chain the copy read by position (2.2.0, 1.592).
+    monkeypatch.setattr(restore_by_id, "_position_members",
+                        lambda job, **kw: ["20261020T010000Z_FULL", "20261021T010000Z_INCR"])
     job = SimpleNamespace(restore_id="PG_DRILL", env={}, env_secrets={}, listing_timeout_seconds=300)
     with pytest.raises(restore_by_id.RestoreByIdError,
                        match="the WAL chain is broken - WAL segment 000000010000000000000007 is missing"):

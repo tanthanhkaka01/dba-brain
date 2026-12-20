@@ -18,16 +18,9 @@ dbabrain's own backup job exports beside the backups, which it could not before.
 
 from __future__ import annotations
 
-import base64
-import dataclasses
-import hashlib
-import json
 from pathlib import Path
 
-import pytest
 
-from dbabrain.backup_restore import certificate as cert_module
-from dbabrain.backup_restore.config import BackupCertificateSource, BackupRestoreConfig, load_restore_configs
 from dbabrain.common import restorekey, sqlcmd_run
 from dbabrain.lib import sqlserver_certificate
 
@@ -123,88 +116,6 @@ def test_restore_key_through_sqlcmd_reports_one_already_there_as_not_imported(mo
     assert answer == {"certificate_name": "db_ops_backup_cert_source", "thumbprint": "a1b2c3d4",
                       "imported": False, "ok": True}
     assert sent["container"] == "MSSQL" and "OPENROWSET(BULK N'/c.cer'" in sent["sql"]
-
-
-# --------------------------------------------------------------------------- #
-# The SMB restore reads the pair dbabrain's backup job exports
-# --------------------------------------------------------------------------- #
-def _config(tmp_path: Path, **overrides) -> BackupRestoreConfig:
-    config = BackupRestoreConfig(
-        prod_backup_share=Path(r"\\192.0.2.250\SQLBK_DBOPS"), vm_import_unc=tmp_path / "imp",
-        vm_import_local=Path("/opt/db_ops/backup/SQLBK_IMPORT/SRC"), vm_log_unc=tmp_path / "log",
-        vm_log_local=Path("/log"), prod_smb_credential_target="192.0.2.250", prod_smb_username="u",
-        prod_smb_password_env="", vm_credential_target="192.0.2.251", vm_username="tuser",
-        vm_password_env="", restore_sql_instance_on_vm="localhost,1433", vm_platform="linux",
-        source_id="ACME-192-0-2-250", restore_id="R1",
-        backup_certificate=BackupCertificateSource(name="db_ops_backup_cert", password_ref="PASSPHRASE_REF"))
-    return dataclasses.replace(config, **overrides)
-
-
-def test_the_pair_is_read_from_the_vault_and_its_thumbprint_computed_here(tmp_path, monkeypatch):
-    monkeypatch.setenv("PASSPHRASE_REF", "passphrase")
-    monkeypatch.setattr(cert_module, "_pair_from_vault",
-                        lambda config, name: (b"DER-CERT", b"PVK", {"certificate_id": 1, "thumbprint": "t"}))
-    certificate = cert_module.read_backup_certificate_pair(_config(tmp_path))
-    assert certificate.thumbprint == hashlib.sha1(b"DER-CERT").hexdigest()
-    assert base64.b64decode(certificate.private_key_base64) == b"PVK"
-    assert certificate.private_key_password == "passphrase"
-
-
-def test_a_pair_the_vault_does_not_hold_is_refused_and_never_read_from_beside_the_backups(tmp_path, monkeypatch):
-    """0.37.0, the operator: the certificate and key are kept in dbabrain only - the share and the
-    source host are not read any more, so a pair not yet taken says how to take it."""
-    monkeypatch.setenv("PASSPHRASE_REF", "passphrase")
-    monkeypatch.setattr(cert_module, "_pair_from_vault", lambda config, name: None)
-    assert not hasattr(cert_module, "_pair_from_share") and not hasattr(cert_module, "_pair_from_source_host")
-    with pytest.raises(Exception) as error:
-        cert_module.read_backup_certificate_pair(_config(tmp_path))
-    assert "take-certificate" in str(error.value) and "never read from beside the backups" in str(error.value)
-
-
-def test_a_dry_run_names_where_the_pair_would_come_from(tmp_path):
-    answer = cert_module.ensure_source_certificate(config=_config(tmp_path), dry_run=True)
-    assert answer["status"] == "DRY_RUN"
-    assert answer["certificate_source"] == "dbabrain's certificate vault"
-    assert answer["certificate_name"] == "db_ops_backup_cert"
-
-
-def test_an_entry_states_the_pair_and_the_target_container(tmp_path):
-    path = tmp_path / "restore_config.json"
-    entry = {
-        "restore_id": "R1", "server_id": "ACME-192-0-2-250", "target_server_id": "ACME-192-0-2-251",
-        "cleanup_retention": 86400,
-        "time_window": {"from_hour": 2, "to_hour": 5, "repeat_interval": 72000, "retry_interval": 600,
-                        "timeout": 7200},
-        "source": {"backup_share": "\\\\192.0.2.250\\SQLBK_DBOPS", "credential_target": "192.0.2.250",
-                   "username": "u", "password_ref": "SHARE_REF",
-                   "backup_certificate": {"password_ref": "PASSPHRASE_REF", "source_dir": "D:\\SQLBK_DBOPS\\_cert"}},
-        "target": {"vm_platform": "linux", "credential_target": "192.0.2.251", "username": "tuser",
-                   "password_ref": "VM_REF", "sql_instance": "localhost,1433", "sql_username": "sa",
-                   "sql_password_ref": "SA_REF", "restore_data_dir": "/var/opt/mssql/data",
-                   "vm_import_linux_path": "/opt/db_ops/backup/SQLBK_IMPORT/SRC",
-                   "sql_container": "MSSQL_1433", "sqlcmd_path": "/opt/mssql-tools18/bin/sqlcmd"},
-        "database_mappings": [{"source_database": "APPDB", "target_database": "AppDb"}],
-    }
-    path.write_text(json.dumps({"backup_restore": {"restores": [entry]}}), encoding="utf-8")
-    config = load_restore_configs(path)[0]
-    # The entry names no certificate: the one default name. An entry that existed before 0.29.0
-    # does not get here - upgrade-config wrote the name it had been running on into it.
-    assert config.backup_certificate == BackupCertificateSource(
-        name=sqlserver_certificate.DEFAULT_NAME, password_ref="PASSPHRASE_REF",
-        source_dir="D:\\SQLBK_DBOPS\\_cert")
-    assert config.sql_container == "MSSQL_1433"
-
-
-def test_a_pair_without_its_passphrase_ref_is_refused_when_the_entry_is_read(tmp_path):
-    path = tmp_path / "restore_config.json"
-    path.write_text(json.dumps({"backup_restore": {"restores": [{
-        "restore_id": "R1", "server_id": "S", "target_server_id": "T", "cleanup_retention": 86400,
-        "source": {"backup_share": "\\\\h\\s", "backup_certificate": {"name": "c"}},
-        "target": {"vm_platform": "linux", "vm_import_linux_path": "/i", "restore_data_dir": "/d"},
-        "restore_all_databases": True,
-    }]}}), encoding="utf-8")
-    with pytest.raises(ValueError, match="backup_certificate.password_ref is required"):
-        load_restore_configs(path)
 
 
 # --------------------------------------------------------------------------- #

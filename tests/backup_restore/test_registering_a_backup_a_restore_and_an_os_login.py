@@ -29,6 +29,7 @@ import json
 
 import pytest
 
+from conftest import machine
 from dbabrain.backup_restore import registration
 from dbabrain.backup_restore.backup import load_backup_jobs
 from dbabrain.common import instance_admin, remote_credential_admin
@@ -50,7 +51,7 @@ def _backup(**over):
         "server_id": "ACME-192-0-2-10",
         "db_type": "sqlserver",
         "backup_dir": "/backup/appdb",
-        "jobs": [{"job": "database", "script": "assets/backup/x.sh",
+        "jobs": [{"job": "database", "level": "full", "script": "assets/backup/x.sh",
                   # Which databases, as a list - stated on every job (0.34.0).
                   "databases": ["APPDB"], "all_databases": False,
                   "cleanup_retention": 691200, "time_window": dict(WINDOW),
@@ -61,25 +62,9 @@ def _backup(**over):
 
 
 def _restore(**over):
-    request = {
-        "restore_id": "ACME_APPDB_TO_DRILL",
-        "cleanup_retention": 86400,
-        "time_window": {"from_hour": 2, "to_hour": 5, "repeat_interval": 72000,
-                        "retry_interval": 600, "timeout": 7200},
-        "notify": {"logging_on_run": {"enabled": True, "telegram_chat": "restore"},
-                   "alert_on_error": {"enabled": True, "telegram_chat": "restore"}},
-        "source": {"id": "ACME-192-0-2-10", "backup_share": "//192.0.2.10/SQLBK",
-                   "credential_target": "192.0.2.10", "username": "svc_backup"},
-        "target": {"id": "ACME-192-0-2-40-HOST", "vm_platform": "linux",
-                   "credential_target": "192.0.2.40", "username": "dba_user",
-                   "sql_instance": "localhost,1433", "sql_username": "sa",
-                   "restore_data_dir": "/var/opt/mssql/data",
-                   "vm_import_linux_path": "/opt/restore/import",
-                   "vm_import_linux_log_path": "/opt/restore/import"},
-        "database_mappings": [{"source_database": "APPDB", "target_database": "APPDB_DRILL"}],
-    }
-    request.update(over)
-    return request
+    """A restore entry to register: a script entry, the one kind run since 2.2.0 (1.596) - an SMB entry is
+    refused at registration (`test_one_restore_route_an_smb_entry_is_named_never_run.py`)."""
+    return _script_restore(**over)
 
 
 def _stored(tmp_path) -> dict[str, str]:
@@ -99,8 +84,8 @@ def test_instance_add_registers_a_machine_with_no_database_on_it():
 
 def test_a_host_record_takes_no_port_and_no_database_credential(tmp_path):
     outcome = instance_admin.add_instance(
-        {"server_id": "ACME-HOST-1", "ip": "192.0.2.60", "site": "ACME", "environment": "lab", "db_type": "host",
-         "platform": "windows"}, data_dir=tmp_path)
+        machine({"server_id": "ACME-HOST-1", "ip": "192.0.2.60", "site": "ACME", "environment": "lab", "db_type": "host",
+         "platform": "windows"}), data_dir=tmp_path)
 
     assert outcome["port"] is None
     assert outcome["credential_name"] == ""
@@ -123,8 +108,8 @@ def test_a_database_login_on_a_host_record_is_refused_and_names_the_right_comman
 def test_an_os_login_is_written_where_resolve_cmd_credential_looks_for_it(tmp_path):
     """The proof that matters: what the command wrote is what the collector reads back."""
     instance_admin.add_instance(
-        {"server_id": "ACME-HOST-3", "ip": "192.0.2.62", "site": "ACME", "environment": "lab", "db_type": "host",
-         "platform": "linux"}, data_dir=tmp_path)
+        machine({"server_id": "ACME-HOST-3", "ip": "192.0.2.62", "site": "ACME", "environment": "lab", "db_type": "host",
+         "platform": "linux"}), data_dir=tmp_path)
 
     outcome = remote_credential_admin.add_remote_credential(
         {"server_id": "ACME-HOST-3", "username": "deploy", "password": "s3cr3t",
@@ -147,8 +132,8 @@ def test_an_os_login_is_written_where_resolve_cmd_credential_looks_for_it(tmp_pa
 def test_the_platform_goes_on_the_record_and_never_inside_the_block(tmp_path):
     """`resolve_cmd_access` writes platform into the resolved block from the record. A copy in the
     raw block is either redundant or a second, disagreeing answer."""
-    instance_admin.add_instance({"server_id": "ACME-HOST-4", "ip": "192.0.2.63", "site": "ACME", "environment": "lab",
-                                 "db_type": "host"}, data_dir=tmp_path)
+    instance_admin.add_instance(machine({"server_id": "ACME-HOST-4", "ip": "192.0.2.63", "site": "ACME", "environment": "lab",
+                                 "db_type": "host"}), data_dir=tmp_path)
     remote_credential_admin.add_remote_credential(
         {"server_id": "ACME-HOST-4", "username": "admin", "password": "p",
          "method": "winrm", "platform": "windows"}, data_dir=tmp_path, key=KEY)
@@ -165,8 +150,8 @@ def test_the_platform_goes_on_the_record_and_never_inside_the_block(tmp_path):
 def test_a_wmi_login_is_wired_with_cmd_port_135_and_a_stated_password_auth(tmp_path):
     """A Windows Server 2003 host has no PowerShell, so the platform's default shell is the wrong
     one there; the block states cmd, and the collector reads back the same login (2026-12-07)."""
-    instance_admin.add_instance({"server_id": "ACME-HOST-7", "ip": "192.0.2.35", "site": "ACME", "environment": "lab",
-                                 "db_type": "host", "platform": "windows"}, data_dir=tmp_path)
+    instance_admin.add_instance(machine({"server_id": "ACME-HOST-7", "ip": "192.0.2.35", "site": "ACME", "environment": "lab",
+                                 "db_type": "host", "platform": "windows"}), data_dir=tmp_path)
     remote_credential_admin.add_remote_credential(
         {"server_id": "ACME-HOST-7", "username": "ORACLE\\administrator", "password": "p",
          "method": "wmi"}, data_dir=tmp_path, key=KEY)
@@ -182,8 +167,8 @@ def test_a_wmi_login_is_wired_with_cmd_port_135_and_a_stated_password_auth(tmp_p
 
 
 def test_a_wmi_login_on_a_linux_record_is_refused_before_anything_is_written(tmp_path):
-    instance_admin.add_instance({"server_id": "ACME-HOST-8", "ip": "192.0.2.36", "site": "ACME", "environment": "lab",
-                                 "db_type": "host", "platform": "linux"}, data_dir=tmp_path)
+    instance_admin.add_instance(machine({"server_id": "ACME-HOST-8", "ip": "192.0.2.36", "site": "ACME", "environment": "lab",
+                                 "db_type": "host", "platform": "linux"}), data_dir=tmp_path)
     with pytest.raises(remote_credential_admin.InstanceAdminError, match="reaches a Windows host"):
         remote_credential_admin.add_remote_credential(
             {"server_id": "ACME-HOST-8", "username": "u", "password": "p", "method": "wmi"},
@@ -194,8 +179,8 @@ def test_a_wmi_login_on_a_linux_record_is_refused_before_anything_is_written(tmp
 def test_method_local_on_a_remote_host_is_refused(tmp_path):
     """It runs inside the dbabrain container and reports the container's CPU under the host's name.
     A wrong answer is worse than a failure, because nothing about it looks wrong."""
-    instance_admin.add_instance({"server_id": "ACME-HOST-5", "ip": "192.0.2.64", "site": "ACME", "environment": "lab",
-                                 "db_type": "host"}, data_dir=tmp_path)
+    instance_admin.add_instance(machine({"server_id": "ACME-HOST-5", "ip": "192.0.2.64", "site": "ACME", "environment": "lab",
+                                 "db_type": "host"}), data_dir=tmp_path)
 
     with pytest.raises(remote_credential_admin.InstanceAdminError, match="container"):
         remote_credential_admin.add_remote_credential(
@@ -206,8 +191,8 @@ def test_method_local_on_a_remote_host_is_refused(tmp_path):
 def test_an_ssh_password_without_an_explicit_auth_type_is_refused(tmp_path):
     """auth_type defaults to `key`, and a key-auth block resolves to NO credential - so the
     password would be encrypted, stored, and never read by anything."""
-    instance_admin.add_instance({"server_id": "ACME-HOST-6", "ip": "192.0.2.65", "site": "ACME", "environment": "lab",
-                                 "db_type": "host"}, data_dir=tmp_path)
+    instance_admin.add_instance(machine({"server_id": "ACME-HOST-6", "ip": "192.0.2.65", "site": "ACME", "environment": "lab",
+                                 "db_type": "host"}), data_dir=tmp_path)
 
     with pytest.raises(remote_credential_admin.InstanceAdminError, match="auth_type"):
         remote_credential_admin.add_remote_credential(
@@ -218,8 +203,8 @@ def test_an_ssh_password_without_an_explicit_auth_type_is_refused(tmp_path):
 def test_a_second_login_on_one_machine_does_not_delete_the_first(tmp_path):
     """A machine legitimately carries several OS logins - an admin account and a service account.
     Replacing the group to add one would take the others with it."""
-    instance_admin.add_instance({"server_id": "ACME-HOST-7", "ip": "192.0.2.66", "site": "ACME", "environment": "lab",
-                                 "db_type": "host"}, data_dir=tmp_path)
+    instance_admin.add_instance(machine({"server_id": "ACME-HOST-7", "ip": "192.0.2.66", "site": "ACME", "environment": "lab",
+                                 "db_type": "host"}), data_dir=tmp_path)
     for user in ("admin", "svc_monitor"):
         remote_credential_admin.add_remote_credential(
             {"server_id": "ACME-HOST-7", "username": user, "password": "p"},
@@ -232,8 +217,8 @@ def test_a_second_login_on_one_machine_does_not_delete_the_first(tmp_path):
 
 
 def test_registering_the_same_login_twice_is_refused_without_replace(tmp_path):
-    instance_admin.add_instance({"server_id": "ACME-HOST-8", "ip": "192.0.2.67", "site": "ACME", "environment": "lab",
-                                 "db_type": "host"}, data_dir=tmp_path)
+    instance_admin.add_instance(machine({"server_id": "ACME-HOST-8", "ip": "192.0.2.67", "site": "ACME", "environment": "lab",
+                                 "db_type": "host"}), data_dir=tmp_path)
     request = {"server_id": "ACME-HOST-8", "username": "admin", "password": "p"}
     remote_credential_admin.add_remote_credential(request, data_dir=tmp_path, key=KEY)
 
@@ -248,8 +233,8 @@ def test_registering_the_same_login_twice_is_refused_without_replace(tmp_path):
 
 def test_a_credential_without_a_method_says_that_nothing_reaches_the_host_yet(tmp_path):
     """Half a configuration that reports success is how a target ends up registered and silent."""
-    instance_admin.add_instance({"server_id": "ACME-HOST-9", "ip": "192.0.2.68", "site": "ACME", "environment": "lab",
-                                 "db_type": "host"}, data_dir=tmp_path)
+    instance_admin.add_instance(machine({"server_id": "ACME-HOST-9", "ip": "192.0.2.68", "site": "ACME", "environment": "lab",
+                                 "db_type": "host"}), data_dir=tmp_path)
 
     outcome = remote_credential_admin.add_remote_credential(
         {"server_id": "ACME-HOST-9", "username": "admin", "password": "p"},
@@ -260,8 +245,8 @@ def test_a_credential_without_a_method_says_that_nothing_reaches_the_host_yet(tm
 
 
 def test_a_password_with_no_passphrase_writes_nothing_at_all(tmp_path):
-    instance_admin.add_instance({"server_id": "ACME-HOST-10", "ip": "192.0.2.69", "site": "ACME", "environment": "lab",
-                                 "db_type": "host"}, data_dir=tmp_path)
+    instance_admin.add_instance(machine({"server_id": "ACME-HOST-10", "ip": "192.0.2.69", "site": "ACME", "environment": "lab",
+                                 "db_type": "host"}), data_dir=tmp_path)
 
     with pytest.raises(remote_credential_admin.InstanceAdminError, match="passphrase"):
         remote_credential_admin.add_remote_credential(
@@ -272,6 +257,18 @@ def test_a_password_with_no_passphrase_writes_nothing_at_all(tmp_path):
 
 
 # ------------------------------------------------------------------------------- backup entries
+
+def test_a_backup_job_whose_level_nothing_tells_is_refused_and_nothing_is_written(tmp_path):
+    """Its level decides its steps (2.5.0, Q10): written without one, the file's reader keeps the job out and the
+    entry backs up nothing while its registration said it was added."""
+    request = _backup()
+    del request["jobs"][0]["level"]
+
+    with pytest.raises(registration.RegistrationError, match="job\\(s\\) database state no level"):
+        registration.add_backup(request, data_dir=tmp_path, key=KEY)
+
+    assert not (tmp_path / "restore_config.json").exists()
+
 
 def test_a_backup_entry_is_registered_and_loads_back_as_jobs(tmp_path):
     outcome = registration.add_backup(_backup(), data_dir=tmp_path, key=KEY)
@@ -406,8 +403,8 @@ def test_a_replaced_entry_stays_where_it_was_in_the_file(tmp_path):
 
 
 def test_db_type_is_taken_from_the_inventory_rather_than_retyped(tmp_path):
-    instance_admin.add_instance({"server_id": "ACME-192-0-2-10", "ip": "192.0.2.10", "site": "ACME", "environment": "lab",
-                                 "db_type": "postgresql", "db_name": "postgres"},
+    instance_admin.add_instance(machine({"server_id": "ACME-192-0-2-10", "ip": "192.0.2.10", "site": "ACME", "environment": "lab",
+                                 "db_type": "postgresql", "db_name": "postgres"}),
                                 data_dir=tmp_path)
 
     request = {k: v for k, v in _backup().items() if k != "db_type"}
@@ -427,7 +424,6 @@ def test_a_restore_entry_is_registered_and_loads_back(tmp_path):
     outcome = registration.add_restore(_restore(), data_dir=tmp_path, key=KEY)
 
     assert outcome["loaded"] is True
-    assert outcome["database_mappings"] == 1
 
 
 # 1.480: a new install's walk restored a PostgreSQL backup onto a second VM from the help alone. It
@@ -436,9 +432,9 @@ def test_a_restore_entry_is_registered_and_loads_back(tmp_path):
 
 def _pg_pair(tmp_path):
     for server_id, ip, container in (("PG-SOURCE", "192.0.2.21", "pg_source"), ("PG-TARGET", "192.0.2.22", "pg_target")):
-        instance_admin.add_instance({"server_id": server_id, "ip": ip, "site": "ACME", "environment": "lab",
+        instance_admin.add_instance(machine({"server_id": server_id, "ip": ip, "site": "ACME", "environment": "lab",
                                      "db_type": "postgresql", "database_name": "postgres",
-                                     "container_name": container}, data_dir=tmp_path)
+                                     "container_name": container}), data_dir=tmp_path)
 
 
 def _pg_restore():
@@ -535,56 +531,6 @@ def test_the_refusal_shows_a_window_that_can_be_pasted_in(tmp_path):
     assert "repeat_interval" in str(caught.value) and "from_hour" in str(caught.value)
 
 
-def test_the_three_inline_passwords_become_refs_and_the_values_go_to_the_store(tmp_path):
-    request = _restore()
-    request["source"]["password"] = "share-pass"
-    request["target"]["password"] = "os-pass"
-    request["target"]["sql_password"] = "sa-pass"
-
-    outcome = registration.add_restore(request, data_dir=tmp_path, key=KEY)
-
-    text = (tmp_path / "restore_config.json").read_text(encoding="utf-8")
-    document = json.loads(text)
-    entry = document["backup_restore"]["restores"][0]
-    stored = _stored(tmp_path)
-
-    assert len(outcome["secrets_stored"]) == 3
-    for value in ("share-pass", "os-pass", "sa-pass"):
-        assert value not in text
-    assert stored[entry["source"]["password_ref"]] == "share-pass"
-    assert stored[entry["target"]["password_ref"]] == "os-pass"
-    assert stored[entry["target"]["sql_password_ref"]] == "sa-pass"
-    assert "password" not in entry["source"] and "sql_password" not in entry["target"]
-
-
-def test_a_restore_missing_a_field_says_which_field_instead_of_quoting_a_dict_key(tmp_path):
-    """The refusal comes through the parser itself, which is the point of validating with the real
-    loader: `parse_restore_config` was fixed on the same day to name every missing field and the
-    entry it belongs to, so this command inherited a better message without owning one."""
-    request = _restore()
-    del request["target"]["vm_import_linux_path"]
-    del request["target"]["vm_import_linux_log_path"]
-
-    with pytest.raises(registration.RegistrationError) as caught:
-        registration.add_restore(request, data_dir=tmp_path, key=KEY)
-
-    message = str(caught.value)
-    assert "missing required field(s)" in message
-    assert "ACME_APPDB_TO_DRILL" in message
-    # The field an operator types, not only the key the code reads.
-    assert "target.vm_import_linux_path" in message
-    assert not (tmp_path / "restore_config.json").exists()
-
-
-def test_a_value_and_a_ref_for_the_same_secret_is_refused(tmp_path):
-    request = _restore()
-    request["source"]["password"] = "p"
-    request["source"]["password_env"] = "SOME_EXISTING_REF"
-
-    with pytest.raises(registration.RegistrationError, match="not both"):
-        registration.add_restore(request, data_dir=tmp_path, key=KEY)
-
-
 def test_registering_a_restore_leaves_an_existing_backup_entry_alone(tmp_path):
     """Both halves live in one file, and one command writing it must not drop the other's work."""
     registration.add_backup(_backup(), data_dir=tmp_path, key=KEY)
@@ -594,7 +540,7 @@ def test_registering_a_restore_leaves_an_existing_backup_entry_alone(tmp_path):
 
     assert [b["backup_id"] for b in document["backup_restore"]["backups"]] == ["ACME_APPDB_FULL"]
     assert [r["restore_id"] for r in document["backup_restore"]["restores"]] \
-        == ["ACME_APPDB_TO_DRILL"]
+        == ["ACME_PG_RESTORE_DRILL"]
 
 
 # ------------------------------------------------------------------- the shared request reader
@@ -658,9 +604,9 @@ def test_instance_add_keeps_a_server_s_other_database_logins(tmp_path):
     """
     for username, name in (("monitor", "sqlserver_S1_monitor"), ("dba", "sqlserver_S1_dba")):
         instance_admin.add_instance(
-            {"server_id": "S1", "db_type": "sqlserver", "ip": "192.0.2.1", "site": "ACME", "environment": "lab",
+            machine({"server_id": "S1", "db_type": "sqlserver", "ip": "192.0.2.1", "site": "ACME", "environment": "lab",
              "username": username, "password_ref": f"REF_{username.upper()}",
-             "credential_name": name, "replace": True}, data_dir=tmp_path)
+             "credential_name": name, "replace": True}), data_dir=tmp_path)
 
     groups = json.loads((tmp_path / "users.json").read_text(encoding="utf-8"))
     groups = groups["database_credentials"]
@@ -674,9 +620,9 @@ def test_re_adding_the_same_credential_replaces_only_that_one(tmp_path):
     """The counterweight: `replace` must still mean replace, not accumulate duplicates."""
     for password_ref in ("REF_OLD", "REF_NEW"):
         instance_admin.add_instance(
-            {"server_id": "S1", "db_type": "sqlserver", "ip": "192.0.2.1", "site": "ACME", "environment": "lab",
+            machine({"server_id": "S1", "db_type": "sqlserver", "ip": "192.0.2.1", "site": "ACME", "environment": "lab",
              "username": "monitor", "password_ref": password_ref,
-             "credential_name": "sqlserver_S1_monitor", "replace": True}, data_dir=tmp_path)
+             "credential_name": "sqlserver_S1_monitor", "replace": True}), data_dir=tmp_path)
 
     credentials = json.loads(
         (tmp_path / "users.json").read_text(encoding="utf-8"))["database_credentials"][0]["credentials"]
@@ -720,8 +666,8 @@ def test_the_refusal_falls_back_to_the_server_id_when_there_is_no_label(tmp_path
 
 def test_a_named_database_is_accepted(tmp_path):
     outcome = instance_admin.add_instance(
-        {"server_id": "ACME-192-0-2-50-PG-5432", "db_type": "postgresql", "ip": "192.0.2.50", "site": "ACME", "environment": "lab",
-         "service_name": "ACME-STORE", "database_name": "acmedb"}, data_dir=tmp_path)
+        machine({"server_id": "ACME-192-0-2-50-PG-5432", "db_type": "postgresql", "ip": "192.0.2.50", "site": "ACME", "environment": "lab",
+         "service_name": "ACME-STORE", "database_name": "acmedb"}), data_dir=tmp_path)
 
     assert outcome["server_id"] == "ACME-192-0-2-50-PG-5432"
 
@@ -732,8 +678,8 @@ def test_the_old_database_spellings_are_accepted_and_written_as_database_name(tm
     spelling is still taken, and what reaches the file is the one name the connection reads."""
     for old in ("db_name", "database"):
         instance_admin.add_instance(
-            {"server_id": f"ACME-PG-{old}", "db_type": "postgresql", "ip": "192.0.2.50", "site": "ACME", "environment": "lab",
-             "service_name": "ACME-STORE", old: "acmedb"}, data_dir=tmp_path)
+            machine({"server_id": f"ACME-PG-{old}", "db_type": "postgresql", "ip": "192.0.2.50", "site": "ACME", "environment": "lab",
+             "service_name": "ACME-STORE", old: "acmedb"}), data_dir=tmp_path)
         record = next(item for item in json.loads(
             (tmp_path / "db_instances.json").read_text(encoding="utf-8"))["db_instances"]
             if item["server_id"] == f"ACME-PG-{old}")
@@ -745,8 +691,8 @@ def test_sqlserver_and_oracle_are_not_asked_for_one(tmp_path):
     Oracle connects BY service and ignores the database. Requiring it would be noise on both."""
     for db_type, ip in (("sqlserver", "192.0.2.51"), ("oracle", "192.0.2.52")):
         outcome = instance_admin.add_instance(
-            {"server_id": f"ACME-{db_type.upper()}", "db_type": db_type, "ip": ip, "site": "ACME", "environment": "lab",
-             "service_name": "A LABEL"}, data_dir=tmp_path)
+            machine({"server_id": f"ACME-{db_type.upper()}", "db_type": db_type, "ip": ip, "site": "ACME", "environment": "lab",
+             "service_name": "A LABEL"}), data_dir=tmp_path)
         assert outcome["server_id"] == f"ACME-{db_type.upper()}"
 
 
@@ -759,10 +705,10 @@ def test_a_cmd_access_block_that_is_deliberately_off_stays_off(tmp_path):
     collectors in every scan, on a node whose whole purpose was to show a clean one.
     """
     instance_admin.add_instance(
-        {"server_id": "ACME-192-0-2-60", "db_type": "host", "ip": "192.0.2.60", "site": "ACME", "environment": "lab",
+        machine({"server_id": "ACME-192-0-2-60", "db_type": "host", "ip": "192.0.2.60", "site": "ACME", "environment": "lab",
          "platform": "windows",
          "cmd_access": {"enabled": False, "method": "winrm", "host": "192.0.2.60",
-                        "port": 5985, "credential_name": "remote_2.60_admin"}},
+                        "port": 5985, "credential_name": "remote_2.60_admin"}}),
         data_dir=tmp_path)
 
     remote_credential_admin.add_remote_credential(
@@ -782,8 +728,8 @@ def test_a_cmd_access_block_that_is_deliberately_off_stays_off(tmp_path):
 def test_a_first_cmd_access_block_is_on(tmp_path):
     """Defaulting a NEW block to off would write access nothing reaches."""
     instance_admin.add_instance(
-        {"server_id": "ACME-192-0-2-61", "db_type": "host", "ip": "192.0.2.61", "site": "ACME", "environment": "lab",
-         "platform": "linux"}, data_dir=tmp_path)
+        machine({"server_id": "ACME-192-0-2-61", "db_type": "host", "ip": "192.0.2.61", "site": "ACME", "environment": "lab",
+         "platform": "linux"}), data_dir=tmp_path)
 
     remote_credential_admin.add_remote_credential(
         {"server_id": "ACME-192-0-2-61", "username": "dev", "password": "pw",
@@ -799,10 +745,10 @@ def test_a_first_cmd_access_block_is_on(tmp_path):
 def test_enabled_true_still_turns_one_back_on_when_asked(tmp_path):
     """Preserving the decision is not refusing to change it."""
     instance_admin.add_instance(
-        {"server_id": "ACME-192-0-2-62", "db_type": "host", "ip": "192.0.2.62", "site": "ACME", "environment": "lab",
+        machine({"server_id": "ACME-192-0-2-62", "db_type": "host", "ip": "192.0.2.62", "site": "ACME", "environment": "lab",
          "platform": "linux",
          "cmd_access": {"enabled": False, "method": "ssh", "host": "192.0.2.62",
-                        "port": 22, "credential_name": "remote_2.62_dev"}},
+                        "port": 22, "credential_name": "remote_2.62_dev"}}),
         data_dir=tmp_path)
 
     remote_credential_admin.add_remote_credential(
@@ -919,17 +865,6 @@ def test_a_script_driven_restore_still_needs_the_directory_it_reads_from(tmp_pat
     assert "backup_dir" in message
     # It must not send the operator after source/target, which this shape never has.
     assert "needs a source object" not in message
-
-
-def test_an_engine_restore_is_still_refused_without_source_and_target(tmp_path):
-    # The original rule survives for the shape it was written for, and the refusal now points a
-    # script-driven entry at the field it actually needs.
-    with pytest.raises(registration.RegistrationError) as excinfo:
-        registration.add_restore(_restore(source={}), data_dir=tmp_path, key=KEY)
-
-    message = str(excinfo.value)
-    assert "needs a source object" in message
-    assert "backup_dir" in message
 
 
 def test_a_script_driven_restore_is_checked_by_the_loader_that_runs_it(tmp_path):

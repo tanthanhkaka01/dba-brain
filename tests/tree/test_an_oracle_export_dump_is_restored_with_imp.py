@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import target_instance
 from dbabrain.common.restorestep import RestoreStepError
 from dbabrain.common.restorestep import oracle_import as I
 from dbabrain.lib.restore import oracle_chain
@@ -199,18 +200,18 @@ def test_a_moment_takes_the_newest_dump_already_taken_by_then():
 # The entry
 # --------------------------------------------------------------------------- #
 def _entry(**over) -> dict:
-    from conftest import stated
+    from conftest import stated, whole
 
     entry = {"restore_id": "ORA8I_TO_LAB_IMP", "db_type": "oracle", "server_id": "SRC", "target_server_id": "TGT",
              "backup_dir": "D:\\ORABK", "script": "oracle", "target_backup_dir": "/opt/db_ops/staging/imp",
              "source_backup_host_dir": "D:\\ORABK", "cleanup_retention": 7200,
              "time_window": {"from_hour": 0, "to_hour": 23}, "overwrite_existing": False, "action": "restore",
              "restore_from": "repository", "oracle_restore_method": "imp",
-             "env": {"ORACLE_SID": "FREE", "IMP_PDB": "FREEPDB1", "IMP_SCHEMAS": "APPOWNER",
+             "env": {"IMP_PDB": "FREEPDB1", "IMP_SCHEMAS": "APPOWNER",
                      "NLS_LANG": "AMERICAN_AMERICA.WE8ISO8859P1"}}
     entry.update(over)
     stated(entry)
-    return entry
+    return whole("restore_entry", entry)
 
 
 def _load(tmp_path, entry):
@@ -218,7 +219,7 @@ def _load(tmp_path, entry):
 
     path = tmp_path / "restore_config.json"
     path.write_text(json.dumps({"backup_restore": {"restores": [entry]}}), encoding="utf-8")
-    jobs = load_script_restores(path)
+    jobs = load_script_restores(path, strict=True)
     return jobs[0] if jobs else jobs.unusable
 
 
@@ -228,9 +229,10 @@ def test_an_import_entry_loads_and_states_everything(tmp_path):
 
 
 @pytest.mark.parametrize("over, refused", [
-    ({"env": {"ORACLE_SID": "FREE", "IMP_PDB": "FREEPDB1"}}, "IMP_SCHEMAS, NLS_LANG"),
+    ({"env": {"IMP_PDB": "FREEPDB1"}}, "IMP_SCHEMAS, NLS_LANG"),
     ({"restore_from": "server"}, "state restore_from repository"),
-    ({"oracle_restore_method": "datapump"}, "must be one of rman, imp"),
+    # A value outside the enum is the entry's model's to refuse since P4, in its own words.
+    ({"oracle_restore_method": "datapump"}, "oracle_restore_method: Input should be 'rman' or 'imp'; got 'datapump'"),
 ])
 def test_an_import_entry_that_leaves_its_import_to_chance_is_refused(tmp_path, over, refused):
     with pytest.raises(ValueError, match=refused):
@@ -254,6 +256,7 @@ def test_the_plan_imports_the_dump_the_copy_chose(monkeypatch, tmp_path):
     job = _load(tmp_path, _entry())
     catalog = SimpleNamespace(oracle_chain_rows=lambda server_id: (_RUNS, _FILES))
     monkeypatch.setattr(restore_by_id, "_locked", lambda: False)
+    target_instance(monkeypatch, container_name="ora")
     [step] = restore_by_id._plan_oracle(job, {}, point_in_time="", host={"runtime": "docker"}, data_dir=tmp_path,
                                         catalog=catalog)
 
@@ -266,18 +269,31 @@ def test_the_plan_imports_the_dump_the_copy_chose(monkeypatch, tmp_path):
 
 def test_a_dry_run_says_the_import_s_steps_and_where_it_lands_never_a_duplicate_s(tmp_path):
     """The first live drill, 2026-12-09: the import entry's dry run listed RMAN DUPLICATE and VALIDATE, and said it
-    would lay down the whole instance - steps the run does not take, about a target it does not replace."""
-    from dbabrain.backup_restore import restore_by_id
+    would lay down the whole instance - steps the run does not take, about a target it does not replace. Since 2.5.0
+    (2.2.0.5) a dry run says the rows of its kind's list in the store, each named from its plan."""
+    from dbabrain.backup_restore import restore_by_id, restore_flow
+    from dbabrain.db.backup_catalog import BackupCatalogStore
+
+    catalog = BackupCatalogStore(tmp_path / "catalog.sqlite")
+    catalog.initialize()
+
+    def said(job, chain):
+        prep = restore_by_id.Prepared(
+            restore_id=job.restore_id, job=job, engine="oracle", planner=None, secrets={}, host={}, point_in_time="",
+            copy_only=False, dry_run=True, skip_transfer=False, data_dir=tmp_path, key=None, key_base64=None)
+        return restore_flow.steps_said(restore_flow.dry_rows(prep, catalog=catalog, chain=chain))
 
     job = _load(tmp_path, _entry())
-    steps = restore_by_id._dry_run_steps(job, "oracle")
-    assert steps[0].startswith("restore-full - the newest export's dump imported with imp")
-    assert not any("DUPLICATE" in step or "VALIDATE" in step for step in steps)
+    steps = said(job, [{"op": "restore-full", "database": "",
+                        "files": [{"name": "ORCL_FULL_2.dmp", "file_type": "EXP_DUMP"}]}])
+    assert "4 Restore EXP_DUMP" in steps
+    assert not any("RMAN" in step or "Check" in step for step in steps), steps
     [lands] = restore_by_id._where_it_lands(job, {}, host={}, data_dir=tmp_path, files=[])
     assert lands["lands"] == "schema(s) APPOWNER in FREEPDB1" and lands["will"].startswith("refused")
-    # An RMAN entry keeps the DUPLICATE's steps.
-    assert "DUPLICATE" in restore_by_id._dry_run_steps(_load(tmp_path, _entry(oracle_restore_method="rman")),
-                                                       "oracle")[0]
+    # An RMAN entry keeps its duplicate: one step over the chain, then its check.
+    rman = said(_load(tmp_path, _entry(oracle_restore_method="rman")),
+                [{"op": "restore-full", "database": "ORCL", "files": [{"name": "L0_1.bkp", "file_type": "RMAN_L0"}]}])
+    assert "4 Restore RMAN_L0" in rman and "5 Check" in rman
 
 
 # --------------------------------------------------------------------------- #

@@ -6,6 +6,10 @@ diff is not coloured; a valid full without a valid log chain one colour, a valid
 another, full + log another, diff + log another - at least four colours* - and *on hover, the day
 itself*. The page's whole point is to say where a restore can start from today; a day coloured for a
 backup that is gone, or for a chain with a hole in it, is the one mistake it must not make.
+
+A chain is read by each engine's own numbers only (2.5.0.1), so the rows here carry them as a catalog does: a
+position for every moment (:func:`_pos`), a full or level 0 at its moment, a diff naming its base, each log from
+where the hour before ended to its own moment - one log of every hour, each beginning where the one before ends.
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 
 from dbabrain.reports import backup_restore_report, restore_calendar
+from dbabrain.reports.page_texts import page_rules
 
 NOW = datetime(2026, 12, 3, 3, 0, tzinfo=timezone.utc)
 SINCE = date(2026, 1, 1)
@@ -25,40 +30,144 @@ def _row(kind: str, at: str, *, ok: bool = True, **extra) -> dict:
     return {"file_type": kind, "ended_at": at, "verdict": "ok", **held, **extra}
 
 
+def _pos(at: str) -> int:
+    """The log position at a moment - a thousand a second, the same on every engine here."""
+    return int(datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()) * 1000
+
+
+def _base(kind: str, at: str, *, on: str = "", ok: bool = True, **extra) -> dict:
+    """A full (FULL, FULL_BASE, RMAN_L0) or, with ``on`` - the moment of the base it names - a diff (DIFF,
+    INCR_BASE, RMAN_L1): its first, last and checkpoint position its moment's, so a SQL Server base rolls forward
+    from its last LSN, a PostgreSQL one from its start and an Oracle one from its checkpoint SCN alike."""
+    point = _pos(at)
+    named = {"chain_diff_base": _pos(on)} if on else {}
+    return _row(kind, at, ok=ok, chain_first=point, chain_last=point, chain_checkpoint=point, **named, **extra)
+
+
+def _log(kind: str, at: str, *, ok: bool = True, hours: int = 1) -> dict:
+    """A log from where the one ``hours`` before ended to its own moment."""
+    before = (datetime.fromisoformat(at.replace("Z", "+00:00")) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _row(kind, at, ok=ok, chain_first=_pos(before), chain_last=_pos(at))
+
+
 def _days(rows, *, cumulative=True, engine="sqlserver"):
-    return restore_calendar.unit_days(rows, engine=engine, cumulative=cumulative, now=NOW, offset_minutes=0, since=SINCE)
+    from conftest import sequenced
+
+    return restore_calendar.unit_days(sequenced(rows), engine=engine, cumulative=cumulative, now=NOW, offset_minutes=0, since=SINCE)
 
 
 def _level(rows, day, **kw):
     return _days(rows, **kw).get(date.fromisoformat(day), {"level": 0})["level"]
 
 
+def _hourly(kind: str, first: str, last: str) -> list[dict]:
+    """A log every hour from ``first`` to ``last`` (UTC), as a log job writes them."""
+    at, end, out = datetime.fromisoformat(first.replace("Z", "+00:00")), datetime.fromisoformat(last.replace("Z", "+00:00")), []
+    while at <= end:
+        out.append(_log(kind, at.strftime("%Y-%m-%dT%H:%M:%SZ")))
+        at += timedelta(hours=1)
+    return out
+
+
 def test_a_full_with_every_log_after_it_valid_is_the_best_colour():
-    rows = [_row("FULL", "2026-12-01T01:00:00Z"), _row("LOG", "2026-12-01T02:00:00Z"), _row("LOG", "2026-12-01T03:00:00Z")]
+    """2.2 (1.638; the operator, 2026-12-16): the best colour is a full's day that a point-in-time restore covers all
+    24h of - from its midnight, which only a chain from the day before can reach, to the next."""
+    rows = [_base("FULL", "2026-11-30T01:00:00Z"), *_hourly("LOG", "2026-11-30T02:00:00Z", "2026-12-02T00:00:00Z"),
+            _base("FULL", "2026-12-01T01:00:00Z")]
     days = _days(rows)
     assert days[date(2026, 12, 1)]["level"] == 4
-    assert "full 01:00 + 2 log(s) to 01 Dec 03:00" in days[date(2026, 12, 1)]["tip"]
+    assert "point in time: 00:00-24:00" in days[date(2026, 12, 1)]["tip"]
+    assert days[date(2026, 11, 30)]["level"] == 2, "its first day: nothing reaches 00:00-01:00"
+    assert "point in time: 01:00-24:00" in days[date(2026, 11, 30)]["tip"]
 
 
 def test_one_log_gone_from_the_chain_leaves_the_full_alone():
-    rows = [_row("FULL", "2026-12-01T01:00:00Z"), _row("LOG", "2026-12-01T02:00:00Z", ok=False),
-            _row("LOG", "2026-12-01T03:00:00Z")]
+    rows = [_base("FULL", "2026-12-01T01:00:00Z"), _log("LOG", "2026-12-01T02:00:00Z", ok=False),
+            _log("LOG", "2026-12-01T03:00:00Z")]
     assert _level(rows, "2026-12-01") == 2
 
 
 def test_a_full_with_no_log_after_it_has_no_chain():
-    assert _level([_row("FULL", "2026-12-01T01:00:00Z")], "2026-12-01") == 2
+    assert _level([_base("FULL", "2026-12-01T01:00:00Z")], "2026-12-01") == 2
 
 
 def test_a_diff_day_is_coloured_apart_from_a_full_day():
-    rows = [_row("FULL", "2026-11-30T01:00:00Z"), _row("LOG", "2026-11-30T02:00:00Z"),
-            _row("DIFF", "2026-12-01T01:00:00Z"), _row("LOG", "2026-12-01T02:00:00Z")]
+    rows = [_base("FULL", "2026-11-29T01:00:00Z"), *_hourly("LOG", "2026-11-29T02:00:00Z", "2026-12-02T00:00:00Z"),
+            _base("DIFF", "2026-12-01T01:00:00Z", on="2026-11-29T01:00:00Z")]
     days = _days(rows)
-    assert days[date(2026, 12, 1)]["level"] == 3, "diff + log"
-    assert days[date(2026, 11, 30)]["level"] == 4, "the full's chain: its logs up to the diff, the next valid base"
-    assert "+ 1 log(s) to 30 Nov 02:00" in days[date(2026, 11, 30)]["tip"]
-    assert _level([rows[0], rows[2]], "2026-12-01") == 1, "a diff with no log after it"
-    assert _level([rows[0], rows[2], rows[3]], "2026-11-30") == 2, "no log between the full and the next base"
+    assert days[date(2026, 12, 1)]["level"] == 3, "diff + log, the whole day"
+    assert days[date(2026, 11, 29)]["level"] == 2, "the full's own first day, reached from 01:00"
+    full, diff = rows[0], rows[-1]
+    assert _level([full, diff], "2026-12-01") == 1, "a diff with no log after it"
+    assert _level([full, diff, _log("LOG", "2026-12-01T02:00:00Z")], "2026-11-29") == 2, "the one log holds the diff's LSN, not the full's"
+
+
+def test_a_day_only_logs_cover_all_24h_of_is_its_own_colour():
+    """The operator, 2026-12-16: *only logs, but the whole day covered, is another colour* - between the blue and
+    the red."""
+    rows = [_base("FULL", "2026-11-29T01:00:00Z"), *_hourly("LOG", "2026-11-29T02:00:00Z", "2026-12-02T00:00:00Z")]
+    days = _days(rows)
+    assert days[date(2026, 11, 30)]["level"] == days[date(2026, 12, 1)]["level"] == restore_calendar.LOG_LEVEL == 6
+    assert days[date(2026, 11, 30)]["tip"].startswith("Log chain only, covering 24h on Mon 30 Nov 2026")
+    keys = [level for level, _text in restore_calendar.legend_levels("sqlserver")]
+    assert keys[:3] == [4, 3, 6], "after the green and the blue, before the rust"
+    assert '.rp-cal [data-k-level="6"]{background:var(--k-c2)}' in backup_restore_report.GROUPED_CSS
+
+
+def test_a_chain_broken_inside_a_day_leaves_that_day_reached_in_part():
+    rows = [_base("FULL", "2026-11-29T01:00:00Z"), *_hourly("LOG", "2026-11-29T02:00:00Z", "2026-11-30T10:00:00Z"),
+            _log("LOG", "2026-11-30T11:00:00Z", ok=False), *_hourly("LOG", "2026-11-30T12:00:00Z", "2026-12-01T00:00:00Z")]
+    day = _days(rows)[date(2026, 11, 30)]
+    assert day["level"] == 0 and "point in time: 00:00-10:00" in day["tip"], "no base of its own: not coloured, said"
+
+
+def test_today_is_judged_up_to_now_less_the_units_rpo():
+    """The operator, 2026-12-16: today is covered up to now, less the RPO - a log job every 15 minutes is never
+    later than that."""
+    rows = [_base("FULL", "2026-12-01T01:00:00Z"), *_hourly("LOG", "2026-12-01T02:00:00Z", "2026-12-03T02:00:00Z")]
+    days = restore_calendar.unit_days(rows, engine="sqlserver", cumulative=True, now=NOW, offset_minutes=0, since=SINCE,
+                                      rpo_seconds=3600)
+    assert days[date(2026, 12, 3)]["level"] == 6
+    assert "today, judged to now less the RPO 3,600s, 02:00" in days[date(2026, 12, 3)]["tip"]
+    late = restore_calendar.unit_days(rows[:-1], engine="sqlserver", cumulative=True, now=NOW, offset_minutes=0,
+                                      since=SINCE, rpo_seconds=3600)
+    assert late[date(2026, 12, 3)]["level"] == 0, "the newest log is older than the RPO allows"
+
+
+def test_a_backup_of_today_newer_than_now_less_the_rpo_is_todays_restore_point():
+    """2026-12-19, one server of the estate (a full a week, a diff a night, no log; RPO 172,800 s): now less the RPO lies
+    before today's midnight, so today's valid diff 01:01 was cut off and the day read *No valid full or diff* over the
+    line *diff 01:01, no log after it*, uncoloured."""
+    rows = [_base("FULL", "2026-12-01T01:00:00Z"), _base("DIFF", "2026-12-02T01:00:00Z", on="2026-12-01T01:00:00Z"),
+            _base("DIFF", "2026-12-03T01:00:00Z", on="2026-12-01T01:00:00Z")]
+    for rpo in (172_800, 10_800, None):
+        today = restore_calendar.unit_days(rows, engine="sqlserver", cumulative=True, now=NOW, offset_minutes=0,
+                                           since=SINCE, rpo_seconds=rpo)[date(2026, 12, 3)]
+        assert today["level"] == 1, (rpo, today["tip"])
+        assert today["tip"].startswith("Diff, log chain not covering 24h on") and "point in time: 01:00" in today["tip"]
+    full = restore_calendar.unit_days([_base("FULL", "2026-12-03T01:00:00Z")], engine="sqlserver", cumulative=True, now=NOW,
+                                      offset_minutes=0, since=SINCE, rpo_seconds=172_800)[date(2026, 12, 3)]
+    assert full["level"] == 2
+    bad = restore_calendar.unit_days([_base("FULL", "2026-12-03T01:00:00Z", ok=False)], engine="sqlserver", cumulative=True,
+                                     now=NOW, offset_minutes=0, since=SINCE, rpo_seconds=172_800)[date(2026, 12, 3)]
+    assert bad["level"] == 0 and bad["tip"].startswith("No valid full or diff on"), "an unproven one still colours nothing"
+
+
+def test_an_oracle_levels_own_archivelogs_carry_no_point_in_time_past_it():
+    """An RMAN level 0 or 1 backs up every archivelog not yet backed up beside it (oracle_rman_database.sh): the
+    redo since the backup before it, up to its own end. So a restore reaches every moment between the two - and
+    none after it. Until 1.638 such a day read as a chain covering it; RAC01's 16 Dec 01:07 level 1 did."""
+    l0 = _row("RMAN_L0", "2026-11-30T01:00:00Z", chain_checkpoint=100)
+    own_l0 = _row("ARCHIVELOG", "2026-11-30T01:00:00Z", chain_first=50, chain_last=120)
+    l1 = _row("RMAN_L1", "2026-12-01T01:00:00Z", chain_checkpoint=500, chain_diff_base=100)
+    own_l1 = _row("ARCHIVELOG", "2026-12-01T01:00:00Z", chain_first=120, chain_last=520)
+    days = _days([l0, own_l0, l1, own_l1], engine="oracle", cumulative=False)
+    assert days[date(2026, 12, 1)]["level"] == 1
+    assert "point in time: 00:00-01:00" in days[date(2026, 12, 1)]["tip"], "up to the level 1's end, not past it"
+    later = _row("ARCHIVELOG", "2026-12-02T00:30:00Z", chain_first=520, chain_last=900)
+    days = _days([l0, own_l0, l1, own_l1, later], engine="oracle", cumulative=False)
+    assert days[date(2026, 12, 1)]["level"] == 3, "the level 0's chain to 01:00, the archivelog job's on from it"
+    assert "point in time: 00:00-24:00" in days[date(2026, 12, 1)]["tip"]
 
 
 def test_four_colours_are_four_different_colours():
@@ -69,19 +178,43 @@ def test_four_colours_are_four_different_colours():
         assert len(set(restore_calendar.levels(engine).values())) == 4, engine
 
 
+def test_the_six_kinds_of_day_wear_six_of_the_kits_colours_that_stay_apart():
+    """The operator, 2026-12-16: on restore.html *Incremental + WAL chain covering 24h* and *WAL chain only, covering
+    24h* were nearly the same colour (Tabler's azure and indigo). The kit (1.22.0) holds a set whose first seven
+    colours stay apart two by two - normal and colour-blind sight, light and dark - so the page takes its six from
+    those, one each, and none from anywhere else."""
+    css = backup_restore_report.GROUPED_CSS
+    levels = re.search(r"\.rp-cal\{([^}]*)\}", css).group(1)
+    colours = dict(re.findall(r"--k-cal-(\d):([^;}]+)", levels))
+    for level in ("5", "6"):
+        colours[level] = re.search(r'\.rp-cal \[data-k-level="' + level + r'"\]\{background:([^}]+)\}', css).group(1)
+    assert sorted(colours) == ["1", "2", "3", "4", "5", "6"], colours
+    assert len(set(colours.values())) == 6, colours
+    apart = {f"var(--k-c{n})" for n in range(1, 8)}
+    assert set(colours.values()) <= apart, f"a colour from outside the kit's seven: {colours}"
+    assert "--tblr-" not in levels
+
+
 def test_a_diff_whose_full_is_gone_is_not_a_restore_point_and_says_why():
-    rows = [_row("FULL", "2026-11-30T01:00:00Z", ok=False), _row("DIFF", "2026-12-01T01:00:00Z"),
-            _row("LOG", "2026-12-01T02:00:00Z")]
+    rows = [_base("FULL", "2026-11-30T01:00:00Z", ok=False), _base("DIFF", "2026-12-01T01:00:00Z", on="2026-11-30T01:00:00Z"),
+            _log("LOG", "2026-12-01T02:00:00Z")]
     day = _days(rows)[date(2026, 12, 1)]
     assert day["level"] == 0
     assert "not usable - diff 01:00: its full no longer kept" in day["tip"]
 
 
 def test_a_sql_server_diff_needs_its_full_alone_and_an_incremental_every_one_before_it():
-    rows = [_row("FULL", "2026-11-29T01:00:00Z"), _row("DIFF", "2026-11-30T01:00:00Z", ok=False),
-            _row("DIFF", "2026-12-01T01:00:00Z")]
+    """Which base a diff needs is what its own numbers name (2.5.0.1): a SQL Server differential the full, a
+    PostgreSQL incremental the backup before it - and that one's base in turn."""
+    rows = [_base("FULL", "2026-11-29T01:00:00Z"), _base("DIFF", "2026-11-30T01:00:00Z", ok=False, on="2026-11-29T01:00:00Z"),
+            _base("DIFF", "2026-12-01T01:00:00Z", on="2026-11-29T01:00:00Z")]
     assert _level(rows, "2026-12-01", cumulative=True) == 1, "a differential holds everything since its full"
-    assert _level(rows, "2026-12-01", cumulative=False) == 0, "an incremental builds on the one before it"
+    pg = [_base("FULL_BASE", "2026-11-29T01:00:00Z"),
+          _base("INCR_BASE", "2026-11-30T01:00:00Z", ok=False, on="2026-11-29T01:00:00Z"),
+          _base("INCR_BASE", "2026-12-01T01:00:00Z", on="2026-11-30T01:00:00Z")]
+    day = _days(pg, engine="postgresql", cumulative=False)[date(2026, 12, 1)]
+    assert day["level"] == 0, "an incremental builds on the one before it"
+    assert "not usable - incremental 01:00: its incremental no longer kept" in day["tip"]
 
 
 def test_a_failed_or_changed_file_is_not_valid():
@@ -94,15 +227,16 @@ def test_a_base_backup_of_several_files_is_valid_only_when_every_one_is():
     rows = [_row("FULL_BASE", at, file_name="base.tar"), _row("FULL_BASE", at, ok=False, file_name="backup_manifest"),
             _row("WAL", "2026-12-01T02:00:00Z")]
     assert _level(rows, "2026-12-01") == 0
-    assert _level([rows[0], rows[2]], "2026-12-01") == 4
+    assert _level([rows[0], rows[2]], "2026-12-01") == 2
 
 
 def test_a_day_with_a_full_a_diff_and_their_logs_is_a_full_with_its_chain_and_says_both():
-    rows = [_row("FULL", "2026-12-01T01:00:00Z"), _row("LOG", "2026-12-01T02:00:00Z"),
-            _row("DIFF", "2026-12-01T13:00:00Z"), _row("LOG", "2026-12-01T14:00:00Z")]
+    rows = [_base("FULL", "2026-11-30T01:00:00Z"), *_hourly("LOG", "2026-11-30T02:00:00Z", "2026-12-02T00:00:00Z"),
+            _base("FULL", "2026-12-01T01:00:00Z"), _base("DIFF", "2026-12-01T13:00:00Z", on="2026-12-01T01:00:00Z")]
     day = _days(rows)[date(2026, 12, 1)]
     assert day["level"] == 4
-    assert "full 01:00 + 1 log(s)" in day["tip"] and "diff 13:00 + 1 log(s)" in day["tip"]
+    # A diff breaks no log chain: the full's runs on through it, by LSN (2.5.0.1) - not cut at the next base.
+    assert "full 01:00 + 23 log(s) to 02 Dec 00:00" in day["tip"] and "diff 13:00 + 11 log(s) to 02 Dec 00:00" in day["tip"]
 
 
 def test_the_days_are_the_pages_clock_and_say_which(tmp_path):
@@ -110,10 +244,10 @@ def test_the_days_are_the_pages_clock_and_say_which(tmp_path):
     configured clock's, so the calendar is too, and names its offset."""
     from dbabrain.db.backup_catalog import BackupCatalogStore
 
-    rows = [_row("FULL", "2026-11-30T20:00:00Z"), _row("LOG", "2026-11-30T21:00:00Z")]
+    rows = [_base("FULL", "2026-11-30T20:00:00Z"), _log("LOG", "2026-11-30T21:00:00Z")]
     days = restore_calendar.unit_days(rows, engine="sqlserver", cumulative=True, now=NOW, offset_minutes=7 * 60, since=SINCE)
     assert list(days) == [date(2026, 12, 1)], "20:00 UTC is the next morning at +07"
-    assert days[date(2026, 12, 1)]["tip"].startswith("Full + log chain on Tue 01 Dec 2026 (+07)")
+    assert days[date(2026, 12, 1)]["tip"].startswith("Full, log chain not covering 24h on Tue 01 Dec 2026 (+07)")
     assert "full 03:00 + 1 log(s) to 01 Dec 04:00" in days[date(2026, 12, 1)]["tip"]
     catalog = BackupCatalogStore(tmp_path / "catalog.sqlite")
     catalog.initialize()
@@ -126,15 +260,16 @@ def test_postgresql_and_oracle_are_told_in_their_own_words_not_sql_servers():
     """The operator, 2026-12-03: *PostgreSQL is not full + log*. A PostgreSQL day is a full or an
     incremental base backup and its WAL; an Oracle day an RMAN level 0 or level 1 and its archivelogs.
     The colours mean the same; the words are the engine's."""
-    pg = [_row("FULL_BASE", "2026-11-30T01:00:00Z"), _row("WAL", "2026-11-30T02:00:00Z"),
-          _row("INCR_BASE", "2026-12-01T01:00:00Z"), _row("WAL", "2026-12-01T02:00:00Z")]
+    pg = [_base("FULL_BASE", "2026-11-30T01:00:00Z"), _log("WAL", "2026-11-30T02:00:00Z"),
+          _base("INCR_BASE", "2026-12-01T01:00:00Z", on="2026-11-30T01:00:00Z"), _log("WAL", "2026-12-01T02:00:00Z")]
     days = _days(pg, engine="postgresql", cumulative=False)
-    assert days[date(2026, 11, 30)]["tip"].startswith("Full + WAL chain on Mon 30 Nov 2026")
-    assert "full 01:00 + 1 WAL file(s) to 30 Nov 02:00" in days[date(2026, 11, 30)]["tip"]
-    assert days[date(2026, 12, 1)]["tip"].startswith("Incremental + WAL chain on Tue 01 Dec 2026")
-    ora = [_row("RMAN_L0", "2026-11-30T01:00:00Z"), _row("RMAN_L1", "2026-12-01T01:00:00Z")]
+    assert days[date(2026, 11, 30)]["tip"].startswith("Full, WAL chain not covering 24h on Mon 30 Nov 2026")
+    assert "full 01:00, WAL chain broken after 30 Nov 02:00 - no WAL begins at WAL position" in days[date(2026, 11, 30)]["tip"]
+    assert days[date(2026, 12, 1)]["tip"].startswith("Incremental, WAL chain not covering 24h on Tue 01 Dec 2026")
+    assert "incremental 01:00 + 1 WAL file(s) to 01 Dec 02:00" in days[date(2026, 12, 1)]["tip"]
+    ora = [_base("RMAN_L0", "2026-11-30T01:00:00Z"), _base("RMAN_L1", "2026-12-01T01:00:00Z", on="2026-11-30T01:00:00Z")]
     days = _days(ora, engine="oracle", cumulative=False)
-    assert days[date(2026, 11, 30)]["tip"].startswith("Level 0, no archivelog chain on Mon 30 Nov 2026")
+    assert days[date(2026, 11, 30)]["tip"].startswith("Level 0, archivelog chain not covering 24h on Mon 30 Nov 2026")
     assert "level 1 01:00, no archivelog after it" in days[date(2026, 12, 1)]["tip"]
     for engine in ("postgresql", "oracle"):
         assert not any(" log chain" in text or "Diff" in text for text in restore_calendar.levels(engine).values()), engine
@@ -147,7 +282,7 @@ def test_the_calendar_is_a_year_of_weeks_with_every_day_named_on_hover():
     today = date(2026, 12, 3)
     html = restore_calendar.render({today: {"level": 4, "tip": "Full + log chain on Thu 03 Dec 2026"}}, engine="sqlserver", today=today, offset_minutes=0)
     cells = re.findall(r'<span class="k-cal__day[^"]*"[^>]*>', html)
-    assert len(cells) == restore_calendar.WEEKS * 7
+    assert len(cells) == page_rules()["restore_calendar"]["weeks"] * 7
     assert restore_calendar.grid_start(today).weekday() == 6, "a column starts on Sunday, as GitHub's"
     assert 'data-k-level="4" tabindex="0" aria-label="Full + log chain on Thu 03 Dec 2026"' in html
     assert 'aria-label="No full or diff on Wed 02 Dec 2026 (+00)"' in html, "an empty day still names itself"
@@ -173,7 +308,7 @@ def test_a_calendar_starts_at_its_oldest_backup_and_shows_the_last_30_days_at_le
     assert restore_calendar.weeks_for(None, today) == 5, "30 days back from a Thursday reach 5 Sundays"
     assert restore_calendar.weeks_for(today - timedelta(days=3), today) == 5
     assert restore_calendar.weeks_for(today - timedelta(days=60), today) == 9, "Sun 04 Oct to the week of 03 Dec"
-    assert restore_calendar.weeks_for(date(2020, 1, 1), today) == restore_calendar.WEEKS, "a year at most"
+    assert restore_calendar.weeks_for(date(2020, 1, 1), today) == page_rules()["restore_calendar"]["weeks"], "a year at most"
     for first in (None, today - timedelta(days=60)):
         weeks = restore_calendar.weeks_for(first, today)
         start = restore_calendar.grid_start(today, weeks)
@@ -232,7 +367,7 @@ def test_an_oracle_day_with_only_an_expdp_full_is_its_own_colour_and_a_day_with_
     both = [_row("RMAN_L0", "2026-12-01T01:00:00Z"), _row("ARCHIVELOG", "2026-12-01T02:00:00Z"),
             _row("EXPDP_DUMP", "2026-12-01T22:00:00Z")]
     day = _days(both, engine="oracle", cumulative=False)[date(2026, 12, 1)]
-    assert day["level"] == 4 and "expdp full 22:00" in day["tip"]
+    assert day["level"] == 2 and "expdp full 22:00" in day["tip"], "the level 0 keeps RMAN's colour"
     eight_i = _days([_row("EXP_DUMP", "2026-12-02T20:00:00Z")], engine="oracle", cumulative=False)[date(2026, 12, 2)]
     assert eight_i["level"] == 5 and eight_i["tip"].startswith("Exp full only")
     gone = _days([_row("EXPDP_DUMP", "2026-12-02T20:00:00Z", ok=False)], engine="oracle", cumulative=False)[date(2026, 12, 2)]
@@ -240,10 +375,11 @@ def test_an_oracle_day_with_only_an_expdp_full_is_its_own_colour_and_a_day_with_
 
 
 def test_a_level_1_never_builds_on_an_expdp_full_nor_do_archivelogs_chain_from_it():
-    rows = [_row("EXPDP_DUMP", "2026-11-30T22:00:00Z"), _row("RMAN_L1", "2026-12-01T01:00:00Z"),
-            _row("ARCHIVELOG", "2026-12-01T02:00:00Z")]
+    rows = [_base("EXPDP_DUMP", "2026-11-30T22:00:00Z"), _base("RMAN_L1", "2026-12-01T01:00:00Z", on="2026-11-30T22:00:00Z"),
+            _log("ARCHIVELOG", "2026-12-01T02:00:00Z")]
     day = _days(rows, engine="oracle", cumulative=False)[date(2026, 12, 1)]
-    assert day["level"] == 0 and "not usable - level 1 01:00: no level 0 before it" in day["tip"]
+    assert day["level"] == 0
+    assert f"not usable - level 1 01:00: the base it names (SCN {_pos('2026-11-30T22:00:00Z')}) is not in the catalog" in day["tip"]
 
 
 def test_the_oracle_legend_adds_the_expdp_colour_and_the_others_do_not():
@@ -251,4 +387,4 @@ def test_the_oracle_legend_adds_the_expdp_colour_and_the_others_do_not():
     oracle, sqlserver = legend.split('<div class="k-cal__keys">')[1:3]
     assert 'data-k-level="5"></i>Expdp full only' in oracle and "No valid level 0, level 1 or expdp full" in oracle
     assert 'data-k-level="5"' not in sqlserver
-    assert '.rp-cal [data-k-level="5"]{background:var(--tblr-purple)}' in backup_restore_report.GROUPED_CSS
+    assert '.rp-cal [data-k-level="5"]{background:var(--k-c1)}' in backup_restore_report.GROUPED_CSS

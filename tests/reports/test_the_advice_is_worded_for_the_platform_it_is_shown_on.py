@@ -24,8 +24,10 @@ import json
 from pathlib import Path
 
 import pytest
+from conftest import whole
 
 from dbabrain.lib import health_model
+from dbabrain.lib.health_areas import area_codes
 from dbabrain.reports import inventory_report, server_health
 from dbabrain.reports.server_health import build_problems, metric_action, metric_action_for, metric_actions
 
@@ -105,11 +107,9 @@ def test_tempdb_is_named_to_sql_server_only():
 
 def test_a_metric_with_no_sentence_of_its_own_still_falls_back_to_its_areas_note():
     # OS_TOP_PROCESSES is a reading that grades nothing, so it states no sentence of its own.
-    area = next(spec for spec in server_health.AREAS if "OS_TOP_PROCESSES" in server_health.AREA_CODES[spec["key"]]) \
-        if any("OS_TOP_PROCESSES" in codes for codes in server_health.AREA_CODES.values()) else None
-
     assert "OS_TOP_PROCESSES" not in metric_actions()
-    assert metric_action("OS_TOP_PROCESSES") == ((area or {}).get("note") or server_health.GENERIC_ACTION)
+    assert not any("OS_TOP_PROCESSES" in codes for codes in area_codes(server_health.health_areas()).values())
+    assert metric_action("OS_TOP_PROCESSES") == server_health.GENERIC_ACTION
     assert metric_action("NO_SUCH_METRIC") == server_health.GENERIC_ACTION
 
 
@@ -177,9 +177,10 @@ def test_no_sentence_names_the_other_operating_systems_tools():
 def test_the_reader_drops_an_empty_sentence_and_lowercases_the_keys(tmp_path):
     path = tmp_path / "metric_definitions.json"
     path.write_text(json.dumps({"metrics": [
-        {"metric_code": "A", "report_policy": {"action": "Do A.", "action_by_platform": {"Linux": "On Linux.", "windows": " "}}},
-        {"metric_code": "B", "report_policy": {"severity": {}}},
-        {"metric_code": "C"}]}), encoding="utf-8")
+        whole("metric_definition", {"metric_code": "A", "report_policy": {
+            "action": "Do A.", "action_by_platform": {"Linux": "On Linux.", "windows": " "}}}),
+        whole("metric_definition", {"metric_code": "B", "report_policy": {"severity": {}}}),
+        whole("metric_definition", {"metric_code": "C"})]}), encoding="utf-8")
 
     assert metric_actions(path) == {"A": {"action": "Do A.", "by_platform": {"linux": "On Linux."}, "by_db_type": {}}}
     assert metric_actions(tmp_path / "missing.json") == {}, "no catalog: the area's note, never a failed page"

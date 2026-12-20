@@ -162,3 +162,26 @@ def test_a_request_that_declares_no_intent_is_refused_before_anything_is_asked()
     assert allowed is False
     assert asked == [], "there is nothing to confirm until the request says what it wants"
     assert '"confirm": true' in report.gates[-1].detail
+
+
+def test_run_cmd_refused_unconfirmed_names_the_answer_its_mcp_field_takes(capsys):
+    """The ttkk03 run (2026-12-17): an unconfirmed run-cmd over MCP was told to send `"confirm": true`, while the
+    tool's MCP parameter takes only `"yes"` (lib.mcp_tools.CONFIRM_FIELD) - the reference's `true | "yes"`, said in
+    one sentence (confirm.CONFIRM_FORMS) by the command and by the gate."""
+    import json
+
+    from dbabrain.common import cli as common_cli
+    from dbabrain.lib.mcp_tools import CONFIRM_FIELD
+
+    request = {"access": {"method": "ssh", "host": "127.0.0.1", "port": 1, "username": "u", "auth_type": "key",
+                          "timeout_seconds": 3}, "command": "hostname"}
+
+    code = common_cli.main(["run-cmd", json.dumps(request)])
+
+    answer = json.loads(capsys.readouterr().out)
+    offered = f'"confirm": "{CONFIRM_FIELD["enum"][0]}"'
+    assert code != 0 and answer["success"] is False
+    assert answer["error"] == f"not confirmed; run-cmd takes {confirm.CONFIRM_FORMS}."
+    assert offered in answer["error"], "the value its MCP parameter offers"
+    gate = answer["data"]["gates"][-1]
+    assert gate["status"] == FAIL and offered in gate["detail"]

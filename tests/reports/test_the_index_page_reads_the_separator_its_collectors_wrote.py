@@ -85,7 +85,7 @@ def test_the_fragmented_table_shows_the_measurements_rather_than_dashes(monkeypa
         def __init__(self, _source):
             pass
 
-        def fetch_health_metrics(self, **_kwargs):
+        def fetch_newest_collections(self, **_kwargs):
             return rows
 
     monkeypatch.setattr(index_report, "MetricStore", _Store)

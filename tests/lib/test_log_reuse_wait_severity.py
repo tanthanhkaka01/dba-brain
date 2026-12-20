@@ -23,9 +23,10 @@ import re
 from pathlib import Path
 
 import pytest
-from dbabrain.lib.paths import resolve_tool_path
 
-SQL_DIR = resolve_tool_path("assets/metrics/sqlserver")
+# The shipped collector, where the package carries it - `assets/metrics/` is the operator's own override folder,
+# which holds a metric only when one was changed for this estate (it named this file until the collectors moved).
+SQL_DIR = Path(__file__).resolve().parents[2] / "dbabrain" / "metrics" / "collectors" / "sqlserver"
 VARIANTS = {
     "modern": SQL_DIR / "018_sqlserver_log_reuse_wait.sql",
     "legacy_2008r2": SQL_DIR / "legacy_2008r2" / "018_sqlserver_log_reuse_wait.sql",

@@ -20,7 +20,9 @@ speaks nothing newer) and hashed here as it streams: the bytes on the host, read
 folder is still listed on the host itself (``dir`` under cmd.exe).
 
 A missing file is an answer, not an error: it is listed under ``missing``, and the caller - a
-restore gate, the scrub - decides what a missing backup means.
+restore gate, the scrub - decides what a missing backup means. So is a file whose bytes could not be
+read once it was opened - a bad block, a CRC error (2026-12-18): listed under ``unreadable`` with the
+host's own words, and the other files of its batch hashed as ever.
 """
 
 from __future__ import annotations
@@ -37,12 +39,14 @@ from dbabrain.lib import errors
 
 # The algorithm list is the catalog's (lib.integrity), one definition.
 from dbabrain.lib.integrity import ALGORITHMS, SHA256  # noqa: E402,F401 - re-exported
+from dbabrain.lib.declared import declared
 
 #: The longest command one batch may build. Windows is the tight one: the script travels as
 #: UTF-16 base64 in ``-EncodedCommand`` (about 2.7 characters per character) and cmd.exe stops at
 #: 8191, so a batch is cut well under that; Linux allows far more, but a bound keeps one call's
-#: stdout and one failure's blast radius small.
-MAX_COMMAND_CHARS = {WINDOWS: 2400, "posix": 60000}
+#: stdout and one failure's blast radius small. Windows' paths got 200 characters less when its script learnt to
+#: say a file it could not read or open (2026-12-18): the script and its paths together stay as long as before.
+MAX_COMMAND_CHARS = {WINDOWS: 2200, "posix": 60000}
 
 #: Seconds one batch may take. A 60 GB FULL hashes at disk speed - minutes, not seconds. Named for
 #: what it limits: a verified delete hashes the file first and takes this same limit.
@@ -66,18 +70,29 @@ def _ps_literal(path: str) -> str:
 
 
 def windows_script(paths: list[str]) -> str:
-    """The PowerShell that hashes ``paths``: one tab-separated line per path, ``OK`` or ``MISSING``."""
+    """The PowerShell that hashes ``paths``: one tab-separated line per path, ``OK``, ``MISSING`` or ``UNREADABLE``.
+
+    ``UNREADABLE`` (2026-12-18): the file was opened and its bytes could not be read - a bad block, a CRC error. Only
+    the read is caught, each file on its own (the hash object started again, since a read that failed half way leaves
+    it holding part of a file): the other files of the batch are hashed and said. Until then the first such file
+    ended the script (exit 1) and the whole batch read as a host that could not be reached - every file of
+    the entry, every run, for one damaged .trn on a failing USB disk. A file that cannot be OPENED
+    (access denied, held by another process) is not damage: it is said ``NOTOPENED`` and fails the batch, as it
+    always did. Its open is caught on its own: a .NET error outside a ``try`` ends only its statement, so the hash
+    after it would read the stream left from the file before (or none) and call a refused file damaged."""
     listed = ",".join(_ps_literal(p) for p in paths)
     return (
         "$sha=[System.Security.Cryptography.SHA256]::Create();"
         "$epoch=New-Object DateTime 1970,1,1,0,0,0,([DateTimeKind]::Utc);"
         f"foreach($p in @({listed})){{"
         "if(Test-Path -LiteralPath $p -PathType Leaf){"
-        "$i=Get-Item -LiteralPath $p;$s=[System.IO.File]::OpenRead($i.FullName);"
-        "try{$h=[BitConverter]::ToString($sha.ComputeHash($s)).Replace('-','').ToLower()}"
-        "finally{$s.Close()};"
-        "$t=[int64]($i.LastWriteTimeUtc-$epoch).TotalSeconds;"
+        "$i=Get-Item -LiteralPath $p;$t=[int64]($i.LastWriteTimeUtc-$epoch).TotalSeconds;"
+        "try{$s=[System.IO.File]::OpenRead($i.FullName)}"
+        "catch{$m=$_.Exception.Message -replace '\\s+',' ';\"NOTOPENED`t$m`t`t`t$p\";continue}"
+        "try{$sha.Initialize();$h=[BitConverter]::ToString($sha.ComputeHash($s)).Replace('-','').ToLower();"
         "\"OK`t$h`t$($i.Length)`t$t`t$p\"}"
+        "catch{$m=$_.Exception.Message -replace '\\s+',' ';\"UNREADABLE`t$m`t$($i.Length)`t$t`t$p\"}"
+        "finally{$s.Close()}}"
         "else{\"MISSING`t`t`t`t$p\"}}"
     )
 
@@ -100,8 +115,10 @@ def hash_command(shell: str, path: str) -> str:
     pack-files); its output's first word is the hash on both shells.
     """
     if shell == "powershell":
-        # `foreach` is a statement and cannot be piped; a script block run with `&` can.
-        return "&{" + windows_script([path]) + "}|ForEach-Object{($_ -split \"`t\")[1]}"
+        # `foreach` is a statement and cannot be piped; a script block run with `&` can. Only an OK line carries a
+        # hash: an UNREADABLE line's second field is the read error, never printed where a hash is read.
+        return ("&{" + windows_script([path]) + "}|Where-Object{$_.StartsWith(\"OK`t\")}"
+                "|ForEach-Object{($_ -split \"`t\")[1]}")
     return f"sha256sum {_posix_arg(path)}"
 
 
@@ -152,6 +169,18 @@ def _parse_posix(paths: list[str], hashed: str, stated: str) -> dict[str, dict[s
     return answered
 
 
+def _parse_posix_sizes(paths: list[str], stated: str) -> dict[str, tuple[int | None, str | None]]:
+    """``stat``'s size and last change of each asked path it could read - for a file whose bytes were not."""
+    sizes: dict[str, tuple[int | None, str | None]] = {}
+    for line in stated.splitlines():
+        parts = line.split(" ", 2)
+        if len(parts) == 3 and parts[0].isdigit():
+            name = parts[2][2:] if parts[2].startswith("./-") else parts[2]
+            if name in paths:
+                sizes[name] = (int(parts[0]), _utc(int(parts[1])) if parts[1].isdigit() else None)
+    return sizes
+
+
 def _parse_windows(paths: list[str], out: str) -> dict[str, dict[str, Any]]:
     found: dict[str, dict[str, Any]] = {}
     for line in out.splitlines():
@@ -165,19 +194,81 @@ def _parse_windows(paths: list[str], out: str) -> dict[str, dict[str, Any]]:
     return {path: found[path] for path in paths if path in found}
 
 
-def _hash_here(paths: list[str]) -> dict[str, dict[str, Any]]:
+def _unreadable_item(path: str, reason: str, size: Any = None, mtime: Any = None) -> dict[str, Any]:
+    """One ``unreadable`` item - an ``output_hashed_file`` with no hash and the read error that stopped it."""
+    return {"path": path, "sha256": None, "size_bytes": size, "mtime_utc": mtime,
+            "reason": " ".join(str(reason or "").split())[:500] or "its bytes could not be read"}
+
+
+def _parse_windows_unreadable(paths: list[str], out: str) -> dict[str, dict[str, Any]]:
+    """The ``UNREADABLE`` lines of a Windows answer: each file opened whose bytes could not be read."""
     found: dict[str, dict[str, Any]] = {}
+    for line in out.splitlines():
+        parts = line.rstrip("\r").split("\t", 4)
+        if len(parts) == 5 and parts[0] == "UNREADABLE":
+            found[parts[4]] = _unreadable_item(
+                parts[4], parts[1], int(parts[2]) if parts[2].isdigit() else None,
+                _utc(int(parts[3])) if parts[3].lstrip("-").isdigit() else None)
+    return {path: found[path] for path in paths if path in found}
+
+
+def _parse_windows_refused(paths: list[str], out: str) -> dict[str, str]:
+    """The ``NOTOPENED`` lines of a Windows answer: each file the host would not open, with its words."""
+    found: dict[str, str] = {}
+    for line in out.splitlines():
+        parts = line.rstrip("\r").split("\t", 4)
+        if len(parts) == 5 and parts[0] == "NOTOPENED":
+            found[parts[4]] = parts[1]
+    return {path: found[path] for path in paths if path in found}
+
+
+#: What sha256sum says of a path that is not a file there - read as missing, as Windows reads a path that is no file
+#: (``Test-Path -PathType Leaf``).
+_POSIX_NOT_A_FILE = ("No such file or directory", "Is a directory", "Not a directory")
+#: What it says of a file it could not OPEN - not damage: the host refused, and the batch fails as it always did (the
+#: scrub then reads it inside its container, or says it could not check).
+_POSIX_NOT_OPENED = ("Permission denied", "Operation not permitted", "Too many levels of symbolic links",
+                     "File name too long")
+
+
+def _posix_errors(paths: list[str], stderr: str) -> dict[str, str]:
+    """Each asked path sha256sum named on stderr, with what it said - ``sha256sum: <name>: <error>``. The name is
+    the one asked, as the command line carried it, or shell-quoted (coreutils quotes a name it prints when it must)."""
+    said: dict[str, str] = {}
+    lines = [line.rstrip("\r") for line in (stderr or "").splitlines() if line.startswith("sha256sum: ")]
+    for path in paths:
+        forms = {path, f"./{path}" if path.startswith("-") else path, shlex.quote(path),
+                 shlex.quote(f"./{path}") if path.startswith("-") else shlex.quote(path)}
+        for line in lines:
+            body = line[len("sha256sum: "):]
+            name = next((form for form in forms if body.startswith(form + ": ")), None)
+            if name is not None:
+                said[path] = body[len(name) + 2:].strip()
+                break
+    return said
+
+
+def _hash_here(paths: list[str]) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Each file here, and each one opened whose bytes could not be read (an ``OSError`` while reading - never
+    while opening, which still fails the request)."""
+    found: dict[str, dict[str, Any]] = {}
+    unreadable: dict[str, dict[str, Any]] = {}
     for path in paths:
         if not os.path.isfile(path):
             continue
+        stat = os.stat(path)
         digest = hashlib.sha256()
         with open(path, "rb") as handle:
-            for chunk in iter(lambda: handle.read(1 << 20), b""):
-                digest.update(chunk)
-        stat = os.stat(path)
+            try:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+            except OSError as exc:
+                unreadable[path] = _unreadable_item(path, f"{type(exc).__name__}: {exc}", stat.st_size,
+                                                    _utc(stat.st_mtime))
+                continue
         found[path] = {"path": path, "sha256": digest.hexdigest(), "size_bytes": stat.st_size,
                        "mtime_utc": _utc(stat.st_mtime)}
-    return found
+    return found, unreadable
 
 
 #: What smbclient says for a file or folder that is not there - a missing file, not a failed read.
@@ -255,40 +346,66 @@ def _hash_over_share(host: Host, paths: list[str], *, timeout: int) -> dict[str,
     return found
 
 
-def _hash_on(host: Host, paths: list[str], *, timeout: int) -> dict[str, dict[str, Any]]:
+def _hash_on(host: Host, paths: list[str], *,
+             timeout: int) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Each file hashed on ``host``, and each one it opened but could not read (``unreadable``)."""
     if host.is_wmi:
-        return _hash_over_share(host, paths, timeout=timeout)
+        # Read by this node over the share: a failed read there may be the link as well as the disk, so it is
+        # never called damage - it fails the request, as before.
+        return _hash_over_share(host, paths, timeout=timeout), {}
     windows = host.runtime == WINDOWS
     found: dict[str, dict[str, Any]] = {}
+    unreadable: dict[str, dict[str, Any]] = {}
     session = open_session(host)
     try:
         for batch in _batches(paths, windows=windows):
             if windows:
                 result = run(host, windows_script(batch), timeout=timeout, session=session)
                 got = _parse_windows(batch, result["stdout"] or "")
+                bad = _parse_windows_unreadable(batch, result["stdout"] or "")
+                refused = _parse_windows_refused(batch, result["stdout"] or "")
+                if refused:
+                    path, why = next(iter(refused.items()))
+                    raise FileChecksumError(f"hashing on {host.host} failed: {path} could not be opened: {why}"
+                                            + (f" (and {len(refused) - 1} more)" if len(refused) > 1 else ""))
                 found.update(got)
-                # Every path answers OK or MISSING; a batch that answered nothing did not run.
-                if not got and "MISSING" not in (result["stdout"] or "") and result["exit_code"] != 0:
+                unreadable.update(bad)
+                # Every path answers OK, MISSING or UNREADABLE; a batch that answered nothing did not run, and one
+                # that stopped part way (exit 1 - a file it could not open) is a failed batch, as it always was.
+                stdout = result["stdout"] or ""
+                answered = len(got) + len(bad) + sum(1 for line in stdout.splitlines() if line.startswith("MISSING\t"))
+                if result["exit_code"] != 0 and answered < len(batch):
                     raise FileChecksumError(
                         f"hashing on {host.host} failed (exit {result['exit_code']}): "
-                        f"{(result['stderr'] or result['stdout'] or '').strip()[-400:]}")
+                        f"{(result['stderr'] or stdout or '').strip()[-400:]}")
                 continue
             hash_cmd, stat_cmd = posix_commands(batch)
             hashed = run(host, hash_cmd, timeout=timeout, session=session)
             stated = run(host, stat_cmd, timeout=timeout, session=session)
-            # A non-zero exit with nothing read means the command itself did not run (no
-            # sha256sum, a dead container); with some read it means some files are missing.
-            if hashed["exit_code"] != 0 and not (hashed["stdout"] or "").strip():
+            said = _posix_errors(batch, hashed["stderr"] or "")
+            refused = {path: why for path, why in said.items() if any(m in why for m in _POSIX_NOT_OPENED)}
+            if refused:
+                path, why = next(iter(refused.items()))
+                raise FileChecksumError(f"hashing on {host.host} failed: {path}: {why}"
+                                        + (f" (and {len(refused) - 1} more)" if len(refused) > 1 else ""))
+            # A non-zero exit with nothing read and no file named means the command itself did not run (no
+            # sha256sum, a dead container); with some read, or each file named, it answered per file.
+            if hashed["exit_code"] != 0 and not (hashed["stdout"] or "").strip() and not said:
                 stderr = (hashed["stderr"] or "").strip()
-                if "No such file" not in stderr:
-                    raise FileChecksumError(
-                        f"hashing on {host.host} failed (exit {hashed['exit_code']}): {stderr[-400:]}")
-            found.update(_parse_posix(batch, hashed["stdout"] or "", stated["stdout"] or ""))
+                raise FileChecksumError(
+                    f"hashing on {host.host} failed (exit {hashed['exit_code']}): {stderr[-400:]}")
+            got = _parse_posix(batch, hashed["stdout"] or "", stated["stdout"] or "")
+            found.update(got)
+            sizes = _parse_posix_sizes(batch, stated["stdout"] or "")
+            for path, why in said.items():
+                if path not in got and not any(m in why for m in _POSIX_NOT_A_FILE):
+                    # Opened, and its bytes could not be read: an Input/output error is a bad block.
+                    unreadable[path] = _unreadable_item(path, why, *sizes.get(path, (None, None)))
     finally:
         close = getattr(session, "close", None)
         if close:
             close()
-    return found
+    return found, unreadable
 
 
 def _list_folder(host: Host | None, folder: str, *, timeout: int) -> list[str] | None:
@@ -378,6 +495,7 @@ def _folder_paths(request: dict[str, Any], host: Host | None, *, timeout: int) -
                                "listed": len(names), "truncated": len(names) > max_files}
 
 
+@declared(answers="output_file_checksum")
 def checksum(request: dict[str, Any]) -> dict[str, Any]:
     """Hash ``paths`` on ``host`` (or here, with no host) and say which could not be read.
 
@@ -395,7 +513,8 @@ def checksum(request: dict[str, Any]) -> dict[str, Any]:
          "max_files": 5000}
 
     Answer: ``files`` (``path``, ``sha256``, ``size_bytes``, ``mtime_utc``) in the order asked,
-    ``missing`` (the paths that are not a file there), ``file_count``, ``bytes_total``; with a
+    ``missing`` (the paths that are not a file there), ``unreadable`` (files opened whose bytes could not be
+    read - each with its ``reason``, ``sha256`` null), ``file_count``, ``bytes_total``; with a
     folder also ``folder``, ``host_folder`` (the paths in ``files`` are under it), ``folder_found``,
     ``listed`` and ``truncated``.
     """
@@ -431,11 +550,11 @@ def checksum(request: dict[str, Any]) -> dict[str, Any]:
 
     try:
         if not paths:
-            found = {}
+            found, unreadable = {}, {}
         elif host and not host.is_local:
-            found = _hash_on(host, paths, timeout=timeout)
+            found, unreadable = _hash_on(host, paths, timeout=timeout)
         else:
-            found = _hash_here(paths)
+            found, unreadable = _hash_here(paths)
     except HostCommandError as exc:
         raise FileChecksumError(str(exc)) from exc
 
@@ -445,7 +564,10 @@ def checksum(request: dict[str, Any]) -> dict[str, Any]:
         "algorithm": algorithm,
         "host": host.host if host and not host.is_local else "local",
         "files": files,
-        "missing": [path for path in paths if path not in found],
+        "missing": [path for path in paths if path not in found and path not in unreadable],
+        # There, opened, and its bytes could not be read (2026-12-18): neither hashed nor missing - the caller
+        # decides what a damaged backup means, as it does a missing one.
+        "unreadable": [unreadable[path] for path in paths if path in unreadable],
         "file_count": len(files),
         "bytes_total": sum(int(item.get("size_bytes") or 0) for item in files),
     }

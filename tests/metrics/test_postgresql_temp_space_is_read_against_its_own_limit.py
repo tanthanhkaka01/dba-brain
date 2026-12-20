@@ -31,8 +31,9 @@ def test_the_approved_thresholds_are_read_against_temp_file_limit():
 
 
 def test_the_files_are_read_by_tablespace_and_their_backend_from_the_name():
-    assert "CROSS JOIN LATERAL pg_ls_tmpdir(t.oid) AS f" in CODE
-    assert "(regexp_match(f.name, '^pgsql_tmp([0-9]+)'))[1]::integer AS pid" in CODE
+    # Through query_to_xml since ORD 535 FIX-01: a login without pg_monitor gets a row, not 42501.
+    assert "query_to_xml( 'SELECT name, size FROM pg_ls_tmpdir(' || t.oid || ')', false, false, '')" in CODE
+    assert "(regexp_match((xpath('/row/name/text()', l.r))[1]::text, '^pgsql_tmp([0-9]+)'))[1]::integer AS pid" in CODE
 
 
 def test_no_statement_text_is_carried():

@@ -21,8 +21,8 @@ def test_a_container_connection_supplies_the_published_non_default_port(tmp_path
     """docker_db_connections is where a container's real port lives (5442, 1522, 5435). Skipping it
     is why an earlier pass knocked on 5432, got nothing, and called a working secret unusable."""
     _write(tmp_path / "docker_db_connections.json", {"docker_db_connections": [
-        {"id": "PG_R", "host": "10.0.0.9", "port": 5442, "username": "postgres",
-         "password_env": "POSTGRE_10_0_0_9_POSTGRES"}]})
+        {"id": "PG_R", "db_type": "postgres", "host": "10.0.0.9", "port": 5442, "username": "postgres",
+         "password_ref": "POSTGRE_10_0_0_9_POSTGRES"}]})
     _empty_config(monkeypatch)
 
     target = sc.resolve_check_target("POSTGRE_10_0_0_9_POSTGRES", data_dir=tmp_path)

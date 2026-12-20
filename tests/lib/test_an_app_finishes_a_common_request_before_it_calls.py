@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from conftest import whole
 
 from dbabrain.lib.data_sources import request_fill
 from dbabrain.lib.data_sources.request_fill import RequestFillError, fill_request
@@ -25,14 +26,16 @@ SECRETS = {"DBA_REF": "dba-secret", "MON_REF": "monitor-secret", "OS_REF": "os-s
 
 @pytest.fixture()
 def data_dir(tmp_path):
-    """One SQL Server reachable over SSH, with two database logins; a host with no way in."""
+    """One SQL Server reachable over SSH, with two database logins; a host with no way in. Whole records (P4):
+    a partial one is left out by the reader, and the filler would know no such server."""
     (tmp_path / "db_instances.json").write_text(json.dumps({"db_instances": [
-        {"server_id": "LAB-10-0-0-5", "ip": "10.0.0.5", "port": 1433, "db_type": "sqlserver",
-         "platform": "linux", "instance_name": "MSSQLSERVER", "database": "a-service-label",
-         "default_credential_name": "lab_dba",
-         "cmd_access": {"method": "ssh", "auth_type": "password", "credential_name": "lab_os"}},
-        {"server_id": "LAB-NO-ACCESS", "ip": "10.0.0.9", "db_type": "postgresql", "platform": "linux",
-         "port": 5432, "database_name": "postgres"},
+        whole("db_instance", {
+            "server_id": "LAB-10-0-0-5", "ip": "10.0.0.5", "port": 1433, "db_type": "sqlserver",
+            "platform": "linux", "instance_name": "MSSQLSERVER", "service_name": "a-service-label",
+            "default_credential_name": "lab_dba",
+            "cmd_access": {"method": "ssh", "auth_type": "password", "credential_name": "lab_os"}}),
+        whole("db_instance", {"server_id": "LAB-NO-ACCESS", "ip": "10.0.0.9", "db_type": "postgresql",
+                              "platform": "linux", "port": 5432, "database_name": "postgres"}),
     ]}), encoding="utf-8")
     (tmp_path / "users.json").write_text(json.dumps({
         "database_credentials": [{"server_id": "LAB-10-0-0-5", "db_type": "sqlserver", "credentials": [
@@ -44,8 +47,8 @@ def data_dir(tmp_path):
             {"credential_name": "lab_os", "username": "osadmin", "password_ref": "OS_REF"}]}],
     }), encoding="utf-8")
     (tmp_path / "maintenance_policy.json").write_text(json.dumps({"maintenance_policy": {
-        "defaults": {"connect_timeout_seconds": 30, "restart_wait_seconds": 600},
-        "servers": {"LAB-10-0-0-5": {"restart_wait_seconds": 120}},
+        "defaults": {"connect_timeout_seconds": 30, "services_timeout_seconds": 600},
+        "servers": {"LAB-10-0-0-5": {"services_timeout_seconds": 120}},
     }}), encoding="utf-8")
     return tmp_path
 
@@ -67,7 +70,7 @@ def test_the_login_the_caller_chose_wins_over_the_default(data_dir):
 
 
 def test_a_sql_server_login_names_no_database_so_it_lands_in_master(data_dir):
-    """The inventory's `database` on SQL Server is a service label (rules R24), never a database."""
+    """The inventory's `service_name` on SQL Server is a service label (rules R24), never a database."""
     filled = fill_request("db-status", {"target": "LAB-10-0-0-5"}, data_dir=data_dir, secrets=SECRETS)
 
     assert "database" not in filled["connection"]
@@ -85,7 +88,7 @@ def test_a_host_command_gets_the_hosts_cmd_access_with_its_login_resolved(data_d
 def test_the_servers_own_policy_is_laid_over_the_defaults(data_dir):
     filled = fill_request("host-facts", {"target": "LAB-10-0-0-5"}, data_dir=data_dir, secrets=SECRETS)
 
-    assert filled["policy"] == {"connect_timeout_seconds": 30, "restart_wait_seconds": 120}
+    assert filled["policy"] == {"connect_timeout_seconds": 30, "services_timeout_seconds": 120}
 
 
 def test_a_node_with_no_policy_file_sends_an_empty_policy(tmp_path, data_dir):
@@ -97,8 +100,9 @@ def test_a_node_with_no_policy_file_sends_an_empty_policy(tmp_path, data_dir):
 
 
 def test_the_nodes_own_ladder_prices_the_operation_before_the_shipped_one(data_dir):
+    # A level with no challenge leaves the field out: its model takes only "target_id" (P4).
     (data_dir / "emergency_operations.json").write_text(json.dumps({
-        "levels": {"20": {"confirmations": 1, "challenge": ""}},
+        "levels": {"20": {"confirmations": 1}},
         "operations": {"kill-spid": {"level": 20, "effects": ["ends one session"]}},
     }), encoding="utf-8")
 
@@ -118,8 +122,8 @@ def test_an_unreadable_ladder_prices_the_operation_at_the_strictest(data_dir):
 
 def test_authorize_is_priced_by_the_operation_it_names(data_dir):
     (data_dir / "emergency_operations.json").write_text(json.dumps({
-        "levels": {"30": {"confirmations": 1, "challenge": ""}},
-        "operations": {"run-sql-task": {"level": 30}},
+        "levels": {"30": {"confirmations": 1}},
+        "operations": {"run-sql-task": {"level": 30, "effects": ["runs one SQL task"]}},
     }), encoding="utf-8")
 
     filled = fill_request("authorize", {"operation": "run-sql-task"}, data_dir=data_dir)

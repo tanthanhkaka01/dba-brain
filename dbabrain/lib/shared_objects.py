@@ -21,12 +21,15 @@ reference that cannot drift is worth having; one that can is a lie with a schema
 
 from __future__ import annotations
 
+import functools
+
 from dbabrain.lib import errors
 from pathlib import Path
 from typing import Any
 
+from dbabrain.lib.instance_fields import stated as _stated
 from dbabrain.lib.json_io import load_json_file
-from dbabrain.lib.paths import DEFAULT_DATA_DIR, PACKAGE_DIR, reference_file
+from dbabrain.lib.paths import DEFAULT_DATA_DIR, PACKAGE_DIR, PACKAGED_CATALOGUE, reference_file
 from dbabrain.lib.stated_facts import FALLBACK_KIND, fallbacks
 
 #: The file, by the name it has in every one of its three homes.
@@ -45,7 +48,7 @@ def load(data_dir: str | Path | None = None) -> list[dict[str, Any]]:
     """Every described object, in the file's own order."""
     path = reference_path(data_dir)
     try:
-        payload = load_json_file(path)
+        payload = load_json_file(path, raw=True)
     except Exception as exc:  # noqa: BLE001 - the reason matters more than the class
         raise SharedObjectError(f"{path}: {exc}") from exc
     objects = payload.get("shared_config_objects")
@@ -157,7 +160,8 @@ def _as_int(value: Any) -> int | None:
 def check_value(constraint: dict[str, Any], value: Any, *, where: str, field: str,
                 record: dict[str, Any] | None = None,
                 in_config: bool = True,
-                reference: list[dict[str, Any]] | None = None) -> list[dict[str, str]]:
+                reference: list[dict[str, Any]] | None = None,
+                typed: bool = False) -> list[dict[str, str]]:
     """Every way ``value`` fails one field's ``constraint``, as findings.
 
     Pure, and it takes the constraint rather than looking it up, so a caller can check a value it
@@ -206,7 +210,9 @@ def check_value(constraint: dict[str, Any], value: Any, *, where: str, field: st
                 for problem in getattr(importlib.import_module(module), name)(value):
                     findings.append(_finding("value", where, field, problem))
             return findings
-        number = _as_int(value)
+        # A tool's answer (``typed``: an entry of kind output) is JSON with its own types (2.2, 1.616): "57" is
+        # text there, not a number. A file or a request a person writes keeps the lenient reading its parser has.
+        number = None if typed and (isinstance(value, bool) or not isinstance(value, int)) else _as_int(value)
         if number is None:
             findings.append(_finding("value", where, field,
                                      f"must be a whole number; got {value!r}"))
@@ -222,7 +228,7 @@ def check_value(constraint: dict[str, Any], value: Any, *, where: str, field: st
         if isinstance(value, bool):
             return findings
         text = str(value).strip().lower()
-        if text in _TRUE_TEXT or text in _FALSE_TEXT:
+        if not typed and (text in _TRUE_TEXT or text in _FALSE_TEXT):
             return findings
         findings.append(_finding("value", where, field, f"must be true or false; got {value!r}"))
         return findings
@@ -236,7 +242,7 @@ def check_value(constraint: dict[str, Any], value: Any, *, where: str, field: st
                 findings += check_value(single, item, where=where, field=f"{field}[{index}]", record=record,
                                         in_config=in_config, reference=reference)
             return findings
-        if isinstance(value, (dict, list)):
+        if isinstance(value, (dict, list)) or (typed and not isinstance(value, str)):
             findings.append(_finding("value", where, field, f"must be text; got {type(value).__name__}"))
             return findings
         text = str(value)
@@ -281,8 +287,22 @@ def check_value(constraint: dict[str, Any], value: Any, *, where: str, field: st
             return findings
         item_enum = constraint.get("item_enum")
         item_kind = str(constraint.get("item_kind") or "")
+        item_object = str(constraint.get("item_object") or "")
         seen: list[Any] = []
-        for item in value:
+        for index, item in enumerate(value):
+            # Each item is its declared kind (2.2, 1.616): an array was checked for being an array, and a
+            # list of objects nobody described - or of strings where objects were meant - passed.
+            if item_object:
+                findings.extend(check_record(item_object, item, where=where, data_dir=None, in_config=in_config,
+                                             reference=reference) if isinstance(item, dict) else
+                                [_finding("value", where, f"{field}[{index}]",
+                                          f"must be a {item_object} object; got {type(item).__name__}")])
+                continue
+            wrong = _ITEM_KIND_WRONG.get(item_kind)
+            if wrong is not None and wrong(item):
+                findings.append(_finding("value", where, f"{field}[{index}]",
+                                         f"every item must be {item_kind}; got {type(item).__name__}"))
+                continue
             if item_kind == "integer":
                 number = _as_int(item)
                 if number is None:
@@ -344,13 +364,25 @@ def check_value(constraint: dict[str, Any], value: Any, *, where: str, field: st
     return findings
 
 
+#: The test an item fails for each ``item_kind`` that is a JSON type (``integer`` is read by ``_as_int``).
+_ITEM_KIND_WRONG = {
+    "string": lambda item: not isinstance(item, str),
+    "boolean": lambda item: not isinstance(item, bool),
+    "number": lambda item: isinstance(item, bool) or not isinstance(item, (int, float)),
+    "object": lambda item: not isinstance(item, dict),
+}
+
+
 def check_record(object_name: str, record: Any, *, where: str,
                  data_dir: str | Path | None = None,
                  in_config: bool = True,
-                 reference: list[dict[str, Any]] | None = None) -> list[dict[str, str]]:
+                 reference: list[dict[str, Any]] | None = None,
+                 typed: bool | None = None) -> list[dict[str, str]]:
     """Check one occurrence of one shared object: required fields, values, unknown fields.
 
-    ``reference``: an already-loaded :func:`load` - see :func:`describe`.
+    ``reference``: an already-loaded :func:`load` - see :func:`describe`. ``typed``: hold each value to its
+    JSON type ("1" is text, not a number); unset, an ``output`` entry is typed and anything else read as
+    its parser reads it (2.2, 1.628: a JSON request that is held to its real types says so).
     """
     entry = describe(object_name, data_dir=data_dir, reference=reference)
     if not isinstance(record, dict):
@@ -358,6 +390,10 @@ def check_record(object_name: str, record: Any, *, where: str,
                          f"must be an object; got {type(record).__name__}")]
 
     specs = {str(item.get("field")): item for item in entry.get("fields") or []}
+    if entry.get("extends"):
+        # The object is another one plus its own fields (2.2): the parent's fields are its own too.
+        parent = describe(str(entry["extends"]), data_dir=data_dir, reference=reference)
+        specs = {**{str(item.get("field")): item for item in parent.get("fields") or []}, **specs}
     legacy = {str(name): str(target) for name, target in (entry.get("legacy_fields") or {}).items()}
     findings: list[dict[str, str]] = []
 
@@ -365,7 +401,8 @@ def check_record(object_name: str, record: Any, *, where: str,
         constraint = spec.get("constraint") or {}
         if name in record:
             findings.extend(check_value(constraint, record[name], where=where, field=name,
-                                        record=record, in_config=in_config, reference=reference))
+                                        record=record, in_config=in_config, reference=reference,
+                                        typed=entry.get("kind") == "output" if typed is None else typed))
         elif spec.get("required"):
             # A legacy spelling satisfies the requirement — the parser reads it, so refusing here
             # would report a file that loads correctly as broken.
@@ -377,6 +414,8 @@ def check_record(object_name: str, record: Any, *, where: str,
             if not satisfied:
                 findings.append(_finding("missing", where, name,
                                          f"required: {spec.get('purpose') or ''}".strip()))
+
+    findings.extend(_required_by(entry, specs, legacy, record, where=where))
 
     # A settings file's root is its record, and it also carries the file's own documentation.
     document_keys = set(entry.get("document_keys") or ())
@@ -393,6 +432,92 @@ def check_record(object_name: str, record: Any, *, where: str,
                                      f"not a {object_name} field, so nothing reads it. "
                                      f"{object_name} has: {', '.join(specs)}"))
     return findings
+
+
+def declared_lines(object_name: str, output: str, *, where: str,
+                   reference: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Every line of a tool's ``output`` that parses as a JSON object matching ``object_name`` (2.2, 1.615).
+
+    The one reader of an answer a step built as JSON - sqlplus, psql, docker inspect, a script - so a
+    step never reads a letter, a word or a column position, and a line that does not match its
+    declaration is no answer at all. In output order."""
+    import json
+
+    found: list[dict[str, Any]] = []
+    for line in str(output or "").splitlines():
+        text = line.strip()
+        if not text.startswith("{"):
+            continue
+        try:
+            answer = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(answer, dict) and not check_record(object_name, answer, where=where, in_config=False,
+                                                          reference=reference):
+            found.append(answer)
+    return found
+
+
+def loaded_once() -> list[dict[str, Any]]:
+    """The reference, read once per process - for a reader asked every few seconds (a restore waiting on
+    psql, an engine's answer read line by line). One cache for every such reader: each kept its own copy."""
+    return list(_loaded_once())
+
+
+@functools.lru_cache(maxsize=1)
+def _loaded_once() -> tuple[dict[str, Any], ...]:
+    return tuple(load())
+
+
+def upgrade_writes(object_name: str, field: str) -> Any:
+    """The value ``upgrade-config`` writes into a record that leaves ``field`` out, as the reference shipped with this
+    code states it (``upgrade_writes``, 2.5.0 - the operator, 2026-12-17: *the two numbers follow a concrete config in
+    the JSON, no hard code*). A field that states none is refused: nothing is made up for it."""
+    for entry in load(PACKAGED_CATALOGUE):
+        if entry["object"] == object_name:
+            found = next((item for item in entry["fields"] if item["field"] == field), {})
+            if "upgrade_writes" in found:
+                return found["upgrade_writes"]
+    raise SharedObjectError(f"the reference states no upgrade_writes for {object_name}.{field}")
+
+
+def _required_by(entry: dict[str, Any], specs: dict[str, dict[str, Any]], legacy: dict[str, str],
+                 record: dict[str, Any], *, where: str) -> list[dict[str, str]]:
+    """A field required by the value of another (2.2, item 1.604; rules R59): ``db_instance`` names its key
+    (``required_by_key``: db_type), what each term means (``required_by_terms``) and, on every field,
+    ``required_by`` - a term for each value of the key. Read from the reference alone, so an entry that
+    adds the three keys is held to them with no code of its own."""
+    key = str(entry.get("required_by_key") or "")
+    if not key:
+        return []
+
+    def value(name: str) -> Any:
+        if name in record:
+            return record[name]
+        return next((record[old] for old, new in legacy.items() if new == name and old in record), None)
+
+    skip = entry.get("required_by_skip_when") or {}
+    if skip and value(str(skip.get("field"))) is skip.get("equals"):
+        return []
+    raw = str(value(key) or "").strip().lower()
+    column = str((entry.get("required_by_spellings") or {}).get(raw, raw))
+    terms = entry.get("required_by_terms") or {}
+    found: list[dict[str, str]] = []
+    for name, spec in specs.items():
+        term = str((spec.get("required_by") or {}).get(column) or "")
+        meaning = terms.get(term) or {}
+        if not meaning or spec.get("required"):
+            continue  # an unknown key value is the key's own finding; a field required everywhere is above
+        stated = _stated(value(name))
+        unless = str(meaning.get("unless_stated") or "")
+        if meaning.get("requires") and not stated and not (unless and _stated(value(unless))):
+            found.append(_finding("missing", where, name,
+                                  f"required for {key} {column} ({term}: {meaning.get('meaning')}): "
+                                  f"{spec.get('purpose') or ''}".strip()))
+        elif meaning.get("forbidden") and stated:
+            found.append(_finding("value", where, name, f"not used for {key} {column} ({term}: "
+                                                        f"{meaning.get('meaning')})"))
+    return found
 
 
 def walk_records(payload: Any, path: str) -> list[tuple[str, Any]]:
@@ -462,7 +587,7 @@ def misplaced_backup_fields(root: Path) -> list[dict[str, str]]:
     if not path.is_file():
         return []
     try:
-        document = load_json_file(path)
+        document = load_json_file(path, raw=True)
     except Exception:  # noqa: BLE001 - a broken file is reported by the walk itself
         return []
     found = []
@@ -478,6 +603,31 @@ def misplaced_backup_fields(root: Path) -> list[dict[str, str]]:
                                                f".jobs[{job.get('job')}]", name,
                                       "an entry's field stated on its job - it is read on the entry only; "
                                       "upgrade-config step one-place moves it"))
+    return found
+
+
+def restated_instance_facts(root: Path) -> list[dict[str, str]]:
+    """A restore entry whose env restates its target machine's own facts (2.2, 1.604; rules R59): they are the
+    target's db_instances.json record's, and the entry is refused in its run - upgrade-config moves them."""
+    from dbabrain.lib import instance_fields
+
+    path = root / "restore_config.json"
+    if not path.is_file():
+        return []
+    try:
+        document = load_json_file(path, raw=True)
+    except Exception:  # noqa: BLE001 - a broken file is reported by the walk itself
+        return []
+    block = document.get("backup_restore", document) if isinstance(document, dict) else {}
+    found = []
+    for entry in (block or {}).get("restores") or []:
+        if not isinstance(entry, dict):
+            continue
+        for name in instance_fields.entry_env_facts(entry):
+            found.append(_finding("value", f"restore_config.json:restores[{entry.get('restore_id')}]", f"env.{name}",
+                                  f"its target machine's own fact - db_instances.json "
+                                  f"{instance_fields.ENTRY_ENV_FACTS[name]} on the target; upgrade-config step "
+                                  "instance-facts moves it"))
     return found
 
 
@@ -509,7 +659,7 @@ def check_data_dir(data_dir: str | Path | None = None) -> dict[str, Any]:
                 files_missing.append(file_name)
                 continue
             try:
-                payload = load_json_file(payload_path)
+                payload = load_json_file(payload_path, raw=True)
             except Exception as exc:  # noqa: BLE001 - a broken file is a finding, not a crash
                 findings.append(_finding("value", file_name, "", f"cannot be read: {exc}"))
                 continue
@@ -556,6 +706,7 @@ def check_data_dir(data_dir: str | Path | None = None) -> dict[str, Any]:
     # A violation since 0.27.0 (rules R50): the record is refused where it is used.
     findings.extend(fallbacks(root))
     findings.extend(misplaced_backup_fields(root))
+    findings.extend(restated_instance_facts(root))
     return {
         "data_dir": str(root),
         "records_walked": checked_records,

@@ -5,7 +5,12 @@ $ErrorActionPreference = 'Stop'
 # - swapping: Memory\Pages/sec (pages read from and written to disk to resolve hard faults) over
 #   OS_SAMPLE_SECONDS (2), from the raw class differenced. It also counts memory-mapped file reads, so
 #   the limit is OS_PAGES_WARN_PER_SEC (1000, the long-standing guidance for a sustained rate), not the
-#   Linux script's swap-only 100.
+#   Linux script's swap-only 100. Since 2.2 the rate is a WARNING only while the page file holds memory
+#   (Paging File(_Total)\% Usage at OS_PAGEFILE_WARN_PERCENT, 5, or more): Windows does not split page
+#   file I/O from mapped-file reads, and a host reading files fast with its page file empty is not
+#   swapping. A SQL Server cluster node read 4045 pages/s - all in, none out - with 177 GB free and a
+#   page file never used since boot (peak 0 MB). No page file: nothing can be swapped, and a real
+#   shortage shows in commit_charge, available_mb and low_memory below.
 # - commit_charge: committed bytes over the commit limit (RAM + page files), WARNING at
 #   OS_COMMIT_WARN_PERCENT (90): at 100 every new allocation fails - Windows' way of running out.
 # - low_memory_events: Resource-Exhaustion-Detector event 2004 ("Windows successfully diagnosed a low
@@ -21,8 +26,9 @@ $ErrorActionPreference = 'Stop'
 # - free_system_ptes: Free System Page Table Entries, WARNING below OS_FREE_PTES_WARN (5000, Zabbix's
 #   line) - exhausted, a 32-bit kernel hangs; a 64-bit one has billions. pool_nonpaged_mb and
 #   pool_paged_mb reported, not graded.
-# OS_PERF_BEFORE / OS_PERF_AFTER (JSON for the two reads), OS_LOW_MEMORY_EVENTS (a count) and
-# OS_LOW_MEMORY_SIGNAL (0 / 1) stand for the host in the tests; nothing sets them on a host.
+# OS_PERF_BEFORE / OS_PERF_AFTER (JSON for the two reads), OS_LOW_MEMORY_EVENTS (a count),
+# OS_LOW_MEMORY_SIGNAL (0 / 1) and OS_PAGEFILE_PERCENT (the page file's % used) stand for the host in
+# the tests; nothing sets them on a host.
 $PerfBudgetSeconds = 22
 $scriptWatch = [System.Diagnostics.Stopwatch]::StartNew()
 function Get-PerfTimeout {
@@ -59,10 +65,27 @@ try {
     $pagesIn = [math]::Max(([double]$after.PagesInputPersec - [double]$before.PagesInputPersec) / $seconds, 0)
     $pagesOut = [math]::Max(([double]$after.PagesOutputPersec - [double]$before.PagesOutputPersec) / $seconds, 0)
     $pages = [math]::Round($pagesIn + $pagesOut, 2)
-    $status = if ($pages -ge $pagesWarn) { 'WARNING' } else { 'OK' }
+    $pagefileWarn = Get-Setting 'OS_PAGEFILE_WARN_PERCENT' 5
+    $pagefileFixture = [Environment]::GetEnvironmentVariable('OS_PAGEFILE_PERCENT')
+    if ($pagefileFixture) { $pagefilePct = [double]$pagefileFixture; $pagefileSeen = 'yes' }
+    elseif ([Environment]::GetEnvironmentVariable('OS_PERF_AFTER')) { $pagefilePct = 0; $pagefileSeen = 'no page file' }
+    else {
+        # PercentUsage over its base is the cooked "% Usage"; no _Total instance means no page file.
+        $pagefile = @(Get-CimInstance Win32_PerfRawData_PerfOS_PagingFile -Filter "Name='_Total'" -OperationTimeoutSec (Get-PerfTimeout))
+        if ($pagefile.Count -gt 0 -and [double]$pagefile[0].PercentUsage_Base -gt 0) {
+            $pagefilePct = [double]$pagefile[0].PercentUsage * 100 / [double]$pagefile[0].PercentUsage_Base
+            $pagefileSeen = 'yes'
+        }
+        else { $pagefilePct = 0; $pagefileSeen = 'no page file' }
+    }
+    $pagefilePct = [math]::Round($pagefilePct, 2)
+    $status = if ($pages -ge $pagesWarn -and $pagefilePct -ge $pagefileWarn) { 'WARNING' } else { 'OK' }
+    $reading = if ($pages -ge $pagesWarn -and $pagefilePct -lt $pagefileWarn) {
+        ' - the rate is file reads, not swapping: the page file holds next to nothing' } else { '' }
     $rows += New-MetricRow 'swapping' $pages 'pages/s' $status (
         "swapping=$pages pages/s (in=$([math]::Round($pagesIn, 2)), out=$([math]::Round($pagesOut, 2))) over " +
-        "$([math]::Round($seconds, 1))s - Memory\Pages/sec, hard faults incl. mapped files, warn_at=$pagesWarn")
+        "$([math]::Round($seconds, 1))s - Memory\Pages/sec, hard faults incl. mapped files, warn_at=$pagesWarn, " +
+        "pagefile_used_pct=$pagefilePct ($pagefileSeen), pagefile_warn_at=$pagefileWarn$reading")
 
     $committed = [double]$after.CommittedBytes
     $limit = [double]$after.CommitLimit

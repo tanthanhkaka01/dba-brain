@@ -10,9 +10,10 @@ from dbabrain.lib.coerce import as_float
 import re
 from dbabrain.lib import data_sources
 from dbabrain.lib import backup_policy, capacity_forecast
-from dbabrain.lib import health_model
+from dbabrain.lib import health_model, page_rules as rule_table
 from dbabrain.reports import inventory_health
-from dbabrain.reports.server_series import OS_DISK_NOT_A_VOLUME_ITEMS, QUERY_STORE_CODE, SEVERITY_RANK, _int_or_none, _int_or_zero, _message_kv, severity_of
+from dbabrain.reports.page_texts import page_rules
+from dbabrain.reports.server_series import DISK_SIGNAL_CODE, DISK_SIGNAL_ITEM, OS_DISK_NOT_A_VOLUME_ITEMS, QUERY_STORE_CODE, SEVERITY_RANK, _int_or_none, _int_or_zero, _message_kv, failing_disk, severity_of, volume_key as _volume_key
 
 
 LINKED_SERVER_CODE = "LINKED_SERVER_STATUS"
@@ -57,7 +58,7 @@ def build_linked_servers(rows_in: list[dict]) -> list[dict]:
     ``REACHABLE`` could not show.
 
     Built from the **raw store rows**, like ``backup`` and ``freshness`` and for the same reason:
-    the chart pipeline drops anything with fewer than ``MIN_POINTS`` samples, which is right for a
+    the chart pipeline drops anything with fewer than ``charts.min_points`` samples, which is right for a
     session id and wrong for this. A linked server that has only been collected twice is not a
     thin series to be discarded — it is a linked server, and the two 2008 R2 hosts whose metric
     had been failing for days had exactly one sample each the moment it was fixed. Passing
@@ -135,7 +136,7 @@ CAPACITY_CODE = "STORAGE_DISK_FREE_SPACE"
 #: Ubuntu worker, the four Service Fabric nodes), and ``STORAGE_DISK_FREE_SPACE`` is the only one
 #: on an instance whose ``disabled_collector_types`` turns ``cmd`` off (192.0.2.253).
 OS_VOLUME_CODE = "OS_DISK_USAGE"
-VOLUME_SECTION_CODES = [OS_VOLUME_CODE, CAPACITY_CODE]
+VOLUME_SECTION_CODES = [OS_VOLUME_CODE, CAPACITY_CODE, DISK_SIGNAL_CODE]
 
 #: ``OS_DISK_USAGE`` items that are not a volume - and ``disk_usage``, the script's own failure
 #: row. They share the metric code with the mount points and would otherwise arrive in the
@@ -143,24 +144,9 @@ VOLUME_SECTION_CODES = [OS_VOLUME_CODE, CAPACITY_CODE]
 _NOT_A_VOLUME = {*OS_DISK_NOT_A_VOLUME_ITEMS, "disk_usage"}
 
 
-def _volume_key(name: str) -> str:
-    """``C:\\`` and ``C:`` are one volume; ``/`` and ``/boot`` are two.
-
-    The two collectors spell the same Windows drive differently — ``sys.dm_os_volume_stats``
-    returns the mount point ``C:\\`` while ``[System.IO.DriveInfo]`` is trimmed to ``C:`` — so
-    without this the table lists every Windows volume twice, once per source. Only a *trailing*
-    separator is dropped, and never the whole name: on Linux the root mount **is** ``/``.
-    """
-    trimmed = str(name or "").strip().rstrip("\\/")
-    return trimmed or str(name or "").strip()
-
-
-#: Two readings of one volume further apart than this are not one collection cycle: the older
-#: collector has stopped writing, and its figure is not the volume's any more (B5).
-STOPPED_AFTER_SECONDS = 2 * 3600
-
-
 def _stopped_before(held_at: str, new_at: str) -> bool:
+    """Two readings of one volume further apart than ``stale_after_seconds.volume`` are not one collection cycle: the
+    older collector has stopped writing, and its figure is not the volume's any more (B5)."""
     from datetime import datetime
 
     try:
@@ -168,7 +154,7 @@ def _stopped_before(held_at: str, new_at: str) -> bool:
         new = datetime.fromisoformat(str(new_at).replace("Z", "+00:00"))
     except ValueError:
         return False
-    return (new - held).total_seconds() > STOPPED_AFTER_SECONDS
+    return (new - held).total_seconds() > page_rules()["stale_after_seconds"]["volume"]
 
 
 def _volume_status(row) -> str:
@@ -287,10 +273,21 @@ def build_volumes(rows: list[dict]) -> dict:
             if held is None or _stopped_before(held["collectedAt"], volume["collectedAt"]):
                 volumes[key] = volume
 
+    # What the host's own log says of the disks under them (2.5.0.6): a volume on a failing one is that signal's
+    # severity however empty it is, its own capacity verdict kept beside it, and is listed first.
+    damage = failing_disk(next((row for row in rows if str(row.get("metric_code") or "") == DISK_SIGNAL_CODE
+                                and str(row.get("metric_item") or "") == DISK_SIGNAL_ITEM), None))
+    for key, volume in volumes.items():
+        volume["spaceStatus"] = volume["status"]
+        volume["failingDisk"] = (damage or {"volumes": {}})["volumes"].get(key, "")
+        if volume["failingDisk"] and (SEVERITY_RANK.get(damage["status"], 0)
+                                      > SEVERITY_RANK.get(severity_of(volume["status"]), 0)):
+            volume["status"] = damage["status"]
     listed = sorted(volumes.values(),
-                    key=lambda v: (-(v["usedPct"] or 0), v["name"].casefold()))
+                    key=lambda v: (not v["failingDisk"], -(v["usedPct"] or 0), v["name"].casefold()))
     if not listed:
         return {"volumes": [], "summary": {}}
+    fullest = max(listed, key=lambda v: v["usedPct"] or 0)
     # Free space is summed over every volume that reported one — it is the host's actual headroom
     # and is meaningful whether or not the sizes are known. The *ratio* is not: a host where one
     # volume reports its size and two do not has no honest "58% used", so used/total are stated
@@ -308,8 +305,10 @@ def build_volumes(rows: list[dict]) -> dict:
             "totalGB": round(total, 2) if complete else None,
             "usedGB": round(total - free, 2) if complete else None,
             "usedPct": round((total - free) / total * 100, 1) if complete else None,
-            "fullest": listed[0]["name"],
-            "fullestPct": listed[0]["usedPct"],
+            "fullest": fullest["name"],
+            "fullestPct": fullest["usedPct"],
+            "failing": [v["name"] for v in listed if v["failingDisk"]],
+            "disk": ({"status": damage["status"], "said": damage["said"], "at": damage["at"]} if damage else None),
             "warning": sum(1 for v in listed if severity_of(v["status"]) == "WARNING"),
             "critical": sum(1 for v in listed if severity_of(v["status"]) == "CRITICAL"),
         },
@@ -383,12 +382,6 @@ def build_capacity(rows: list[dict], *, server_id: str = "") -> list[dict]:
 #: The metric whose findings the Query Store findings table lists - one row per query and plan.
 QUERY_STORE_ISSUES_CODE = "QUERY_STORE_QUERY_ISSUES"
 
-#: How far back the findings table reaches. A day, at the operator's word (2026-10-02): the newest
-#: collection alone loses track of a regression the moment it clears - the 03:00-13:28 plan flip
-#: of that morning would have left nothing on the page by 14:00 - and a day is what the next
-#: morning's reader needs to see what happened overnight.
-QUERY_STORE_FINDINGS_HOURS = 24
-
 _QS_NUMBERS = ("recentExecutions", "recentCpuSec", "recentAvgCpuMs", "cpuRatio", "maxDurationSec",
                "maxLogicalReads", "queryBadCpuSec")
 
@@ -420,17 +413,18 @@ def _query_store_finding(row: dict) -> dict:
 
 
 def build_query_store_findings(rows: list[dict]) -> dict:
-    """``QUERY_STORE_QUERY_ISSUES`` over the last :data:`QUERY_STORE_FINDINGS_HOURS`, one row per
+    """``QUERY_STORE_QUERY_ISSUES`` over ``page_rules.read_back_seconds.query_store_findings``, one row per
     query plan: when it was first and last reported, how often, its worst severity and its peak
     numbers, and whether the newest collection still reports it.
 
     The chart pipeline cannot show these, and on 2026-10-02 it did not: the metric's
     ``metric_item`` is the *kind* of finding (``query_store_plan_regressed_frequent``), not the
     query, so three regressed queries in one run became one series carrying one query's message,
-    a kind seen for the first time - fewer than ``MIN_POINTS`` samples - was not drawn at all while
+    a kind seen for the first time - fewer than ``charts.min_points`` samples - was not drawn at all while
     the fleet page already carried a WARNING card for it, and a cleared regression left no trace.
-    A finding is about one statement, so it gets a table; and it keeps a day, so the morning after
-    a plan flip still shows what happened overnight (the operator, 2026-10-02).
+    A finding is about one statement, so it gets a table; and it keeps a day as shipped, so the morning
+    after a plan flip still shows what happened overnight (the operator, 2026-10-02) - the newest collection
+    alone loses track of a regression the moment it clears.
 
     ``rows`` is every row of the metric in the window. An itemless row is the collector saying it
     found nothing; it still dates the newest collection, which is what *now* is measured against.
@@ -477,7 +471,7 @@ def build_query_store_findings(rows: list[dict]) -> dict:
         "findings": findings,
         "summary": {
             "collected": collected,
-            "windowHours": QUERY_STORE_FINDINGS_HOURS,
+            "window": rule_table.span_text(page_rules()["read_back_seconds"]["query_store_findings"]),
             "count": len(findings),
             "now": len(current),
             "cleared": len(findings) - len(current),
@@ -632,9 +626,9 @@ def _config_rows(cfg: dict) -> tuple[list, list]:
         advice.append("optimize for ad hoc workloads = 0 → enable to reduce plan-cache bloat")
     if as_float(cfg.get("remoteDac")) == 0:
         advice.append("remote admin connections = 0 → enable remote DAC for prod")
-    cost = as_float(cfg.get("cost"))
-    if cost is not None and cost < 30:
-        advice.append(f"cost threshold for parallelism = {cfg.get('cost')} → raise to 30–50")
+    cost = rule_table.cost_advice(page_rules(), as_float(cfg.get("cost")))
+    if cost:
+        advice.append(cost)
     if as_float(cfg.get("xpcmd")) == 1:
         advice.append("xp_cmdshell = 1 (enabled) → confirm intentional / scope it")
     return rows, advice
@@ -893,13 +887,15 @@ def build_jobs(rows: list[dict]) -> dict:
             disabled += 1
             continue
         fields = _job_fields(entry.get("message"))
-        runs = _int_or_none(fields.get("runs_7d"))
-        failed = _int_or_none(fields.get("failed_7d"))
-        window = "7d"
+        # The span is the collector's, and its fields are named after it (``runs_7d``, ``runs_total``): read from the
+        # name, so the page says whatever span was counted.
+        window = next((name[len("runs_"):] for name in fields if name.startswith("runs_") and name != "runs_total"), "total")
+        runs = _int_or_none(fields.get(f"runs_{window}"))
+        failed = _int_or_none(fields.get(f"failed_{window}"))
         if runs is None and failed is None:
             runs, failed, window = (_int_or_none(fields.get("runs_total")),
                                     _int_or_none(fields.get("failed_total")), "total")
-        succeeded = _int_or_none(fields.get("succeeded_7d"))
+        succeeded = _int_or_none(fields.get(f"succeeded_{window}"))
         if succeeded is None and runs is not None and failed is not None:
             succeeded = max(0, runs - failed)
         jobs.append({
@@ -924,7 +920,8 @@ def build_jobs(rows: list[dict]) -> dict:
             # 7 days in seconds, Oracle 10g+ has the last run as an INTERVAL, 8i has only a
             # lifetime total. The page shows whichever arrived and labels it, rather than picking
             # one and leaving the other two engines with an empty column.
-            "maxDurationSeconds": _int_or_none(fields.get("max_duration_seconds_7d")),
+            "maxDurationSeconds": next(
+                (_int_or_none(value) for name, value in fields.items() if name.startswith("max_duration_seconds")), None),
             "lastDuration": fields.get("last_duration", "") or "",
             "totalRuntimeSeconds": _int_or_none(fields.get("total_runtime_seconds")),
             # 8i's schema_user: whose objects the job's PL/SQL resolves against, which is not

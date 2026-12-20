@@ -27,12 +27,14 @@ import stat
 import types
 
 import pytest
+from conftest import whole
 
 from dbabrain.lib.integrity import RestoreIntegrity
 
 from dbabrain.backup_restore import restore_script
 from dbabrain.common import backup_copy, cli_backup_copy
 from dbabrain.lib import restore_space
+from dbabrain.lib.errors import InvalidConfig
 from dbabrain.lib.time_window import TimeWindow
 
 GIB = 1024 ** 3
@@ -296,6 +298,18 @@ def test_a_refusal_is_answered_in_its_own_words(monkeypatch):
 # --------------------------------------------------------------------------- #
 # The entry: its space_check reaches the copy
 # --------------------------------------------------------------------------- #
+def _chain_read_by_position(monkeypatch, include):
+    """Since 2.2.0 (1.592) a PostgreSQL copy states the chain the catalog's LSNs name - held by
+    tests/lib/test_a_restore_copies_the_chain_its_positions_name.py; here it is given."""
+    from dbabrain.backup_restore import restore_script as _rs
+    from dbabrain.lib.restore.position_chain import Chosen
+
+    chosen = Chosen(engine="postgresql", include=tuple(include), paths=(), members=("F",), logs=0,
+                    first_log="", last_log="", reached=False, said="read by position")
+    monkeypatch.setattr(_rs, "_position_chain", lambda *_a, **_k: chosen)
+    return chosen
+
+
 def _sent_by(monkeypatch, **entry_fields) -> dict:
     job = restore_script.ScriptRestore(
         restore_id="PG_DRILL", db_type="postgresql", server_id="SRC", backup_dir="/backup",
@@ -311,6 +325,7 @@ def _sent_by(monkeypatch, **entry_fields) -> dict:
 
     monkeypatch.setattr(restore_script, "_ssh_login", lambda target, **_kwargs: {"host": "192.0.2.49"})
     monkeypatch.setattr(restore_script.common_cli, "run", run)
+    _chain_read_by_position(monkeypatch, ["base/F/"])
     endpoint = types.SimpleNamespace(container_name="")
     restore_script.transfer_backup_to_target(job, source=endpoint, target=endpoint, prune=False)
     # The request that opens the target - the plan reads the source alone and measures nothing.
@@ -331,26 +346,34 @@ def test_an_entry_s_own_space_check_is_what_the_copy_is_held_to(monkeypatch):
 
 def _entry_file(tmp_path, **fields) -> str:
     config = tmp_path / "restore_config.json"
-    config.write_text(json.dumps({"backup_restore": {"restores": [{
+    # A whole entry (P4): the reader leaves out one its model refuses, before its space_check is read.
+    config.write_text(json.dumps({"backup_restore": {"restores": [whole("restore_entry", {
         "restore_id": "PG_DRILL", "db_type": "postgresql", "server_id": "SRC",
         "target_server_id": "DST", "backup_dir": "/backup", "script": "restore.sh",
         "target_backup_dir": "/opt/db_ops/backup/pg_restore/stage",
         "source_backup_host_dir": "/opt/backup/pg", "cleanup_retention": 691200,
-        **fields}]}}), encoding="utf-8")
+        **fields})]}}), encoding="utf-8")
     return str(config)
 
 
 def test_the_entry_s_space_check_is_read_from_restore_config(tmp_path):
     (job,) = restore_script.load_script_restores(
-        _entry_file(tmp_path, space_check={"factor": 2.0, "on_unknown": "proceed"}))
+        _entry_file(tmp_path, space_check={"enabled": True, "factor": 2.0, "on_unknown": "proceed"}))
 
     assert job.space_check == restore_space.SpaceCheck(factor=2.0, on_unknown="proceed")
 
 
 def test_an_entry_with_a_misspelled_space_check_is_refused_by_name(tmp_path):
-    """`{"factory": 3.0}` accepted silently is a copy held to 2 while its entry says 3."""
-    with pytest.raises(ValueError, match="PG_DRILL: Unknown space_check field"):
-        restore_script.load_script_restores(_entry_file(tmp_path, space_check={"factory": 2.0}))
+    """`{"factory": 3.0}` accepted silently is a copy held to 2 while its entry says 3.
+
+    Since P4 the space_check's own model refuses the misspelled key as the file is read, and the entry that holds
+    the block is what is left out - not the file: registering refuses it, a pass keeps it out with that reason."""
+    path = _entry_file(tmp_path, space_check={"enabled": True, "factory": 2.0})
+    with pytest.raises(ValueError, match=r"restores\[0\] \(PG_DRILL\) it breaks restore_space_check: factory: Extra inputs"):
+        restore_script.load_script_restores(path, strict=True)
+
+    jobs = restore_script.load_script_restores(path)
+    assert list(jobs) == [] and "factory: Extra inputs are not permitted" in jobs.refused[0]["reason"]
 
 
 def test_an_entry_that_asks_for_its_restore_to_be_measured_is_refused_until_that_exists(tmp_path):
@@ -359,10 +382,10 @@ def test_an_entry_that_asks_for_its_restore_to_be_measured_is_refused_until_that
     is refused when it is read: accepted, it would say it is measured and not be."""
     with pytest.raises(ValueError, match="PG_DRILL: space_check.measure_restore is not supported"):
         restore_script.load_script_restores(
-            _entry_file(tmp_path, space_check={"measure_restore": True}))
+            _entry_file(tmp_path, space_check={"enabled": True, "measure_restore": True}), strict=True)
 
     (job,) = restore_script.load_script_restores(
-        _entry_file(tmp_path, space_check={"measure_restore": False}))
+        _entry_file(tmp_path, space_check={"enabled": True, "measure_restore": False}))
     assert job.space_check.measure_restore is False
 
 
@@ -384,10 +407,3 @@ def test_the_free_space_is_read_from_the_last_line_of_df():
     assert restore_space.parse_df_free_bytes("df: /nowhere: No such file or directory\n") is None
     assert restore_space.parse_df_free_bytes("") is None
 
-
-def test_both_paths_ask_the_target_with_the_same_command():
-    from dbabrain.backup_restore import space
-
-    assert space.linux_free_space_command is restore_space.free_space_command
-    assert "while [ ! -e" in restore_space.free_space_command("/stage/it's here")
-    assert "'/stage/it'\\''s here'" in restore_space.free_space_command("/stage/it's here")

@@ -10,6 +10,84 @@
     "web_sessions",
     "web_login_attempts"
   ],
+  "store_open_tables": [
+    {
+      "group": "metrics",
+      "tables": [
+        "metric_results",
+        "metric_results_all",
+        "metric_results_archive",
+        "metric_runs",
+        "target_health"
+      ]
+    },
+    {
+      "group": "sql_tasks",
+      "tables": [
+        "sql_runs"
+      ]
+    },
+    {
+      "group": "sla",
+      "tables": [
+        "sla_results",
+        "sla_runs"
+      ]
+    },
+    {
+      "group": "backup_restore",
+      "tables": [
+        "backup_runs",
+        "backup_files",
+        "backup_file_checks",
+        "backup_restore_history",
+        "catalog_corrections",
+        "copy_attempts",
+        "flow_kinds",
+        "flow_kind_match",
+        "flow_kind_steps",
+        "flow_seed_loads",
+        "flow_steps",
+        "repository_encrypted_files",
+        "repository_encrypted_rows",
+        "restore_chain_files",
+        "restore_run_files",
+        "restore_runs",
+        "run_corrections",
+        "run_steps"
+      ]
+    },
+    {
+      "group": "runs",
+      "tables": [
+        "job_runs",
+        "job_runs_history"
+      ]
+    }
+  ],
+  "store_rows_held_back": [
+    {
+      "table": "job_runs",
+      "column": "job_code",
+      "prefix": "mcp."
+    },
+    {
+      "table": "job_runs_history",
+      "column": "job_code",
+      "prefix": "mcp."
+    }
+  ],
   "disabled_tools": [],
-  "tool_set": "by-object"
+  "tool_set": "by-object",
+  "security_level": "account",
+  "tunnel_key_seconds": 1209600,
+  "invite_seconds": 86400,
+  "certificate_warn_days": 3,
+  "pass_clock_slack_seconds": 300,
+  "redirect_hosts": [
+    "claude.ai",
+    "claude.com"
+  ],
+  "redirect_host_required": true,
+  "local_user_id": null
 }

@@ -504,10 +504,13 @@ if ($pfroCount -gt 0) { Write-Output ('reboot_reason' + $TAB + 'PendingFileRenam
 
 # Line records, not JSON: a minimal Linux host is not guaranteed to have jq or python3, and a
 # hand-rolled JSON printer in shell breaks on the first hostname with a quote in it. One
-# tab-separated record per fact parses the same everywhere.
+# tab-separated record per fact parses the same everywhere. `whoami` is the login the facts were
+# read as, which both Windows scripts always printed; until 2026-12-17 this one did not, so every
+# Linux host answered it "" beside an is_admin false that could not say whose.
 _LINUX_FACTS_SH = r"""
 set -u
 printf 'hostname\t%s\n' "$(hostname 2>/dev/null)"
+printf 'whoami\t%s\n' "$(id -un 2>/dev/null || whoami 2>/dev/null)"
 if [ -r /etc/os-release ]; then . /etc/os-release; fi
 printf 'os\t%s\n' "${PRETTY_NAME:-$(uname -sr 2>/dev/null)}"
 printf 'remote_time\t%s\n' "$(date +%Y-%m-%dT%H:%M:%S 2>/dev/null)"

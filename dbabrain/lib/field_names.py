@@ -57,10 +57,7 @@ RENAMES: dict[str, dict[str, str]] = {
     "webhost_app": {"ord": "sort_order"},
     # A secret REF is `password_ref` everywhere. `password_env` meant a ref in these files and an
     # ENVIRONMENT VARIABLE's name in ssh_auth, remote_exec and sre_config - one name, two meanings.
-    "restore_source": {"password_env": "password_ref", "api_link_get_cer": "certificate_api_url"},
-    "restore_target": {"password_env": "password_ref", "sql_password_env": "sql_password_ref",
-                       "restore_sql_password_env": "sql_password_ref",
-                       "restore_sql_instance": "sql_instance", "restore_sql_username": "sql_username"},
+    # (An SMB restore entry's `source` / `target` blocks carried it too, until that route went in 2.2.0.)
     "docker_db_connection": {"engine": "db_type", "database": "database_name",
                              "password_env": "password_ref"},
     "store_postgresql": {"database": "database_name", "password_env": "password_ref"},

@@ -322,11 +322,16 @@ def test_settings_file_overrides_and_extends_the_groups_file(tmp_path):
     assert level_chat_map["error"] == "-999"  # settings file wins over the groups file
 
 
-def test_the_old_groups_spelling_is_still_read(tmp_path):
-    """A settings file written before the rename must keep its routes, not silently lose
-    them — a dropped route is a muted level, and muting is exactly what must never be silent."""
+def test_the_old_groups_spelling_refuses_the_file(tmp_path):
+    """A settings file written before the rename must not silently lose its routes - a dropped
+    route is a muted level, and muting is exactly what must never be silent. Until P4 the old key
+    was read; the settings' model declares no ``groups`` now, and the file is one record, so it is
+    refused by name rather than read with the route gone."""
+    from dbabrain.lib import errors
+
     root = _telegram_root(tmp_path, '{"enabled": true, "groups": {"private": "100000001"}}')
-    assert _load_at(root).telegram.level_chat_map == {"private": "100000001"}
+    with pytest.raises(errors.InvalidConfig, match="groups: Extra inputs are not permitted"):
+        _load_at(root)
 
 
 def test_a_blank_chat_is_not_a_route(tmp_path):
@@ -342,10 +347,20 @@ def test_a_blank_chat_is_not_a_route(tmp_path):
 def test_an_obsolete_alert_levels_key_no_longer_gates_anything(tmp_path):
     """It used to be a second allow-list every level name had to appear in; a typo there
     ("pritvate") muted a level with no error anywhere. The map alone decides now."""
+    root = _telegram_root(tmp_path, '{"enabled": true, "level_chat_map": {"error": "-1"}}')
+    telegram = _load_at(root).telegram
+    assert not hasattr(telegram, "alert_levels")
+    assert telegram.level_chat_map == {"error": "-1"}
+
+
+def test_a_file_still_stating_alert_levels_is_refused_by_name(tmp_path):
+    """Until P4 the obsolete key was ignored; the settings' model declares no such key now, and the file is one record,
+    so it is refused naming the key - the operator deletes it, nothing reads it silently."""
+    from dbabrain.lib import errors
+
     root = _telegram_root(
         tmp_path,
         '{"enabled": true, "alert_levels": ["warning"], "level_chat_map": {"error": "-1"}}',
     )
-    telegram = _load_at(root).telegram
-    assert not hasattr(telegram, "alert_levels")
-    assert telegram.level_chat_map == {"error": "-1"}
+    with pytest.raises(errors.InvalidConfig, match="alert_levels: Extra inputs are not permitted"):
+        _load_at(root)

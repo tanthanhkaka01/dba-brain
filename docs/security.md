@@ -222,7 +222,8 @@ the root password it effectively is: hold it where you hold root passwords.
 ### Changing the passphrase (1.0.0)
 
 **Everything the passphrase opens moves together, or nothing does**: the secret store(s) and every
-active row of `repository_keys` and `backup_certificates`. `control rotate-passphrase` does it for a
+active row of `repository_keys` and `backup_certificates` - and, since 2.3, the node's registration
+(`mcp_node_registration`) and, since 2.4.0.1, its data identity (`mcp_node_data_identity`). `control rotate-passphrase` does it for a
 master and its worker (plan first, then `--apply` - docs/11): each active row is copied into a new row
 sealed with the new passphrase, and the old row is **kept, retired** (`retired_at`, `replaced_by`) - never
 rewritten, so the trace stays; a file encrypted under a retired key id is opened through the active row.
@@ -331,9 +332,10 @@ you monitor - the ones that need a dbabrain key given one copied in (the last pa
   on your own key (`provider: anthropic`, set by `ai-key`), **outward only**: tools run on the node
   and their results go up in the next request, so nothing on the internet ever connects in. What leaves is the question, its
   context, the conversation so far and what the read-only tools returned - **redacted of every value
-  in the encrypted secret store** and of password/token shapes; files on `file_denied` and tables on
-  `store_query_blocked_tables` are never read. Rows a `run_sql` or `store_query` returns do leave:
-  that is the tool's purpose, and each tool has its own switch.
+  in the encrypted secret store** and of password/token shapes. Its tools are the MCP server's that only
+  read (2.6.0.5), held to `mcp_tools.json`: tables on `store_blocked_tables` are never read, and below the
+  admin level only its open tables. Rows `read-store` or `read-instance` returns do leave: that is the tool's
+  purpose, and `mcp_read_tools_enabled` switches them all off.
 - **No public IP, no inbound port, no server** for any way a model reaches the estate (0.39.0 - the
   operator, 2026-11-14: *say clearly in the docs which path, whether a public IP or a server is
   needed*). The assistant: outbound HTTPS to `mcp.dbabrain.dev:443`, or `api.anthropic.com:443` on
@@ -348,13 +350,19 @@ you monitor - the ones that need a dbabrain key given one copied in (the last pa
 
 **A node without a network** (1.0.0): metrics and their grading, scheduled SQL, the SLA checks and
 the console run with no network at all, and so do the read-only tools of a local `dbabrain mcp serve`
-(1.1.0). Reports, backup / restore, the SRE commands, the MCP server's destructive tools and
-`dbabrain mcp connect`, and the assistant need a dbabrain key, and a key comes from dbabrain.dev: `key-request`, and `key-renew`
-every 14 days, need the network for their email sign-in. The key is then checked on the node, offline
-(`lib/dbabrain_key.py`: its signature and its term), and a daily check that cannot reach dbabrain.dev
-is not a revocation - so a key asked for on a connected machine and copied into the node's store
-(`secret-set`, ref `DBABRAIN_KEY`) serves a node with no network until its term and grace end, and is
-copied again after each renewal. Telegram and the assistant need the network by their nature.
+(1.1.0). Reports, backup / restore, the SRE commands, the MCP server's destructive tools and the assistant need
+the node's **registration certificate** (2.3), and `dbabrain mcp connect` a dbabrain key; both come from
+dbabrain.dev - `key-request` (an email sign-in), `dbabrain mcp register` every 14 days at most - and need the
+network for that. The certificate is then checked on the node (`lib/node_registration.py`: its signature, this
+node's node_id and token, its term, its admin an active admin of the store) **and must have been confirmed by
+dbabrain.dev within N seconds** (2.3, the operator 2026-12-17: *no exceptions, no fallback*): the node keeps
+dbabrain.dev's signed `GET /node/status` answer (`dbbs1`, sealed in the node's row of the runtime store), about this certificate,
+`active`, made no more than N seconds ago - N dbabrain.dev's, signed into the certificate (`contact_seconds`; a
+certificate without it is invalid, and nothing runs). Until plan item 16 (2026-12-17) N was the node admin's word,
+set with the `mcp contact-set` command - removed: an admin who could set N could make the check mean nothing; a new N
+comes only in a new certificate (`dbabrain mcp register`). A check that cannot reach dbabrain.dev keeps nothing and is never "the last answer": the
+kept proof ages out at N and the premium features stop, said. A node with no network therefore runs none of them
+beyond N seconds after its last contact; metrics, the alerts' grading, scheduled SQL and the SLA checks go on. Telegram and the assistant need the network by their nature.
 
 ---
 
@@ -400,6 +408,38 @@ put TLS in front of the console and set `cookie_secure: true` in `webhost_config
   answers. Two shell-out hops in the SRE app (`ssh -o StrictHostKeyChecking=no`) are outside it.
 - Backup directories are made world-readable (`chmod -R a+rX`) so the copy can read them as the SSH
   user. Restrict the hosts' local accounts accordingly until this changes.
+
+### A changed build and the data key (2.4.0.1)
+
+The premium features (reports, backup / restore, SRE, the MCP tools that change something, the assistant) run only
+on a registered node. dbabrain is open source, so a copy with the check taken out is a few lines away; two layers
+make that **costly and visible, not impossible** (the operator, 2026-12-18; `docs/16`):
+
+- **The build is recorded.** A node states the digest of its package files (`lib.build_digest`) when it registers
+  and at each status ask; dbabrain.dev records it as stated, and its operator compares it on the master with the
+  wheel PyPI publishes for that version - the wheel held to PyPI's sha256 - and records `release`, `changed` (naming
+  the files) or `unknown_version` back. Until then it is `stated`. Nothing is refused because of it. What it does not
+  see: a copy changed to *state* the published digest states it, since the digest is the node's own word; and a
+  `.pyc` inside `__pycache__` is not measured (Python writes those), so a changed one beside an unchanged source
+  goes unseen.
+- **The data key.** Each certificate hands the node a fresh key, wrapped with age to the node's own data identity,
+  which is sealed in its store with the passphrase. The catalog facts a restore, a prune or a release acts on are
+  signed with it as they are written (`db.data_signing`, since 2.4.0.1 phase 2.3: a backup file's row and hash, a late
+  checksum, a repository copy and the source's release, a proven copy, an RMAN chain, a correction, a restore's plan),
+  so a catalog written by a copy that never registered does not verify on a registered node, and a row copied from
+  another node does not verify here. A node that cannot sign writes nothing - the backup/restore door refuses first.
+  Whoever holds the node's store and passphrase holds its keys - the same boundary as the rest of this section.
+- **The rows written before, and what reads them.** The rows a node wrote before 2.4.0.1 carry no signature; they are
+  signed once (`backup_restore catalog-sign-existing`), on the admin's word - **the migration trusts the catalog as it
+  is at the node's first key**, and records how much it trusted: every count, and each row refused (a broken hash
+  chain) for ever. Then a restore, a copy, a prune and a release act on a row only when it verifies (rule R61): the
+  copy gate refuses the run before it touches a file, a delete keeps the file and says why. The backup files
+  themselves are never touched - a row that does not verify leaves its file restorable with the engine's own tools.
+- **Where the comparison runs.** Measuring a published wheel (about 4.7 MB, 1,000 files) takes several hundred
+  milliseconds of CPU - more than the 10 ms a request of the free Cloudflare Workers plan dbabrain.dev runs on - so
+  the Worker only records what a node states, and the operator's master compares (`connector/compare_builds.py`,
+  with the operator's token). A verdict is therefore as fresh as the master's last run: between runs a new build
+  stays `stated`, and nothing about it is judged.
 
 ## 5b. Rebuilding after the worker is lost or untrusted (0.35.0)
 

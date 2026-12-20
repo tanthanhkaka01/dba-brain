@@ -4,6 +4,10 @@ from typing import Any
 
 from dbabrain.lib import field_names
 
+#: The collector type that reads a host's operating system (``metrics.definitions.SUPPORTED_COLLECTOR_TYPES``): with it
+#: in a record's ``metrics.disabled_collector_types`` the host's OS goes unwatched, and the pages say so (2.4.0.2).
+OS_COLLECTOR_TYPE = "cmd"
+
 
 def is_target_enabled(target: Any) -> bool:
     # `active` is the standard name for a record's switch (0.22.0 section 1.0); `enabled` is what

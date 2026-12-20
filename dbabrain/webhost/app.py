@@ -36,6 +36,7 @@ Two rules hold for every state-changing request here, and both are checked befor
 
 from __future__ import annotations
 
+from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib import errors
 import importlib.util
 
@@ -844,8 +845,9 @@ class WebApp:
         from dbabrain.lib import ai_assist as ai_assist_rules
 
         try:
-            document = json.loads((self.data_dir / ai_assist_rules.FILE_NAME).read_bytes().decode("utf-8-sig"))
-        except (OSError, ValueError):
+            document = load_json_file((self.data_dir / ai_assist_rules.FILE_NAME))
+        except (OSError, ValueError, errors.InvalidConfig):
+            # A file its model refuses (2.2, P4) cannot be read: here that is the assistant not configured.
             return ""
         return ai_assist_rules.stated_name(document)
 
@@ -863,7 +865,7 @@ class WebApp:
         from dbabrain.lib import ai_assist as ai_assist_rules
 
         try:
-            document = json.loads((self.data_dir / ai_assist_rules.FILE_NAME).read_bytes().decode("utf-8-sig"))
+            document = load_json_file((self.data_dir / ai_assist_rules.FILE_NAME))
             settings = ai_assist_rules.parse_ai_assist(document)
         except (OSError, ValueError, errors.DbaBrainError):
             return None

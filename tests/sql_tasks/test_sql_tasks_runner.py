@@ -11,7 +11,7 @@ from dbabrain.sql_tasks import runner
 from dbabrain.lib import sql_task_catalog
 from dbabrain.sql_tasks.runner import parse_args, run_sql_id_tasks
 
-from conftest import patch_sql_runner
+from conftest import patch_sql_runner, whole
 
 
 class FakeSqlRunStore:
@@ -92,7 +92,9 @@ def run_command(command, data_dir, monkeypatch):
 
 
 def write_sql_commands(data_dir, commands):
-    (data_dir / "sql_commands.json").write_text(json.dumps({"sql_commands": commands}), encoding="utf-8")
+    # Whole, as the node's reader keeps them (P4): a command the test leaves bare is completed from the example.
+    (data_dir / "sql_commands.json").write_text(
+        json.dumps({"sql_commands": [whole("sql_command", command) for command in commands]}), encoding="utf-8")
 
 
 def test_parse_run_sql_id_force_command():
@@ -112,14 +114,8 @@ def test_run_sql_id_force_selects_inactive_targets(tmp_path, capsys):
                 "sql_commands": [
                     {
                         "sql_id": 9,
-                        "output": {"format": "plain", "telegram_chat": "sql",
-                                   "chat_id": ""},
-                        "notify": {
-                            "logging_on_run": {"enabled": True, "telegram_chat": "sql"},
-                            "alert_on_error": {"enabled": True, "telegram_chat": "sql"},
-                        },
                         "sql_code": "SQLSERVER-009",
-                        "sql_name": "manual force task",
+                        "display_name": "manual force task",
                         "db_type": "sqlserver",
                         "script_type": "single",
                         "script_path": "sql/tasks/sqlserver/test.sql",
@@ -140,7 +136,7 @@ def test_run_sql_id_force_selects_inactive_targets(tmp_path, capsys):
                                    "chat_id": ""},
                         "notify": {
                             "logging_on_run": {"enabled": True, "telegram_chat": "sql"},
-                            "alert_on_error": {"enabled": True, "telegram_chat": "sql"},
+                            "alert_on_warning": {"enabled": True, "telegram_chat": "sql"}, "alert_on_error": {"enabled": True, "telegram_chat": "sql"},
                         },
                         "target_no": 1,
                         "server_id": "server",
@@ -219,7 +215,7 @@ def test_sql_target_database_name_is_loaded(tmp_path):
                                    "chat_id": ""},
                         "notify": {
                             "logging_on_run": {"enabled": True, "telegram_chat": "sql"},
-                            "alert_on_error": {"enabled": True, "telegram_chat": "sql"},
+                            "alert_on_warning": {"enabled": True, "telegram_chat": "sql"}, "alert_on_error": {"enabled": True, "telegram_chat": "sql"},
                         },
                         "target_no": 1,
                         "server_id": "server",
@@ -256,7 +252,7 @@ def test_a_target_that_skipped_instance_name_does_not_carry_the_string_None(tmp_
             "sql_id": 17, "target_no": 1,
             "output": {"format": "plain", "telegram_chat": "sql", "chat_id": ""},
             "notify": {"logging_on_run": {"enabled": True, "telegram_chat": "sql"},
-                       "alert_on_error": {"enabled": True, "telegram_chat": "sql"}},
+                       "alert_on_warning": {"enabled": True, "telegram_chat": "sql"}, "alert_on_error": {"enabled": True, "telegram_chat": "sql"}},
             "server_id": "ACME-192-0-2-248", "db_type": "sqlserver",
             "service_name": None, "instance_name": None,
             "database_name": None, "credential_name": None,
@@ -284,11 +280,11 @@ def test_server_id_alone_finds_the_credential_of_a_single_instance_server(tmp_pa
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     (data_dir / "db_instances.json").write_text(
-        json.dumps({"db_instances": [{
+        json.dumps({"db_instances": [whole("db_instance", {
             "server_id": "ACME-192-0-2-248", "ip": "192.0.2.248", "db_type": "sqlserver",
             "service_name": "GLOBEX", "instance_name": "SQLEXPRESS",
             "default_credential_name": "sqlserver_2.248_MSSQLSERVER_dba_user",
-        }]}),
+        })]}),
         encoding="utf-8",
     )
     (data_dir / "sql_targets.json").write_text(
@@ -296,7 +292,7 @@ def test_server_id_alone_finds_the_credential_of_a_single_instance_server(tmp_pa
             "sql_id": 17, "target_no": 1,
             "output": {"format": "plain", "telegram_chat": "sql", "chat_id": ""},
             "notify": {"logging_on_run": {"enabled": True, "telegram_chat": "sql"},
-                       "alert_on_error": {"enabled": True, "telegram_chat": "sql"}}, "server_id": "ACME-192-0-2-248",
+                       "alert_on_warning": {"enabled": True, "telegram_chat": "sql"}, "alert_on_error": {"enabled": True, "telegram_chat": "sql"}}, "server_id": "ACME-192-0-2-248",
             "db_type": "sqlserver", "service_name": None, "instance_name": None,
             "credential_name": None, "time_window": {"repeat_interval": 300},
         }]}),
@@ -315,10 +311,10 @@ def test_two_instances_on_one_server_refuse_to_guess_a_credential(tmp_path):
     data_dir.mkdir()
     (data_dir / "db_instances.json").write_text(
         json.dumps({"db_instances": [
-            {"server_id": "ACME-10-0-0-9", "db_type": "sqlserver", "service_name": "PROD",
-             "instance_name": "MSSQLSERVER", "default_credential_name": "cred_prod"},
-            {"server_id": "ACME-10-0-0-9", "db_type": "sqlserver", "service_name": "TEST",
-             "instance_name": "SQLEXPRESS", "default_credential_name": "cred_test"},
+            whole("db_instance", {"server_id": "ACME-10-0-0-9", "db_type": "sqlserver", "service_name": "PROD",
+                                  "instance_name": "MSSQLSERVER", "default_credential_name": "cred_prod"}),
+            whole("db_instance", {"server_id": "ACME-10-0-0-9", "db_type": "sqlserver", "service_name": "TEST",
+                                  "instance_name": "SQLEXPRESS", "default_credential_name": "cred_test"}),
         ]}),
         encoding="utf-8",
     )
@@ -588,7 +584,7 @@ def test_run_sql_id_dry_run_prints_folder_file_order(tmp_path, capsys):
                                    "chat_id": ""},
                         "notify": {
                             "logging_on_run": {"enabled": True, "telegram_chat": "sql"},
-                            "alert_on_error": {"enabled": True, "telegram_chat": "sql"},
+                            "alert_on_warning": {"enabled": True, "telegram_chat": "sql"}, "alert_on_error": {"enabled": True, "telegram_chat": "sql"},
                         },
                         "target_no": 1,
                         "server_id": "server",
@@ -715,7 +711,7 @@ def test_a_due_task_actually_reaches_the_executor_on_a_scheduled_scan(tmp_path, 
     data_dir.mkdir()
     (data_dir / "sql_commands.json").write_text(
         json.dumps({"sql_commands": [{
-            "sql_id": 9, "sql_code": "SQLSERVER-009", "sql_name": "scheduled task",
+            "sql_id": 9, "sql_code": "SQLSERVER-009", "display_name": "scheduled task",
             "db_type": "sqlserver", "script_type": "single",
             "script_path": "sql/tasks/sqlserver/test.sql", "active": True,
         }]}),
@@ -726,7 +722,7 @@ def test_a_due_task_actually_reaches_the_executor_on_a_scheduled_scan(tmp_path, 
             "sql_id": 9, "target_no": 1,
             "output": {"format": "plain", "telegram_chat": "sql", "chat_id": ""},
             "notify": {"logging_on_run": {"enabled": True, "telegram_chat": "sql"},
-                       "alert_on_error": {"enabled": True, "telegram_chat": "sql"}}, "server_id": "server", "db_type": "sqlserver",
+                       "alert_on_warning": {"enabled": True, "telegram_chat": "sql"}, "alert_on_error": {"enabled": True, "telegram_chat": "sql"}}, "server_id": "server", "db_type": "sqlserver",
             "service_name": "svc", "instance_name": "inst", "credential_name": "cred",
             "time_window": {"repeat_interval": 60}, "active": True,
         }]}),
@@ -806,11 +802,11 @@ def test_progress_per_file_can_be_forced_either_way_in_config():
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "sql_commands.json"
         path.write_text(json.dumps({"sql_commands": [
-            {"sql_id": 1, "sql_code": "A", "sql_name": "a", "db_type": "sqlserver",
+            {"sql_id": 1, "sql_code": "A", "display_name": "a", "db_type": "sqlserver",
              "script_type": "single", "script_path": "x.sql", "progress_per_file": True},
-            {"sql_id": 2, "sql_code": "B", "sql_name": "b", "db_type": "sqlserver",
+            {"sql_id": 2, "sql_code": "B", "display_name": "b", "db_type": "sqlserver",
              "script_type": "single", "script_path": "x.sql", "progress_per_file": False},
-            {"sql_id": 3, "sql_code": "C", "sql_name": "c", "db_type": "sqlserver",
+            {"sql_id": 3, "sql_code": "C", "display_name": "c", "db_type": "sqlserver",
              "script_type": "single", "script_path": "x.sql"},
         ]}), encoding="utf-8")
         (Path(tmp) / "x.sql").write_text("SELECT 1;", encoding="utf-8")

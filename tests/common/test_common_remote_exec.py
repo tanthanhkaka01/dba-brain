@@ -20,24 +20,93 @@ from dbabrain.common import remote_exec as rx
 # ---------------------------------------------------------------------------
 # Fakes: paramiko (ssh) and pypsrp (winrm)
 # ---------------------------------------------------------------------------
-def _fake_paramiko(monkeypatch, *, stdout=b"", stderr=b"", exit_code=0, connect_raises=None):
+class FakeChannel:
+    """A paramiko channel as ``remote_exec`` reads it (2.6.0.1): polled, never read to its end.
+
+    ``events`` is what the far side sends, one event a poll - ``("out", bytes)``, ``("err", bytes)``,
+    ``("status", code)``, ``("eof",)``. Left out, it is the ordinary command: its output, then its status,
+    then EOF. A channel with no ``("eof",)`` is one a process the command started still holds.
+    """
+
+    def __init__(self, stdout=b"", stderr=b"", exit_code=0, *, events=None, captured=None):
+        if events is None:
+            events = ([("out", stdout)] if stdout else []) + ([("err", stderr)] if stderr else []) \
+                + [("status", exit_code), ("eof",)]
+        self._events = list(events)
+        self._out, self._err = bytearray(), bytearray()
+        self._status = None
+        self._eof = False
+        self.closed = False
+        self.captured = captured if captured is not None else {}
+
+    def _tick(self) -> None:
+        if not self._events:
+            return
+        kind, *value = self._events.pop(0)
+        if kind == "out":
+            self._out.extend(value[0])
+        elif kind == "err":
+            self._err.extend(value[0])
+        elif kind == "status":
+            self._status = value[0]
+        elif kind == "eof":
+            self._eof = True
+
+    def exit_status_ready(self) -> bool:
+        self._tick()
+        return self._status is not None
+
+    @property
+    def eof_received(self) -> bool:
+        self._tick()
+        return self._eof
+
+    def recv_ready(self) -> bool:
+        return bool(self._out)
+
+    def recv(self, size: int) -> bytes:
+        chunk = bytes(self._out[:size])
+        del self._out[:size]
+        return chunk
+
+    def recv_stderr_ready(self) -> bool:
+        return bool(self._err)
+
+    def recv_stderr(self, size: int) -> bytes:
+        chunk = bytes(self._err[:size])
+        del self._err[:size]
+        return chunk
+
+    def recv_exit_status(self):
+        assert self._status is not None, "recv_exit_status before the status came would block for ever"
+        return self._status
+
+    def exec_command(self, command) -> None:
+        self.captured["command"] = command
+
+    def sendall(self, data: bytes) -> None:
+        self.captured["stdin"] = self.captured.get("stdin", b"") + data
+
+    def shutdown_write(self) -> None:
+        self.captured["shutdown_write"] = True
+
+    def settimeout(self, _seconds) -> None:
+        return None
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _fake_paramiko(monkeypatch, *, stdout=b"", stderr=b"", exit_code=0, connect_raises=None, events=None):
     """Install a fake paramiko and return the dict recording what it was asked to do."""
     captured: dict = {}
 
-    class _Channel:
-        def recv_exit_status(self):
-            return exit_code
-
-        def shutdown_write(self):
-            captured["shutdown_write"] = True
-
     class _File:
-        def __init__(self, data: bytes = b""):
-            self._data = data
-            self.channel = _Channel()
+        def __init__(self, channel: FakeChannel):
+            self.channel = channel
 
         def read(self) -> bytes:
-            return self._data
+            raise AssertionError("a channel is read to its exit status, never to its end (2.6.0.1)")
 
         def write(self, data: bytes) -> None:
             captured["stdin"] = captured.get("stdin", b"") + data
@@ -60,7 +129,17 @@ def _fake_paramiko(monkeypatch, *, stdout=b"", stderr=b"", exit_code=0, connect_
             captured["command"] = command
             # What the script file held at the moment it ran - it is removed afterwards.
             captured["files_at_run"] = {name: dict(entry) for name, entry in files.items()}
-            return _File(), _File(stdout), _File(stderr)
+            # stdin, stdout and stderr are three files over ONE channel, as in paramiko.
+            channel = FakeChannel(stdout, stderr, exit_code, events=events, captured=captured)
+            captured.setdefault("channels", []).append(channel)
+            return _File(channel), _File(channel), _File(channel)
+
+        def get_transport(self):
+            def open_session(**_kwargs):
+                channel = FakeChannel(stdout, stderr, exit_code, events=events, captured=captured)
+                captured.setdefault("channels", []).append(channel)
+                return channel
+            return types.SimpleNamespace(open_session=open_session)
 
         def open_sftp(self):
             return _Sftp()

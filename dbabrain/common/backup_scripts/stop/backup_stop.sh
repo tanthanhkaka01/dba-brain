@@ -15,11 +15,33 @@
 #
 # Env: DBABRAIN_RUN_TAG (required), DB_TYPE, and for sqlserver DOCKER_CONTAINER (optional),
 # MSSQL_USER, MSSQL_PASSWORD - the run's own login.
-# Prints STOP<TAB>key=value lines, then RESULT=ok.
+# Prints one {"stop_step": ...} JSON line per step (output_receipt_stop_step), then {"result": {"status": "ok"}}
+# - STOP<TAB>key=value lines and RESULT=ok until 2.2 (1.624). A refusal is a JSON error result on stderr.
 
 set -u
 
-die() { printf 'RESULT=error reason=%s\n' "$1" >&2; exit 2; }
+# Compact JSON, one object per line (2.2, 1.620 / 1.624; dbabrain.lib.script_receipt): a text quoted and
+# escaped, a whole number or null, true / false / null.
+json_text() {
+    local s="$1"
+    s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/}"; s="${s//$'\n'/\\n}"
+    printf '"%s"' "$s"
+}
+json_int() { case "$1" in ''|*[!0-9]*) printf 'null' ;; *) printf '%s' "$1" | sed 's/^0*\([0-9]\)/\1/' ;; esac; }
+json_bool() { case "$1" in yes|true) printf 'true' ;; no|false) printf 'false' ;; *) printf 'null' ;; esac; }
+
+die() { printf '{"result":{"status":"error","reason":%s}}\n' "$(json_text "$1")" >&2; exit 2; }
+
+# One step of the stop: its name, then pid / found / alive (a process step) or session_id / database (a
+# session step); what does not apply is null.
+process_step() {
+    printf '{"stop_step":{"step":%s,"pid":%s,"found":%s,"alive":%s,"session_id":null,"database":null}}\n' \
+        "$(json_text "$1")" "$(json_int "$2")" "$(json_bool "$3")" "$(json_bool "$4")"
+}
+session_step() {
+    printf '{"stop_step":{"step":%s,"pid":null,"found":null,"alive":null,"session_id":%s,"database":%s}}\n' \
+        "$(json_text "$1")" "$(json_int "$2")" "$(json_text "$3")"
+}
 
 tag="${DBABRAIN_RUN_TAG:-}"
 case "$tag" in
@@ -36,7 +58,7 @@ tree() {
 run_file="${TMPDIR:-/tmp}/dbabrain_runs/${tag}.pid"
 if [ -f "$run_file" ]; then
     pid="$(tr -dc '0-9' < "$run_file")"
-    printf 'STOP\tpid=%s\n' "$pid"
+    process_step pid_file "$pid" yes ""
     written="$(stat -c %Y "$run_file" 2>/dev/null || echo 0)"
     started=""
     if [ -n "$pid" ] && [ "$pid" != "$$" ]; then
@@ -45,21 +67,21 @@ if [ -f "$run_file" ]; then
     if [ -n "$started" ] && [ "$started" -le "$written" ]; then
         procs="$(tree "$pid")"
         for p in $procs; do
-            kill -TERM "$p" 2>/dev/null && printf 'STOP\tkilled=%s\n' "$p"
+            kill -TERM "$p" 2>/dev/null && process_step process_killed "$p" "" ""
         done
         sleep 3
         for p in $procs; do
             kill -0 "$p" 2>/dev/null && kill -KILL "$p" 2>/dev/null
         done
         sleep 1
-        if kill -0 "$pid" 2>/dev/null; then printf 'STOP\talive=1\n'; else printf 'STOP\talive=0\n'; fi
+        if kill -0 "$pid" 2>/dev/null; then process_step process_checked "$pid" "" yes; else process_step process_checked "$pid" "" no; fi
     else
         # Not running, or the number belongs to another process now.
-        printf 'STOP\talive=0\n'
+        process_step process_checked "$pid" "" no
     fi
     rm -f "$run_file"
 else
-    printf 'STOP\tpid_file=missing\n'
+    process_step pid_file "" no ""
 fi
 
 if [ "${DB_TYPE:-}" = "sqlserver" ]; then
@@ -72,8 +94,8 @@ if [ "${DB_TYPE:-}" = "sqlserver" ]; then
         $DOCKER info >/dev/null 2>&1 || DOCKER="sudo docker"
         # A stopped container holds no session: nothing to end there, and an exec would only fail.
         if [ "$($DOCKER inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" != "true" ]; then
-            printf 'STOP\tcontainer_running=0\n'
-            printf 'RESULT=ok\n'
+            process_step container_checked "" "" no
+            printf '{"result":{"status":"ok"}}\n'
             exit 0
         fi
         exec_here() { $DOCKER exec -i -e SQLCMDPASSWORD "$container" "$@" < /dev/null; }
@@ -89,24 +111,33 @@ if [ "${DB_TYPE:-}" = "sqlserver" ]; then
         fi
     done
     [ -n "$sqlcmd_bin" ] || die "no sqlcmd found to end the run's sessions."
+    # The sessions, asked with sqlcmd's own exit code checked (2.2, 1.615): a login that failed answered
+    # nothing, the second listing came back empty, and the stop said every session was gone while they ran
+    # on. One line per session, read whole: a database name may hold a space.
     rows() {
-        exec_here "$sqlcmd_bin" -C -b -h -1 -W -S localhost -U "$mssql_user" -Q "SET NOCOUNT ON;
+        local out rc
+        out="$(exec_here "$sqlcmd_bin" -C -b -h -1 -W -S localhost -U "$mssql_user" -Q "SET NOCOUNT ON;
 SELECT CAST(s.session_id AS varchar(10)) + '|' + ISNULL(DB_NAME(r.database_id), '')
 FROM sys.dm_exec_sessions s LEFT JOIN sys.dm_exec_requests r ON r.session_id = s.session_id
-WHERE s.host_name = 'dbabrain:${tag}' AND s.session_id <> @@SPID;"
+WHERE s.host_name = 'dbabrain:${tag}' AND s.session_id <> @@SPID;" 2>&1)"
+        rc=$?
+        [ "$rc" -eq 0 ] || die "sqlcmd could not list the run's sessions (exit ${rc}): $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)"
+        printf '%s\n' "$out"
     }
-    for row in $(rows); do
+    listed="$(rows)" || exit 2
+    while IFS= read -r row; do
         spid="${row%%|*}"
         case "$spid" in ''|*[!0-9]*) continue ;; esac
         exec_here "$sqlcmd_bin" -C -b -S localhost -U "$mssql_user" -Q "KILL ${spid};" >/dev/null 2>&1 \
-            && printf 'STOP\tsession_killed=%s\tdb=%s\n' "$spid" "${row#*|}"
-    done
+            && session_step session_killed "$spid" "${row#*|}"
+    done <<< "$listed"
     sleep 3
-    for row in $(rows); do
+    listed="$(rows)" || exit 2
+    while IFS= read -r row; do
         spid="${row%%|*}"
         case "$spid" in ''|*[!0-9]*) continue ;; esac
-        printf 'STOP\tsession_left=%s\tdb=%s\n' "$spid" "${row#*|}"
-    done
+        session_step session_left "$spid" "${row#*|}"
+    done <<< "$listed"
 fi
 
-printf 'RESULT=ok\n'
+printf '{"result":{"status":"ok"}}\n'

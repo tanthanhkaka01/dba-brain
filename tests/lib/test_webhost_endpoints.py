@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 
+from conftest import whole
+
 from dbabrain.lib import webhost_endpoints
 
 
@@ -69,16 +71,17 @@ def test_a_standard_port_is_left_out_of_the_url():
 
 
 def _write_config(root, *, base_url, port=8080):
+    # Whole records (P4): a partial app command, or a reports file without its list, is not read at all.
     (root / "app_commands.json").write_text(json.dumps({"app_commands": [
-        {"app_command_id": 1, "command_text":
+        whole("app_command", {"app_command_id": "1", "command_text":
             f"python -m dbabrain.webhost.cli --config config.json serve "
             f"--root runtime/reports --mount report_dba --port {port}",
-         "enabled": True},
+         "active": True}),
     ]}), encoding="utf-8")
     (root / "webhost_config.json").write_text(
         json.dumps({"web": {"mount": "dbabrain"}}), encoding="utf-8")
     (root / "reports_config.json").write_text(
-        json.dumps({"report_base_url": base_url}), encoding="utf-8")
+        json.dumps({"report_base_url": base_url, "reports": []}), encoding="utf-8")
 
 
 def test_published_links_pointing_at_another_host_are_reported_as_a_disagreement(tmp_path, monkeypatch):

@@ -17,7 +17,7 @@ from dbabrain.lib.config import (
     resolve_config_path,
     resolve_telegram_config_path,
 )
-from dbabrain.logging_ops import log_function_call, log_function_error, setup_app_logger
+from dbabrain.logging_ops import log_command_failure, log_function_call, log_function_error, setup_app_logger
 from dbabrain.telegram.command_processor import (
     process_one_command_message,
     process_pending_command_messages,
@@ -491,7 +491,7 @@ def main(argv: list[str]) -> int:
         return 0
     except Exception as exc:  # noqa: BLE001 - command-line failure path.
         if logger:
-            log_function_error(logger, function_name=f"telegram.{args.command}", error_text=str(exc))
+            log_command_failure(logger, function_name=f"telegram.{args.command}", exc=exc)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

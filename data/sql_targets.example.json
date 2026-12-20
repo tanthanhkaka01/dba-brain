@@ -40,6 +40,11 @@
           "telegram_chat": "sql",
           "chat_id": ""
         },
+        "alert_on_warning": {
+          "enabled": true,
+          "telegram_chat": "sql",
+          "chat_id": ""
+        },
         "alert_on_error": {
           "enabled": true,
           "telegram_chat": "sql",
@@ -88,6 +93,11 @@
           "telegram_chat": "sql",
           "chat_id": ""
         },
+        "alert_on_warning": {
+          "enabled": true,
+          "telegram_chat": "sql",
+          "chat_id": ""
+        },
         "alert_on_error": {
           "enabled": true,
           "telegram_chat": "sql",
@@ -124,6 +134,11 @@
         "logging_on_run": {
           "enabled": true,
           "telegram_chat": "sql",
+          "chat_id": ""
+        },
+        "alert_on_warning": {
+          "enabled": true,
+          "telegram_chat": "critical",
           "chat_id": ""
         },
         "alert_on_error": {
@@ -170,6 +185,11 @@
       },
       "notify": {
         "logging_on_run": {
+          "enabled": true,
+          "telegram_chat": "sql",
+          "chat_id": ""
+        },
+        "alert_on_warning": {
           "enabled": true,
           "telegram_chat": "sql",
           "chat_id": ""

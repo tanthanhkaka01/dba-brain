@@ -30,14 +30,11 @@ from dataclasses import dataclass
 
 from dbabrain.lib import errors
 from dbabrain.lib import consistency_check
+from dbabrain.lib import instance_fields
 import posixpath
 import re
-import sys
-import time
 
-import subprocess
 
-import json
 import hashlib
 import tempfile
 from pathlib import Path
@@ -47,8 +44,6 @@ from typing import Any
 from dbabrain.transport import common_cli
 from dbabrain.lib import chain_coordinates
 from dbabrain.lib import integrity as restore_integrity
-from dbabrain.lib import instance_bundle
-from dbabrain.lib import response
 from dbabrain.lib.restore import landing as restore_landing
 from dbabrain.lib.restore import stated as restore_stated
 from dbabrain.lib.restore import windows as windows_target
@@ -100,7 +95,7 @@ def _host_block(job: Any, *, data_dir: Any, load_secrets: Any = None) -> dict[st
                                "assumed to be the target.")
     target = resolve_ssh_target(
         target_server_id, label=job.label,
-        data_dir=data_dir, require_container=False,
+        data_dir=data_dir,
     )
     windows = str(getattr(target, "platform", "") or "").strip().lower() == windows_target.PLATFORM
     staging = {"target_dir": getattr(job, "target_backup_dir", ""), "visible_dir": getattr(job, "target_visible_dir", "")}
@@ -208,7 +203,6 @@ def _sqlserver_port(job: Any, *, data_dir: Any) -> int:
     own inventory record says which port it listens on; ``env.MSSQL_PORT`` overrides it for a
     target named by a host record, which carries no port.
     """
-    from dbabrain.lib import data_sources
 
     override = str((job.env or {}).get("MSSQL_PORT") or "").strip()
     if override:
@@ -269,8 +263,7 @@ def assert_target_is_not_source(job: Any, host: dict[str, Any], *, data_dir: Any
     from dbabrain.lib.restore import onto_source
 
     onto = bool(getattr(job, "restore_onto_source", False))
-    source = resolve_ssh_target(job.server_id, label=job.label, data_dir=data_dir,
-                                require_container=False)
+    source = resolve_ssh_target(job.server_id, label=job.label, data_dir=data_dir)
     if not _same_machine(source.host, host.get("host", "")):
         return _not_the_source(job, onto)
     target_container = str(getattr(job, "target_container", "") or "").strip()
@@ -340,24 +333,6 @@ def assert_landing_names_are_free(job: Any, secrets: dict[str, str], *, host: di
         raise RestoreByIdError(f"{job.restore_id}: restore_onto_source - the source instance already holds "
                                f"{', '.join(taken)}; a restore onto it lands under names it does not hold. "
                                "Give each a new name in database_mappings. Nothing was copied.")
-
-
-def _logs_through(files: list[dict[str, Any]], moment: str) -> list[dict[str, Any]]:
-    """The log backups a restore to ``moment`` needs: every one finished by then, AND the first one
-    finished after it - that is the one holding the moment, and STOPAT stops inside it.
-
-    The chain used to be "finished at or before the moment", which leaves out exactly that log: the
-    restore stopped at the end of the previous one, as early as fifteen minutes before what was
-    asked, and reported success (the point-in-time drill, 2026-09-25). Compared in the server's
-    clock, as the listing's own window is.
-    """
-    bound = _server_clock(moment)
-    kept: list[dict[str, Any]] = []
-    for item in files:  # oldest first, as the listing returns them
-        kept.append(item)
-        if item.get("finished_at") and _server_clock(item["finished_at"]) > bound:
-            break
-    return kept
 
 
 def _server_clock(text: str) -> str:
@@ -566,28 +541,34 @@ def _plan_sqlserver(job: Any, secrets: dict[str, str], *, point_in_time: str,
             # STOPAT are in. Read per database - one entry, one server, but each from its own files.
             point_in_time = in_source_clock(asked, source_offset_minutes(
                 _list_backup_files({**scoped, "kinds": ["log"]})["files"]))
-        full = _list_backup_files({**scoped, "kinds": ["full"], "latest": True,
-                                  **({"before": point_in_time} if point_in_time else {})})
-        if not full["files"]:
+        fulls = _list_backup_files({**scoped, "kinds": ["full"],
+                                   **({"before": point_in_time} if point_in_time else {})})
+        if not fulls["files"]:
             raise RestoreByIdError(f"{job.restore_id}: no full backup for {database}"
                                    + (f" at or before {point_in_time}" if point_in_time else "") + ".")
+        # The newest full is the one whose CHECKPOINT is the newest (2.2.0, 1.592) - read from its header, never
+        # from its name or the order the backups finished in; one with no checkpoint LSN refuses the restore.
+        unplaced = [item for item in fulls["files"] if _lsns(item).checkpoint is None]
+        if unplaced:
+            raise RestoreByIdError(
+                f"{job.restore_id}: {named}: {len(unplaced)} full backup(s) gave no checkpoint LSN "
+                f"({', '.join(_file_name(str(item.get('path') or '')) for item in unplaced[:5])}) - the chain is "
+                "read by LSN only. Nothing was restored.")
+        newest = max(fulls["files"], key=lambda item: _lsns(item).checkpoint)
+        full = {**fulls, "files": [newest], "newest_finished_at": newest.get("finished_at")}
         anchor = full_anchor = full["newest_finished_at"]
         diff = _list_backup_files({**scoped, "kinds": ["diff"], "latest": True, "after": anchor,
                                   **({"before": point_in_time} if point_in_time else {})})
         anchor = diff["newest_finished_at"] or anchor
         logs = _list_backup_files({**scoped, "kinds": ["log"], "after": anchor})
-        # Read by the headers' LSNs when every file the chain needs carries them (2.1.0, 1.571): the diff the
-        # full is the base of, and the logs walked from it - the restore page's and the backup page's rule.
-        # Otherwise by the order the backups finished, exactly as before.
+        # Read by the headers' LSNs (2.1.0, 1.571): the diff the full is the base of, and the logs walked from
+        # it - the restore page's and the backup page's rule. A file the chain needs that gave none refuses the
+        # restore (2.2.0, 1.592): the order the backups finished in was the fallback, and is gone.
         by_lsn = _read_by_lsn(scoped, full["files"][0], diff["files"], logs["files"], full_anchor=full_anchor,
                               point_in_time=point_in_time, named=named, restore_id=job.restore_id)
-        if by_lsn is None:
-            if point_in_time:
-                logs = {**logs, "files": _logs_through(logs["files"], point_in_time)}
-        else:
-            diff = {**diff, "files": by_lsn["diffs"]}
-            logs = {**logs, "files": by_lsn["logs"]}
-            steps.extend({"op": "warning", "warning": said} for said in by_lsn["warnings"])
+        diff = {**diff, "files": by_lsn["diffs"]}
+        logs = {**logs, "files": by_lsn["logs"]}
+        steps.extend({"op": "warning", "warning": said} for said in by_lsn["warnings"])
         # The chain is held to its LSNs before anything is restored (1.250, gap G10): a missing log
         # found at RESTORE LOG leaves the target half-restored, and found here it is named instead.
         broken = restore_integrity.sqlserver_chain_break(
@@ -624,7 +605,7 @@ def _plan_sqlserver(job: Any, secrets: dict[str, str], *, point_in_time: str,
         tail = "log" if logs["files"] else ("diff" if diff["files"] else "full")
         steps.append({"op": "restore-full", "source_database": database, "chain": [full["files"][0]],
                       # Which way its chain was read, said in the run's plan line (2.1.0, 1.571).
-                      "read_by": "LSN" if by_lsn is not None else "catalog order", "request": {
+                      "read_by": "LSN" + (f" - {by_lsn['still']}" if by_lsn["still"] else ""), "request": {
             "db_type": "sqlserver", "database_name": lands_as, "target": target,
             "backup_path": full["files"][0]["path"], "with_recovery": tail == "full",
             # Onto another server, always (0.39.0, 1.354): the backup names its source's paths -
@@ -660,10 +641,15 @@ def _plan_sqlserver(job: Any, secrets: dict[str, str], *, point_in_time: str,
                                   "backup_path": item["path"], "with_recovery": last_log,
                                   **({"stopat": point_in_time} if last_log and point_in_time and not reached
                                      else {})}})
-            if reached:
-                steps.append({"op": "warning", "warning": (
-                    f"{named}: the moment {point_in_time} is at or after its newest log backup (finished "
-                    f"{reached}) - restored to that log's end; what came after it is in no backup yet")})
+        # Said against the still logs too (2.3, ``chain_coordinates.still``): never applied, each shows nothing was
+        # written after the chain's end until it was taken - a moment up to the newest of them is in a backup, and
+        # only one past it is not. ``reached`` above stays the applied logs' alone: it decides the STOPAT, and a
+        # STOPAT past the last log applied leaves SQL Server RESTORING (Msg 4326).
+        beyond = past_the_newest([*logs["files"], *by_lsn["still_files"]], point_in_time)
+        if beyond:
+            steps.append({"op": "warning", "warning": (
+                f"{named}: the moment {point_in_time} is at or after its newest log backup (finished "
+                f"{beyond}) - restored to that log's end; what came after it is in no backup yet")})
         # What this database was asked to stop at, for the check after it (1.362): the moment as the
         # engine was handed it - the SOURCE's clock - whether a STOPAT carries it, and the end of the
         # last backup of its chain. Read back against what the target itself recorded.
@@ -697,9 +683,11 @@ def _lsns(item: dict[str, Any]) -> chain_coordinates.Coordinates:
 
 def _read_by_lsn(scoped: dict[str, Any], full: dict[str, Any], diffs: list[dict[str, Any]],
                  logs: list[dict[str, Any]], *, full_anchor: Any, point_in_time: str, named: str,
-                 restore_id: str) -> dict[str, Any] | None:
+                 restore_id: str) -> dict[str, Any]:
     """A SQL Server database's chain read by its backups' LSNs (2.1.0, 1.571) - ``{"diffs", "logs",
-    "warnings"}``, or ``None`` when a file it needs gave none: the caller then takes today's order.
+    "warnings", "still", "still_files"}`` (the last two: the plan line's words and the still logs themselves). A
+    file it needs that gave none refuses the restore by name (2.2.0, 1.592: no fallback to the order the backups
+    finished in - the operator, 2026-12-14).
 
     The operator, 2026-12-11: full A 7 days ago, B 2 days ago, C 1 day ago, then one log L - *a full never
     breaks the log chain; L applies after A, after B and after C*. The full is the newest at or before the
@@ -709,7 +697,9 @@ def _read_by_lsn(scoped: dict[str, Any], full: dict[str, Any], diffs: list[dict[
     the logs are walked from the base's last LSN while each begins where the one before ended, up to the first
     that ends after the moment (:func:`dbabrain.lib.chain_coordinates.restore_set`). A gap before the moment
     (or, to the latest, before the newest log) refuses the restore naming the file after it - never a restore
-    quietly stopped short. The header check after it stays: the engine's own proof of the set chosen."""
+    quietly stopped short. The header check after it stays: the engine's own proof of the set chosen. A log that
+    ends where the chain ends shows nothing was written after it (2.3): a moment before it restores the base alone
+    WITH RECOVERY, and ``still`` says why no log is applied - in the plan line, beside "read by LSN"."""
     full_c = _lsns(full)
     if diffs and _lsns(diffs[0]).diff_base is not None and full_c.checkpoint is not None \
             and _lsns(diffs[0]).diff_base != full_c.checkpoint:
@@ -723,8 +713,15 @@ def _read_by_lsn(scoped: dict[str, Any], full: dict[str, Any], diffs: list[dict[
         [(item, _lsns(item), True) for item in logs], cumulative=True,
         through=(lambda item: bool(item.get("finished_at")) and _server_clock(item["finished_at"]) > bound)
         if point_in_time else None)
-    if found is None:
-        return None
+    if found.unplaced or found.why == "unplaced":
+        # Strict on every file handed, not only the one the chain stops at (2.5.0.1): a restore runs on what was
+        # proven, and a file with no LSN proves nothing of its place - it is never placed by the order it finished
+        # in. The restore is refused and the files are named.
+        blank = [_file_name(str(item.get("path") or "")) for item in found.unplaced]
+        raise RestoreByIdError(
+            f"{restore_id}: {named}: {len(blank) or 'a'} backup(s) of the chain gave no LSN in their header"
+            + (f" ({', '.join(blank[:5])})" if blank else "") + " - the chain is read by LSN only. Nothing was "
+            "restored.")
     if not found.reached and found.why in ("gap", "none", "invalid") and found.stopped is not None:
         after = _file_name(str(found.logs[-1].get("path") or "")) if found.logs else \
             _file_name(str((found.diffs[-1] if found.diffs else full).get("path") or ""))
@@ -734,7 +731,17 @@ def _read_by_lsn(scoped: dict[str, Any], full: dict[str, Any], diffs: list[dict[
             f"the chain read by LSN ends at LSN {found.end} ({after}). Nothing was restored.")
     warnings = [f"{named}: the DIFF {_file_name(str(item.get('path') or ''))} is not restored - {why} (read by LSN)"
                 for item, why in found.passed]
-    return {"diffs": list(found.diffs), "logs": list(found.logs), "warnings": warnings}
+    # Logs ending where the chain ends show nothing was written after it (2.3, ``chain_coordinates.still``): never
+    # applied - the plan says so, rather than leave a database restored without its logs unexplained.
+    still = ""
+    if found.still:
+        last = (found.logs or found.diffs or (full,))[-1]
+        newest = max(str(item.get("finished_at") or "") for item in found.still)
+        still = (f"no {'later ' if found.logs else ''}log applied: the {len(found.still)} log backup(s) after "
+                 f"{_file_name(str(last.get('path') or ''))} end at its LSN {_lsns(last).last} - nothing was written "
+                 f"after it until {newest}")
+    return {"diffs": list(found.diffs), "logs": list(found.logs), "warnings": warnings, "still": still,
+            "still_files": list(found.still)}
 
 
 #: The folder the vault's pair is placed in on the target for the import, and removed from right
@@ -834,7 +841,98 @@ def _locked() -> bool:
     return lockdown_on()
 
 
-def _plan_oracle_import(job: Any, *, point_in_time: str, host: dict[str, Any], catalog: Any) -> list[dict[str, Any]]:
+def _target_record(job: Any, *, data_dir: Any) -> dict[str, Any]:
+    """The target's ``db_instances.json`` record - where its machine's own facts are (2.2, item 1.604)."""
+    from dbabrain.lib import data_sources
+
+    wanted = str(getattr(job, "target_server_id", "") or "").strip()
+    for record in data_sources.load_db_instances(data_dir):
+        if isinstance(record, dict) and str(record.get("server_id") or "").strip() == wanted:
+            return record
+    raise RestoreByIdError(f"{job.restore_id}: its target {wanted or '(none)'} is not in db_instances.json. "
+                           "Nothing was restored.")
+
+
+def _target_facts(job: Any, engine: str, *, host: dict[str, Any], data_dir: Any) -> dict[str, Any]:
+    """The target instance's own facts a restore runs with (2.2, item 1.604; rules R59): Oracle's SID and - on the
+    host itself - its home; PostgreSQL's data directory and - on the host itself - its port and binaries.
+
+    Read from the target's ``db_instances.json`` record, never from the entry: they are facts of the machine,
+    stated once on it, and every entry onto it restated them in its env until 1.604 (an ``imp`` onto rac01 found
+    no ``sqlplus``: nothing had asked for the home). An entry that still states one is refused - one place per fact
+    - and ``upgrade-config`` step ``instance-facts`` moves it onto the instance. Nothing is looked for on the host."""
+    stated_on_entry = instance_fields.entry_env_facts({"env": job.env or {}})
+    if stated_on_entry:
+        raise RestoreByIdError(
+            f"{job.restore_id}: env {', '.join(stated_on_entry)} restates its target machine's own facts, which are "
+            f"its db_instances.json record's since 2.2 ({', '.join(instance_fields.ENTRY_ENV_FACTS[k] for k in stated_on_entry)}"
+            ") - upgrade-config step instance-facts moves them there. Nothing was restored.")
+    record = _target_record(job, data_dir=data_dir)
+    target = str(record.get("server_id"))
+    on_host = host.get("runtime") != "docker"
+    facts: dict[str, Any] = {}
+    missing: list[str] = []
+    if engine == "oracle":
+        facts["oracle_sid"] = instance_fields.oracle_sid(record)
+        missing += [] if facts["oracle_sid"] else ["instance_name"]
+        if on_host:
+            facts["oracle_home"] = str(record.get("oracle_home") or "").strip()
+            missing += [] if facts["oracle_home"] else ["oracle_home"]
+    else:
+        facts["pg_data_dir"] = str(record.get("pg_data_dir") or "").strip()
+        missing += [] if facts["pg_data_dir"] else ["pg_data_dir"]
+        if on_host:
+            # In a container psql takes the cluster's own port; the record's is the one published on the host.
+            facts["port"] = record.get("port")
+            facts["pg_bin_dir"] = str(record.get("pg_bin_dir") or "").strip()
+            missing += [name for name in ("port", "pg_bin_dir") if not instance_fields.stated(facts[name])]
+    if missing:
+        raise RestoreByIdError(f"{job.restore_id}: its target {target} states no {', '.join(missing)} - a restore "
+                               f"onto {engine} {'on the host itself' if on_host else 'in a container'} runs with it, "
+                               "and none is looked for. Add it to the db_instances.json record. Nothing was restored.")
+    return facts
+
+
+def _duplicated(job: Any, *, target_sid: str, data_dir: Any) -> dict[str, Any]:
+    """What an RMAN DUPLICATE copies and onto what, for its words (2.5.0, 2.2.0.10): the source's server_id and SID,
+    the SID as the source's ``db_instances.json`` record states it (:func:`instance_fields.oracle_sid`, the rule the
+    target's is read by), and the target's. It was said *RMAN DUPLICATE of FREE* - the target's SID, the database
+    the duplicate replaces - for rac01's PRIDB duplicated onto FREE. A source whose SID no record states is said so,
+    never named by another field."""
+    from dbabrain.lib import data_sources
+
+    source = str(getattr(job, "server_id", "") or "").strip()
+    record = next((item for item in data_sources.load_db_instances(data_dir)
+                   if isinstance(item, dict) and str(item.get("server_id") or "").strip() == source), None)
+    of: dict[str, Any] = {"server_id": source, "oracle_sid": instance_fields.oracle_sid(record) if record else ""}
+    if not of["oracle_sid"]:
+        of["unstated"] = ("not in db_instances.json" if record is None
+                          else "its db_instances.json record states no instance_name")
+    return {"of": of, "onto": {"server_id": str(getattr(job, "target_server_id", "") or "").strip(),
+                               "oracle_sid": target_sid}}
+
+
+def _duplicate_said(step: dict[str, Any], request: dict[str, Any]) -> str:
+    """``pridb1 on <source> onto FREE on <target>`` - read off the step (:func:`_duplicated`); a step planned
+    without it names only what it lands on, never the target as what is copied."""
+    def who(side: dict[str, Any]) -> str:
+        sid, server = str(side.get("oracle_sid") or ""), str(side.get("server_id") or "")
+        if not sid:
+            return f"{server} ({side.get('unstated') or 'its SID not stated'})"
+        return f"{sid} on {server}" if server else sid
+
+    duplicated = step.get("duplicated") or {}
+    onto = duplicated.get("onto") or {"oracle_sid": request.get("oracle_sid")}
+    if not str(onto.get("oracle_sid") or "") and not str(onto.get("server_id") or ""):
+        onto_said = "the instance"
+    else:
+        onto_said = who(onto)
+    return (f"of {who(duplicated['of'])} onto {onto_said}" if duplicated.get("of")
+            else f"onto {onto_said}")
+
+
+def _plan_oracle_import(job: Any, *, point_in_time: str, host: dict[str, Any], catalog: Any,
+                        facts: dict[str, Any]) -> list[dict[str, Any]]:
     """An export's dump imported with ``imp`` (2.1, G-26): the dump the copy chose, by the same choice."""
     from dbabrain.backup_restore.restore_script import _oracle_recorded_pieces
 
@@ -843,8 +941,8 @@ def _plan_oracle_import(job: Any, *, point_in_time: str, host: dict[str, Any], c
     env = job.env
     request: dict[str, Any] = {
         "db_type": "oracle", "mode": "import", "host": host, "backup_path": path,
-        # Stated on the entry (1.518) - the run is refused before here when it is not.
-        "oracle_sid": env["ORACLE_SID"], "pdb": env["IMP_PDB"],
+        # The target instance's (1.604): its SID and, on the host itself, its home - an SSH command reads no profile.
+        **facts, "pdb": env["IMP_PDB"],
         "schemas": [name for name in str(env["IMP_SCHEMAS"]).replace(",", " ").split() if name],
         "nls_lang": env["NLS_LANG"],
         "imp_params": [item for item in str(env.get("IMP_PARAMS") or "").split() if item],
@@ -866,14 +964,15 @@ def _plan_oracle_import(job: Any, *, point_in_time: str, host: dict[str, Any], c
 def _plan_oracle(job: Any, secrets: dict[str, str], *, point_in_time: str,
                  host: dict[str, Any], data_dir: Any, dry_run: bool = False,
                  clock_offset_minutes: int | None = None, catalog: Any = None) -> list[dict[str, Any]]:
+    facts = _target_facts(job, "oracle", host=host, data_dir=data_dir)
     if getattr(job, "oracle_restore_method", "") == "imp":
-        return _plan_oracle_import(job, point_in_time=point_in_time, host=host, catalog=catalog)
+        return _plan_oracle_import(job, point_in_time=point_in_time, host=host, catalog=catalog, facts=facts)
     directory = _visible_dir(job)
     request: dict[str, Any] = {
         "db_type": "oracle", "mode": "duplicate", "host": host,
         "backup_path": directory, "backup_location": directory,
-        # Stated on the entry (1.518) - the run is refused before here when it is not.
-        "oracle_sid": job.env["ORACLE_SID"],
+        # The target instance's (1.604): its SID and, on the host itself, its home - an SSH command reads no profile.
+        **facts,
         # The entry's own limit (1.518): the step has no default.
         "timeout_seconds": job.restore_timeout_seconds,
     }
@@ -894,7 +993,9 @@ def _plan_oracle(job: Any, secrets: dict[str, str], *, point_in_time: str,
     # One DUPLICATE and nothing else: RMAN picks the level 0, the incrementals and the archived
     # logs itself, so a diff or log step here would describe work it did not do. The chain record
     # names the folder for the same reason: which pieces RMAN read is RMAN's to say.
-    return [{"op": "restore-full", "request": request, "chain": [{"path": directory.rstrip("/") + "/"}]},
+    return [{"op": "restore-full", "request": request, "chain": [{"path": directory.rstrip("/") + "/"}],
+             # Beside the request, not in it: words for the chat, which the restore-full command does not take.
+             "duplicated": _duplicated(job, target_sid=request["oracle_sid"], data_dir=data_dir)},
             # The SID goes to the check as well as to the restore. Without it `sqlplus / as sysdba`
             # takes whatever ORACLE_SID the shell carries, which is right for a container holding
             # one instance and wrong for a host holding two - and a check that answers for the
@@ -902,12 +1003,32 @@ def _plan_oracle(job: Any, secrets: dict[str, str], *, point_in_time: str,
             {"op": "verify-restore", "request": {"db_type": "oracle", "host": host,
                                                  "timeout_seconds": job.verify_timeout_seconds,
                                                  "oracle_sid": request["oracle_sid"],
+                                                 **({"oracle_home": request["oracle_home"]}
+                                                    if request.get("oracle_home") else {}),
                                                  "consistency": getattr(job, "checkdb", True),
                                                  **consistency_check.verify_fields(job)}}]
 
 
+def _position_members(job: Any, *, point_in_time: str, catalog: Any) -> list[str]:
+    """The base folders the copy chose by position (2.2.0, 1.592), in the order they combine. Never read again
+    from names or times: a chain the catalog cannot place is refused (never a fallback - the operator,
+    2026-12-14)."""
+    from dbabrain.backup_restore.restore_script import CopyNotProvenError, _position_chain
+
+    try:
+        chosen = _position_chain(job, catalog=catalog, point_in_time=point_in_time,
+                                 from_repository=getattr(job, "restore_from", None) == "repository")
+    except CopyNotProvenError as exc:
+        raise RestoreByIdError(f"{exc}") from exc
+    if chosen is None:
+        raise RestoreByIdError(f"{job.restore_id}: db_type {getattr(job, 'db_type', '')!r} is not a PostgreSQL "
+                               "chain. Nothing was restored.")
+    return list(chosen.members)
+
+
 def _plan_postgresql(job: Any, secrets: dict[str, str], *, point_in_time: str,
-                     host: dict[str, Any], data_dir: Any, dry_run: bool = False) -> list[dict[str, Any]]:
+                     host: dict[str, Any], data_dir: Any, dry_run: bool = False,
+                     catalog: Any = None) -> list[dict[str, Any]]:
     directory = _visible_dir(job)
     # Listed on the HOST: the layout is read from directory names, and the host is where the
     # staging lives. The combine itself runs inside the container.
@@ -916,20 +1037,16 @@ def _plan_postgresql(job: Any, secrets: dict[str, str], *, point_in_time: str,
     base = {"db_type": "postgresql", "path": directory, "host": listing_host,
             "timeout_seconds": job.listing_timeout_seconds}
 
-    full = _list_backup_files({**base, "kinds": ["full"], "latest": True,
-                              **({"before": point_in_time} if point_in_time else {})})
-    if not full["files"]:
-        raise RestoreByIdError(f"{job.restore_id}: no base backup found under {directory}.")
-    # The incrementals by NAME, as pg_combinebackup's chain and `backup-chain` read it: every
-    # `_INCR` whose stamp sorts after the full's. By finish time ("after" the full) they tied when
-    # a full and its incremental were staged in the same second, and the chain lost the
-    # incremental (2026-09-25).
-    incr = _list_backup_files({**base, "kinds": ["diff"],
-                              **({"before": point_in_time} if point_in_time else {})})
-    full_name = posixpath.basename(full["files"][0]["path"].rstrip("/"))
-    members = [full["files"][0]] + sorted(
-        (f for f in incr["files"] if posixpath.basename(f["path"].rstrip("/")) > full_name),
-        key=lambda f: posixpath.basename(f["path"].rstrip("/")))
+    # 2.2.0 (1.592): the bases the copy chose by position, in that order - never chosen again here from what the
+    # staging folder holds (an earlier restore's chain may still be there), nor by name or time.
+    chosen = _position_members(job, point_in_time=point_in_time, catalog=catalog)
+    staged = _list_backup_files({**base, "kinds": ["full", "diff"]})
+    by_name = {posixpath.basename(f["path"].rstrip("/")): f for f in staged["files"]}
+    absent = [name for name in chosen if name not in by_name]
+    if absent:
+        raise RestoreByIdError(f"{job.restore_id}: the chain read by position names {', '.join(absent)}, "
+                               f"not staged under {directory}. Nothing was restored.")
+    members = [by_name[name] for name in chosen]
     chain = [f["path"] for f in members]
 
     # The WAL from the newest member's start, held to its names before anything is restored (1.250,
@@ -942,8 +1059,9 @@ def _plan_postgresql(job: Any, secrets: dict[str, str], *, point_in_time: str,
     if broken:
         raise RestoreByIdError(f"{job.restore_id}: the WAL chain is broken - {broken}. Nothing was restored.")
 
-    # Stated on the entry (1.518): the folders were written here, the same for every target.
-    data_directory = job.env["PGDATA"]
+    # The data directory is the target instance's (1.604); the staging is the entry's choice (1.518).
+    facts = _target_facts(job, "postgresql", host=host, data_dir=data_dir)
+    data_directory = facts["pg_data_dir"]
     staging = job.env["PG_STAGING"]
     common = {"db_type": "postgresql", "host": host, "data_dir": data_directory,
               "staging_dir": staging,
@@ -959,21 +1077,26 @@ def _plan_postgresql(job: Any, secrets: dict[str, str], *, point_in_time: str,
     # lockdown is on (1.220).
     step["request"]["overwrite_existing"] = bool(getattr(job, "overwrite_existing", False)) and not _locked()
     # What this restore applies, for the record: each base backup of the chain, then the WAL folder.
+    newest_wal = (wal.get("files") or [{}])[-1]
     step["chain"] = [*members, {"path": f"{directory.rstrip('/')}/wal/", "step": "restore-log",
-                                "finished_at": wal.get("newest_finished_at")}]
+                                "finished_at": wal.get("newest_finished_at"),
+                                "finished_at_utc": newest_wal.get("finished_at_utc")}]
     # A moment at or after the newest archived WAL is the end of the WAL (1.363): asked for as a target,
     # PostgreSQL 13+ stops the recovery with "recovery ended before configured recovery target".
     reached = past_the_newest(wal["files"], point_in_time)
     recovery = {"wal_dir": f"{directory.rstrip('/')}/wal",
                 **({"stopat": point_in_time} if point_in_time and not reached else {})}
-    if host.get("runtime") == "docker":
-        # Into a container the recovery configuration travels WITH the combine, written before the
-        # first start. As a separate step after it, it reached a server that had already started
-        # and replayed no WAL at all (the lab drill, 2026-09-24).
-        step["request"].update(recovery)
-        replay: list[dict[str, Any]] = []
-    else:
-        replay = [{"op": "restore-log", "request": {**common, **recovery}}]
+    # The recovery configuration travels WITH the combine, written before the first start. As a separate step
+    # after it, it reached a server that had already started and replayed no WAL at all (the lab drill,
+    # 2026-09-24) - into a container then, and onto a host's own cluster until 2.2.0 (1.592), whose step also
+    # started nothing: it now stops the cluster, rebuilds it, starts it on the target instance's port and waits.
+    step["request"].update(recovery)
+    if host.get("runtime") != "docker":
+        # On the host itself both are the target instance's (2.2.0, on the instance since 1.604): the cluster's port,
+        # and the binaries that run it - a host can hold two majors, and none is looked for.
+        step["request"]["port"] = int(facts["port"])
+        step["request"]["bin_dir"] = facts["pg_bin_dir"]
+    replay: list[dict[str, Any]] = []
     said = ([{"op": "warning", "warning": (
         f"the moment {point_in_time} is at or after the newest WAL archived (finished {reached}) - recovered to "
         "the end of the WAL; what came after it is in no backup yet")}] if reached else [])
@@ -981,51 +1104,13 @@ def _plan_postgresql(job: Any, secrets: dict[str, str], *, point_in_time: str,
         step,
         *replay,
         *said,
-        # PGPORT when the job states one: psql with no -p takes the default cluster, which is right
+        # The instance's port on the host itself: psql with no -p takes the default cluster, which is right
         # inside a container and wrong on a host running two.
         {"op": "verify-restore", "request": {
             "db_type": "postgresql", "host": host, "consistency": getattr(job, "checkdb", True),
             "timeout_seconds": job.verify_timeout_seconds, **consistency_check.verify_fields(job),
-            **({"port": job.env["PGPORT"]} if job.env.get("PGPORT") else {})}},
+            **({"port": facts["port"]} if "port" in facts else {})}},
     ]
-
-
-#: What a restore onto another machine runs after its copy, said by a dry run that has nothing staged
-#: to plan the steps from yet (0.39.0, 1.356). The step names are the ``common`` commands.
-DRY_RUN_STEPS = {
-    "sqlserver": ["restore-key - the backup certificate from the vault, when the backup is encrypted",
-                  "restore-full per database - every file moved to the target's folders (relocate), NORECOVERY",
-                  "restore-diff - the newest differential after that full, when there is one",
-                  "restore-log - each log after it in order; STOPAT on the last for a point in time; RECOVERY",
-                  "verify-restore - DBCC CHECKDB on each restored database",
-                  "delete - staged files past cleanup_retention, each by its recorded facts"],
-    "postgresql": ["restore-full - the base backup laid down as the data directory (pg_combinebackup "
-                   "with its incrementals into one)",
-                   "restore-log - WAL replayed; recovery_target_time for a point in time",
-                   "verify-restore - the server started and pg_amcheck run",
-                   "delete - staged files past cleanup_retention, each by its recorded facts"],
-    # A lab drill, 2026-11-16: an Oracle dry run answered `steps: []`, as if it would run nothing.
-    "oracle": ["restore-full - one RMAN DUPLICATE from the staged folder: the level 0, the incrementals and "
-               "the archived logs as RMAN picks them; UNTIL TIME for a point in time",
-               "verify-restore - a query on the opened database, RMAN VALIDATE CHECK LOGICAL and "
-               "v$database_block_corruption",
-               "delete - staged files past cleanup_retention, each by its recorded facts"],
-}
-DRY_RUN_STEPS["postgres"] = DRY_RUN_STEPS["postgresql"]
-#: An Oracle entry restored from an export's dump (G-26): its dry run said the DUPLICATE's steps on
-#: the first live drill, 2026-12-09 - a plan that names steps the run will not take.
-IMPORT_DRY_RUN_STEPS = ["restore-full - the newest export's dump imported with imp into the entry's PDB, the "
-                        "schemas named (fromuser / touser), imp's parameters as the entry states them; refused "
-                        "when a schema is already there (overwrite_existing is false)",
-                        "verify - every imported table's COUNT(*) held to the rows imp reported, any rejected "
-                        "row a failure",
-                        "delete - staged files past cleanup_retention, each by its recorded facts"]
-
-
-def _dry_run_steps(job: Any, engine: str) -> list[str]:
-    if engine == "oracle" and getattr(job, "oracle_restore_method", "") == "imp":
-        return IMPORT_DRY_RUN_STEPS
-    return DRY_RUN_STEPS.get(engine, [])
 
 
 _PLANNERS = {"sqlserver": _plan_sqlserver, "oracle": _plan_oracle,
@@ -1077,7 +1162,7 @@ def _plan_summary(steps: list[dict[str, Any]]) -> str:
             parts.append(f"imp of the export {names[0] if names else '?'} into {req.get('pdb')} "
                          f"({', '.join(req.get('schemas') or [])}), every table's rows counted after")
         elif op == "restore-full" and req.get("mode") == "duplicate":
-            parts.append(f"RMAN DUPLICATE of {req.get('oracle_sid') or 'the instance'} from "
+            parts.append(f"RMAN DUPLICATE {_duplicate_said(step, req)} from "
                          f"{req.get('backup_location') or (paths[0] if paths else '?')} (level 0, "
                          "incrementals and archived logs as RMAN picks them)")
         elif req.get("database_name"):
@@ -1136,7 +1221,7 @@ def step_said(step: dict[str, Any]) -> str:
         if step.get("log_total"):
             # Where this log stands in its database's logs (1.370): a reader of the chat counts them down.
             said += f" ({step['log_number']} of {step['log_total']} logs)"
-        ends =[_clock(item.get("finished_at")) for item in step.get("chain") or [] if item.get("finished_at")]
+        ends = _finished_said(step)
         if len(ends) == 1:
             said += f" (backup finished {ends[0]})"
         elif ends:
@@ -1258,20 +1343,45 @@ def _chain_rows(job: Any, steps: list[dict[str, Any]]) -> tuple[list[dict[str, A
                 "step": str(item.get("step") or step["op"]),
                 "file_name": _file_name(path), "file_path": path,
                 "backup_ended_at": str(item.get("finished_at") or "") or None,
-                "with_recovery": 1 if last and request.get("with_recovery") else 0,
+                # A boolean, as the column is (2.2, 1.617): it was 1 / 0.
+                "with_recovery": bool(last and request.get("with_recovery")),
                 "stopat": str(request["stopat"]) if last and request.get("stopat") else None})
             positions.setdefault(index, []).append(len(rows))
     return rows, positions
 
 
-def storable_moment(asked: str) -> dict[str, str]:
+def _chain_types(job: Any, rows: list[dict[str, Any]], positions: dict[int, list[int]],
+                 types: dict[int, list[str]]) -> None:
+    """Each chain step's file types, each once, in the order its files go in - the catalog's where a row has
+    it, else the file read by its name."""
+    engine = str(getattr(job, "db_type", "") or "")
+    for index, at in positions.items():
+        said: list[str] = []
+        for position in at:
+            row = rows[position - 1]
+            kind = str(row.get("file_type") or "") or restore_integrity.script_file_type(
+                engine, str(row.get("file_path") or row.get("file_name") or ""))
+            if kind and kind not in said:
+                said.append(kind)
+        types[index] = said
+
+
+def asked_moment(asked: str | None) -> dict[str, Any]:
+    """What a restore was asked to reach, as an answer says it (2.2, 1.617): ``{"point_in_time": <moment> | None,
+    "latest": bool}``. The word ``LATEST`` stood in the moment's place; whether it is the newest is its own fact."""
+    moment = str(asked or "").strip() or None
+    return {"point_in_time": moment, "latest": moment is None}
+
+
+def storable_moment(asked: str) -> dict[str, str | None]:
     """The run row's asked moment, where it can be stored as it is (2.0.0, 1.504): nothing asked is the
-    newest (``LATEST``), a moment with its offset is stored in UTC. A moment with none is in the SOURCE's
+    newest - ``None``, which the store records as ``latest`` with the moment it was asked (2.2, 1.617: the
+    word ``LATEST`` stood in this moment's place) - a moment with its offset is stored in UTC. A moment with none is in the SOURCE's
     clock (SQL Server's STOPAT is read in it) and waits for :func:`_record_chain`, which knows the clock."""
     from dbabrain.lib.restore.moment import MomentError, stored_moment
 
     if not str(asked or "").strip():
-        return {"point_in_time": "LATEST"}
+        return {"point_in_time": None}
     try:
         stored_moment(asked)
     except MomentError:
@@ -1280,12 +1390,19 @@ def storable_moment(asked: str) -> dict[str, str]:
 
 
 def _record_chain(catalog: Any, run_id: int | None, job: Any, steps: list[dict[str, Any]], *,
-                  clock: int | None = None, asked: str = "") -> tuple[dict[int, list[int]], str]:
+                  clock: int | None = None, asked: str = "",
+                  types: dict[int, list[str]] | None = None) -> tuple[dict[int, list[int]], str]:
     """Write the plan's chain into the catalog, each file tied to its backup file where the catalog
     knows it. ``({step index: positions}, warning)`` - the warning is said when the chain could not be
     written: the record is not the restore (:func:`copy_gate.close_restore_runs`), but a restore whose
-    files nobody can show afterwards says so instead of ending as if they were kept."""
+    files nobody can show afterwards says so instead of ending as if they were kept.
+
+    ``types``, when given, is filled with each chain step's file types in the order they go in (2.2, 1.654):
+    the catalog's type of each file where the backup recorded it, else its reading by name
+    (``integrity.script_file_type``) - what the step's messages are named by."""
     rows, positions = _chain_rows(job, steps)
+    if types is not None:
+        _chain_types(job, rows, positions, types)
     if not rows:
         return {}, ""
     if catalog is None or run_id is None:
@@ -1305,6 +1422,8 @@ def _record_chain(catalog: Any, run_id: int | None, job: Any, steps: list[dict[s
             if fact:
                 row["file_id"] = fact["file_id"]
                 row["file_type"] = str(fact.get("file_type") or "")
+        if types is not None:
+            _chain_types(job, rows, positions, types)
         offset = _chain_in_utc(rows, facts, clock=clock)
         catalog.plan_chain(int(run_id), rows)
         if asked and not storable_moment(asked) and offset is not None:
@@ -1354,6 +1473,21 @@ def _mark_chain(catalog: Any, run_id: int | None, positions: list[int] | None, *
         catalog.set_chain_step(int(run_id), positions, result=result, error_text=error_text)
     except Exception:  # noqa: BLE001 - the record is not the restore
         return
+
+
+def _finished_said(step: dict[str, Any]) -> list[str]:
+    """When each backup of a step finished, as its messages print it: in UTC with the offset stated where the
+    listing gives it (PostgreSQL's ``finished_at_utc``). A PostgreSQL restore said "backups finished
+    2026-12-13 01:06:53 .. 2026-12-16 14:07:47" - the +07 repository host's own clock, no zone - beside
+    "stopped at 2026-12-14 11:17:39 +00:00" (the operator, 2026-12-16). A listing that gives only the server's
+    clock (SQL Server, Oracle, where STOPAT is in that clock too) is printed as before."""
+    said = []
+    for item in step.get("chain") or []:
+        if item.get("finished_at_utc"):
+            said.append(f"{str(item['finished_at_utc'])[:19].replace('T', ' ')} +00:00")
+        elif item.get("finished_at"):
+            said.append(_clock(item.get("finished_at")))
+    return said
 
 
 def _clock(text: Any) -> str:
@@ -1479,6 +1613,13 @@ def _where_it_lands(job: Any, secrets: dict[str, str], *, host: dict[str, Any], 
                                                                        getattr(job, "server_id", "") or ""))
         except Exception:  # noqa: BLE001 - without the record nothing is continued; the name is held as before
             unfinished = []
+    # Only a plan this node signed is gone on from (2.4.0.1): a run whose plan does not verify is not continued, and
+    # its database is refused as any other name the target holds - a new run plans again.
+    unsigned_plans: dict[int, Any] = {}
+    if unfinished:
+        verdicts = catalog.plan_verdicts({int(row["restore_run_id"]) for row in unfinished})
+        unsigned_plans = {run_id: verdict for run_id, verdict in verdicts.items() if not verdict.ok}
+        unfinished = [row for row in unfinished if int(row["restore_run_id"]) not in unsigned_plans]
     lands = []
     for source, lands_as in names:
         state = states.get(lands_as.lower()) or "ABSENT"
@@ -1502,7 +1643,10 @@ def _where_it_lands(job: Any, secrets: dict[str, str], *, host: dict[str, Any], 
                                "the restore stops before it restores anything"
                                + (" (it is not an unfinished restore of this entry that can be continued: no "
                                   "failed run of it recorded the backup the target applied last)"
-                                  if state.upper() == "RESTORING" else ""))
+                                  if state.upper() == "RESTORING" else "")
+                               + "".join(f"; run {run_id}'s plan is not signed by this node's data key "
+                                         f"({verdict.state}: {verdict.reason}) - it is not gone on from"
+                                         for run_id, verdict in sorted(unsigned_plans.items())))
         lands.append(item)
     return lands
 
@@ -1583,31 +1727,6 @@ def restore_by_id(request: dict[str, Any], *, data_dir: Any = None,
                              job_run_id=job_run_id, say=None)
 
 
-def _start_unstaged_run(catalog: Any, job: Any, *, point_in_time: str,
-                        job_run_id: int | None) -> int | None:
-    """The run row of a restore that copies nothing - in place, the target reading the source's own
-    folder (1.214). No files: nothing travelled, so there is nothing for the gate to prove; the row
-    still says what ran, where, when, and whether the databases opened."""
-    import socket
-
-    from dbabrain.lib import integrity as restore_integrity
-    from dbabrain.lib.version import __version__
-
-    integrity = getattr(job, "integrity", None)
-    try:
-        return catalog.start_restore_run(
-            action=restore_integrity.ACTION_RESTORE, restore_id=job.restore_id, job_run_id=job_run_id,
-            source_server_id=job.server_id, target_server_id=job.target_server_id or job.server_id,
-            target_folder=str(getattr(job, "target_backup_dir", "") or ""),
-            **storable_moment(point_in_time),
-            # Nothing is copied here, so no copy is retried; the entry's own number is recorded as stated.
-            copy_max_retry=integrity.copy_max_retry if integrity is not None else 0,
-            phase="restoring", tier=getattr(job, "tier", None),
-            node_host=socket.gethostname(), app_version=__version__)
-    except Exception:  # noqa: BLE001 - the record is not the restore (copy_gate.close_restore_runs)
-        return None
-
-
 # --------------------------------------------------------------------------- #
 # The steps - each answers, none says (0.40.0, 1.375)
 # --------------------------------------------------------------------------- #
@@ -1652,7 +1771,7 @@ def names_a_secret(job: Any) -> bool:
 
     An entry whose SQL runs as the host's OS account over WinRM states no ``env_secrets``: with only those
     asked, the store was left unread and its plan, its landing check and its dry run met *not in the secret
-    store* for a ref that was there (A1A_..._PIT_ON_SOURCE's first dry run, 2026-12-09)."""
+    store* for a ref that was there (a point-in-time entry's first dry run, 2026-12-09)."""
     return bool(getattr(job, "env_secrets", None)) or bool(getattr(job, "sql_runs_as", None))
 
 
@@ -1685,19 +1804,12 @@ def prepare(request: dict[str, Any], *, data_dir: Any, key: str | None, key_base
         raise RestoreByIdError(why_not)
     jobs = [j for j in loaded if j.restore_id == restore_id]
     if not jobs:
-        # An SMB entry (no `script`) had a second route here until 0.24.0 - adapted onto these
-        # primitives, beside restore-workflow's. One route per entry (rules R43): it is
-        # restore-workflow's, which composes its steps through the same common commands.
-        from dbabrain.backup_restore.config import load_restore_configs
+        # An SMB entry (source.backup_share) is not run since 2.2 (1.596): said, with how to restate it.
+        from dbabrain.backup_restore.config import retired_smb_entries
 
-        smb_entries = load_restore_configs(config_path)
-        smb_why_not = unusable_reason(smb_entries, restore_id)
-        if smb_why_not:
-            raise RestoreByIdError(smb_why_not)
-        if any(c.restore_id == restore_id for c in smb_entries):
-            raise RestoreByIdError(
-                f"{restore_id} is an SMB entry (it declares no `script`): restore-workflow "
-                f"--restore-id {restore_id} restores it - latest, or --point-in-time.")
+        retired = retired_smb_entries(config_path)
+        if restore_id in retired:
+            raise RestoreByIdError(retired[restore_id]["why"])
         raise RestoreByIdError(f"No backup_restore entry found with restore_id={restore_id}.")
     job = jobs[0]
     copy_only = bool(request.get("copy_only"))
@@ -1803,18 +1915,26 @@ def _moment_in_utc(job: Any, point_in_time: str, *, engine: str, catalog: Any, d
 
 
 def dry_run(prep: Prepared, *, catalog: Any) -> dict[str, Any]:
-    """What the restore would do, read only - nothing copied, made, restored or deleted."""
+    """Step 0 alone, read only - nothing copied, made, restored, deleted or written (2.5.0, item 2.2.0.5): the kind's
+    list read from the store, each step planned and named as a run would name it, and what would refuse it. The
+    steps it says are the store's rows, never a list of this module's."""
+    from dbabrain.backup_restore import restore_flow
+
     job, restore_id, engine = prep.job, prep.restore_id, prep.engine
+    answer: dict[str, Any] = {"restore_id": restore_id, "db_type": engine, "dry_run": True,
+                              "copy_only": prep.copy_only, **asked_moment(prep.point_in_time), "transferred": None}
+    chain = None
+    would_refuse: list[str] = []
     if prep.remote:
         # 0.39.0 (1.356): onto another machine a dry run planned from what was already staged - on a
-        # target nothing was restored to yet, an empty folder - and failed there. It now reads the
+        # target nothing was restored to yet, an empty folder - and failed there. It reads the
         # chain where the copy would read it and asks the target, read only, whether it fits.
         from dbabrain.backup_restore.backup import resolve_ssh_target
         from dbabrain.backup_restore.restore_script import plan_transfer
 
         source = resolve_ssh_target(job.server_id, label=job.label, data_dir=prep.data_dir)
         target_host = resolve_ssh_target(job.target_server_id, label=job.label,
-                                         data_dir=prep.data_dir, require_container=False)
+                                         data_dir=prep.data_dir)
         transfer_plan = plan_transfer(job, source=source, target=target_host, data_dir=prep.data_dir, key=prep.key,
                                       key_base64=prep.key_base64, point_in_time=prep.point_in_time, catalog=catalog)
         # Where it lands (0.39.0, 1.362): asked of the target, read only - a name already held there is
@@ -1823,35 +1943,30 @@ def dry_run(prep: Prepared, *, catalog: Any) -> dict[str, Any]:
                                                           files=transfer_plan.get("files") or [], catalog=catalog)
         transfer_plan["would_refuse"] = list(transfer_plan.get("would_refuse") or []) + [
             item["refused"] for item in lands if item.get("refused")]
-        return {"restore_id": restore_id, "db_type": engine, "dry_run": True, "copy_only": prep.copy_only,
-                "point_in_time": prep.point_in_time or "LATEST", "transfer_plan": transfer_plan, "lands": lands,
-                "steps": (["copy only - each file proven on the target; nothing restored"] if prep.copy_only
-                          else _with_metadata_steps(job, [step for step in _dry_run_steps(job, engine)
-                                # The vault's key only for a backup encrypted with a certificate.
-                                if not step.startswith("restore-key")
-                                or "BACKUP_ENCRYPTION_PASSWORD" in (job.env_secrets or {})])),
-                "would_refuse": transfer_plan.get("would_refuse") or [],
-                "changed": "nothing - no file copied, no folder made, nothing restored or deleted"}
-    if prep.copy_only:
-        return {"restore_id": restore_id, "db_type": engine, "copy_only": True, "dry_run": True,
-                "transfer": None, "steps": [], "warnings": []}
-    steps = prep.planner(job, prep.secrets, point_in_time=prep.point_in_time, host=prep.host, data_dir=prep.data_dir,
-                         dry_run=True, **({"catalog": prep.catalog} if prep.engine == "oracle" else {}))
-    return {"restore_id": restore_id, "db_type": engine, "dry_run": True,
-            "steps": _with_metadata_steps(job, [s["op"] for s in steps if s["op"] not in ("expect", "continued")])}
+        would_refuse = list(transfer_plan["would_refuse"])
+        answer.update({"transfer_plan": transfer_plan, "lands": lands})
+        if not prep.copy_only:
+            from dbabrain.backup_restore import steps as S
+            from dbabrain.lib.repository_keys import SUFFIX
 
+            paths = [str(item.get("path") or "") for item in transfer_plan.get("files") or []]
+            known = catalog.backup_file_facts(server_id=str(job.server_id), file_names=sorted(
+                {restore_integrity.catalog_name(path[: -len(SUFFIX)] if path.endswith(SUFFIX) else path)
+                 for path in paths})) if catalog is not None else {}
+            chain = S.chain_of_files(paths, engine=engine, known=known)
+    elif not prep.copy_only:
+        from dbabrain.backup_restore import steps as S
 
-def _with_metadata_steps(job: Any, steps: list[str]) -> list[str]:
-    """The restore's steps with its metadata phases where they run (1.5.0, 1.489): before the databases
-    first, after them ahead of the clean-up."""
-    from dbabrain.backup_restore.server_metadata import dry_run_steps
-
-    before, after = dry_run_steps(getattr(job, "server_metadata", None))
-    if not before and not after:
-        return steps
-    tail = [step for step in steps if str(step).startswith("delete")]
-    body = [step for step in steps if step not in tail]
-    return [*before, *body, *after, *tail]
+        chain = S.chain_of_planner(prep.planner(
+            job, prep.secrets, point_in_time=prep.point_in_time, host=prep.host, data_dir=prep.data_dir, dry_run=True,
+            **({"catalog": prep.catalog} if prep.engine in ("oracle", "postgresql", "postgres") else {})),
+            engine=engine)
+    rows = restore_flow.dry_rows(prep, catalog=catalog, chain=chain)
+    would_refuse += [f"step {row['number']} ({row['name']}): {row['reason']}" for row in rows
+                     if row["state"] == "refused"]
+    answer.update({"steps": restore_flow.steps_said(rows), "would_refuse": would_refuse,
+                   "changed": "nothing - no file copied, no folder made, nothing restored, deleted or written"})
+    return answer
 
 
 def refuse_before_copy(prep: Prepared, *, catalog: Any) -> dict[str, dict[str, Any]]:
@@ -1901,37 +2016,21 @@ def _refuse_an_older_target(job: Any, *, data_dir: Any) -> None:
         f"{source} or later, or correct major_version in db_instances.json if it is wrong.")
 
 
-def copy(prep: Prepared, *, catalog: Any) -> tuple[dict[str, Any], Any]:
+def copy(prep: Prepared, *, catalog: Any, restore_run_id: int) -> tuple[dict[str, Any], Any]:
     """The chain copied onto the target and proven there (decrypted on its way from an encrypted
-    repository) - ``(transferred, target_host)``. Only for a restore onto another machine."""
+    repository) - ``(transferred, target_host)``, recorded into the run step 0 opened. Only for a restore onto
+    another machine."""
     from dbabrain.backup_restore.backup import resolve_ssh_target
     from dbabrain.backup_restore.restore_script import transfer_backup_to_target
 
     job = prep.job
     source = resolve_ssh_target(job.server_id, label=job.label, data_dir=prep.data_dir)
-    target_host = resolve_ssh_target(job.target_server_id, label=job.label, data_dir=prep.data_dir,
-                                     require_container=False)
+    target_host = resolve_ssh_target(job.target_server_id, label=job.label, data_dir=prep.data_dir)
     transferred = transfer_backup_to_target(job, source=source, target=target_host, data_dir=prep.data_dir,
                                             key=prep.key, key_base64=prep.key_base64, prune=False,
-                                            point_in_time=prep.point_in_time, catalog=catalog)
+                                            point_in_time=prep.point_in_time, catalog=catalog,
+                                            restore_run_id=restore_run_id)
     return transferred, target_host
-
-
-def open_run(prep: Prepared, *, transferred: dict[str, Any] | None, catalog: Any, job_run_id: int | None,
-             runs: list[tuple[int, bool]]) -> int | None:
-    """The restore's catalog run row - the copy's, or one of its own for a restore that copies nothing."""
-    from dbabrain.backup_restore.copy_gate import record_run
-
-    run_id = (transferred or {}).get("restore_run_id")
-    if run_id is not None:
-        # Proven, or the transfer would have raised: closed done / error with the restore.
-        runs.append((int(run_id), True))
-    record_run(catalog, run_id, job_run_id=job_run_id, **storable_moment(prep.point_in_time))
-    if run_id is None and catalog is not None and not prep.copy_only:
-        run_id = _start_unstaged_run(catalog, prep.job, point_in_time=prep.point_in_time, job_run_id=job_run_id)
-        if run_id is not None:
-            runs.append((run_id, True))
-    return run_id
 
 
 def metadata(prep: Prepared, phase: str) -> dict[str, Any]:
@@ -1986,22 +2085,28 @@ def plan_chain(prep: Prepared, *, resume: dict[str, dict[str, Any]] | None = Non
     if prep.engine == "oracle":
         kwargs["clock_offset_minutes"] = prep.source_clock_offset_minutes
         kwargs["catalog"] = prep.catalog
+    if prep.engine in ("postgresql", "postgres"):
+        kwargs["catalog"] = prep.catalog
     return prep.planner(prep.job, prep.secrets, point_in_time=prep.point_in_time, host=prep.host,
                         data_dir=prep.data_dir, dry_run=False, **kwargs)
 
 
 def apply(step: dict[str, Any], *, catalog: Any, run_id: int | None, positions: list[int] | None,
-          number: int | None = None, total: int = 0, restore_id: str = "") -> dict[str, Any]:
-    """One step of the plan run, and the files it carries marked applied or failed in the restore's chain."""
+          name_it: bool = False) -> dict[str, Any]:
+    """One step of the plan run, and the files it carries marked applied or failed in the restore's chain.
+
+    ``name_it``: the flow said nothing of this step before it ran (a log - said only once applied), so its error
+    names it. The error is said under the flow's own step (*11. Restore process FAILED at step 7*), once: it
+    carried the entry's name, which the header already says, and a count of the chain's steps of its own -
+    *A1A_ORA_RAC01_PRIDB_NOW_TO_ITDB01_DOCKER: step 1 of 1 failed - RMAN DUPLICATE of ...* under *FAILED at step 5*,
+    whose 5.1 start had said the duplicate already (2.5.0, 2.2.0.7)."""
     try:
         outcome = _execute(step["op"], step["request"])
     except Exception as exc:
         # One command carries a step's files, so the step's error is each of theirs.
         _mark_chain(catalog, run_id, positions, result="failed", error_text=f"{type(exc).__name__}: {exc}")
-        if number and isinstance(exc, RestoreByIdError):
-            # Which step of the chain, and which backup(s): what the restore's error says.
-            raise RestoreByIdError(f"{restore_id}: step {number} of {total} failed - "
-                                   f"{step_said(step)}: {exc}") from exc
+        if name_it and isinstance(exc, RestoreByIdError):
+            raise RestoreByIdError(f"{step_said(step)}: {exc}") from exc
         raise
     _mark_chain(catalog, run_id, positions, result="applied")
     return outcome
@@ -2016,7 +2121,7 @@ def step_facts(step: dict[str, Any]) -> dict[str, Any]:
     landing = str(request.get("database_name") or "")
     return {"op": step.get("op"), "database": str(step.get("source_database") or landing),
             "landing": landing, "files": [_file_name(p) for p in paths],
-            "finished": [_clock(item.get("finished_at")) for item in step.get("chain") or [] if item.get("finished_at")],
+            "finished": _finished_said(step),
             "stopat": str(request.get("stopat") or ""), "recovered": bool(request.get("with_recovery")),
             "mode": str(request.get("mode") or ""), "wal": bool(request.get("wal_dir")),
             "summary": _plan_summary([step]), "log_number": step.get("log_number"), "log_total": step.get("log_total")}

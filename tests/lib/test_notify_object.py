@@ -15,15 +15,10 @@ quiet or point somewhere else — never switch on a level the node switched off.
 
 import json
 import sqlite3
-from pathlib import Path
 
 import pytest
 
-from dbabrain.backup_restore.config import (
-    BACKUP_RESTORE_NOTIFY_DEFAULTS,
-    merge_notify_configs,
-    parse_backup_restore_notify,
-)
+from dbabrain.backup_restore.config import BACKUP_RESTORE_NOTIFY_DEFAULTS, parse_backup_restore_notify
 from dbabrain.backup_restore.events import emit_backup_restore_event
 from dbabrain.lib import telegram_route as app_client
 from dbabrain.lib import notify_route
@@ -43,15 +38,6 @@ class _Config:
         from pathlib import Path as _Path
 
         return StoreConfig(sqlite=SqliteStoreConfig(path=_Path(str(self.sqlite_path))))
-
-@pytest.fixture(autouse=True)
-def _no_route_cache():
-    # The cache lives with the transport now, which is the app's client - common holds no
-    # state at all.
-    app_client.clear_cache()
-    yield
-    app_client.clear_cache()
-
 
 #: The node these tests assume: every standard level alerts, each to its own group.
 NODE_CHATS = {"logging": "-100LOG", "warning": "-100WARN", "error": "-100ERR", "critical": "-100CRIT"}
@@ -174,12 +160,38 @@ def test_known_levels_include_the_ones_this_deployment_configured():
 # Severity -> rule
 # ---------------------------------------------------------------------------
 def test_a_severity_maps_to_the_rule_that_governs_it():
-    """Apps emit by severity, not by rule name, so the mapping is made once in common."""
-    config = NotifyConfig()
+    """Apps emit by severity, not by rule name, so the mapping is made once in lib: a warning is its own
+    rule (2026-12-18) - a scrub's unreachable host warned 46 times into the chat that carries the failures."""
+    config = NotifyConfig(alert_on_warning=NotifyRule(enabled=False), alert_on_error=NotifyRule(enabled=True))
 
     assert config.rule_for_level("logging") is config.logging_on_run
-    for level in ("warning", "error", "critical"):
+    assert config.rule_for_level("warning") is config.alert_on_warning
+    for level in ("error", "critical"):
         assert config.rule_for_level(level) is config.alert_on_error, level
+
+
+def test_a_config_built_without_a_warning_rule_warns_where_it_fails():
+    """A caller's defaults written with two rules keep meaning what they meant: a warning went by
+    alert_on_error until 2026-12-18."""
+    error = NotifyRule(enabled=True, telegram_chat="error_backup")
+
+    assert NotifyConfig(alert_on_error=error).alert_on_warning == error
+
+
+def test_an_object_that_states_no_warning_rule_is_read_on_its_own_failure_rule():
+    """What it ran on, never a value chosen for it - check-objects names it, upgrade-config writes it."""
+    parsed = parse_notify_config({"notify": {"logging_on_run": False,
+                                             "alert_on_error": {"enabled": True, "telegram_chat": "error"}}})
+
+    assert parsed.alert_on_warning == parsed.alert_on_error == NotifyRule(enabled=True, telegram_chat="error")
+
+
+def test_a_stated_warning_rule_is_its_own():
+    parsed = parse_notify_config({"notify": {"alert_on_warning": {"enabled": False, "telegram_chat": "warning"},
+                                             "alert_on_error": {"enabled": True, "telegram_chat": "error"}}})
+
+    assert parsed.alert_on_warning == NotifyRule(enabled=False, telegram_chat="warning")
+    assert parsed.alert_on_error == NotifyRule(enabled=True, telegram_chat="error")
 
 
 # ---------------------------------------------------------------------------
@@ -238,20 +250,6 @@ def test_a_backup_job_reads_its_own_rules_and_no_entrys():
 
 
 # ---------------------------------------------------------------------------
-# An event covering several entries
-# ---------------------------------------------------------------------------
-def test_a_rule_is_off_only_when_every_entry_turns_it_off():
-    """A workflow event covers all selected entries; one entry's preference must not delete a
-    message another entry is waiting for."""
-    quiet = NotifyConfig(logging_on_run=NotifyRule(enabled=False))
-    loud = NotifyConfig(logging_on_run=NotifyRule(enabled=True, telegram_chat="logging"))
-
-    assert merge_notify_configs([quiet, quiet]).logging_on_run.enabled is False
-    assert merge_notify_configs([quiet, loud]).logging_on_run.enabled is True
-    assert merge_notify_configs([quiet, loud]).logging_on_run.telegram_chat == "logging"
-
-
-# ---------------------------------------------------------------------------
 # End to end through the emitter
 # ---------------------------------------------------------------------------
 def test_a_silenced_job_queues_no_message_but_is_still_recorded(tmp_path, node):
@@ -297,12 +295,23 @@ def test_a_failure_on_that_same_job_still_alerts(tmp_path, node):
 # ---------------------------------------------------------------------------
 # What the shipped config actually asks for
 # ---------------------------------------------------------------------------
-def test_frequent_backup_jobs_stay_quiet_and_every_job_still_alerts_on_failure():
+def test_frequent_backup_jobs_stay_quiet_and_every_job_still_alerts_on_failure(monkeypatch):
     """The operator's intent, per sub-job — expressed as the rule, not a list of job names:
     a job that runs a few times a day is worth a run message; one that runs every few minutes
     (archivelog, WAL, log) would drown the group. Failures stay on for all of them, which is
-    the half that must never be switched off."""
+    the half that must never be switched off.
+
+    The levels the file names are checked against the groups of the same installation: since 2026-12-14 the estate's
+    failures go to `error_backup`, a level its own `telegram_groups.json` defines and the suite's isolated config does
+    not - read against that, every job was refused before the rule was looked at."""
     from dbabrain.backup_restore.backup import load_backup_jobs
+    from dbabrain.lib import notify
+
+    groups = json.loads(shipped_config("telegram_groups.json").read_text(encoding="utf-8")).get("telegram_groups") or []
+    levels = {str(g.get(field) or "").strip().lower() for g in groups
+              for field in ("notify_level", "source_notify_level")} - {""}
+    monkeypatch.setattr(notify, "known_chat_levels",
+                        lambda: notify.NOTIFY_CHAT_LEVELS + tuple(sorted(levels - set(notify.NOTIFY_CHAT_LEVELS))))
 
     HOURLY = 3600
     jobs = load_backup_jobs(shipped_config("restore_config.json"))
@@ -332,7 +341,7 @@ def test_sql_targets_carry_the_object_and_not_the_legacy_spelling():
     assert entries, "expected SQL targets in the shipped config"
     for entry in entries:
         assert "notify" in entry, entry.get("sql_id")
-        assert set(entry["notify"]) == {"logging_on_run", "alert_on_error"}, entry.get("sql_id")
+        assert set(entry["notify"]) == {"logging_on_run", "alert_on_warning", "alert_on_error"}, entry.get("sql_id")
         # No entry still carries the rules at the top level.
         assert "logging_on_run" not in entry and "alert_on_error" not in entry, entry.get("sql_id")
 
@@ -359,5 +368,80 @@ def test_a_newly_added_sql_task_is_written_in_the_canonical_form(tmp_path, monke
     )
 
     entry = json.loads((data_dir / "sql_targets.json").read_text(encoding="utf-8"))["sql_targets"][0]
-    assert set(entry["notify"]) == {"logging_on_run", "alert_on_error"}
+    assert set(entry["notify"]) == {"logging_on_run", "alert_on_warning", "alert_on_error"}
+    # Its warnings go where its failures go, as they did before the rule had a name of its own.
+    assert entry["notify"]["alert_on_warning"] == entry["notify"]["alert_on_error"]
     assert "logging_on_run" not in entry and "alert_on_error" not in entry
+
+
+# ---------------------------------------------------------------------------
+# upgrade-config notify-warning (2026-12-18)
+# ---------------------------------------------------------------------------
+def test_the_upgrade_writes_each_objects_own_failure_rule_as_its_warning_rule():
+    from dbabrain.lib.earlier_defaults import state_warning_rules
+
+    error_backup = {"enabled": True, "telegram_chat": "error_backup", "chat_id": ""}
+    quiet = {"enabled": False, "telegram_chat": "", "chat_id": ""}
+    document = {"backup_restore": {
+        "backups": [{"jobs": [{"notify": {"logging_on_run": dict(quiet), "alert_on_error": dict(error_backup)}}]}],
+        "restores": [{"notify": {"logging_on_run": dict(quiet), "alert_on_error": dict(quiet)}}]}}
+
+    changes, conflicts = state_warning_rules(document)
+
+    assert conflicts == []
+    assert [change["where"] for change in changes] == ["backup_restore.backups[0].jobs[0].notify",
+                                                       "backup_restore.restores[0].notify"]
+    job = document["backup_restore"]["backups"][0]["jobs"][0]["notify"]
+    assert job["alert_on_warning"] == error_backup and job["alert_on_warning"] is not job["alert_on_error"]
+    assert list(job) == ["logging_on_run", "alert_on_warning", "alert_on_error"]
+    assert document["backup_restore"]["restores"][0]["notify"]["alert_on_warning"] == quiet
+
+
+def test_the_upgrade_names_the_rules_lib_notify_reads():
+    """Spelled twice - the upgrade may not import lib.notify (R09) - and held to each other here."""
+    from dbabrain.lib import earlier_defaults, notify
+
+    assert (earlier_defaults.NOTIFY_WARNING_RULE, earlier_defaults.NOTIFY_WARNING_RAN_ON) == (
+        notify.WARNING_RULE, notify.WARNING_RAN_ON)
+
+
+def test_the_upgrade_leaves_a_stated_warning_rule_alone_and_runs_again_to_nothing():
+    from dbabrain.lib.earlier_defaults import state_warning_rules
+
+    stated = {"sql_targets": [{"notify": {"alert_on_warning": {"enabled": False, "telegram_chat": "warning"},
+                                          "alert_on_error": {"enabled": True, "telegram_chat": "error"}}}]}
+    before = json.loads(json.dumps(stated))
+
+    assert state_warning_rules(stated) == ([], []) and stated == before
+
+
+def test_an_object_with_no_failure_rule_to_copy_is_a_conflict_and_nothing_is_chosen_for_it():
+    from dbabrain.lib.earlier_defaults import state_warning_rules
+
+    document = {"sql_targets": [{"notify": {"logging_on_run": {"enabled": True, "telegram_chat": "sql"}}}]}
+
+    changes, conflicts = state_warning_rules(document)
+
+    assert changes == [] and [item["where"] for item in conflicts] == ["sql_targets[0].notify"]
+    assert "alert_on_warning" not in document["sql_targets"][0]["notify"]
+
+
+def test_the_upgrade_step_writes_a_node_s_files_and_a_conflict_holds_its_file(tmp_path):
+    from dbabrain.common import config_upgrade
+
+    rule = {"enabled": True, "telegram_chat": "error_sql", "chat_id": ""}
+    (tmp_path / "sql_targets.json").write_text(json.dumps(
+        {"sql_targets": [{"notify": {"logging_on_run": dict(rule), "alert_on_error": dict(rule)}}]}), encoding="utf-8")
+    (tmp_path / "restore_config.json").write_text(json.dumps({"backup_restore": {"restores": [
+        {"notify": {"logging_on_run": dict(rule)}}]}}), encoding="utf-8")
+
+    planned = config_upgrade._notify_warning(tmp_path, dry_run=True, before_write=lambda _path: None)
+    assert {item["file"]: (item["records_changed"], len(item["conflicts"]), item["written"]) for item in planned} == {
+        "sql_targets.json": (1, 0, False), "restore_config.json": (0, 1, False)}
+
+    written = config_upgrade._notify_warning(tmp_path, dry_run=False, before_write=lambda _path: None)
+    assert {item["file"]: item["written"] for item in written} == {"sql_targets.json": True,
+                                                                     "restore_config.json": False}
+    target = json.loads((tmp_path / "sql_targets.json").read_text(encoding="utf-8"))["sql_targets"][0]
+    assert target["notify"]["alert_on_warning"] == rule
+    assert "notify-warning" in config_upgrade.STEPS

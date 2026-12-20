@@ -16,9 +16,19 @@ $ErrorActionPreference = 'Stop'
 # - signal:service_crash  Service Control Manager 7031 / 7034 (a service terminated unexpectedly):
 #                      WARNING, CRITICAL when the service is a database's (its name holds one of
 #                      OS_DB_SERVICE_WORDS: SQL Server, MSSQL, SQLAgent, Oracle, postgresql, MySQL).
+# A damaged medium does not heal (2.5.0.2; ACME-192-0-2-53, 2026-12-18: 492 disk 7 "has a bad block" on
+# Harddisk2 in a day, SQL Server's read of a backup on F: failing with OS error 23, and every hourly run OK
+# because the storm was more than an hour old): a bad block (disk 7) and an NTFS structure found corrupt
+# (Ntfs 55, 98 at Warning or worse) are LASTING - read again over OS_EVENT_LASTING_WINDOW_SECONDS (86400),
+# asked by id so no other event crowds them out, and one is CRITICAL in every run while it is in that window.
 # The per-log count (Level 1-2 over OS_EVENTLOG_HOURS, 24) is LOGGING, its top ids named.
-# OS_EVENT_FIXTURE names a JSON file of events (ProviderName, Id, Level, Message) that stands for the
-# System log's signals in the tests; nothing sets it on a host.
+# A storage signal names the disk the way Windows logged it (\Device\Harddisk2\DR2), which says nothing of F: -
+# so its row names each such disk's lettered volumes, read from the host at run time (Win32_DiskDrive by its Index,
+# its partitions, their logical disks): " disks: Harddisk2 = F:". Nothing about the host is in this file.
+# OS_DISK_VOLUMES_FIXTURE names a JSON object {"<disk index>": ["F:", ...]} that stands for the host's disks in
+# the tests (an index not in it is a disk the host does not list).
+# OS_EVENT_FIXTURE names a JSON file of events (ProviderName, Id, Level, Message, AgeSeconds - how long ago,
+# 0 when absent) that stands for the System log's signals in the tests; nothing sets it on a host.
 function Get-Setting($Name, $Default) {
     $value = [Environment]::GetEnvironmentVariable($Name)
     if ($value) { return [double]$value }
@@ -26,6 +36,46 @@ function Get-Setting($Name, $Default) {
 }
 function New-MetricRow($Item, $Value, $Unit, $Status, $Message) {
     [ordered]@{ metric_item = [string]$Item; metric_value = [string]$Value; metric_unit = [string]$Unit; status = [string]$Status; message = [string]$Message }
+}
+
+function Get-EventText($Event) {
+    # The message and every insertion string: disk 7's device path is its first property, and a host whose
+    # message DLL is missing has only the properties.
+    return ([string]$Event.Message + ' ' + ((@($Event.Properties) | ForEach-Object { [string]$_.Value }) -join ' '))
+}
+function Get-DiskNote($Events) {
+    <#
+      " disks: Harddisk2 = F:; Harddisk3 = G: + H:" for every \Device\HarddiskN the events name - the
+      Windows device naming, not a host's - or '' when they name none. Never silent about a read that failed.
+      No comma in it: a metric message is comma-separated key=value pairs.
+    #>
+    $indexes = @($Events | ForEach-Object { [regex]::Matches((Get-EventText $_), '\\Device\\Harddisk(\d+)\\') } |
+        ForEach-Object { [int]$_.Groups[1].Value } | Sort-Object -Unique)
+    if ($indexes.Count -eq 0) { return '' }
+    try {
+        $volumes = @{}
+        $fixture = [Environment]::GetEnvironmentVariable('OS_DISK_VOLUMES_FIXTURE')
+        if ($fixture) {
+            $read = Get-Content -Raw -Path $fixture | ConvertFrom-Json
+            foreach ($name in $read.PSObject.Properties.Name) { $volumes[[int]$name] = @($read.$name | ForEach-Object { [string]$_ }) }
+        }
+        else {
+            foreach ($drive in @(Get-CimInstance Win32_DiskDrive)) {
+                $volumes[[int]$drive.Index] = @(Get-CimAssociatedInstance -InputObject $drive -ResultClassName Win32_DiskPartition |
+                    ForEach-Object { Get-CimAssociatedInstance -InputObject $_ -ResultClassName Win32_LogicalDisk } |
+                    ForEach-Object { [string]$_.DeviceID } | Sort-Object -Unique)
+            }
+        }
+        $named = foreach ($index in $indexes) {
+            if (-not $volumes.ContainsKey($index)) { "Harddisk$index = not on this host now" }
+            elseif ($volumes[$index].Count -eq 0) { "Harddisk$index = no lettered volume" }
+            else { "Harddisk$index = " + ($volumes[$index] -join ' + ') }
+        }
+        return ' disks: ' + ($named -join '; ')
+    }
+    catch {
+        return ' disks: not read - ' + (($_.Exception.Message -replace '\s+', ' ') -replace ',', ';')
+    }
 }
 
 function Get-EventExcerpt($Event) {
@@ -87,6 +137,7 @@ try {
 
     $signalWindow = [int](Get-Setting 'OS_EVENT_SIGNAL_WINDOW_SECONDS' 3600)
     $criticalCount = [int](Get-Setting 'OS_EVENT_SIGNAL_CRITICAL_COUNT' 10)
+    $lastingWindow = [int](Get-Setting 'OS_EVENT_LASTING_WINDOW_SECONDS' 86400)
     $dbWords = @('SQL Server', 'MSSQL', 'SQLAgent', 'Oracle', 'postgresql', 'MySQL')
     if ($env:OS_DB_SERVICE_WORDS) { $dbWords = @($env:OS_DB_SERVICE_WORDS -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
     # Provider -> ids. The provider is matched on its name's end: disk events come from "disk",
@@ -97,6 +148,15 @@ try {
         hardware = @{ 'whea-logger' = @() }
         service_crash = @{ 'service control manager' = @(7031, 7034) }
     }
+    # What stays broken once logged: a subset of the classes above, read over the lasting window.
+    $lasting = [ordered]@{
+        storage = @{ disk = @(7) }
+        filesystem = @{ ntfs = @(55, 98) }
+    }
+    $lastingAdvice = @{
+        storage = 'the disk holds bad blocks and a damaged medium does not heal - move the data off it (SQL Server: DBCC CHECKDB the databases on it) and have the disk replaced'
+        filesystem = 'NTFS found its own structure corrupt and it stays so until chkdsk repairs it - plan chkdsk; OS_FILESYSTEM_HEALTH says whether the dirty bit is set'
+    }
     $advice = @{
         storage = 'the storage path is timing out or failing - read the disk, HBA, multipath or the hypervisor datastore before SQL Server reports 833 / 823'
         filesystem = 'NTFS met corruption - plan chkdsk; OS_FILESYSTEM_HEALTH says whether the dirty bit is set'
@@ -104,11 +164,20 @@ try {
         service_crash = 'a service terminated unexpectedly - the event names it; SQL Server''s own error log says why'
     }
     $fixture = [Environment]::GetEnvironmentVariable('OS_EVENT_FIXTURE')
+    $now = Get-Date
+    $signalSince = $now.AddSeconds(-1 * $signalWindow)
+    $lastingSince = $now.AddSeconds(-1 * $lastingWindow)
     try {
+        $lastingSignals = @()
         # Parenthesised: Windows PowerShell's ConvertFrom-Json hands an array on as one object.
-        if ($fixture) { $signals = @((Get-Content -Raw -Path $fixture | ConvertFrom-Json) | ForEach-Object { $_ }) }
+        if ($fixture) {
+            $all = @((Get-Content -Raw -Path $fixture | ConvertFrom-Json) | ForEach-Object {
+                $age = if ($null -ne $_.AgeSeconds) { [double]$_.AgeSeconds } else { 0 }
+                $_ | Add-Member -NotePropertyName TimeCreated -NotePropertyValue $now.AddSeconds(-1 * $age) -Force -PassThru })
+            $signals = @($all | Where-Object { $_.TimeCreated -ge $signalSince })
+            $lastingSignals = @($all | Where-Object { $_.TimeCreated -ge $lastingSince })
+        }
         else {
-            $signalSince = (Get-Date).AddSeconds(-1 * $signalWindow)
             # Asked by id, at every level: storport 129 and disk 153 are Warnings. WHEA by its provider
             # (an unregistered provider - Windows before 2008 - answers nothing).
             $ids = @()
@@ -116,6 +185,9 @@ try {
             $ids = @($ids | Sort-Object -Unique)
             $signals = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = $ids; StartTime = $signalSince } -MaxEvents $maxEvents -ErrorAction SilentlyContinue)
             $signals += @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = $signalSince } -MaxEvents $maxEvents -ErrorAction SilentlyContinue)
+            $lastingIds = @()
+            foreach ($class in $lasting.Keys) { foreach ($name in $lasting[$class].Keys) { $lastingIds += $lasting[$class][$name] } }
+            $lastingSignals = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = @($lastingIds | Sort-Object -Unique); StartTime = $lastingSince } -MaxEvents $maxEvents -ErrorAction SilentlyContinue)
         }
         foreach ($class in $classes.Keys) {
             $hits = @()
@@ -132,6 +204,38 @@ try {
             $count = $hits.Count
             $status = if ($count -ge $criticalCount) { 'CRITICAL' } elseif ($count -gt 0) { 'WARNING' } else { 'OK' }
             $why = ''
+            # The lasting ones over their own window; those older than the hour are added to the count.
+            $kept = @()
+            if ($lasting.Contains($class)) {
+                foreach ($entry in $lastingSignals) {
+                    $level = [int]$entry.Level
+                    if ($level -eq 0 -or $level -ge 4) { continue }
+                    $provider = ([string]$entry.ProviderName).ToLower()
+                    foreach ($name in $lasting[$class].Keys) {
+                        if (($provider -eq $name -or $provider.EndsWith('-' + $name)) -and $lasting[$class][$name] -contains [int]$entry.Id) { $kept += $entry }
+                    }
+                }
+            }
+            $older = @($kept | Where-Object { $_.TimeCreated -lt $signalSince })
+            # Which volumes the disks these events name hold - said once, after the first excerpt the row prints.
+            $diskNote = if ($class -eq 'storage') { Get-DiskNote (@($hits) + @($kept)) } else { '' }
+            $lastingNote = ''
+            if ($kept.Count -gt 0) {
+                $status = 'CRITICAL'
+                $newest = @($kept | Sort-Object TimeCreated -Descending)[0]
+                $keptIds = ($kept | Group-Object { "$($_.ProviderName)/$($_.Id)" } | Sort-Object Count -Descending |
+                    ForEach-Object { "$($_.Name) x$($_.Count)" }) -join '; '
+                # A capped read is not the window: it says how far back the events it did read go.
+                $floor = if ($lastingSignals.Count -ge $maxEvents) {
+                    $oldest = @($lastingSignals | Sort-Object TimeCreated)[0]
+                    ' (at least: the newest ' + $maxEvents + ' read, back to ' + $oldest.TimeCreated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') + ')'
+                } else { '' }
+                $lastingNote = (" Lasting: $($kept.Count) event(s)$floor in the last $($lastingWindow)s, ids=$keptIds, newest_at=" +
+                    $newest.TimeCreated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') + ' ' + (Get-EventExcerpt $newest) +
+                    $(if ($hits.Count -eq 0) { $diskNote } else { '' }) +
+                    ' - CRITICAL while one is in that window. Next: ' + $lastingAdvice[$class] + '.')
+            }
+            $count += $older.Count
             if ($class -eq 'hardware' -and @($hits | Where-Object { [int]$_.Level -le 2 }).Count -gt 0) {
                 $status = 'CRITICAL'; $why = ' An uncorrected hardware error (WHEA Error / Critical) is CRITICAL at once.'
             }
@@ -142,12 +246,16 @@ try {
             if ($count -eq 0) {
                 $rows += New-MetricRow "signal:$class" 0 'events' 'OK' "No $class signal in the System log over the last $($signalWindow)s."
             }
+            elseif ($hits.Count -eq 0) {
+                $rows += New-MetricRow "signal:$class" $count 'events' $status (
+                    "0 event(s) in the last $($signalWindow)s." + $lastingNote)
+            }
             else {
                 $named = ($hits | Group-Object { "$($_.ProviderName)/$($_.Id)" } | Sort-Object Count -Descending |
                     ForEach-Object { "$($_.Name) x$($_.Count)" }) -join '; '
                 $rows += New-MetricRow "signal:$class" $count 'events' $status (
-                    "$count event(s) in the last $($signalWindow)s, critical_from=$criticalCount, ids=$named, newest=" +
-                    (Get-EventExcerpt $hits[0]) + ".$why Next: $($advice[$class]).")
+                    "$($hits.Count) event(s) in the last $($signalWindow)s, critical_from=$criticalCount, ids=$named, newest=" +
+                    (Get-EventExcerpt $hits[0]) + "$diskNote.$why Next: $($advice[$class])." + $lastingNote)
             }
         }
     }

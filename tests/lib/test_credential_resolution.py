@@ -4,6 +4,7 @@ every app: the credential must be named. No role guess, no file-order fallback."
 import json
 
 import pytest
+from conftest import whole
 
 from dbabrain.lib import data_sources
 from dbabrain.lib.data_sources import CredentialNotFound, find_database_credential
@@ -16,14 +17,15 @@ GROUPS = [
         "service_name": "SALESDB-PROD",
         "instance_name": "SALESCLUSTER",
         "credentials": [
-            {"credential_name": "readonly", "username": "monitor", "role": "READER"},
-            {"credential_name": "dba", "username": "dba_user", "role": "DBA"},
+            {"credential_name": "readonly", "username": "monitor", "password_ref": "ACME_MONITOR",
+             "role": "READER"},
+            {"credential_name": "dba", "username": "dba_user", "password_ref": "ACME_DBA", "role": "DBA"},
         ],
     },
     {
         "server_id": "ACME-2",
         "db_type": "sqlserver",
-        "credentials": [{"credential_name": "other", "username": "u2"}],
+        "credentials": [{"credential_name": "other", "username": "u2", "password_ref": "ACME_U2"}],
     },
 ]
 
@@ -108,11 +110,13 @@ def _write_config(data_dir, *, default_credential_name="dba"):
 
     instance = {
         "server_id": "ACME-1", "db_type": "sqlserver", "ip": "10.0.0.1", "port": 1433,
-        "service_name": "SALESDB-PROD", "instance_name": "SALESCLUSTER", "enabled": True,
+        "service_name": "SALESDB-PROD", "instance_name": "SALESCLUSTER", "active": True,
         "metrics": {"enabled": True},
     }
     if default_credential_name:
         instance["default_credential_name"] = default_credential_name
+    # Whole, so the reader (P4) keeps the instance: a partial one is left out before its login is asked.
+    instance = whole("db_instance", instance)
     (data_dir / "db_instances.json").write_text(
         json.dumps({"db_instances": [instance]}), encoding="utf-8"
     )

@@ -105,12 +105,19 @@ def looks_like_json_request(argument: str) -> bool:
     return argument[:1] in {"{", "[", "@"} or argument == "-"
 
 
-def load_json_file(path: Path) -> dict[str, Any]:
+def load_json_file(path: Path, *, raw: bool = False) -> dict[str, Any]:
+    """A JSON object file. A configuration file the reference names is read through its models (2.2, P4 -
+    ``lib.config_check``): a record that breaks its model is left out, and said. ``raw`` reads the file as it is -
+    for a writer, which must keep what a reader leaves out, and for the checks that report it."""
     with path.open("r", encoding="utf-8-sig") as file:
         data = json.load(file)
     if not isinstance(data, dict):
         raise errors.InvalidConfig(f"JSON root must be an object: {path}")
-    return data
+    if raw:
+        return data
+    from dbabrain.lib import config_check
+
+    return config_check.held(Path(path), data)
 
 
 def dump_json_text(data: dict[str, Any], *, indent: int = 4) -> str:

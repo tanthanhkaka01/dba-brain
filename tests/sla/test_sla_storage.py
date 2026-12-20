@@ -4,7 +4,7 @@ from dbabrain.sla.compliance import validate_sla_policies
 from dbabrain.sla.models import SlaPolicy
 from dbabrain.sla.policies import parse_sla_policy
 from dbabrain.sla.storage import SlaStore
-from conftest import metric_run
+from conftest import metric_run, whole
 
 
 def _metric_result(*, status: str, collected_at: str, target_id: str = "s/sqlserver/db", db_type: str = "sqlserver") -> MetricResult:
@@ -43,8 +43,8 @@ def _inventory(tmp_path, *targets):
     data_dir.mkdir(parents=True, exist_ok=True)
     (data_dir / "db_instances.json").write_text(
         json.dumps({"db_instances": [
-            {"server_id": server_id, "db_type": db_type, "service_name": "db",
-             "enabled": True, "metrics": {"enabled": True}}
+            whole("db_instance", {"server_id": server_id, "db_type": db_type, "service_name": "db",
+                                  "ip": "192.0.2.10", "active": True, "metrics": {"enabled": True}})
             for server_id, db_type in targets
         ]}),
         encoding="utf-8",

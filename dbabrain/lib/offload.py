@@ -95,7 +95,7 @@ OFFLOAD_FIELDS: dict[str, Any] = {
     "offload_hash_timeout_seconds": 21600,       # one file-checksum call
     "offload_stall_seconds": 300,                # a read or write that stops moving this long fails its file
     # How long smbclient waits for each SMB request of a share read (its -t; 20 is smbclient's own). The
-    # operator, 2026-12-10: 50.253's 14 GB DtradeProduction FULL failed 8 copies with
+    # operator, 2026-12-10: a large FULL failed every copy with
     # "parallel_read returned NT_STATUS_IO_TIMEOUT" over a ~3.6 MB/s link - one read request outwaited
     # smbclient's 20 s, not the copy's own limits. Written 20, what every share read has used so far.
     "offload_smb_timeout_seconds": 20,

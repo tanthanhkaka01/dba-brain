@@ -125,21 +125,17 @@ owns child processes, and killing only the parent leaves them behind.
 
 ## 5. The secret store, and how to put one secret in it
 
-Two ways in, and they do not mix well:
+One secret at a time, with `secret-set` - the request on stdin, nothing in clear on disk:
 
 ```powershell
-# ONE secret, nothing in clear on disk - the request goes on stdin, never on the command line
 '{"ref": "TELEGRAM_BOT_TOKEN", "value": "<bot token>"}' | dbabrain common secret-set -
-
-# MANY secrets at once: fill secrets/secret_text.json, then
-dbabrain encrypt-secret --key-base64 "<passphrase, base64>"
 ```
 
-> **`encrypt-secret` REPLACES the store with that file.** The `secrets/secret_text.json` that `init`
-> writes holds no secrets, so running it on a node where you have only used `secret-set` (or
-> `instance-add`) wipes every secret you stored. `secret-set` prints a warning saying exactly that
-> when the file exists without your ref. Pick one route and stay on it; delete the plaintext file
-> once you have encrypted it.
+`instance-add` and `remote-credential-add` store their passwords the same way, and `key-request`
+stores the dbabrain key. **Do not use `encrypt-secret` on this node:** it replaces the whole store
+with `secrets/secret_text.json`, which holds none of those secrets, so it refuses and names what
+would be lost (and `"force": true` would drop them). It is only for loading many secrets into an
+empty store at once.
 
 A secret is never passed as a command-line argument: argv is readable by every process on the
 machine. That is why `secret-set` accepts stdin only.
@@ -216,7 +212,8 @@ resolves to the chat you meant, and a message arrives there.
 
 ```powershell
 '{"server_id": "ACME-192-0-2-10-SQL01", "db_type": "sqlserver", "ip": "192.0.2.10",
-  "port": 1433, "major_version": 16, "service_name": "MSSQLSERVER", "platform": "windows",
+  "port": 1433, "major_version": 16, "service_name": "MSSQLSERVER", "instance_name": "MSSQLSERVER",
+  "server_name": "SQL01", "os": "Windows Server 2022", "platform": "windows", "owner": "DBA",
   "site": "ACME", "environment": "prod", "username": "monitor_user", "password": "<password>"}' | dbabrain common instance-add -
 ```
 
@@ -413,7 +410,7 @@ need a day of history — a new node fills in as it goes.
 
 | | |
 | --- | --- |
-| `encrypt-secret` after `secret-set` | **replaces** the store from `secrets/secret_text.json`, wiping secrets that are only in the encrypted copy |
+| `encrypt-secret` after `secret-set`, `instance-add` or `key-request` | would **replace** the store from `secrets/secret_text.json`, so it refuses; stay on `secret-set` |
 | A secret on the command line | visible to every process. `secret-set` takes stdin only, and on Windows single-quoted JSON is mangled by the shell — pipe it, or use `@file` for anything that is not secret |
 | `daemon --once` | runs jobs, skips services. It is a smoke test, not a way to start the web host |
 | Daemon in the default `master` role | schedules nothing, looks healthy |

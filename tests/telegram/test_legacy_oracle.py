@@ -23,7 +23,14 @@ from dbabrain.common.sql_execution import SqlParameterError
 from dbabrain.sql_tasks import runner
 from dbabrain.sql_tasks.runner import SqlCommand, SqlTarget
 
-from conftest import patch_telegram, patch_sql_runner
+from conftest import patch_telegram, patch_sql_runner, whole
+
+#: The 8i server, a whole inventory record: one that breaks its model is left out of db_instances.json (P4).
+_LEGACY_8I = whole("db_instance", {
+    "server_id": "ACME-192-0-2-236", "db_type": "oracle", "ip": "192.0.2.236",
+    "default_credential_name": "oracle_2.236_LEGACYDB_sys",
+    "sql_access": {"method": "api", "bridge_url": "http://h:8765/query"},
+})
 
 
 # --------------------------------------------------------------------------- #
@@ -282,7 +289,7 @@ def test_run_sql_routes_a_legacy_target_through_the_tool_and_reports_the_normal_
                           "truncated": False, "db_version": "8.1.7.0.0",
                           "transport": "subprocess"})
 
-    result = sql_run.run_sql({"target": "ACME-192-0-2-236", "sql": "select 1 from dual",
+    result = sql_run.run_sql({"target": "ACME-192-0-2-236", "sql_text": "select 1 from dual",
                               "connection": _LEGACY})
 
     assert result["ok"] is True
@@ -303,7 +310,7 @@ def test_the_bridges_signing_secret_is_the_requests_and_the_store_is_never_opene
     monkeypatch.setattr(oracle_bridge, "run_query", lambda **kwargs: seen.update(kwargs) or {
         "columns": [], "rows": [], "row_count": 0, "truncated": False, "db_version": "", "transport": "api"})
 
-    sql_run.run_sql({"target": "ACME-192-0-2-236", "sql": "select 1 from dual", "connection": _LEGACY,
+    sql_run.run_sql({"target": "ACME-192-0-2-236", "sql_text": "select 1 from dual", "connection": _LEGACY,
                      "secrets": {"BRIDGE": "sign-me"}})
 
     assert seen["secrets"] == {"BRIDGE": "sign-me"}
@@ -324,7 +331,7 @@ def test_more_rows_than_the_cap_are_reported_as_truncated(monkeypatch):
     monkeypatch.setattr(oracle_bridge, "run_query", fake_run_query)
 
     result = sql_run.run_sql(
-        {"target": "ACME-192-0-2-236", "sql": "select 1 from dual", "max_rows": 2, "connection": _LEGACY},
+        {"target": "ACME-192-0-2-236", "sql_text": "select 1 from dual", "max_rows": 2, "connection": _LEGACY},
     )
 
     assert asked["limit"] == 3
@@ -346,7 +353,7 @@ def test_the_request_may_override_the_instances_transport(monkeypatch):
     monkeypatch.setattr(oracle_bridge, "run_query", fake_run_query)
 
     sql_run.run_sql({
-        "target": "ACME-192-0-2-236", "sql": "select 1 from dual",
+        "target": "ACME-192-0-2-236", "sql_text": "select 1 from dual",
         "connection": {**_LEGACY, "sql_access": {"method": "api", "bridge_url": "http://192.0.2.246:8765/query"}},
         "sql_access": {"method": "api", "bridge_url": "http://127.0.0.1:8765/query"},
     })
@@ -503,15 +510,11 @@ def test_a_legacy_task_sends_substitutions_instead_of_bind_parameters(monkeypatc
 
 def test_a_task_inherits_its_servers_transport_from_db_instances(tmp_path):
     """The transport belongs to the server: an 8i host is unreachable by every task alike."""
-    (tmp_path / "db_instances.json").write_text(json.dumps({"db_instances": [{
-        "server_id": "ACME-192-0-2-236", "db_type": "oracle", "ip": "192.0.2.236",
-        "default_credential_name": "oracle_2.236_LEGACYDB_sys",
-        "sql_access": {"method": "api", "bridge_url": "http://h:8765/query"},
-    }]}), encoding="utf-8")
+    (tmp_path / "db_instances.json").write_text(json.dumps({"db_instances": [_LEGACY_8I]}), encoding="utf-8")
     (tmp_path / "sql_targets.json").write_text(json.dumps({"sql_targets": [{
         "sql_id": 19, "target_no": 1, "output": {"format": "plain", "telegram_chat": "sql", "chat_id": ""},
         "notify": {"logging_on_run": {"enabled": True, "telegram_chat": "sql"},
-                   "alert_on_error": {"enabled": True, "telegram_chat": "sql"}},
+                   "alert_on_warning": {"enabled": True, "telegram_chat": "sql"}, "alert_on_error": {"enabled": True, "telegram_chat": "sql"}},
         "server_id": "ACME-192-0-2-236", "db_type": "oracle",
         "service_name": "LEGACYDB", "credential_name": "oracle_2.236_LEGACYDB_sys", "active": True,
     }]}), encoding="utf-8")
@@ -611,22 +614,18 @@ def test_a_dash_answers_the_prompt_with_no_values():
 # The sql_tasks app owns "what tasks are there"
 # --------------------------------------------------------------------------- #
 def _write_task_config(tmp_path, *, parameters=None, active=True, target_active=True):
-    (tmp_path / "db_instances.json").write_text(json.dumps({"db_instances": [{
-        "server_id": "ACME-192-0-2-236", "db_type": "oracle", "ip": "192.0.2.236",
-        "default_credential_name": "oracle_2.236_LEGACYDB_sys",
-        "sql_access": {"method": "api", "bridge_url": "http://h:8765/query"},
-    }]}), encoding="utf-8")
-    (tmp_path / "sql_commands.json").write_text(json.dumps({"sql_commands": [{
-        "sql_id": 19, "sql_code": "ORACLE-019-GET_JOB_DETAILS", "sql_name": "get_job_details",
+    (tmp_path / "db_instances.json").write_text(json.dumps({"db_instances": [_LEGACY_8I]}), encoding="utf-8")
+    (tmp_path / "sql_commands.json").write_text(json.dumps({"sql_commands": [whole("sql_command", {
+        "sql_id": 19, "sql_code": "ORACLE-019-GET_JOB_DETAILS", "display_name": "get_job_details",
         "db_type": "oracle", "script_type": "single",
         "script_path": "assets/tasks/oracle/019.sql", "active": active,
         "parameters": parameters if parameters is not None else [
             {"name": "job_no", "type": "varchar(50)", "required": True}],
-    }]}), encoding="utf-8")
+    })]}), encoding="utf-8")
     (tmp_path / "sql_targets.json").write_text(json.dumps({"sql_targets": [{
         "sql_id": 19, "target_no": 1,
         "notify": {"logging_on_run": {"enabled": True, "telegram_chat": "sql"},
-                   "alert_on_error": {"enabled": True, "telegram_chat": "sql"}},
+                   "alert_on_warning": {"enabled": True, "telegram_chat": "sql"}, "alert_on_error": {"enabled": True, "telegram_chat": "sql"}},
         "server_id": "ACME-192-0-2-236", "db_type": "oracle",
         "service_name": "LEGACYDB", "database_name": "LTR",
         "credential_name": "oracle_2.236_LEGACYDB_sys", "active": target_active,

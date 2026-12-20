@@ -181,3 +181,26 @@ def test_the_guide_writes_no_retired_field_name():
                | {old for moved in field_names.MOVED_ONLY.values() for old in moved})
     written = sorted(old for old in retired - STILL_CURRENT_ELSEWHERE if f'"{old}":' in GUIDE)
     assert written == []
+
+
+def test_an_older_builds_unedited_guide_is_said_replaced_not_written(tmp_path, capsys):
+    """ORD 535 (2026-12-15): `guide {"write": true}` over the AGENTS.md an older init wrote answered
+    `"outcome": "written"`, as for a new file - the reader could not tell it had overwritten one."""
+    import hashlib
+
+    from dbabrain import cli
+
+    body = "# An older build's guide\n"
+    stamp = hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
+    (tmp_path / "AGENTS.md").write_text(f"{scaffold._STAMP_PREFIX} 0.1.0; sha256 {stamp} -->\n{body}",
+                                        encoding="utf-8")
+
+    assert scaffold.write_guide(tmp_path) == ("replaced", None)
+    assert (tmp_path / "AGENTS.md").read_text(encoding="utf-8") == scaffold.rendered_guide()
+
+    (tmp_path / "AGENTS.md").write_text(f"{scaffold._STAMP_PREFIX} 0.1.0; sha256 {stamp} -->\n{body}",
+                                        encoding="utf-8")
+    capsys.readouterr()
+    assert cli.main(["guide", '{"write": true, "root": "%s"}' % tmp_path.as_posix()]) == 0
+    said = capsys.readouterr().out
+    assert '"outcome": "replaced"' in said and "older build" in said

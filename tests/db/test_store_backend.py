@@ -323,7 +323,7 @@ def test_prepare_creates_the_directory_only_for_sqlite(tmp_path):
         ("dbabrain.db.store", "DbaBrainStore"),
         ("dbabrain.metrics.storage", "MetricStore"),
         ("dbabrain.sla.storage", "SlaStore"),
-        ("dbabrain.backup_restore.history", "BackupRestoreHistory"),
+        ("dbabrain.db.backup_restore_history", "BackupRestoreHistory"),
         ("dbabrain.db.config_store", "ConfigStore"),
         ("dbabrain.db.web_auth_store", "WebAuthStore"),
         ("dbabrain.db.run_requests", "RunRequestStore"),
@@ -346,7 +346,7 @@ def test_every_store_class_takes_a_path_and_reports_sqlite(tmp_path, store_class
         ("dbabrain.db.store", "DbaBrainStore"),
         ("dbabrain.metrics.storage", "MetricStore"),
         ("dbabrain.sla.storage", "SlaStore"),
-        ("dbabrain.backup_restore.history", "BackupRestoreHistory"),
+        ("dbabrain.db.backup_restore_history", "BackupRestoreHistory"),
         ("dbabrain.db.config_store", "ConfigStore"),
         ("dbabrain.db.web_auth_store", "WebAuthStore"),
         ("dbabrain.db.run_requests", "RunRequestStore"),
@@ -421,7 +421,7 @@ def test_a_postgres_declaration_is_not_overwritten_by_the_path(tmp_path):
         ("dbabrain.db.store", "DbaBrainStore"),
         ("dbabrain.metrics.storage", "MetricStore"),
         ("dbabrain.sla.storage", "SlaStore"),
-        ("dbabrain.backup_restore.history", "BackupRestoreHistory"),
+        ("dbabrain.db.backup_restore_history", "BackupRestoreHistory"),
         ("dbabrain.db.config_store", "ConfigStore"),
         ("dbabrain.db.web_auth_store", "WebAuthStore"),
         ("dbabrain.db.run_requests", "RunRequestStore"),
@@ -502,7 +502,7 @@ def test_no_store_sql_uses_an_untranslatable_strftime_form():
         *sorted((root / "db").glob("store*.py")),
         root / "metrics" / "storage.py",
         root / "sla" / "storage.py",
-        root / "backup_restore" / "history.py",
+        root / "db" / "backup_restore_history.py",
     ]
     # strftime( with two commas at the top level = the three-argument, modifier form.
     three_arg = re.compile(r"strftime\('[^']*'\s*,\s*'now'\s*,")
@@ -546,7 +546,6 @@ def test_no_store_sql_calls_a_sqlite_date_function_on_a_column():
         root / "db" / "backup_restore_history.py",
         root / "metrics" / "storage.py",
         root / "sla" / "storage.py",
-        root / "backup_restore" / "history.py",
     ]
     # The AST, and every string literal EXCEPT the docstrings. A line scan cannot tell the SQL
     # from the prose about it: the sentence in `report_exists_on_local_date` explaining this very

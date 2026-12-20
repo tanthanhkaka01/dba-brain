@@ -8,12 +8,13 @@ every name, so no import changes.
 from __future__ import annotations
 import datetime
 import re
-from dbabrain.lib import health_model, interval_rates
+from pathlib import Path
+from dbabrain.lib import health_areas as area_table, health_model, interval_rates, page_rules as rule_table
+from dbabrain.lib import severity_map, target_flags
 from dbabrain.lib.coerce import as_epoch, as_float
+from dbabrain.lib.json_io import load_json_file
 from dbabrain.reports import page_texts
 from dbabrain.reports.server_series import (
-    OS_DISK_ACTIVITY_ITEMS,
-    OS_DISK_NOT_A_VOLUME_ITEMS,
     SEVERITY_RANK,
     _is_percent_unit,
     metric_catalog,
@@ -22,168 +23,20 @@ from dbabrain.reports.server_series import (
 )
 
 
-# A collection older than this means the page is describing the past, not the present. The
-# densest metrics run every 5 minutes and the sparsest every 2 hours, so nothing being newer
-# than 3 hours means collection itself has stopped — which is a finding, not a healthy server.
-STALE_AFTER_SECONDS = 3 * 3600
+# The health areas - which metric's rows answer which area, in the order the page draws them - are data:
+# ``reports_config.json`` ``health_areas`` (2.5.0.7; ``lib/health_areas.py`` says what each field means). They were a
+# table here, under texts that had been data since 0.39.0 (``page_texts.areas``).
+_HEALTH_AREAS: dict[str, list[dict]] = {}
 
-# The health areas, in the order a DBA triages them. ``report_judged`` marks the areas the collector
-# deliberately does not alert on (their SQL returns 'OK' on every branch), so the page must not
-# pretend the collector agreed.
-#
-# **What an area is CALLED, the rule its tile prints and the note under it are not here** (0.39.0):
-# ``label``, ``threshold`` and ``note`` are the page's texts, in ``reports_config.json`` ->
-# ``page_texts.areas`` (``reports/page_texts.py``), each sayable per engine. They were literals in
-# this table, one wording for every engine - the Memory note explained page life expectancy to a
-# PostgreSQL host and the temporary-space tile was called TempDB on Oracle (the operator,
-# 2026-11-13: *fix what is hard-coded, the texts too*). What stays is the structure: which items
-# answer each area's question.
-#
-# ``selectors`` names **items**, not just metric codes, and their order is the area's priority.
-# Whole-code membership plus "take the largest number" produced four confident lies on one run:
-# the CPU tile read `WARNING 75.63 pct` from SYSTEM_CPU_MEMORY/sql_memory while CPU was 5-8%, the
-# memory tile read `255314 MB` next to a percentage threshold, and Disk space read `53083 KB/s` —
-# disk read throughput — because KB/s is a bigger number than any percentage. An area is a
-# question ("how full is the storage"), and only items that answer *that* question belong in it.
-#
-# Each selector is ``{"code": ..., "items": (...), "exclude": (...), "units": ...}``; ``items``
-# absent means every item of the code except ``exclude``, and ``units`` restricts to a unit family
-# so a byte-rate row can never stand in for a percentage. ``item_suffix`` matches an item by its
-# end, for a collector that names items after something of the estate's - DOCKER_CONTAINER_STATS
-# writes ``<container>:cpu``, and the container's name is the operator's.
-#
-# A database in a container (the 0.26 node's PostgreSQL 5433 and SQL Server MSSQL25) has no host
-# login, so no OS_* collector runs for it and its CPU and Memory tiles read "not collected" -
-# while the container's own CPU and memory were collected every five minutes beside its SQL
-# metrics (one target is one container). They are the last selector of each area: a target with
-# OS or SQL readings shows those, a container target shows its container's. A container's CPU is
-# percent of ONE core (200% = two cores busy) and the collector judges none of it; its memory is
-# percent of the container's limit, WARNING at 90%.
-AREAS: list[dict] = [
-    {"key": "availability",
-     "selectors": [{"code": "INSTANCE_STATUS"}, {"code": "DATABASE_STATUS"},
-                   {"code": "DATABASE_SUSPECT_PAGES"}]},
-    {"key": "cpu",
-     # Only the two items that are CPU. OS_CPU_USAGE also carries processor queue length and load
-     # average; SYSTEM_CPU_MEMORY also carries two memory percentages.
-     # A container's share of the CPUs it may use before its raw `docker stats` figure, which is
-     # in CPUs (319% = 3.19 busy) and kept only for rows from before the share was collected.
-     # Its tile reads the hour, not the newest sample: one sample at 95% is a moment (2026-10-26).
-     "selectors": [{"code": "OS_CPU_USAGE", "items": ("cpu_usage",)},
-                   {"code": "SYSTEM_CPU_MEMORY", "items": ("cpu",)},
-                   {"code": "DOCKER_CONTAINER_STATS", "item_suffix": (":cpu_share",), "units": "percent"},
-                   {"code": "DOCKER_CONTAINER_STATS", "item_suffix": (":cpu",), "units": "percent"}]},
-    {"key": "memory",
-     "selectors": [{"code": "OS_MEMORY_USAGE", "items": ("memory_usage",)},
-                   {"code": "SYSTEM_CPU_MEMORY", "items": ("system_memory", "sql_memory")},
-                   {"code": "OS_MEMORY_USAGE", "items": ("swap_usage", "pagefile_usage")},
-                   {"code": "PAGE_LIFE_EXPECTANCY"},
-                   {"code": "DOCKER_CONTAINER_STATS", "item_suffix": (":memory",), "units": "percent"}],
-     "report_judged": True},
-    {"key": "disk_space",
-     # Mount points and file-fullness only. The throughput and queue-length rows of OS_DISK_USAGE
-     # are storage *activity*; they have their own area below.
-     "selectors": [{"code": "OS_DISK_USAGE",
-                    "exclude": OS_DISK_NOT_A_VOLUME_ITEMS},
-                   {"code": "STORAGE_DISK_FREE_SPACE"},
-                   # A database in a container: the volume its data is on, as `df` inside the
-                   # container reads it. Before this the tile fell to the database's own size in
-                   # bytes, which says how big it is and nothing about how full the disk is.
-                   {"code": "DOCKER_CONTAINER_STATS", "item_contains": ":disk:", "units": "percent"},
-                   # How full each data file is - a percentage. SQL Server's rows are; Oracle 8i's
-                   # are a file's size in MB and PostgreSQL's a database's size in bytes, and the
-                   # tile printed "20000 MB" and "48803043007 bytes" as if they were fullness.
-                   {"code": "STORAGE_DATA_FILE_SPACE", "units": "percent"},
-                   {"code": "LOG_FILE_SPACE", "units": "percent"}]},
-    # Its threshold text states each collector's own rule, as the tile grades every one of them
-    # (audit 2026-11-05, B9): the host's OS collector, and SQL Server's by free space.
-    {"key": "disk_latency",
-     # Until 2026-10-26 this was graded on the newest row: the average since the engine started,
-     # which kept a stall eight days old CRITICAL. The window is dbabrain.lib.report_windows.
-     "selectors": [{"code": "PERFORMANCE_IO_LATENCY"}],
-     "report_judged": True},
-    {"key": "storage_activity",
-     "selectors": [{"code": "OS_DISK_USAGE",
-                    "items": OS_DISK_ACTIVITY_ITEMS}],
-     "report_judged": True},
-    {"key": "blocking", "empty_is_ok": True,
-     "selectors": [{"code": "LOCK_BLOCKING_SESSIONS"}, {"code": "LOCK_DEADLOCK_RECENT"},
-                   {"code": "LOCK_TRANSACTION_HOLDERS"}]},
-    {"key": "long_queries", "empty_is_ok": True,
-     "selectors": [{"code": "QUERY_LONG_RUNNING"},
-                   {"code": "QUERY_LONG_WAITING_OR_ROLLBACK_REQUESTS"}]},
-    {"key": "backup",
-     # Deliberately has no selectors: this area is decided by the per-database backup policy in
-     # dbabrain.lib.backup_policy, not by whichever backup row happens to carry the largest
-     # number. "OK 3185 hours_since_last_backup" under a 48-hour threshold is what code-only
-     # membership produced here.
-     "selectors": [],
-     "policy": "backup"},
-    {"key": "jobs",
-     "selectors": [{"code": "JOB_FAILED"}, {"code": "SQL_AGENT_JOB_RUNTIME"}]},
-    {"key": "tempdb",
-     "selectors": [{"code": "STORAGE_TEMP_SPACE"}]},
-    {"key": "security",
-     "selectors": [{"code": "SECURITY_FAILED_LOGINS"}, {"code": "SECURITY_LOGIN_HEALTH"},
-                   {"code": "SECURITY_CERTIFICATE_EXPIRY"}, {"code": "DATABASE_USER_PERMISSIONS"}]},
-    {"key": "ha",
-     "selectors": [{"code": "AVAILABILITY_DATABASE_HEALTH"}, {"code": "POSTGRES_REPLICATION"},
-                   {"code": "POSTGRES_REPLICATION_SLOTS"}, {"code": "POSTGRES_WAL_ARCHIVE"}]},
-    # --- What an engine measures under its own name (0.28.0) --------------------------------
-    #
-    # The thirteen areas above are SQL Server's questions, and an Oracle or PostgreSQL page
-    # answered most of them "not collected" while the store held that engine's own answers: the
-    # process ceiling, the tablespaces, the wraparound horizon, the vacuum backlog. Each area
-    # below is one of those questions.
-    #
-    # ``only_when_collected`` is how a page stays its engine's own without the builder being told
-    # which engine it is looking at - the rule the Oracle sections further down the page already
-    # follow. Every code here is exclusive to one engine, so the tile exists exactly where the
-    # metric does: a SQL Server page gains nothing, an Oracle page no PostgreSQL tile. (The
-    # thirteen keep printing "not collected" for every engine, as they did.)
-    #
-    # ``empty_is_ok`` is for an area whose collectors return a row only when something is wrong -
-    # a blocked session, a long transaction, an invalid index. Oracle's and PostgreSQL's do; SQL
-    # Server's write a zero row instead. With no row to show, such an area printed "not
-    # collected" for a metric that had run a minute before and found nothing, which is the
-    # healthy answer. Where the metric's own freshness says it ran clean, the tile says so.
-    #
-    # ``lowest_is_worst`` turns the last tie-break round: among rows of equal status these areas
-    # show the *smallest* value, because the tablespace to look at is the one with the least free
-    # space - "the fullest disk wins" is the same rule, read on a metric that counts what is left.
-    {"key": "oracle_processes", "only_when_collected": True,
-     "selectors": [{"code": "PROCESS_LIMIT"}, {"code": "PROCESS_DEAD_WEIGHT"}]},
-    {"key": "oracle_tablespaces", "only_when_collected": True,
-     "lowest_is_worst": True,
-     "selectors": [{"code": "TABLESPACE_FREE_SPACE"}, {"code": "SEGMENT_EXTENT_LIMIT"}]},
-    {"key": "oracle_sga", "only_when_collected": True,
-     "lowest_is_worst": True,
-     # The shared pool's free memory only: the java and large pools are logged, not judged, and a
-     # large pool at half a megabyte free is its normal state.
-     "selectors": [{"code": "SHARED_POOL_FREE", "items": ("shared pool:free memory",)},
-                   {"code": "BUFFER_CACHE_HIT"}]},
-    {"key": "oracle_rollback", "only_when_collected": True,
-     "selectors": [{"code": "ROLLBACK_SEGMENT_CONTENTION"}]},
-    {"key": "oracle_objects", "only_when_collected": True,
-     "empty_is_ok": True,
-     "selectors": [{"code": "INVALID_OBJECTS"}, {"code": "INDEX_UNUSABLE"}]},
-    {"key": "postgres_wraparound",
-     "only_when_collected": True,
-     "selectors": [{"code": "POSTGRES_XID_WRAPAROUND"}]},
-    {"key": "postgres_vacuum", "only_when_collected": True,
-     "selectors": [{"code": "POSTGRES_VACUUM_HEALTH"}, {"code": "POSTGRES_TABLE_BLOAT"}]},
-    {"key": "postgres_transactions", "only_when_collected": True,
-     "empty_is_ok": True,
-     "selectors": [{"code": "POSTGRES_LONG_TRANSACTIONS"}]},
-    {"key": "postgres_indexes", "only_when_collected": True,
-     "empty_is_ok": True,
-     "selectors": [{"code": "POSTGRES_INVALID_INDEXES"}]},
-]
 
-#: Every metric code any area selects. ``build_problems`` uses it to find an entry's area.
-AREA_CODES: dict[str, list[str]] = {
-    spec["key"]: sorted({selector["code"] for selector in spec["selectors"]}) for spec in AREAS
-}
+def health_areas(path=None) -> list[dict]:
+    """The areas this node's ``reports_config.json`` states, cached per file. A file that states none, or a field that is
+    not one, stops the page by name: a table read from somewhere else would draw tiles nobody configured."""
+    source = str(path or page_texts.REPORTS_CONFIG)
+    if source not in _HEALTH_AREAS:
+        _HEALTH_AREAS[source] = area_table.stated_health_areas(load_json_file(Path(source)))
+    return _HEALTH_AREAS[source]
+
 
 # What to do about it. Keyed by metric code; the area falls back to its own note.
 #: What to do about a metric is the metric's own text, in ``metric_definitions.json`` -
@@ -253,7 +106,22 @@ def _engine_key(db_type: object) -> str:
 
 def series_severity(entry: dict) -> str:
     return health_model.current_severity(
-        code=entry["code"], status=entry.get("status"), value=entry.get("last"))
+        code=entry["code"], item=str(entry.get("item") or ""), status=entry.get("status"), value=entry.get("last"),
+        rules=page_texts.page_rules())
+
+
+def mark_silenced(series: list[dict], metrics_config: dict | None) -> list[dict]:
+    """Each entry whose alert today's ``severity_map`` lowers carries ``silencedTo`` - the level it is told at
+    (2.4.0.3): its status is its grade, and the page marks it *silenced* rather than repainting it. ``metrics_config``
+    is the server's ``db_instances.json`` ``metrics``; none, nothing is marked."""
+    if not metrics_config:
+        return series
+    out = []
+    for entry in series:
+        alert = severity_map.alert_level(metrics_config, entry["code"], entry.get("item") or None, entry.get("status"))
+        silenced = health_model.silenced_to(entry.get("status"), alert)
+        out.append({**entry, "silencedTo": silenced} if silenced else entry)
+    return out
 
 
 def series_downgraded(entry: dict) -> str:
@@ -306,7 +174,7 @@ def _selector_matches(selector: dict, entry: dict) -> bool:
     return True
 
 
-def area_members(spec: dict, series: list[dict]) -> list[tuple[int, dict]]:
+def area_members(spec: dict, series: list[dict], *, engine: str = "") -> list[tuple[int, dict]]:
     """``(priority, entry)`` for every series entry this area selects.
 
     ``priority`` is the selector's position in the area: the first selector is what the area is
@@ -317,17 +185,57 @@ def area_members(spec: dict, series: list[dict]) -> list[tuple[int, dict]]:
     return [
         (priority, entry)
         for priority, selector in enumerate(spec.get("selectors") or [])
+        if _selector_is_for(selector, engine)
         for entry in series
         if _selector_matches(selector, entry)
+        # ``only_not_ok``: evidence that joins the area when it says something is wrong, and is never its value.
+        and not (selector.get("only_not_ok") and series_severity(entry) == "OK")
     ]
+
+
+def _not_ok_lines(spec: dict, members: list[tuple[int, dict]], *, worst: dict, engine: str) -> list[dict]:
+    """What else is not OK in an area, one line per metric: CRITICAL before WARNING, then by name.
+
+    A tile has one value, and ``(+3 more not OK)`` beside it named nothing: a full C: would have hidden a failing disk
+    under the same tile. No metric outranks another here (the operator, 2026-12-19: *critical before warning, and among
+    criticals alphabetical is fine*). The tile's own metric is on its value and detail line already, so it has a line
+    only when its finding is to be read whole (``show_message``)."""
+    direction = -1 if spec.get("lowest_is_worst") else 1
+    by_code: dict[str, list[dict]] = {}
+    for _priority, entry in members:
+        if series_severity(entry) in ("CRITICAL", "WARNING") and entry not in by_code.setdefault(entry["code"], []):
+            by_code[entry["code"]].append(entry)
+    lines = []
+    for code, entries in by_code.items():
+        if not entries:
+            continue
+        said = any(selector.get("show_message") for selector in spec["selectors"]
+                   if selector["code"] == code and _selector_is_for(selector, engine))
+        if code == worst["code"] and not said:
+            continue
+        top = max(entries, key=lambda entry: (SEVERITY_RANK[series_severity(entry)], direction * (entry.get("last") or 0)))
+        lines.append({"severity": series_severity(top), "label": top["label"], "item": top["item"],
+                      "value": _value_text(top), "more": len(entries) - 1, "collectedAt": top.get("lastAt"),
+                      "message": str(top.get("message") or "") if said else "",
+                      "silencedTo": str(top.get("silencedTo") or "")})
+    return sorted(lines, key=lambda line: (-SEVERITY_RANK[line["severity"]], line["label"].lower()))
+
+
+def _selector_is_for(selector: dict, engine: str) -> bool:
+    """Whether a selector reads this server's engine: ``engines`` only those, ``not_engines`` all but those."""
+    if selector.get("engines") is not None and engine not in selector["engines"]:
+        return False
+    return engine not in (selector.get("not_engines") or ())
 
 
 def build_areas(series: list[dict], *, backup: dict | None = None,
                 freshness: dict | None = None, workload: dict | None = None,
-                db_type: object = "", platform: object = "") -> list[dict]:
+                db_type: object = "", platform: object = "", damaged: list[dict] | None = None,
+                unwatched: dict | None = None) -> list[dict]:
     """Current state of each health area: the worst thing in it, its value, and the rule.
 
     Selection is ``(severity, downgraded severity, selector priority, value)`` in that order.
+    ``notOk`` (:func:`_not_ok_lines`) names the area's other metrics that are not OK, so the one shown hides none.
     Severity first because an area exists to say whether something is wrong; the severity a
     ``severity_map`` removed second, so a silenced finding is not hidden by a healthy neighbour;
     priority third so the tile answers its own question; value last so that among equals the
@@ -336,6 +244,9 @@ def build_areas(series: list[dict], *, backup: dict | None = None,
 
     ``workload`` is the Workload block, read for one thing: how many of the host's CPUs the engine
     may use, which the CPU tile states beside its percentage (``capacity``).
+
+    ``damaged``: ``backup_catalog_sections.damaged_breaks`` - the Backup tile is CRITICAL over them (2.4.0.2).
+    ``unwatched``: :func:`os_unwatched` - each tile that reads the host's OS says it is not watched.
     """
     stale_codes = {row["code"] for row in (freshness or {}).get("metrics", [])
                    if row.get("state") in ("LATE", "FAILED")}
@@ -353,16 +264,16 @@ def build_areas(series: list[dict], *, backup: dict | None = None,
                  if entry["collector_type"] == "sql"} if fits_target else set()
 
     areas = []
-    for spec in AREAS:
+    for spec in health_areas():
         # The area's own words, as they are said for this server's engine (page_texts.areas).
         base = {"key": spec["key"], **{field: page_texts.area_text(spec["key"], field, db_type=db_type,
                                                                    platform=platform)
                                        for field in ("label", "threshold", "note")}}
         base["reportJudged"] = bool(spec.get("report_judged"))
         if spec.get("policy") == "backup":
-            areas.append({**base, **_backup_area_state(backup)})
+            areas.append({**base, **_backup_area_state(backup, damaged=damaged)})
             continue
-        members = area_members(spec, series)
+        members = area_members(spec, series, engine=_engine_key(db_type))
         if not members and spec.get("empty_is_ok"):
             ran = sorted(ran_clean.intersection(
                 selector["code"] for selector in spec["selectors"]))
@@ -374,7 +285,7 @@ def build_areas(series: list[dict], *, backup: dict | None = None,
                     "sourceCode": ran[0], "sourceItem": "", "collectedAt": None,
                     "stale": False, "downgradedFrom": ""})
                 continue
-        if not members and spec["key"] == "cpu":
+        if not members and spec.get("figures") == "cpu":
             # No host and no engine CPU metric (Oracle without host access): the engine's own CPU
             # counters, from the Workload block, or why there is no reading.
             engine_tile = _engine_cpu_tile(series, workload)
@@ -386,14 +297,16 @@ def build_areas(series: list[dict], *, backup: dict | None = None,
             # collected" would be a gap on the page for a metric the server does not have.
             continue
         if not members:
-            codes = {selector["code"] for selector in spec["selectors"]}
+            codes = {selector["code"] for selector in spec["selectors"]
+                     if _selector_is_for(selector, _engine_key(db_type)) and not selector.get("only_not_ok")}
             no_such_metric = bool(codes) and codes <= sql_codes and not codes & fits_target
             # The value is two words on purpose: it sits beside the tile's title, and a whole
-            # sentence there wrapped the title at 1366 px. The sentence is the detail line.
+            # sentence there wrapped the title at 1366 px. The sentence is the detail line - and it
+            # names what is missing (the operator, 2026-12-16: *or, missing, say clearly that it is*).
             areas.append({**base, "status": "UNKNOWN",
                           "value": "no such metric" if no_such_metric else "not collected",
-                          "detail": ("this engine has no metric for this area"
-                                     if no_such_metric else ""),
+                          "detail": ("this engine has no metric for this area" if no_such_metric
+                                     else f"no row of {', '.join(sorted(codes))} for this server" if codes else ""),
                           "sourceCode": "", "sourceItem": "", "collectedAt": None, "stale": False,
                           "downgradedFrom": ""})
             continue
@@ -417,20 +330,23 @@ def build_areas(series: list[dict], *, backup: dict | None = None,
             detail += f" (+{not_ok - 1} more not OK)"
         # An area whose own metric is late or failing does not get to report OK from the last
         # sample that worked. It reports what it is: unknown, and why.
+        # A selector for another engine is not this tile's: its lateness says nothing of it.
+        # Nor is evidence that joins only when it is not OK (``only_not_ok``).
         stale = sorted(stale_codes.intersection(
-            selector["code"] for selector in spec["selectors"]))
+            selector["code"] for selector in spec["selectors"]
+            if _selector_is_for(selector, _engine_key(db_type)) and not selector.get("only_not_ok")))
         if stale and status == "OK":
             status = "UNKNOWN"
             detail = f"{', '.join(stale)} is late or failing — this area is not current"
         capacity, capacity_note = (
-            _cpu_capacity(series, workload, worst) if spec["key"] == "cpu"
-            else (_memory_capacity(series), "") if spec["key"] == "memory"
-            else (_disk_capacity(worst, members), "") if spec["key"] == "disk_space"
+            _cpu_capacity(series, workload, worst) if spec.get("figures") == "cpu"
+            else (_memory_capacity(series), "") if spec.get("figures") == "memory"
+            else (_disk_capacity(worst, members), "") if spec.get("figures") == "volumes"
             # The graded hour beside the latest interval and the day, so a spike that is over
             # and a slow day that is not both show on the tile.
-            else (worst.get("windowLine") or "", "") if spec["key"] == "disk_latency"
+            else (worst.get("windowLine") or "", "") if spec.get("figures") == "window"
             else ("", ""))
-        if worst.get("windowLine") and spec["key"] != "disk_latency":
+        if worst.get("windowLine") and spec.get("figures") != "window":
             # Every other tile judged on the hour says so on its source line.
             detail = f"{detail} · {worst['windowLine']}"
         areas.append({
@@ -444,7 +360,18 @@ def build_areas(series: list[dict], *, backup: dict | None = None,
             # missing half of the sentence — "this value crossed the rule printed above it, and
             # somebody decided that is not an alert here".
             "downgradedFrom": series_downgraded(worst),
+            # Its grade is the status; a severity_map tells its alert at this (2.4.0.3, mark_silenced).
+            "silencedTo": str(worst.get("silencedTo") or ""),
+            "notOk": _not_ok_lines(spec, members, worst=worst, engine=_engine_key(db_type)),
         })
+    if unwatched:
+        # Each tile that reads the host's OS says it is not watched (2.4.0.2): its value, where one shows, is the
+        # engine's own reading or an old sample - the tile still carries it, and the verdict counts the WARNING.
+        os_codes = {entry["code"] for entry in metric_catalog() if entry["collector_type"] == unwatched["collector"]}
+        line = unwatched_said(unwatched)
+        reads_os = {spec["key"] for spec in health_areas()
+                    if any(selector["code"] in os_codes for selector in spec["selectors"])}
+        areas = [{**area, "unwatched": line} if area["key"] in reads_os else area for area in areas]
     return areas
 
 
@@ -458,6 +385,10 @@ def build_areas(series: list[dict], *, backup: dict | None = None,
 # --------------------------------------------------------------------------------------------- #
 
 _CONTAINER_MEMORY = re.compile(r"mem_usage=(\S+)\s*/\s*(\S+)")
+#: What the pair's second figure is (009_docker_container_stats.sh, 2.2): a container with no memory limit
+#: has the host's RAM there. A row from before it says neither, and the page says so.
+_CONTAINER_MEMORY_BASIS = re.compile(r"mem_basis=(\w+)")
+_CONTAINER_MEMORY_OF = {"limit": "container limit", "host_no_limit": "host RAM (no container limit)"}
 
 
 def _message_fields(entry: dict | None) -> dict[str, str]:
@@ -507,7 +438,7 @@ def _cpu_topology(fields: dict) -> str:
         if sockets and int(sockets) > 1 and len(per_socket) == int(sockets):
             text += f" ({' + '.join(per_socket)})"
         parts.append(text)
-        # Why 32 logical CPUs sit beside 16 cores (asked 2026-10-30, .245): the OS counts each core's
+        # Why 32 logical CPUs sit beside 16 cores (asked 2026-10-30): the OS counts each core's
         # threads. Said only from the two counts the collector read, and only when they divide.
         logical = as_float(fields.get("logical_cpus"))
         if logical and int(logical) > int(cores) and int(logical) % int(cores) == 0:
@@ -613,14 +544,16 @@ def _engine_cpu_tile(series: list[dict], workload: dict | None) -> dict | None:
     if not row:
         return None
     values = row.get("values") or {}
-    reading = {key: (values.get(key) or {}).get("total") for key in ("now", "hour", "day")}
-    graded = reading["hour"] if reading["hour"] is not None else reading["now"]
+    # The graded window first, the newest interval next, then the other spans (page_rules.windows).
+    rules = page_texts.page_rules()
+    first = [rules["graded_window"], rule_table.newest_window(rules)["key"]]
+    windows = sorted(rules["windows"], key=lambda window: first.index(window["key"]) if window["key"] in first else len(first))
+    read = [(window, (values.get(window["key"]) or {}).get("total")) for window in windows]
+    graded = next((total for window, total in read if window["key"] in first and total is not None), None)
     if graded is None:
         return None
-    status = "CRITICAL" if graded >= 90 else "WARNING" if graded >= 80 else "OK"
-    shown = " · ".join(f"{label} {reading[key]:g}%" for key, label in
-                       (("hour", "1 h"), ("now", "latest"), ("day", "24 h"))
-                       if reading[key] is not None)
+    status = rule_table.severity_by_value(rules["engine_cpu_percent"], graded)
+    shown = " · ".join(f"{window['short']} {total:g}%" for window, total in read if total is not None)
     return {**common, "status": status, "value": f"{graded:g}%",
             "detail": f"the database's own CPU, from its counters: {shown} · {row.get('source') or ''}".rstrip(" ·")}
 
@@ -658,7 +591,11 @@ def _memory_capacity(series: list[dict]) -> str:
         # DOCKER_CONTAINER_STATS separates its fields with spaces, not commas: read the pair itself.
         usage = _CONTAINER_MEMORY.search(str((container or {}).get("message") or ""))
         if usage:
-            text = f"{usage.group(1)} / {usage.group(2)} used / container limit"
+            # ORD 559: a container with no limit read "used / container limit" over the host's RAM.
+            basis = _CONTAINER_MEMORY_BASIS.search(str((container or {}).get("message") or ""))
+            of_what = _CONTAINER_MEMORY_OF.get(basis.group(1) if basis else "",
+                                               "docker's limit (not read whether the container has one)")
+            text = f"{usage.group(1)} / {usage.group(2)} used / {of_what}"
     # `sql_memory_held_mb` is the collector's own choice of figure (committed on Linux, where the
     # process figure read 4.1 GB beside a Total Server Memory of 21.2); rows from before 0.34.0
     # carry only the process figure.
@@ -694,6 +631,7 @@ def _disk_capacity(worst: dict, members: list[tuple[int, dict]]) -> str:
     """The worst volume as ``used / total`` and its free space, then every volume together."""
     volumes: dict[str, tuple[str, tuple[float, float, float]]] = {}
     seen_at: dict[str, float] = {}
+    stopped = page_texts.page_rules()["stale_after_seconds"]["volume"]
     # The newer reading of a volume wins when the other collector has stopped (audit 2026-11-05,
     # B5). A container's volume is named by its mount, not by the
     # item that carries the container's name.
@@ -706,8 +644,8 @@ def _disk_capacity(worst: dict, members: list[tuple[int, dict]]) -> str:
             name = _message_fields(entry).get("mount") or str(entry.get("item") or "")
             at = float(entry.get("lastAt") or 0)
             # A later collector replaces an earlier one only when that one has stopped (older by
-            # more than two hours); within one cycle OS_DISK_USAGE, read first, is kept.
-            if sizes and key and (key not in volumes or at - seen_at[key] > 2 * 3600):
+            # more than ``stale_after_seconds.volume``); within one cycle OS_DISK_USAGE, read first, is kept.
+            if sizes and key and (key not in volumes or at - seen_at[key] > stopped):
                 volumes[key] = (name, sizes)
                 seen_at[key] = at
     if not volumes:
@@ -727,7 +665,7 @@ def _disk_capacity(worst: dict, members: list[tuple[int, dict]]) -> str:
     return text
 
 
-def _backup_area_state(backup: dict | None) -> dict:
+def _backup_area_state(backup: dict | None, *, damaged: list[dict] | None = None) -> dict:
     """The Backup tile, from the per-database policy rather than from a metric row.
 
     See :mod:`dbabrain.lib.backup_policy`. The old rule took the largest number out of mixed
@@ -735,6 +673,18 @@ def _backup_area_state(backup: dict | None) -> dict:
     under a stated 48-hour threshold — the number was the finding and the status was the wrong
     row's.
     """
+    if damaged:
+        # A backup its server can no longer read, inside its restore window (2.4.0.2, Q1): CRITICAL whatever the
+        # policy says of the newest backups - they may all be on time while a chain of the past days is broken.
+        summary = (backup or {}).get("summary") or {}
+        first = damaged[0]
+        policy = (f" · policy: {summary.get('compliant', 0)}/{summary.get('eligible', 0)} compliant"
+                  if backup and backup.get("databases") else "")
+        return {"status": "CRITICAL", "value": f"{len(damaged)} damaged",
+                "detail": damaged_said(first) + (f" (+{len(damaged) - 1} more damaged)" if len(damaged) > 1 else "")
+                + policy,
+                "sourceCode": "", "sourceItem": "catalog", "collectedAt": first.get("at"), "stale": False,
+                "downgradedFrom": ""}
     if not backup or not backup.get("databases"):
         return {"status": "UNKNOWN", "value": "not collected", "detail": "",
                 "sourceCode": "", "sourceItem": "", "collectedAt": None, "stale": False,
@@ -750,6 +700,82 @@ def _backup_area_state(backup: dict | None) -> dict:
         # reaches it. Stated rather than left absent, so every tile has the same shape.
         "downgradedFrom": "",
     }
+
+
+def damaged_said(item: dict) -> str:
+    """One damaged backup file (``backup_catalog_sections.damaged_breaks``) in a sentence: which, when, the host's
+    words, and the window its loss breaks."""
+    reach = "" if item.get("reach") is not None else "; its entry states no point-in-time reach"
+    return (f"{item['file']} ({item['database'] or 'its database'}, {item['type']}) damaged on its server"
+            f"{' at ' + str(item['at']) if item.get('at') else ''}: {item['why'] or 'no reason recorded'}"
+            f"{' - ' + item['gap'] if item.get('gap') else ''}{reach}")
+
+
+def collection_state(record: dict | None) -> dict:
+    """Whether metrics are collected from this server, and if not, since when and why.
+
+    G-14 (2.1): ``server-metrics.html?server=acme-192-0-2-197`` showed only inventory fields and the
+    operator asked why so little - its ``metrics.enabled`` was false, and nothing on the page said so.
+    The reason and the date are what ``metric-toggle`` keeps in ``metrics.off_notes`` (G-15); a record
+    switched off by hand before that has neither, and the page says the switch alone. ``{}`` when
+    everything is collected, so a collecting server's page is exactly as it was.
+    """
+    if not isinstance(record, dict):
+        return {}
+    metrics = record.get("metrics") if isinstance(record.get("metrics"), dict) else {}
+    notes = metrics.get("off_notes") if isinstance(metrics.get("off_notes"), dict) else {}
+
+    def noted(scope: str) -> dict:
+        note = notes.get(scope) if isinstance(notes.get(scope), dict) else {}
+        return {"since": str(note.get("at") or ""), "reason": str(note.get("reason") or "")}
+
+    if not target_flags.is_target_enabled(record):
+        return {"off": True, "scope": "server", "since": "", "reason": ""}
+    if not target_flags.is_metrics_enabled(record):
+        return {"off": True, "scope": "all", **noted("all")}
+    classes = [str(item or "").strip().lower() for item in (metrics.get("disabled_collector_types") or [])
+               if str(item or "").strip()]
+    if classes:
+        return {"off": False, "collectorsOff": [{"collector": name, **noted(f"collector:{name}")}
+                                                for name in classes]}
+    return {}
+
+
+def os_unwatched(collection: dict | None, *, os_collector: str) -> dict:
+    """Whether this server's OS goes unwatched by a switch (2.4.0.2, Q2 - the operator: *a warning; no more states*):
+    ``{"reason": ..., "since": ..., "why": ...}`` or ``{}``. From :func:`collection_state`: metrics off for the
+    whole server, or ``os_collector`` - the collector type that reads the host - among its ``disabled_collector_types``.
+    A server switched off altogether (``active: false``) is retired, not unwatched."""
+    if not collection:
+        return {}
+    if collection.get("off"):
+        if collection.get("scope") == "server":
+            return {}
+        return {"reason": "metrics are switched off (metrics.enabled: false)", "collector": os_collector,
+                "since": str(collection.get("since") or ""), "why": str(collection.get("reason") or "")}
+    for note in collection.get("collectorsOff") or ():
+        if str(note.get("collector") or "") == os_collector:
+            return {"reason": f"the {os_collector} collector is switched off", "collector": os_collector,
+                    "since": str(note.get("since") or ""), "why": str(note.get("reason") or "")}
+    return {}
+
+
+def unwatched_said(unwatched: dict) -> str:
+    """:func:`os_unwatched` in a line: what is off, since when, and why - each said missing where it is."""
+    return (f"OS not watched - {unwatched['reason']}, "
+            f"{'since ' + unwatched['since'] if unwatched.get('since') else 'date not recorded'}, "
+            f"{'reason: ' + unwatched['why'] if unwatched.get('why') else 'no reason recorded'}")
+
+
+def build_findings(*, damaged: list[dict] | None = None, unwatched: dict | None = None) -> list[dict]:
+    """The facts the verdict counts that no metric row carries (2.4.0.2): each damaged backup file inside its restore
+    window, CRITICAL; an OS nobody watches, WARNING - neither OK nor a state of its own (Q2). A metric's problem has
+    its row; these come from the backup catalog and the inventory's switches, and until 2.4.0.2 a server
+    read HEALTHY with a broken LOG chain and its OS collector off."""
+    out = [{"severity": "CRITICAL", "area": "backup", "text": damaged_said(item)} for item in damaged or ()]
+    if unwatched:
+        out.append({"severity": "WARNING", "area": "os", "text": unwatched_said(unwatched)})
+    return out
 
 
 _age_hint = health_model.age_hint
@@ -781,8 +807,8 @@ def metric_action_for(code: str, *, platform: object = "", db_type: object = "")
               for key, sentence in sorted(stated.get("by_db_type", {}).items())]
     if every:
         return " ".join(every), ""
-    area = next((spec for spec in AREAS if code in AREA_CODES[spec["key"]]), None)
-    note = page_texts.area_text(area["key"], "note", db_type=db_type, platform=platform) if area else ""
+    area = next((key for key, codes in area_table.area_codes(health_areas()).items() if code in codes), None)
+    note = page_texts.area_text(area, "note", db_type=db_type, platform=platform) if area else ""
     return note or GENERIC_ACTION, ""
 
 
@@ -812,6 +838,7 @@ def build_problems(series: list[dict], *, now: int | None = None, platform: obje
             "message": (f"{entry['windowSummary']} | {entry.get('message', '')}"
                         if entry.get("windowSummary") else entry.get("message", "")),
             "lastText": entry.get("lastText", ""),
+            "silencedTo": entry.get("silencedTo", ""),
             **_action_fields(entry["code"], platform=platform, db_type=db_type),
             "collectedAt": entry.get("lastAt"),
         }
@@ -870,24 +897,35 @@ def build_timeline(series: list[dict], *, limit: int = 14) -> list[dict]:
 
 
 def build_health(series: list[dict], problems: list[dict], *, now: int,
-                 freshness: dict | None = None) -> dict:
+                 freshness: dict | None = None, findings: list[dict] | None = None) -> dict:
     """The verdict. UNKNOWN when the data is too old to describe the present.
 
-    The score is a blunt instrument on purpose: a critical costs 20 and a warning 5, so one
-    critical can never be hidden by a wall of green. It is a shorthand for "how bad", not a
+    The score is a blunt instrument on purpose: a critical costs four times a warning as shipped
+    (``page_rules.score``), so one critical can never be hidden by a wall of green. It is a shorthand for "how bad", not a
     measurement.
     """
     last_at = max((entry["lastAt"] for entry in series), default=None)
     age = None if last_at is None else max(0, now - last_at)
-    stale = last_at is None or age > STALE_AFTER_SECONDS
+    # Nothing newer than this: the page is describing the past, not the present. Nothing being newer than a
+    # few hours means collection itself has stopped — which is a finding, not a healthy server.
+    rules = page_texts.page_rules()
+    stale_after = rules["stale_after_seconds"]["server"]
+    stale = last_at is None or age > stale_after
 
     # Counted per failing item, not per group: grouping is how the page is *read*, but "3
     # databases offline" must not score the same as one.
     items = [row for problem in problems for row in problem["items"]]
-    critical = sum(1 for row in items if row["severity"] == "CRITICAL")
-    warning = sum(1 for row in items if row["severity"] == "WARNING")
+    # And the facts no metric carries (:func:`build_findings`). A damaged backup is read from the catalog, not from a
+    # sample, so it is current however old the samples are: CRITICAL even on a stale page.
+    findings = list(findings or [])
+    critical = sum(1 for row in items if row["severity"] == "CRITICAL") + sum(
+        1 for row in findings if row["severity"] == "CRITICAL")
+    warning = sum(1 for row in items if row["severity"] == "WARNING") + sum(
+        1 for row in findings if row["severity"] == "WARNING")
 
-    if stale:
+    if any(row["severity"] == "CRITICAL" for row in findings):
+        status = "CRITICAL"
+    elif stale:
         status = "UNKNOWN"
     elif critical:
         status = "CRITICAL"
@@ -896,9 +934,11 @@ def build_health(series: list[dict], problems: list[dict], *, now: int,
     else:
         status = "HEALTHY"
 
-    score = max(0, 100 - min(60, 20 * critical) - min(30, 5 * warning))
+    cost = rules["score"]
+    score = max(0, 100 - min(cost["critical_most"], cost["critical"] * critical)
+                - min(cost["warning_most"], cost["warning"] * warning))
     if stale:
-        score = min(score, 40)   # a server nobody is collecting from is not a healthy server
+        score = min(score, cost["stale_most"])   # a server nobody is collecting from is not a healthy server
 
     failed = list((freshness or {}).get("failed") or [])
     late = list((freshness or {}).get("late") or [])
@@ -910,7 +950,7 @@ def build_health(series: list[dict], problems: list[dict], *, now: int,
         "lastCollected": last_at,
         "ageSeconds": age,
         "stale": stale,
-        "staleAfterSeconds": STALE_AFTER_SECONDS,
+        "staleAfterSeconds": stale_after,
         "seriesCount": len(series),
         # Monitoring's own health, kept separate from the server's. A page saying HEALTHY while
         # four of its metrics have not returned in two days is describing what it can still see,
@@ -920,4 +960,5 @@ def build_health(series: list[dict], problems: list[dict], *, now: int,
         "metricsSeen": (freshness or {}).get("seen"),
         "metricsExpected": (freshness or {}).get("expected"),
         "metricsNotCollected": [entry["code"] for entry in (freshness or {}).get("notCollected") or []],
+        "findings": findings,
     }

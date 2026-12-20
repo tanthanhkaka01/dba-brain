@@ -22,6 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import run_locally_as_an_admin, whole
 
 from dbabrain.common import smb
 from dbabrain.lib import mcp_tools as M
@@ -43,6 +44,7 @@ def _node(tmp_path, **settings):
     node = S.Node(data_dir=tmp_path, config_path=None, settings=M.parse_mcp_tools({**M.DEFAULTS, **settings}),
                   reference=shared_objects.load(REPO / "data"), operations=_operations())
     node._secrets = {"SQL_PASSWORD": SECRET}
+    run_locally_as_an_admin(node)
     return node
 
 
@@ -267,8 +269,11 @@ SECRETS = {"P_REF": "p-value", "BRIDGE_REF": "sign-me", "OTHER_REF": "other"}
 @pytest.fixture
 def data_dir(tmp_path):
     def instance(server_id, **more):
-        return {"server_id": server_id, "ip": "192.0.2.5", "port": 1521, "db_type": "oracle", "platform": "linux",
-                "service_name": "ORCL", "instance_name": "ORCL", "database": "ORCL", "default_credential_name": "lab", **more}
+        # A whole record (P4): one that breaks its model - an undeclared ``database`` - is left out of the inventory.
+        return whole("db_instance", {
+            "server_id": server_id, "ip": "192.0.2.5", "port": 1521, "db_type": "oracle", "platform": "linux",
+            "service_name": "ORCL", "instance_name": "ORCL", "database_name": "ORCL", "default_credential_name": "lab",
+            **more})
 
     (tmp_path / "db_instances.json").write_text(json.dumps({"db_instances": [
         instance("LAB-DIRECT", sql_access={"method": "direct"}), instance("LAB-8I", sql_access=BRIDGE)]}), encoding="utf-8")
@@ -334,41 +339,42 @@ READ_ONLY_TOOLS = {
     "check-references": "data_dir format",
     "check-secret": "allow_name_host match refs timeout_seconds",
     "check-secret-literals": "paths root store",
-    "db-status": "connection database_name database_names depth target",
+    "db-status": "connection database_name database_names depth server_id target",
     # 2.0.0: db-activity's `errorlog` view (SQL Server) takes `log_number` (0-99, which error log) and `search` (a
     # text the line must hold) - both read the error log through sp_readerrorlog and reach nothing else. The four
     # tools share one request, so all four list them.
-    "db-activity": "connection credential_name database_name log_number max_rows object search sql_access sql_text "
+    "db-activity": "connection credential_name database_name log_number max_rows object search server_id sql_access sql_text "
                    "target timeout_seconds view",
     "describe-object": "field object",
     "due-check": "default_repeat last_run last_status local_now now retry_default row time_window timeout_default",
     "file-checksum": "algorithm container folder host include max_files paths timeout_seconds",
     # 2.89.57: `operation` and `restart` are host-updates' own (the four host commands share one request); host-facts
     # reads neither, so on read-host they change nothing.
-    "host-facts": "access action assume_yes authorized_by confirm dry_run evidence ignore_window operation overrides "
-                  "platform policy reason restart rules services sudo target wait window",
-    "key-status": "online server",
+    "host-facts": "access action assume_yes authorized_by confirm confirm_target dry_run evidence ignore_window operation overrides "
+                  "platform policy reason restart rules server_id services sudo target wait window",
+    # 2.3 (68df1a6e): no `server` - the key is asked about at its own signed srv, never at an address a caller states.
+    "key-status": "online",
     "list-backup-files": "after before cleanup_retention database_name db_type delete host kinds latest mode path target "
                          "timeout_seconds wal_segments",
     # 2.88.90 (35d20989): the three listings carry `secrets` - the bridge's refs for an Oracle 8i target, which
     # request_fill puts in from the node's store (sql_access.secret_ref), as run-sql's; one a caller states signs
     # with its own value and reaches no secret of the node's.
     "list-databases": "connection credential_name database_name enabled_only include_system key key_base64 secrets "
-                      "sql_access target timeout_seconds",
+                      "server_id sql_access target timeout_seconds",
     # 1.3.0, 1.435: list-backup-files' own request; `delete: true` is refused by the command since 0.38.0
     # (common/cli_backup_files.py), so what it answers is a plan, and `host` / `target` logins are the node's.
     "prune-backup-files": "after before cleanup_retention database_name db_type delete host kinds latest mode path "
                           "target timeout_seconds wal_segments",
     "list-files": "folder host max_files timeout_seconds with_folders",
-    "list-jobs": "connection credential_name database_name enabled_only include_system key key_base64 secrets sql_access "
+    "list-jobs": "connection credential_name database_name enabled_only include_system key key_base64 secrets server_id sql_access "
                  "target timeout_seconds",
     "list-schemas": "connection credential_name database_name enabled_only include_system key key_base64 secrets "
-                    "sql_access target timeout_seconds",
+                    "server_id sql_access target timeout_seconds",
     "list-targets": "format",
-    "object-source": "connection credential_name database_name log_number max_rows object search sql_access sql_text "
+    "object-source": "connection credential_name database_name log_number max_rows object search server_id sql_access sql_text "
                      "target timeout_seconds view",
-    "probe-host": "host ports target timeout_seconds",
-    "query-plan": "connection credential_name database_name log_number max_rows object search sql_access sql_text "
+    "probe-host": "host ports server_id target timeout_seconds",
+    "query-plan": "connection credential_name database_name log_number max_rows object search server_id sql_access sql_text "
                   "target timeout_seconds view",
     "read-file": "host max_bytes path timeout_seconds",
     "self-status": "format last_runs store_error",
@@ -376,24 +382,35 @@ READ_ONLY_TOOLS = {
     # io_timeout_seconds (1.532) only as a whole number 5 to 3600 (smb.IO_TIMEOUT_RANGE).
     "smb-list": "backend domain force host io_timeout_seconds local_path min_protocol password path paths recurse "
                 "remote_path share suffixes target timeout_seconds username",
-    "sqlserver-precheck": "access assume_yes authorized_by confirm connection credential_name dry_run expected_build "
+    "sqlserver-precheck": "access assume_yes authorized_by confirm confirm_target connection credential_name dry_run expected_build "
                           "ignore_window installer installer_sha256 instance_name kb policy reason registry_key rules "
-                          "setup_account skip_hash target window",
-    "sqlserver-verify-build": "access assume_yes authorized_by confirm connection credential_name dry_run expected_build "
+                          "server_id setup_account skip_hash target window",
+    "sqlserver-verify-build": "access assume_yes authorized_by confirm confirm_target connection credential_name dry_run expected_build "
                               "ignore_window installer installer_sha256 instance_name kb policy reason registry_key rules "
-                              "setup_account skip_hash target window",
-    "sqlserver-verify-instance": "assume_yes authorized_by bundle_dir confirm connection credential_name dry_run include "
+                              "server_id setup_account skip_hash target window",
+    "sqlserver-verify-instance": "assume_yes authorized_by bundle_dir confirm confirm_target connection credential_name "
+                                 "dry_run include "
                                  "on_missing_secret on_unsupported output_dir overrides phase policy reason rules "
-                                 "secret_prefix secrets target",
+                                 "secret_prefix secrets server_id target",
     # 2.1 (G-06): each side's connection is filled per side from the inventory (FILLED_PER_SIDE); `exact` is a
     # COUNT(*) per table - heavier, still a read; `tables` only narrows what is read.
     "compare-databases": "destination exact source tables timeout_seconds",
-    "table-info": "connection credential_name database_name log_number max_rows object search sql_access sql_text "
+    "table-info": "connection credential_name database_name log_number max_rows object search server_id sql_access sql_text "
                   "target timeout_seconds view",
-    "trace-session": "blocking_only connection key key_base64 min_tran_seconds session_id target",
+    # 2.2 (1.640): server_id beside target on every request the node finishes from its inventory - MCP names a
+    # server by it, and a strict model that took target alone refused the call (run-cmd on the worker, 2026-12-16).
+    # 2.2 (1.635): database_name and timeout_seconds were read and never declared - the strict model found them;
+    # `confirm_target` (sqlserver-*) is the second typed yes of a destructive operation, read by common/confirm.py.
+    "trace-session": "blocking_only connection database_name key key_base64 min_tran_seconds server_id session_id target "
+                     "timeout_seconds",
+    # 2.2 (1.593): a restore's plan by its entry - which entry, to which moment; the rest is the entry's.
+    "restore-entry-plan": "point_in_time restore_id",
     "verify-encrypted-file": "host identity path plain_sha256 plain_size_bytes sha256 size_bytes timeout_seconds transfer",
+    # 2.2 (1.593): no MCP tool runs it any more - its host, oracle_home and oracle_sid were the caller's, and the
+    # operator: *the field belongs in config*. check-instance restore reads the ENTRY's plan (restore-entry-plan,
+    # below); these are the command line's fields, judged for the CLI (1.592 added oracle_home).
     "verify-restore": "consistency consistency_jobs consistency_timeout_seconds database_name database_names db_type host "
-                      "oracle_sid port target timeout_seconds username",
+                      "oracle_home oracle_sid port target timeout_seconds username",
 }
 
 

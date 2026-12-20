@@ -49,7 +49,7 @@ def _copied(catalog, file_id, name, *, source, target):
     catalog.add_run_file(restore_run_id=run, file_id=file_id, source_server_id=source, target_server_id=target,
                          file_name=name, file_type="FULL", source_path="s", target_path="t",
                          checksum_after_backup=SHA, checksum_source_before_copy=SHA, size_source_bytes=10,
-                         checksum_target_after_copy=SHA, copy_max_retry=3, verdict="copied")
+                         checksum_target_after_copy=SHA, copy_max_retry=3, verdict="copied", chain_position=1)
     catalog.set_restore_run(run, phase="done")
 
 

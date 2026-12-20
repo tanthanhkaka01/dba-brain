@@ -21,6 +21,7 @@ and its rules are :mod:`dbabrain.lib.vault_file`; this module writes and proves 
 
 from __future__ import annotations
 
+from dbabrain.lib.json_io import load_json_file
 import json
 import os
 from pathlib import Path
@@ -40,7 +41,7 @@ def settings(app_config: Any) -> V.VaultFileSettings | None:
     path = getattr(getattr(app_config, "store", None), "config_file", None)
     if not path or not Path(path).is_file():
         return None
-    raw = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    raw = load_json_file(Path(path))
     return V.parse_settings(raw.get(V.BLOCK))
 
 

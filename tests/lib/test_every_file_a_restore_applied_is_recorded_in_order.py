@@ -243,7 +243,9 @@ def test_the_stopat_and_the_recovery_sit_on_the_last_file_of_their_step():
     rows, _ = restore_by_id._chain_rows(JOB, _steps())
 
     assert [row["stopat"] for row in rows] == [None, None, None, "2026-11-12 07:30:00"]
-    assert [row["with_recovery"] for row in rows] == [0, 0, 0, 1]
+    # Booleans, as the column is (2.2, 1.617): they were 1 / 0.
+    assert [row["with_recovery"] for row in rows] == [False, False, False, True]
+    assert all(type(row["with_recovery"]) is bool for row in rows)
 
 
 def test_a_whole_instance_restore_records_its_base_backups_and_then_the_wal_folder():
@@ -289,16 +291,47 @@ def test_a_store_that_fails_is_a_warning_on_the_restore_not_its_failure():
     assert positions == {} and "could not be recorded - RuntimeError: store is down" in warning
 
 
+def test_each_step_is_named_by_the_file_types_the_catalog_recorded_for_its_files(catalog):
+    """ORD 531, item 10 (2.2, 1.654): a PostgreSQL restore said *Restore full / diff / log* - SQL Server's words.
+    The operator, 2026-12-16: *don't hard code, take it from the file types used*. The catalog's type wins: a
+    file whose name says nothing is still the DIFF the backup recorded it as."""
+    odd = {"path": "/s/APP/x/APP_20261112_060000Z.bak", "finished_at": "2026-11-12 06:00:20"}
+    _backup_file(catalog, "APP_20261112_060000Z.bak", "DIFF")
+    steps = _steps()
+    steps[2] = {**steps[2], "chain": [odd], "request": {**steps[2]["request"], "backup_path": odd["path"]}}
+    types: dict = {}
+
+    restore_by_id._record_chain(catalog, _run(catalog), SimpleNamespace(**vars(JOB), db_type="sqlserver"), steps,
+                                types=types)
+
+    assert types == {1: ["FULL"], 2: ["DIFF"], 3: ["LOG"]}
+
+
+def test_a_postgresql_combine_is_named_by_its_base_backups_and_its_wal_even_with_no_catalog():
+    steps = [{"op": "restore-diff", "request": {"backup_paths": ["/in/base/a_FULL", "/in/base/b_INCR"]},
+              "chain": [{"path": "/in/base/a_FULL"}, {"path": "/in/base/b_INCR"},
+                        {"path": "/in/wal/", "step": "restore-log"}]}]
+    types: dict = {}
+
+    restore_by_id._record_chain(None, None, SimpleNamespace(server_id="SRC", db_type="postgresql"), steps,
+                                types=types)
+
+    assert types == {0: ["FULL_BASE", "INCR_BASE", "WAL"]}
+
+
 # --------------------------------------------------------------------------- #
 # The restore itself writes it
 # --------------------------------------------------------------------------- #
 @pytest.fixture
 def restore(monkeypatch, catalog):
     def run(fail_at: str = ""):
+        # Its action and its kind's match choose its list of steps; its integrity states the copy's retries (2.5.0,
+        # 2.2.0.5).
         job = SimpleNamespace(restore_id="R", db_type="sqlserver", server_id="SRC", target_server_id="TGT",
                               env_secrets={}, is_remote=False, label="R (sqlserver)", landing=landing_of("APP"),
-                              overwrite_existing=False, integrity=None, tier=None, target_backup_dir="/s",
-                              server_metadata=SimpleNamespace(enabled=False))
+                              overwrite_existing=False, integrity=RestoreIntegrity(), tier=None,
+                              target_backup_dir="/s", server_metadata=SimpleNamespace(enabled=False),
+                              action="restore", oracle_restore_method="")
         monkeypatch.setattr(restore_script, "load_script_restores", lambda _p=None: [job])
         monkeypatch.setattr(restore_by_id, "_host_block", lambda j, **_: {"host": "h"})
         monkeypatch.setattr(restore_by_id, "assert_target_is_not_source", lambda *a, **k: None)

@@ -21,6 +21,7 @@ import sys
 import pytest
 
 from dbabrain.common import remote_exec as rx
+from tests.common.test_common_remote_exec import FakeChannel
 
 
 def _local():
@@ -220,26 +221,18 @@ def test_a_single_ssh_command_keeps_its_env_values_off_the_remote_argv(monkeypat
          "shell": "bash"}))
     sent: dict = {}
 
-    class _Channel:
-        def __init__(self):
-            self.channel = self
+    class _File:
+        def __init__(self, channel):
+            self.channel = channel
 
         def write(self, data):
             sent["stdin"] = sent.get("stdin", b"") + data
 
-        def shutdown_write(self):
-            pass
-
-        def read(self):
-            return b""
-
-        def recv_exit_status(self):
-            return 0
-
     class _Client:
         def exec_command(self, text, **_kwargs):
             sent["command"] = text
-            return _Channel(), _Channel(), _Channel()
+            channel = FakeChannel()
+            return _File(channel), _File(channel), _File(channel)
 
     monkeypatch.setattr(session, "_connect", lambda: _Client())
     session.run("sqlcmd -Q 'select 1'", env={"SQLCMDPASSWORD": "s3cret"})

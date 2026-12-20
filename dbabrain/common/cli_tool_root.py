@@ -19,6 +19,7 @@ types first, so a first run prints what it always printed. An option is a JSON k
 
 from __future__ import annotations
 
+from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib.secret_text import resolve_key as resolve_store_key
 
 from dbabrain.lib import errors
@@ -169,7 +170,7 @@ def _node_role_hint(root: Path) -> tuple[str, list[str]]:
     for a reason only a log line gives. The import says it while the operator is still typing.
     """
     try:
-        document = json.loads((root / "data" / "app_commands.json").read_bytes().decode("utf-8-sig"))
+        document = load_json_file((root / "data" / "app_commands.json"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return "", []
     entries = document.get("app_commands") if isinstance(document, dict) else document
@@ -242,7 +243,8 @@ def _guide(request: dict[str, Any], _key: str) -> tuple[str, dict[str, Any], lis
     message = {
         "written": f"wrote {target}",
         "unchanged": f"{target} is already this build's guide",
-        "replaced": f"wrote {target}; the edited copy it replaced is saved as {saved}",
+        "replaced": (f"replaced {target} with this build's guide; the edited copy is saved as {saved}" if saved
+                     else f"replaced {target} with this build's guide (the one there was an older build's, unedited)"),
     }[outcome]
     return message, {"outcome": outcome, "path": str(target), "saved_copy": str(saved or "")}, [message]
 

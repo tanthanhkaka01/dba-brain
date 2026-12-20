@@ -45,7 +45,7 @@ from dbabrain.backup_restore.restore_script import load_script_restores
 from dbabrain.lib.restore import stated as S
 from dbabrain.lib.time_window import parse_time_window_config
 
-from conftest import stated, stated_document
+from conftest import stated, stated_document, whole
 
 REPO = Path(__file__).resolve().parents[2]
 WINDOW = {"from_hour": 2, "to_hour": 5, "repeat_interval": 72000, "retry_interval": 600, "timeout": 7200,
@@ -53,7 +53,7 @@ WINDOW = {"from_hour": 2, "to_hour": 5, "repeat_interval": 72000, "retry_interva
           "from_year": None, "to_year": None, "from_month": None, "to_month": None, "from_day": None,
           "to_day": None, "from_minute": None, "to_minute": None, "weekdays": [1, 2, 3, 4, 5, 6, 7]}
 NOTIFY = {"logging_on_run": {"enabled": True, "telegram_chat": "", "chat_id": ""},
-          "alert_on_error": {"enabled": True, "telegram_chat": "", "chat_id": ""}}
+          "alert_on_warning": {"enabled": True, "telegram_chat": "", "chat_id": ""}, "alert_on_error": {"enabled": True, "telegram_chat": "", "chat_id": ""}}
 
 
 # --------------------------------------------------------------------------- #
@@ -62,6 +62,7 @@ NOTIFY = {"logging_on_run": {"enabled": True, "telegram_chat": "", "chat_id": ""
 def test_each_kind_of_record_states_its_switch_its_window_and_its_notify_rules():
     window = ("time_window.repeat_interval", "time_window.retry_interval", "time_window.timeout")
     rules = ("notify.logging_on_run.enabled", "notify.logging_on_run.telegram_chat",
+             "notify.alert_on_warning.enabled", "notify.alert_on_warning.telegram_chat",
              "notify.alert_on_error.enabled", "notify.alert_on_error.telegram_chat")
     for kind in (S.SCRIPT_RESTORE, S.SHARE_RESTORE, S.BACKUP_JOB):
         names = {field.name for field in S.FIELDS[kind]}
@@ -76,10 +77,15 @@ def test_each_kind_of_record_states_its_switch_its_window_and_its_notify_rules()
         "listing_timeout_seconds",
         # How an Oracle entry backs up - rman, exp or expdp (2.88.28).
         "oracle_backup_method",
+        # Whether an RMAN entry's pieces are compressed - basic or none (2.2, 1.607).
+        "oracle_rman_compression",
         # Its tuning values (1.518 phase 3).
         "size_anomaly_factor", "size_history_min", "backfill_settle_seconds", "partial_settle_seconds",
         # How long backup-stop and each hashing may take (1.518 phase 4).
-        "stop_timeout_seconds", "hash_timeout_seconds"}
+        "stop_timeout_seconds", "hash_timeout_seconds",
+        # How long after its backup ended a file its run could not hash may be hashed late (2.2.0.1), and a run the
+        # catalog could not be written for recorded (2.5.0).
+        "late_hash_window_seconds", "unrecorded_recover_window_seconds"}
 
 
 def test_every_field_says_what_it_decides_and_one_name_means_one_thing():
@@ -171,39 +177,56 @@ def _script_entry(**over) -> dict:
              "source_backup_host_dir": "/opt/out", "cleanup_retention": 86400, "time_window": dict(WINDOW),
              "overwrite_existing": False, "action": "restore", "restore_from": "server"}
     entry.update(over)
-    return stated(entry)
+    return whole("restore_entry", stated(entry))
 
 
 def _load_script(tmp_path, entry: dict):
+    return _load_scripts(tmp_path, entry)[0]
+
+
+def _load_scripts(tmp_path, entry: dict):
     path = tmp_path / "restore_config.json"
     path.write_text(json.dumps({"backup_restore": {"restores": [entry]}}), encoding="utf-8")
-    return load_script_restores(path)[0]
+    return load_script_restores(path)
 
 
 def test_a_script_driven_entry_that_leaves_fields_out_loads_on_what_it_ran_on_and_says_which(tmp_path):
     entry = _script_entry()
-    for name in ("active", "notify", "env", "copy_mode"):
+    for name in ("env", "copy_mode"):
         entry.pop(name)
     del entry["time_window"]["timeout"]
 
     job = _load_script(tmp_path, entry)
 
-    assert job.unstated == ("active", "time_window.timeout", "notify.logging_on_run.enabled",
-                            "notify.logging_on_run.telegram_chat", "notify.alert_on_error.enabled",
-                            "notify.alert_on_error.telegram_chat", "env", "copy_mode", "env.PGDATA", "env.PG_STAGING")
+    assert job.unstated == ("time_window.timeout", "env", "copy_mode", "env.PG_STAGING")
     assert job.active is True and job.time_window.timeout is None and job.copy_mode == "auto" and job.env == {}
+
+
+def test_a_script_driven_entry_that_leaves_out_what_its_model_requires_is_left_out(tmp_path):
+    # Since P4 the switch and the notify rules are the model's required fields: an entry without them is not
+    # loaded on a value it ran on - it is left out, by name, and the others of its file load.
+    entry = _script_entry()
+    for name in ("active", "notify"):
+        entry.pop(name)
+
+    loaded = _load_scripts(tmp_path, entry)
+
+    assert list(loaded) == []
+    [refused] = loaded.refused
+    assert refused["restore_id"] == "PG_TO_LAB" and "active: Field required" in refused["reason"]
+    assert "notify: Field required" in refused["reason"]
 
 
 def test_the_workflow_refuses_it_inside_that_entrys_run_naming_what_each_decides(tmp_path):
     entry = _script_entry()
-    entry.pop("active")
+    entry.pop("copy_mode")
     del entry["time_window"]["repeat_interval"]
 
     action, refused = workflow._entry_action(_load_script(tmp_path, entry), copy_only=False)
 
     assert action is None
-    assert "states no active, time_window.repeat_interval" in str(refused)
-    assert "active - whether the scheduler runs it at all" in str(refused)
+    assert "states no time_window.repeat_interval, copy_mode" in str(refused)
+    assert "copy_mode - " in str(refused)
     assert "how long after a run's start the next one is due" in str(refused)
     assert "upgrade-config" in str(refused)
     assert workflow._entry_action(_load_script(tmp_path, _script_entry()), copy_only=False) == ("restore", None)
@@ -224,76 +247,20 @@ def test_restore_by_id_refuses_it_before_anything_is_copied(monkeypatch, tmp_pat
 
 
 # --------------------------------------------------------------------------- #
-# A share-driven restore entry: the block above it states for it, the parser's table never does
-# --------------------------------------------------------------------------- #
-def _share_entry(**over) -> dict:
-    from tests.backup_restore.test_registering_a_backup_a_restore_and_an_os_login import _restore
-
-    entry = _restore(**over)
-    entry.update({"server_id": entry["source"].pop("id"), "target_server_id": entry["target"].pop("id"),
-                  "overwrite_existing": False, "action": "restore", "restore_from": "server",
-                  "integrity": {"copy_max_retry": 3}, "notify": copy.deepcopy(NOTIFY)})
-    return entry
-
-
-def _load_share(tmp_path, entry: dict, **block):
-    path = tmp_path / "restore_config.json"
-    path.write_text(json.dumps({"backup_restore": {**block, "restores": [entry]}}), encoding="utf-8")
-    return restore_config.load_restore_configs(path)[0]
-
-
-def test_a_share_driven_entry_is_read_as_written_not_with_the_parsers_table_under_it(tmp_path):
-    config = _load_share(tmp_path, _share_entry())
-
-    # It loads on the table - the instance, the timeouts - and says it stated none of it.
-    assert config.restore_sql_instance_on_vm == "localhost,1433" and config.sql_login_timeout_seconds == 60
-    assert {"target.sql_login_timeout_seconds", "copy_file_patterns", "copy_recent_hours", "full_backup_subdir",
-            "execution_mode", "checkdb_timeout_seconds", "tier"} <= set(config.unstated)
-    assert "target.sql_instance" not in config.unstated, "the target states it"
-
-
-def test_what_the_block_above_states_is_not_stated_for_an_entry_under_it(tmp_path):
-    entry = stated(_share_entry(), above={})
-    for name in ("copy_file_patterns", "copy_recent_hours", "full_backup_subdir"):
-        entry.pop(name)
-
-    assert _load_share(tmp_path, entry).unstated == ("copy_file_patterns", "copy_recent_hours", "full_backup_subdir")
-    # One place (1.518): the block above decides nothing - the entry states its own or is refused.
-    assert _load_share(tmp_path, entry, copy_file_patterns=["*.bak"], copy_recent_hours=192,
-                       full_backup_subdir="FULL").unstated == (
-        "copy_file_patterns", "copy_recent_hours", "full_backup_subdir")
-
-
-def test_a_flat_or_legacy_spelling_states_it_too(tmp_path):
-    entry = stated(_share_entry(), above={})
-    del entry["target"]["sql_instance"]
-    entry["restore_sql_instance_on_vm"] = "10.0.0.5,1433"
-
-    config = _load_share(tmp_path, entry)
-
-    assert config.unstated == () and config.restore_sql_instance_on_vm == "10.0.0.5,1433"
-
-
-def test_the_workflow_refuses_a_share_driven_entry_by_name(tmp_path):
-    action, refused = workflow._entry_action(_load_share(tmp_path, _share_entry()), copy_only=False)
-
-    assert action is None and "states no " in str(refused)
-    assert "target.sql_login_timeout_seconds - how long sqlcmd waits to log in" in str(refused)
-
-
-# --------------------------------------------------------------------------- #
 # A backup entry and its jobs: loads, says which, refused inside the job's own run
 # --------------------------------------------------------------------------- #
 def _backup_document(**job_over) -> dict:
-    job = {"job": "database", "script": "assets/backup/postgresql/pg_basebackup_database.sh",
+    job = {"job": "database", "level": "full", "script": "assets/backup/postgresql/pg_basebackup_database.sh",
            "databases": [], "all_databases": True, "time_window": dict(WINDOW),
            "notify": copy.deepcopy(NOTIFY), "active": True, "env": {}}
     job.update(job_over)
-    entry = {"backup_id": "PG_BASE", "db_type": "postgresql", "server_id": "PG-HOST", "backup_dir": "/backup/pg",
-             "cleanup_retention": 691200, "active": True, "env_secrets": {}, "scrub_files_per_run": 20,
-             "server_metadata": {"enabled": False}, "size_anomaly_factor": 3.0, "size_history_min": 5,
-             "backfill_settle_seconds": 600, "listing_timeout_seconds": 300, "stop_timeout_seconds": 120,
-             "hash_timeout_seconds": 3600, "jobs": [job]}
+    entry = whole("backup_entry", {
+        "backup_id": "PG_BASE", "db_type": "postgresql", "server_id": "PG-HOST", "backup_dir": "/backup/pg",
+        "cleanup_retention": 691200, "active": True, "env_secrets": {}, "scrub_files_per_run": 20,
+        "server_metadata": {"enabled": False}, "size_anomaly_factor": 3.0, "size_history_min": 5,
+        "backfill_settle_seconds": 600, "listing_timeout_seconds": 300, "stop_timeout_seconds": 120,
+        "hash_timeout_seconds": 3600, "late_hash_window_seconds": 1500,
+        "unrecorded_recover_window_seconds": 86400, "jobs": [job]})
     return {"backup_restore": {"backups": [entry]}}
 
 
@@ -303,22 +270,56 @@ def _jobs(tmp_path, document: dict):
     return backup_module.load_backup_jobs(path)
 
 
+def test_the_recover_window_is_not_below_the_late_hash_window(tmp_path):
+    """Between the two a run would be too old to hash and too old to record, and still neither: the entry is refused by
+    name, and the rest of the file loads."""
+    document = _backup_document()
+    document["backup_restore"]["backups"][0]["unrecorded_recover_window_seconds"] = 1499
+
+    loaded = _jobs(tmp_path, document)
+
+    assert list(loaded) == []
+    assert "PG_BASE: unrecorded_recover_window_seconds (1499) is below late_hash_window_seconds (1500)" in str(
+        loaded.refused)
+
+
+def test_no_recovery_window_is_a_number_of_this_code():
+    """The operator, 2026-12-17: *the two numbers follow a concrete config in the JSON - no hard code*. What
+    upgrade-config writes is the reference's ``upgrade_writes``; a job built without them holds none."""
+    import re
+
+    from dbabrain.lib import shared_objects
+    from dbabrain.lib.paths import PACKAGE_DIR
+
+    windows = ("late_hash_window_seconds", "unrecorded_recover_window_seconds")
+    assert [S.ran_on(name, {}, kind=S.BACKUP_ENTRY) for name in windows] == [
+        shared_objects.upgrade_writes("backup_entry", name) for name in windows]
+    stated = re.compile(r"(?i)(late_hash|unrecorded_recover)_window(_seconds)?\W[^\n]{0,60}?\b\d{3,}\b")
+    found = [f"{path.name}: {match.group(0)}" for folder in ("backup_restore", "lib")
+             for path in (PACKAGE_DIR / folder).rglob("*.py") if path.name not in ("models.py", "cli_types.py")
+             for match in stated.finditer(path.read_text(encoding="utf-8"))]
+    assert not found, found
+
+
 def test_a_backup_job_and_its_entry_say_what_they_left_out(tmp_path):
     document = _backup_document()
     job_record = document["backup_restore"]["backups"][0]["jobs"][0]
-    del job_record["time_window"]["timeout"], job_record["env"]
-    del document["backup_restore"]["backups"][0]["scrub_files_per_run"]
+    # A job's env and an entry's scrub are their models' required fields since P4 (a record without one is left
+    # out): what still loads on what it ran on is a field the model leaves to the stated rules.
+    del job_record["time_window"]["timeout"]
+    del document["backup_restore"]["backups"][0]["size_history_min"]
 
     [job] = _jobs(tmp_path, document)
 
-    assert job.unstated == ("time_window.timeout", "env")
-    assert job.entry_unstated == ("scrub_files_per_run",)
-    assert job.time_window.timeout is None and job.scrub_files_per_run == 20, "it loads on what it ran on"
+    assert job.unstated == ("time_window.timeout",)
+    assert job.entry_unstated == ("size_history_min",)
+    assert job.time_window.timeout is None and job.size_history_min == 5, "it loads on what it ran on"
     assert _jobs(tmp_path, _backup_document())[0].unstated == ()
 
 
-def test_the_backup_run_refuses_that_job_before_anything_reaches_the_host_and_runs_the_rest(monkeypatch):
-    from tests.backup_restore.test_an_async_run_never_repeats_a_job_another_run_finished import _backup_job, _Store
+def test_the_backup_run_refuses_that_job_before_anything_reaches_the_host_and_runs_the_rest(monkeypatch, tmp_path):
+    from tests.backup_restore.test_an_async_run_never_repeats_a_job_another_run_finished import (_backup_job,
+                                                                                                    _catalog, _Store)
 
     silent = dataclasses.replace(_backup_job("SILENT"), unstated=("time_window.timeout",))
     whole_entry = dataclasses.replace(_backup_job("ENTRY"), entry_unstated=("active",))
@@ -333,8 +334,7 @@ def test_the_backup_run_refuses_that_job_before_anything_reaches_the_host_and_ru
     monkeypatch.setattr(backup_module.schedule, "reap_stale_runs", lambda **k: [])
     monkeypatch.setattr(backup_module, "load_backup_jobs", lambda _p: [silent, whole_entry, fine])
     monkeypatch.setattr(backup_module, "export_for_backup", lambda *a, **k: None)
-    monkeypatch.setattr(backup_module, "_open_catalog", lambda _config: SimpleNamespace(
-        record_backup=lambda **_k: 1, last_file_name=lambda **_k: ""))
+    _catalog(monkeypatch, tmp_path)
 
     def resolve(item, **_k):
         executed.append(item.backup_id)
@@ -352,11 +352,13 @@ def test_the_backup_run_refuses_that_job_before_anything_reaches_the_host_and_ru
     assert executed[:2] == ["FINE", "FINE ran"], "neither refused job reached its host"
     assert not [step for step in executed if step.startswith(("SILENT", "ENTRY"))]
     assert summary["failed"] == 2 and summary["succeeded"] == 1
-    # The reason is in the run's own message - the one backup.log and the alert carry.
-    assert any("SILENT/full finished: error - backup job SILENT/full states no time_window.timeout" in line
+    # The reason is in the run's own message - the one backup.log and the alert carry: its step 0 refused it
+    # (2.5.0, item 2.2.0.5).
+    assert any(line.startswith("0. Plan: FAILED") and "backup job SILENT/full states no time_window.timeout" in line
                for line in said), said
-    assert any("backup entry ENTRY states no active, so a default nobody can read in the entry would decide: "
-               "active - whether the scheduler runs it at all" in line for line in said), said
+    assert any(line.startswith("0. Plan: FAILED") and "backup entry ENTRY states no active, so a default nobody can "
+               "read in the entry would decide: active - whether the scheduler runs it at all" in line
+               for line in said), said
 
 
 def test_the_entrys_repository_copy_is_refused_with_it():
@@ -372,15 +374,17 @@ def test_the_entrys_repository_copy_is_refused_with_it():
     assert offload.refusal(dataclasses.replace(entry, jobs=(_backup_job("PG"),))) == ""
 
 
-def test_a_dry_run_says_which_job_its_run_would_refuse(monkeypatch):
-    from tests.backup_restore.test_an_async_run_never_repeats_a_job_another_run_finished import _backup_job, _Store
+def test_a_dry_run_says_which_job_its_run_would_refuse(monkeypatch, tmp_path):
+    from tests.backup_restore.test_an_async_run_never_repeats_a_job_another_run_finished import (_backup_job,
+                                                                                                    _catalog, _Store)
 
     silent = dataclasses.replace(_backup_job("SILENT"), unstated=("env",))
     _Store.rows = []
     monkeypatch.setattr(backup_module, "DbaBrainStore", _Store)
     monkeypatch.setattr(backup_module.schedule, "reap_stale_runs", lambda **k: [])
     monkeypatch.setattr(backup_module, "load_backup_jobs", lambda _p: [silent, _backup_job("FINE")])
-    monkeypatch.setattr(backup_module, "_open_catalog", lambda _config: None)
+    # A dry run is step 0 alone, and step 0 reads the kinds' lists from the store (2.5.0, item 2.2.0.5).
+    _catalog(monkeypatch, tmp_path)
 
     summary = workflow_module.run_backup(app_config=SimpleNamespace(sqlite_path=":memory:"), config_path="x",
                                        dry_run=True)
@@ -399,8 +403,9 @@ def _silent_document() -> dict:
         "time_window": {"from_hour": 1, "to_hour": 4},
         "backups": [{"backup_id": "MSSQL", "db_type": "sqlserver", "server_id": "S", "backup_dir": "/b",
                      "notify": {"logging_on_run": {"enabled": False, "telegram_chat": "backup", "chat_id": "-100"}},
-                     "jobs": [{"job": "full", "time_window": {"repeat_interval": 86400}},
-                              {"job": "log", "notify": {"logging_on_run": True}}]}],
+                     # The one thing a job must say for its level to be read (2.5.0, Q10): its BACKUP_LEVEL.
+                     "jobs": [{"job": "full", "env": {"BACKUP_LEVEL": "FULL"}, "time_window": {"repeat_interval": 86400}},
+                              {"job": "log", "env": {"BACKUP_LEVEL": "LOG"}, "notify": {"logging_on_run": True}}]}],
         "restores": [{"restore_id": "SCRIPT", "script": "s", "db_type": "postgresql", "server_id": "A",
                       "target_server_id": "B", "target_backup_dir": "/opt/db_ops/staging/s"},
                      {"restore_id": "SHARE", "source": {},
@@ -424,7 +429,9 @@ def test_upgrade_config_writes_what_each_record_had_been_running_on():
     assert full["notify"]["logging_on_run"] == {"enabled": False, "telegram_chat": "backup", "chat_id": "-100"}
     assert full["notify"]["alert_on_error"] == {"enabled": True, "telegram_chat": "", "chat_id": ""}
     assert log["notify"]["logging_on_run"] == {"enabled": True, "telegram_chat": "backup", "chat_id": "-100"}
-    assert full["active"] is True and full["env"] == {}
+    assert full["active"] is True and full["env"] == {"BACKUP_LEVEL": "FULL"}
+    # Its level, from its BACKUP_LEVEL - never from its name.
+    assert (full["level"], log["level"]) == ("full", "log")
     assert backup["active"] is True and backup["env_secrets"] == {} and backup["scrub_files_per_run"] == 20
     assert backup["server_metadata"] == {"enabled": False}
     assert script["target_visible_dir"] == "/opt/db_ops/staging/s" and script["copy_mode"] == "auto"
@@ -547,19 +554,19 @@ def test_backup_database_takes_its_timeout_from_the_request_alone_and_zero_is_no
 # --------------------------------------------------------------------------- #
 # The registrars, the reference, the shipped example
 # --------------------------------------------------------------------------- #
-def test_restore_add_writes_every_field_into_a_new_entry_of_either_kind(tmp_path):
+def test_restore_add_writes_every_field_into_a_new_entry(tmp_path):
+    """One kind of restore entry since 2.2.0 (1.596): a script entry - an SMB entry is refused at registration."""
     from dbabrain.backup_restore import registration
-    from tests.backup_restore.test_registering_a_backup_a_restore_and_an_os_login import KEY, _restore, _script_restore
+    from tests.backup_restore.test_registering_a_backup_a_restore_and_an_os_login import KEY, _script_restore
 
-    registration.add_restore(_restore(), data_dir=tmp_path, key=KEY)
     registration.add_restore(_script_restore(env={"PG_PORT": "5433"}), data_dir=tmp_path, key=KEY)
     document = json.loads((tmp_path / "restore_config.json").read_text(encoding="utf-8"))
-    share, script = document["backup_restore"]["restores"]
+    [script] = document["backup_restore"]["restores"]
 
-    assert S.unstated(share) == () and S.unstated(script) == ()
-    assert share["target"]["sql_login_timeout_seconds"] == 60 and share["execution_mode"] == "sync"
-    # What it states is kept; the folders the restore had always run on are written beside it (1.518).
-    assert script["env"] == {"PG_PORT": "5433", "PGDATA": "/var/lib/postgresql/18/docker",
+    assert S.unstated(script) == ()
+    # What it states is kept; the staging the restore had always run on is written beside it (1.518) - the data
+    # directory is the target instance's since 2.2 (1.604), never the entry's.
+    assert script["env"] == {"PG_PORT": "5433",
                              "PG_STAGING": "/var/lib/postgresql/dbabrain_staging"}, "what it states is kept"
     assert script["time_window"]["timeout"] == 7200 and script["tier"] is None
 
@@ -606,9 +613,6 @@ def test_the_reference_calls_every_unconditional_one_required_and_says_why():
         "restore_entry": ("active", "time_window", "notify", "checkdb_timeout_seconds", "checkdb_jobs", "tier"),
         "backup_entry": ("active", "env_secrets", "scrub_files_per_run"),
         "backup_job": ("active", "env", "time_window", "notify"),
-        "restore_target": ("vm_platform", "sql_instance", "sql_container", "sql_login_timeout_seconds",
-                           "sql_query_timeout_seconds", "remote_command_timeout_seconds",
-                           "restore_command_timeout_seconds"),
         "restore_space_check": ("enabled",),
         "integrity": ("algorithm", "copy_retry_interval_seconds", "verify_source_before_copy", "uncatalogued",
                       "engine_verify_before_restore"),
@@ -625,7 +629,7 @@ def test_the_reference_says_where_a_conditional_one_is_required():
     for obj, name in (("restore_entry", "env"), ("restore_entry", "copy_mode"), ("restore_entry", "staging_marker"),
                       ("restore_entry", "target_visible_dir"), ("restore_entry", "server_metadata"),
                       ("restore_entry", "copy_recent_hours"), ("restore_entry", "execution_mode"),
-                      ("restore_space_check", "factor"), ("restore_source", "certificate_api_verify_tls"),
+                      ("restore_space_check", "factor"),
                       ("backup_entry", "server_metadata")):
         field = reference[obj][name]
         assert field["required"] is False, (obj, name)
@@ -661,3 +665,13 @@ def test_the_module_says_what_stays_optional_and_why():
                      "states ``sqlcmd_path``", "``space_check.measure_restore``",
                      "the ten bounds - a value or ``null``"):
         assert optional in said, optional
+
+
+def test_a_record_that_states_no_warning_rule_ran_on_its_own_failure_rule():
+    """Until 2026-12-18 a warning went by alert_on_error: that rule, as the record states it, is what the upgrade
+    writes - never the app's default, never the entry's for a job that states its own."""
+    record = {"script": "s", "notify": {"alert_on_error": {"enabled": False, "telegram_chat": "Error_Restore"}}}
+
+    assert S.ran_on("notify.alert_on_warning.enabled", record, kind=S.SCRIPT_RESTORE) is False
+    assert S.ran_on("notify.alert_on_warning.telegram_chat", record, kind=S.SCRIPT_RESTORE) == "error_restore"
+    assert "notify.alert_on_warning.enabled" in S.unstated(record, kind=S.SCRIPT_RESTORE)

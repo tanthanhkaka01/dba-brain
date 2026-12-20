@@ -12,7 +12,7 @@ server (e.g. lab VMs with no metrics) untouched.
 
 from __future__ import annotations
 from dbabrain.reports.server_series import QUERY_STORE_CODE  # noqa: F401 - one definition, see that module
-from dbabrain.reports.server_series import OS_DISK_NOT_A_VOLUME_ITEMS
+from dbabrain.reports.server_series import DISK_SIGNAL_CODE, DISK_SIGNAL_ITEM, OS_DISK_NOT_A_VOLUME_ITEMS, failing_disk
 from dbabrain.lib import data_sources
 from dbabrain.lib.coerce import as_float
 from dbabrain.lib.inventory_render import (  # moved to common: shared with control
@@ -28,8 +28,9 @@ import re
 from pathlib import Path
 
 from dbabrain.lib import backup_policy
-from dbabrain.reports import protection, workload
-from dbabrain.lib import health_model, report_windows
+from dbabrain.reports import backup_catalog_sections, protection, server_health, workload
+from dbabrain.lib import health_model, page_rules as rule_table, report_windows, severity_map, target_flags
+from dbabrain.reports.page_texts import page_rules
 from dbabrain.db.metric_store import MetricStore
 from dbabrain.lib.timezone import display_now, file_stamp, format_display
 
@@ -102,8 +103,8 @@ HEALTH_CODES = [
 
 CONFIG_RULES = {
     "cost threshold for parallelism":
-        (lambda v: as_float(v) is not None and as_float(v) <= 5,
-         "cost threshold for parallelism={v} is low (default 5); consider 30-50 for DW workloads"),
+        (lambda v: as_float(v) is not None and as_float(v) <= page_rules()["cost_threshold_for_parallelism"]["finding_at"],
+         "cost threshold for parallelism={v} is low (default 5); consider {advised} for DW workloads"),
     "backup compression default":
         (lambda v: v == "0", "backup compression default=0; consider enabling backup compression"),
     "optimize for ad hoc workloads":
@@ -223,13 +224,14 @@ def parse_os_kv(message):
 # Load + index metrics
 # --------------------------------------------------------------------------- #
 def load_metrics(store_source, days: int) -> list[dict]:
-    """Health-overlay rows, read through :class:`MetricStore`.
+    """Health-overlay rows, read through :class:`MetricStore`: each metric's newest collection, which is all
+    :func:`index_by_server` keeps.
 
     ``store_source`` is anything a store accepts - a config (follows the declared backend), a
     ``StoreTarget``, or a plain SQLite path (which still means SQLite, so existing callers and tests
     keep working). This used to open SQLite directly, which tied the report to one backend.
     """
-    return MetricStore(store_source).fetch_health_metrics(codes=list(HEALTH_CODES), days=int(days))
+    return MetricStore(store_source).fetch_newest_collections(codes=list(HEALTH_CODES), days=int(days))
 
 
 def index_by_server(rows: list[dict]):
@@ -1165,7 +1167,7 @@ def build_config_warnings(code_map):
     for name, row in items_for(code_map, "SQL_CONFIGURATION"):
         rule = CONFIG_RULES.get(name)
         if rule and rule[0](row["metric_value"]):
-            warnings.append(rule[1].format(v=row["metric_value"]))
+            warnings.append(rule[1].format(v=row["metric_value"], advised=rule_table.cost_range(page_rules())))
     warnings.extend(_compat_level_warnings(code_map))
     return sorted(warnings)
 
@@ -1555,9 +1557,14 @@ def build_os_health(code_map):
         out.sort(key=lambda entry: (entry.get(rank_key) is None, -(entry.get(rank_key) or 0)))
         return out
 
+    # A signal row (signal:storage ...) is graded by what its events say and its message is the finding - a
+    # bad block, where, what to do; a log row is context, its top ids the detail (2.5.0.2: the page drew a
+    # CRITICAL signal:storage as one more amber "500 error events" chip with no word of the bad blocks).
     events = [
         {"log": item, "count": _to_int(row["metric_value"]), "status": row["status"] or "",
-         "detail": parse_os_kv(row["message"]).get("top", "")}
+         "signal": item.startswith("signal:"),
+         "detail": (str(row["message"] or "") if item.startswith("signal:")
+                    else parse_os_kv(row["message"]).get("top", ""))}
         for item, row in sorted(latest_items_for(code_map, "OS_EVENTLOG_CRITICAL"))
     ]
 
@@ -1569,6 +1576,8 @@ def build_os_health(code_map):
         "cpu": cpu,
         "memory": memory,
         "disks": disks,
+        # What the host's log says of the disks under them (2.5.0.6) - None when nothing.
+        "failing_disk": failing_disk(one(code_map, DISK_SIGNAL_CODE, DISK_SIGNAL_ITEM)),
         "network": network,
         "services": services,
         "top_cpu": processes("OS_PROCESS_TOP_CPU", "cpu_percent"),
@@ -1721,7 +1730,7 @@ def build_engine_facts(code_map) -> list[dict]:
 
 def build_server_overlay(server_id, ip, code_map, severity=None, problems=None,
                          freshness=None, workload_rows=None, environment="",
-                         edition_rule=None, vault=None):
+                         edition_rule=None, vault=None, damaged=None, unwatched=None):
     # When these blocks were true. Everything below is derived from metrics, so one stamp
     # covers them all — and a server the overlay never reaches keeps its old blocks with no
     # stamp at all, which is exactly how the report tells "live" from "last known".
@@ -1772,6 +1781,11 @@ def build_server_overlay(server_id, ip, code_map, severity=None, problems=None,
         "config_warnings": build_config_warnings(code_map),
         "os_health": build_os_health(code_map),
         "inventory_status": build_inventory_status(code_map),
+        # The two facts the server page's verdict counts that no metric carries (2.4.0.2), built by the same
+        # functions so the two pages cannot disagree: the damaged backup files inside their restore window
+        # (backup_catalog_sections.damaged_breaks), each with its sentence; and whether the OS is watched.
+        "damaged_backups": [{**item, "said": server_health.damaged_said(item)} for item in damaged or []],
+        "os_unwatched": ({**unwatched, "said": server_health.unwatched_said(unwatched)} if unwatched else {}),
     }
 
 
@@ -1802,13 +1816,16 @@ def _freshness_block(rows: list[dict], *, now: int, days: int) -> dict:
 
 
 def build_metric_problems(rows: list[dict], *, now: int | None = None, platform: object = "",
-                          db_type: object = "") -> list[dict]:
+                          db_type: object = "", metrics_config: dict | None = None) -> list[dict]:
     """The grouped problem list for one server, from the store's current-snapshot rows.
 
     Same shape, same severities and same actions as the per-server page's ``problems`` — see
     :func:`dbabrain.lib.health_model.group_findings`. The fleet page renders this instead of
     re-deriving findings from a hand-picked subset of signals, which is what left 42 current
     blocked sessions and a 95 ms latency finding with no Priority Attention card of their own.
+
+    ``metrics_config``: the server's ``db_instances.json`` ``metrics`` - each finding whose alert its severity_map
+    lowers carries ``silencedTo`` (2.4.0.3), as on the server page (``server_health.mark_silenced``).
     """
     from dbabrain.reports.server_report import metric_action_for, metric_label  # noqa: PLC0415 - same app, avoids a cycle
 
@@ -1831,9 +1848,11 @@ def build_metric_problems(rows: list[dict], *, now: int | None = None, platform:
             "value": (_error_summary(row.get("message")) if item == health_model.COLLECTOR_ITEM
                       else (f"{text} {unit}".strip() if text else "—")),
             "severity": health_model.current_severity(
-                code=code, status=row.get("status"), value=value),
+                code=code, item=item, status=row.get("status"), value=value, rules=page_rules()),
             "message": str(row.get("message") or ""),
             "lastText": text,
+            "silencedTo": (health_model.silenced_to(row.get("status"), severity_map.alert_level(
+                metrics_config, code, row.get("metric_item") or None, row.get("status"))) if metrics_config else ""),
             # Worded for THIS server's operating system and engine, and saying whom it is for: the
             # fleet page merges one metric across servers, and a Windows host and a Linux one read
             # different sentences (it was the code's one sentence for every platform, 2026-11-13).
@@ -1846,10 +1865,11 @@ def build_metric_problems(rows: list[dict], *, now: int | None = None, platform:
 def _windowed(server_id: str, row: dict, history: dict) -> dict:
     """``row`` judged on its window of stored rows, when it is one a page judges so."""
     code, item = str(row.get("metric_code") or ""), str(row.get("metric_item") or "")
-    if not report_windows.is_judged(code, item):
+    rules = page_rules()
+    if not report_windows.is_judged(code, item, rules):
         return row
     return report_windows.rejudged_row(
-        row, report_windows.history_for(history, server_id, code, item))
+        row, report_windows.history_for(history, server_id, code, item, rules), rules)
 
 
 def _os_family(code_map: dict) -> str:
@@ -1908,6 +1928,43 @@ def _vault_thumbprints(store_source) -> dict[str, set[str]] | None:
         return None
 
 
+def _damaged_by_server(store_source, *, now: int) -> dict[str, list[dict]]:
+    """``server_id -> damaged_breaks`` for every server with a damaged backup file (2.4.0.2): the catalog read once,
+    each such server's files and retention after. ``{}`` when the catalog could not be read - said nowhere as zero,
+    since the page then shows no column of it rather than a count it did not make."""
+    from dbabrain.db.backup_catalog import BackupCatalogStore  # noqa: PLC0415 - only this block reads it
+
+    try:
+        catalog = BackupCatalogStore(store_source)
+        by_server: dict[str, list[dict]] = {}
+        for row in catalog.damaged_files():
+            by_server.setdefault(str(row.get("server_id") or ""), []).append(row)
+        return {sid: backup_catalog_sections.load_damaged(catalog, rows, retention=catalog.retention_by_entry(
+                    server_id=sid), now=now) for sid, rows in by_server.items()}
+    except Exception:  # noqa: BLE001 - a store without the catalog: the page is built without the column.
+        return {}
+
+
+def _records_by_server() -> dict[str, dict]:
+    """``server_id (lower case) -> its db_instances.json record``, today's; ``{}`` when it cannot be read."""
+    try:
+        return {str(item.get("server_id") or "").lower(): item for item in data_sources.load_db_instances()
+                if isinstance(item, dict)}
+    except Exception:  # noqa: BLE001 - a page without the switches still says what was read.
+        return {}
+
+
+def _unwatched_by_server(records: dict[str, dict]) -> dict[str, dict]:
+    """``server_id (lower case) -> server_health.os_unwatched`` from today's records."""
+    out = {}
+    for record in records.values():
+        state = server_health.os_unwatched(server_health.collection_state(record),
+                                           os_collector=target_flags.OS_COLLECTOR_TYPE)
+        if state:
+            out[str(record.get("server_id") or "").lower()] = state
+    return out
+
+
 def build_inventory_health(*, sqlite_path, config=None, output_dir=None, days=2,
                            date=None, logger=None, environments=None) -> dict:
     rows = load_metrics(sqlite_path, int(days))
@@ -1921,21 +1978,22 @@ def build_inventory_health(*, sqlite_path, config=None, output_dir=None, days=2,
     # collection, which is right for a current-state overlay and is exactly what a rate cannot be
     # computed from — so these rows are read whole, and capped at their own window so the fleet
     # page's `days` cannot decide how much history of a 15-minute metric gets loaded.
+    rules = page_rules()
     workload_rows: dict[str, list[dict]] = {}
-    for row in store.fetch_health_metrics(codes=workload.WORKLOAD_CODES, days=workload.WORKLOAD_DAYS):
+    for row in store.fetch_health_metrics(codes=workload.WORKLOAD_CODES, days=rules["read_back_seconds"]["workload"] / 86400):
         workload_rows.setdefault(str(row.get("server_id") or row.get("ip") or ""), []).append(row)
     severity = store.fetch_severity_by_server(days=int(days))
-    problem_rows = store.fetch_current_problems(days=int(days))
+    problem_rows = store.fetch_current_problems(days=int(days), judged_codes=rule_table.graded_codes(rules))
     # Disk latency, page life expectancy, CPU, the disk queue and the wait sample are judged here
-    # on the last hour of their stored rows, as the server page judges them - not on the newest
+    # on the graded window of their stored rows (page_rules), as the server page judges them - not on the newest
     # row, which for disk latency is the average since the engine started and for the others one
     # sample (dbabrain.lib.report_windows). Both places a newest row is read from are rewritten:
     # the snapshot the overlay's columns come from, and the problem list.
     window_history = report_windows.history_by_item(store.fetch_health_metrics(
-        codes=list(report_windows.HISTORY_CODES), days=report_windows.HISTORY_DAYS))
+        codes=report_windows.history_codes(rules), days=rule_table.widest_seconds(rules) / 86400), rules)
     for sid, (_ip, code_map) in servers.items():
         for key, row in list(code_map.items()):
-            if report_windows.is_judged(str(key[0] or ""), str(key[1] or "")):
+            if report_windows.is_judged(str(key[0] or ""), str(key[1] or ""), rules):
                 code_map[key] = _windowed(sid, row, window_history)
     problem_rows = {sid: [_windowed(sid, row, window_history) for row in rows]
                     for sid, rows in problem_rows.items()}
@@ -1945,13 +2003,16 @@ def build_inventory_health(*, sqlite_path, config=None, output_dir=None, days=2,
     for sid, (_ip, code_map) in servers.items():
         listed = {(row.get("metric_code"), row.get("metric_item")) for row in problem_rows.get(sid, [])}
         extra = [row for key, row in code_map.items()
-                 if report_windows.is_sustained(str(key[0] or ""), str(key[1] or ""))
+                 if report_windows.is_held(str(key[0] or ""), str(key[1] or ""), rules)
                  and (row.get("metric_code"), row.get("metric_item")) not in listed
                  and health_model.severity_of(str(row.get("status") or "")) != "OK"]
         if extra:
             problem_rows.setdefault(sid, []).extend(extra)
     freshness_rows = store.fetch_metric_freshness(days=int(days))
     now = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+    damaged = _damaged_by_server(sqlite_path, now=now)
+    records = _records_by_server()
+    unwatched = _unwatched_by_server(records)
     overlay_servers = [
         build_server_overlay(
             sid, ip, code_map, severity.get(sid),
@@ -1959,12 +2020,15 @@ def build_inventory_health(*, sqlite_path, config=None, output_dir=None, days=2,
                 problem_rows.get(sid, []), now=now,
                 # The OS as the collector read it on the host, else the inventory's stated platform.
                 platform=_os_family(code_map) or engines.get(sid, ("", ""))[1],
-                db_type=engines.get(sid, ("", ""))[0]),
+                db_type=engines.get(sid, ("", ""))[0],
+                metrics_config=(records.get(sid.lower()) or {}).get("metrics")),
             freshness=_freshness_block(freshness_rows.get(sid, []), now=now, days=int(days)),
             workload_rows=workload_rows.get(sid, []),
             environment=environments.get(sid, ""),
             edition_rule=edition_rule,
             vault=None if vault is None else vault.get(sid, set()),
+            damaged=damaged.get(sid, []),
+            unwatched=unwatched.get(sid.lower(), {}),
         )
         for sid, (ip, code_map) in sorted(servers.items())
     ]

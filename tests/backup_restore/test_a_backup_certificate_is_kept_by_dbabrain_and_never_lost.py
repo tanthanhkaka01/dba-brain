@@ -388,28 +388,3 @@ def test_both_backup_scripts_skip_the_export_of_a_held_thumbprint_and_warn_on_an
     assert T.HELD_ENV in text and "is kept by dbabrain - not exported" in text
     assert "which dbabrain" in text and "take it with take-certificate" in text
 
-
-def test_a_restore_reads_the_pair_from_the_vault(monkeypatch):
-    from dbabrain.backup_restore import certificate as C
-
-    monkeypatch.setattr(C, "resolve_password_ref", lambda ref: "the pvk password")
-    monkeypatch.setattr(C, "_pair_from_vault", lambda config, name: (CER, PVK, {"certificate_id": 1, "thumbprint": "t"}))
-    config = SimpleNamespace(restore_id="R", source_id="SRV-01",
-                             backup_certificate=SimpleNamespace(name="dbabrain_backup_cert", password_ref="P", source_dir=""))
-
-    pair = C.read_backup_certificate_pair(config)
-
-    assert base64.b64decode(pair.certificate_base64) == CER and base64.b64decode(pair.private_key_base64) == PVK
-    assert pair.thumbprint == hashlib.sha1(CER).hexdigest()  # noqa: S324
-
-
-def test_a_restore_never_falls_back_to_the_share_when_the_vault_holds_nothing(monkeypatch):
-    """0.37.0, the operator: kept in dbabrain only - nothing beside the backups is read."""
-    from dbabrain.backup_restore import certificate as C
-
-    monkeypatch.setattr(C, "resolve_password_ref", lambda ref: "pw")
-    monkeypatch.setattr(C, "_pair_from_vault", lambda config, name: None)
-    config = SimpleNamespace(restore_id="R", source_id="SRV-01",
-                             backup_certificate=SimpleNamespace(name="c", password_ref="P", source_dir=""))
-    with pytest.raises(Exception, match="take-certificate"):
-        C.read_backup_certificate_pair(config)

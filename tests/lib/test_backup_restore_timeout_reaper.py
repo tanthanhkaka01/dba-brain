@@ -227,30 +227,3 @@ def test_no_timeout_alert_is_sent_for_a_run_that_finished(store, tmp_path, monke
         sent = conn.execute("SELECT message_text FROM telegram_send_messages").fetchall()
     assert not [text for (text,) in sent if "timed out" in text]
 
-
-def test_reaping_runs_before_the_due_check_in_the_scheduler(tmp_path, monkeypatch):
-    """A stale row must be closed in the same cycle that notices it, not left for whenever
-    someone next reads the table."""
-    from dbabrain.backup_restore import workflow as wf
-
-    calls: list[str] = []
-    monkeypatch.setattr(wf, "load_restore_configs", lambda _p: [])
-    monkeypatch.setattr(wf, "load_script_restores", lambda _p: [])
-    monkeypatch.setattr(schedule, "reap_stale_runs", lambda **kw: calls.append("reap") or [])
-    monkeypatch.setattr(wf, "select_due_restores", lambda **kw: calls.append("due") or [])
-
-    class _Store:
-
-        @classmethod
-        def from_config(cls, config, **kwargs):
-            """Store doubles must offer the same constructor contract as the real classes."""
-            return cls(getattr(config, 'sqlite_path', None))
-        def __init__(self, *_a, **_k): pass
-        def fetch_latest_job_runs_by_job_code(self): return {}
-        def fetch_running_job_runs(self, _prefix=""): return []
-
-    monkeypatch.setattr(wf, "DbaBrainStore", _Store)
-
-    wf.run_scheduled_restores(app_config=_Config(tmp_path / "r.sqlite"), config_path="x.json")
-
-    assert calls == ["reap", "due"]

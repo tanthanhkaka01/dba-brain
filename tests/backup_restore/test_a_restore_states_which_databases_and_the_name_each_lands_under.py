@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import landing_of
+from conftest import landing_of, whole
 from conftest import stated as stated_fields
 
 from dbabrain.backup_restore import restore_by_id, workflow
@@ -144,7 +144,7 @@ def _entry(**over) -> dict:
     entry.update(over)
     # And every other field that decides its run (1.366, the operator's second word), as upgrade-config
     # writes them.
-    return stated_fields(entry)
+    return whole("restore_entry", stated_fields(entry))
 
 
 def _load(tmp_path, entry: dict):
@@ -200,10 +200,12 @@ def test_the_old_script_still_gets_its_list_built_from_the_statement(tmp_path):
 # --------------------------------------------------------------------------- #
 # The plan: listed by the backup's name, restored under the entry's
 # --------------------------------------------------------------------------- #
+# With their header LSNs: the chain is read by them (2.2.0, 1.592).
 FULL = {"path": "/s/HR/FULL/HR_FULL_20261112_010000Z.bak", "database_name": "HR", "kind": "full",
-        "finished_at": "2026-11-12 01:00:40"}
+        "finished_at": "2026-11-12 01:00:40", "first_lsn": 100, "last_lsn": 200, "checkpoint_lsn": 150}
 LOGS = [{"path": f"/s/HR/LOG/HR_LOG_20261112_0{hour}0000Z.trn", "database_name": "HR", "kind": "log",
-         "finished_at": f"2026-11-12 0{hour}:00:05"} for hour in (2, 3)]
+         "finished_at": f"2026-11-12 0{hour}:00:05", "first_lsn": hour * 100, "last_lsn": hour * 100 + 100}
+        for hour in (2, 3)]
 
 
 def _plan(monkeypatch, landing, *, moment="", overwrite=False):

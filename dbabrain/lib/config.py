@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib import errors
 import json
 import os
@@ -101,7 +102,13 @@ def resolve_config_path(app_name: str, cli_path: str | Path | None = None) -> Pa
 
 
 def _print_config_source(app_name: str, source: str, path: Path) -> None:
-    print(f"[dbabrain.config] app={app_name} source={source} config={path}", file=sys.stderr)
+    # For the logs: a run the daemon starts, or any output kept, says which config it read. A person at a console
+    # reads it mixed into every answer (ORD 535 P06, the tanthanhkaka02 run: ai-ask, ai-show, db timezone), so
+    # a terminal is not told - `dbabrain db store-info` answers the same question when asked.
+    stream = sys.stderr
+    if getattr(stream, "isatty", None) and stream.isatty():
+        return
+    print(f"[dbabrain.config] app={app_name} source={source} config={path}", file=stream)
 
 
 @dataclass(frozen=True)
@@ -267,6 +274,12 @@ class PostgresStoreConfig:
         return template.replace("{password}", quote(self.resolved_password(key), safe=""))
 
 
+#: The store's field naming how old a job_runs row is before it moves (2.3, audit 2026-12-17 F2) - defined beside
+#: the upgrade step that states it: ``earlier_defaults`` importing this module made every ``common`` module
+#: reaching ``json_io`` count as reading the config (tests/tree/test_common_layers.py).
+from dbabrain.lib.earlier_defaults import JOB_RUNS_ARCHIVE_FIELD  # noqa: E402 - one definition
+
+
 @dataclass(frozen=True)
 class StoreConfig:
     """Where dbabrain keeps its *own* data — the answer to "sqlite or postgres?".
@@ -281,6 +294,10 @@ class StoreConfig:
     # Where the declaration came from; None when no store config file was found and the
     # legacy config.json ``sqlite_path`` supplied the answer.
     config_file: Path | None = None
+    # How old a job_runs row is, in seconds, before the daemon moves it to job_runs_history (2.3,
+    # audit 2026-12-17 F2: it was a constant of 15 days in jobs/daemon.py). None is "not configured":
+    # nothing moves. `upgrade-config` (step job-runs-archive) writes 1296000, what ran before.
+    job_runs_archive_after_seconds: int | None = None
 
     @property
     def is_sqlite(self) -> bool:
@@ -349,6 +366,30 @@ class ClusterNode:
     #: app logs in with it - sealed, its passphrase from passphrases.json - and the password above is
     #: still what `sudo -S` is fed. Empty: a password login, as before.
     key_file: str = ""
+    #: The SSH port the control app reaches this node on (2.2.0): a worker in WSL on a Windows host
+    #: listens beside Windows' own OpenSSH on 22, and every control command had to be given
+    #: --port by hand. An explicit --port still wins.
+    port: int = 22
+
+
+class NodePortInvalid(errors.InvalidConfig):
+    """A master/worker node whose ``port`` is not a port number. Its own class so the control app,
+    which reads config.json as optional, says this instead of "no worker node in config.json"."""
+
+
+def _node_port(item: dict[str, Any], node_id: str) -> int:
+    """``port`` of one master/worker node: 22 when absent; anything but a port number is refused
+    by name - a control command must not quietly try 22 on a node that said otherwise."""
+    raw = item.get("port")
+    if raw is None or raw == "":
+        return 22
+    try:
+        port = int(raw)
+    except (TypeError, ValueError):
+        port = 0
+    if isinstance(raw, bool) or not 1 <= port <= 65535 or str(raw).strip() != str(port):
+        raise NodePortInvalid(f"config.json node {node_id!r}: port must be a number 1-65535, got {raw!r}.")
+    return port
 
 
 #: Days a file under ``<runtime_dir>/output`` is kept. A file is sent to Telegram within minutes of
@@ -436,7 +477,8 @@ def _parse_cluster_nodes(raw_list: Any) -> tuple[ClusterNode, ...]:
                                          description=str(item.get("description", "")),
                                          user=str(item.get("user") or item.get("ssh_user") or "").strip(),
                                          password_ref=str(item.get("password_ref") or item.get("password_env") or "").strip(),
-                                         key_file=str(item.get("key_file") or "").strip()))
+                                         key_file=str(item.get("key_file") or "").strip(),
+                                         port=_node_port(item, node_id)))
         elif isinstance(item, str) and item.strip():
             nodes.append(ClusterNode(node_id=item.strip(), host=item.strip()))
     return tuple(nodes)
@@ -707,7 +749,21 @@ def _load_store_config(
         sqlite=sqlite,
         postgresql=_parse_postgres_store(settings.get(POSTGRESQL_BACKEND), store_dir=store_path.parent),
         config_file=store_path if file_settings else None,
+        job_runs_archive_after_seconds=_job_runs_archive_after_seconds(settings, source=store_path),
     )
+
+
+def _job_runs_archive_after_seconds(settings: dict[str, Any], *, source: Path) -> int | None:
+    """``job_runs_archive_after_seconds``: absent is None (not configured, named by the daemon); anything but
+    a whole number of seconds above 0 is refused - a word or 0 would otherwise stop or flood the move unseen."""
+    if JOB_RUNS_ARCHIVE_FIELD not in settings:
+        return None
+    value = settings[JOB_RUNS_ARCHIVE_FIELD]
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{source}: {JOB_RUNS_ARCHIVE_FIELD} must be a whole number of seconds above 0 "
+                         f"(how old a job_runs row is before the daemon moves it to job_runs_history); "
+                         f"got {value!r}. Leave it out for no move.")
+    return value
 
 
 def _parse_sqlite_store(raw: Any, *, fallback_path: Path) -> SqliteStoreConfig:
@@ -847,8 +903,7 @@ def _load_telegram_settings(raw: dict[str, Any], *, base_dir: Path) -> dict[str,
 def _load_json_object(path: Path | None) -> dict[str, Any]:
     if path is None or not path.exists():
         return {}
-    with path.open("r", encoding="utf-8-sig") as file:
-        data = json.load(file)
+    data = load_json_file(path)
     if not isinstance(data, dict):
         raise errors.InvalidConfig(f"Config file must be a JSON object: {path}")
     return data
@@ -858,8 +913,7 @@ def _load_telegram_bot_config(path: Path | None) -> dict[str, Any]:
     if path is None or not path.exists():
         return {}
 
-    with path.open("r", encoding="utf-8-sig") as file:
-        data = json.load(file)
+    data = load_json_file(path)
 
     if not isinstance(data, dict):
         raise errors.InvalidConfig(f"Telegram bot config must be a JSON object: {path}")
@@ -910,8 +964,7 @@ def _load_telegram_groups_file(path: Path | None) -> dict[str, str]:
     # of that file; `level_chat_map` is read here because it is config wiring, not a group record.
     from dbabrain.lib import data_sources
 
-    with path.open("r", encoding="utf-8-sig") as file:
-        data = json.load(file)
+    data = load_json_file(path)
 
     groups: dict[str, str] = {}
 

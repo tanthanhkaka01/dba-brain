@@ -13,6 +13,7 @@ Run from the dbabrain project root:
 """
 from __future__ import annotations
 
+from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib import errors
 import argparse
 import json
@@ -43,7 +44,7 @@ def now_iso() -> str:
 
 
 def load_json(p: Path) -> dict:
-    return json.loads(p.read_text(encoding="utf-8"))
+    return load_json_file(p)
 
 
 def _run(cmd: list, timeout: int = 1800, cwd: Path | None = None,

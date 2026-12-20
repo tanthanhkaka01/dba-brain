@@ -39,6 +39,7 @@ from dbabrain.lib import integrity
 from dbabrain.lib import verified_cleanup as rules
 from dbabrain.backup_restore.events import emit_backup_restore_event
 from dbabrain.lib.backupfiles_retention import AGE, DEFAULT_RETENTION_DAYS
+from dbabrain.lib.declared import declared
 from dbabrain.db.job_runs import JobRun
 from dbabrain.db.store import DbaBrainStore, utc_now_text
 
@@ -163,6 +164,7 @@ def prune_job_request(job: Any, *, target: Any, secrets: dict[str, str] | None =
     }
 
 
+@declared(answers="output_prune_backups")
 def run_prune(
     *,
     app_config: Any,
@@ -276,8 +278,9 @@ def run_prune(
             **({"kept_unknown": kept_unknown} if kept_unknown else {}),
             **({"forced": cleanup["forced"]} if cleanup.get("forced") else {}),
             **({"not_deleted": not_deleted} if not_deleted else {}),
-            # Said on the entry it applies to: `--apply` was given and nothing was deleted.
-            **({"report_only": REPORT_ONLY_REASON} if apply and report_only else {}),
+            # Said on the entry it applies to: `--apply` was given and nothing was deleted - a flag and its
+            # reason, each its own field (2.2, 1.618: report_only held the sentence).
+            **({"report_only": True, "reason": REPORT_ONLY_REASON} if apply and report_only else {}),
         })
         message = (f"{item.label}: {obsolete} obsolete of {result['counts']['total']} at "
                    f"a {result.get('window') or str(result['retention_days']) + '-day'} window"
@@ -315,10 +318,23 @@ def catalog_facts(catalog: Any, *, server_id: str, paths: list[str]) -> dict[str
         recorded = [str(row.get(field) or "") for field in ("file_path", "host_path")]
         if not any(place and rules.same_path(place, path) for place in recorded):
             continue
-        facts[path] = {"size_bytes": row.get("size_bytes"), "sha256": row.get("checksum_after_backup")}
+        facts[path] = {"size_bytes": row.get("size_bytes"), "sha256": row.get("checksum_after_backup"),
+                       "file_id": row.get("file_id")}
     return facts
 
 
+def unsigned_paths(catalog: Any, facts: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """``{path: "signature: ..."}`` - the catalogued files whose catalog row does not verify against the node's data
+    key (2.4.0.1): never deleted, said as kept, whatever the retention says."""
+    ids = {int(fact["file_id"]): path for path, fact in facts.items() if fact.get("file_id") is not None}
+    if catalog is None or not ids:
+        return {}
+    verdicts = catalog.file_verdicts(ids)
+    return {ids[file_id]: f"signature: {verdict.state} - {verdict.reason}"
+            for file_id, verdict in verdicts.items() if not verdict.ok}
+
+
+@declared(answers="output_backup_prune")
 def _prune_one(request: dict[str, Any], *, secrets: dict[str, str], delete_timeout: int, catalog: Any = None,
                server_id: str = "", force: bool = False) -> dict[str, Any]:
     """List, judge, and (when the request says so) delete.
@@ -361,9 +377,11 @@ def _prune_one(request: dict[str, Any], *, secrets: dict[str, str], delete_timeo
     # the entry's own directory is the only place anything may be removed from. An obsolete file the
     # catalog does not know is kept and named - or, forced by hand, deleted one command per file.
     paths = list(plan["obsolete_paths"])
+    facts = catalog_facts(catalog, server_id=server_id, paths=paths)
     cleanup = verified_cleanup.delete_files(
-        host=request["host"], paths=paths,
-        facts=catalog_facts(catalog, server_id=server_id, paths=paths),
+        host=request["host"], paths=paths, facts=facts,
+        # A file whose catalog row does not verify is never deleted, not even forced (2.4.0.1).
+        withheld=unsigned_paths(catalog, facts),
         must_be_under=str(request["path"]), force=bool(force),
         # Each file's delete hashes it first: the entry's hash_timeout_seconds (1.518 phase 4).
         timeout_seconds=int(delete_timeout))

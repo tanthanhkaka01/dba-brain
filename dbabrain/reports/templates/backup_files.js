@@ -97,6 +97,13 @@ function bfRepoCell(f){
   return `<span class="sev warn">${esc(r.state || "waiting")}</span>${where}`;
 }
 
+/* On its server and unreadable there (2.4.0.2): a bad block, a CRC error - the host's own words and when the
+   scrub found it. Red: no restore reads it from there. */
+function bfDamaged(s){
+  return `<span class="sev crit">DAMAGED</span><div class="detail">${when(s.at)}</div>${
+    s.why ? `<div class="detail">${esc(s.why)}</div>` : ""}`;
+}
+
 /* On the server: still there (and still its bytes), deleted once its repository copy was verified,
    only the manifest the next incremental reads, or gone without a release. */
 function bfOnServerCell(f){
@@ -106,6 +113,7 @@ function bfOnServerCell(f){
   if (s.state === "manifest_only") return `<span class="sev ok">manifest only</span><div class="detail">kept for the next incremental</div>`;
   if (s.state === "pruned") return `<span class="sev">pruned</span><div class="detail">${esc(s.by || "")}</div>`;
   if (s.state === "missing") return `<span class="sev crit">MISSING</span>`;
+  if (s.state === "damaged") return bfDamaged(s);
   // Where every backup of an entry on the old flow is, and should be: neutral, never a warning.
   return `<span class="sev">on the server</span><div class="detail">${tri(f.checksumMatches, "= catalog", "CHANGED")}</div>`;
 }
@@ -137,6 +145,7 @@ function bfOnServerSaid(f){
   if (s.state === "manifest_only") return `<span class="sev ok">manifest only</span> <span class="text-secondary">- kept for the next incremental</span>`;
   if (s.state === "pruned") return `<span class="sev">pruned</span> <span class="text-secondary">${esc(s.by || "")}</span>`;
   if (s.state === "missing") return `<span class="sev crit">MISSING</span>`;
+  if (s.state === "damaged") return `${bfDamaged(s)} <span class="text-secondary">- on the server, its bytes unreadable there</span>`;
   return `<span class="sev">still there</span> <span class="text-secondary">- not deleted</span>`;
 }
 function bfMemberRows(r, f){
@@ -192,6 +201,7 @@ function bfTimeline(f){
     : s.state === "manifest_only" ? step(`Deleted on ${on}`, `<span class="sev ok">manifest only</span>`, "the manifest is kept for the next incremental")
     : s.state === "pruned" ? step(`Deleted on ${on}`, `<span class="sev">pruned</span>`, esc(s.by || ""))
     : s.state === "missing" ? step(`On ${on}`, `<span class="sev crit">MISSING</span>`, "gone without a release")
+    : s.state === "damaged" ? step(`Unreadable on ${on}`, `<span class="sev crit">DAMAGED</span> ${when(s.at)}`, esc(s.why || "no reason recorded"))
     : step(`Deleted on ${on}`, not("not deleted"), "the file is still there"));
   // Tabler's datagrid, like the facts above it - numbered, since the order is the point.
   return `<div class="subheader mt-3 mb-2">Timeline</div><div class="datagrid">${
@@ -200,33 +210,41 @@ function bfTimeline(f){
 }
 
 /* A diff's or a log's restore chain (1.345 - the operator: for a diff or a log, can its full, diff and
-   log chain be had?): the newest full before it, the differential or incrementals after that full and
-   every log since - the files a restore to this one's end reads, in the catalog's order - and whether
-   each can be had: its repository copy verified, or the file still on its server. Read by the engine's
-   numbers where the catalog holds them (2.1.0): `readBy` names them where they gave another chain than
-   the order, and `broken` is the gap they found. */
+   log chain be had?): the full, the differential or incrementals it names and every log since - the
+   files a restore to this one's end reads - and whether each can be had: its repository copy verified,
+   or the file still on its server. Read by the engine's numbers only, never by the order the files ended
+   in (2.5.0.1 - the operator: never fall back): `readBy` is always the engine's word (LSN, WAL position,
+   SCN), and `broken` says where the numbers stop - a gap, or a file with none. */
 function bfChainLink(l){
   const repo = l.repo === "verified" ? `<span class="sev ok">verified</span>${l.repoServer ? ` → ${esc(l.repoServer)}` : ""}`
     : l.repo ? `<span class="sev warn">${esc(l.repo)}</span>` : `<span class="sev">not copied</span>`;
   const server = l.onServer === "present" ? `<span class="sev">still there</span>`
     : l.onServer === "released" ? `<span class="sev ok">deleted</span> ${when(l.deletedAt)}`
     : l.onServer === "manifest_only" ? `<span class="sev ok">manifest only</span>`
-    : l.onServer === "missing" ? `<span class="sev crit">MISSING</span>` : `<span class="sev">${esc(l.onServer || "")}</span>`;
+    : l.onServer === "missing" ? `<span class="sev crit">MISSING</span>`
+    : l.onServer === "damaged" ? `<span class="sev crit">DAMAGED</span>` : `<span class="sev">${esc(l.onServer || "")}</span>`;
   return `<tr><td>${esc(l.type)}</td><td class="mono">${esc(l.name)}</td><td class="nowrap">${when(l.at)}</td><td>${repo}</td><td>${server}</td></tr>`;
 }
 function bfChain(f){
   const c = f.chain;
   if (!c) return "";
-  const head = `<div class="subheader mt-3 mb-2">Restore chain - the files a restore to the end of this one reads, ${
-    c.readBy ? `read by ${esc(c.readBy)}` : "in the catalog's order"}</div>`;
+  const head = `<div class="subheader mt-3 mb-2">Restore chain - the files a restore to the end of this one reads, read by ${esc(c.readBy)}</div>`;
   if (!c.full) return `${head}<div><span class="sev ${c.selfGone ? "" : "warn"}">no chain</span> ${esc(c.note || "")}</div>`;
   const g = c.logs;
   const logs = g ? `<tr><td>LOG × ${esc(g.count)}</td><td>every log since, up to this file</td>
       <td class="nowrap">${when(g.from)} → ${when(g.to)}</td>
       <td><span class="sev ${g.onRepository === g.count ? "ok" : "warn"}">verified ${esc(g.onRepository)}/${esc(g.count)}</span></td>
       <td>${g.onServer ? `${esc(g.onServer)} of ${esc(g.count)} still there` : `none there`}</td></tr>` : "";
+  const dmg = c.damaged || [];
   const verdict = c.broken
     ? `<span class="sev crit">BROKEN</span> ${esc(c.broken)}`
+    : dmg.length && !c.selfGone
+    // Broken at a file its server can no longer read (2.4.0.2): named, with when and the host's words.
+    // The window it breaks in the backup message's own words (lib.integrity.chain_gap_said) where it is a log.
+    ? `<span class="sev crit">BROKEN</span> ${dmg[0].gap ? esc(dmg[0].gap) : `at ${esc(dmg[0].name)}`}
+       <div class="detail">${esc(dmg[0].name)} damaged on its server ${when(dmg[0].at)}${
+        dmg[0].why ? ` (${esc(dmg[0].why)})` : ""}, and no verified repository copy carries it${
+        dmg.length > 1 ? `; ${esc(dmg.length - 1)} more damaged file(s) of the chain` : ""}</div>`
     : c.complete
     ? `<span class="sev ok">complete</span> ${c.onRepository ? "every file of it is verified on the repository" : "every file of it can be had - on the repository, or still on its server"}`
     : c.selfGone
@@ -284,6 +302,17 @@ function retentionLine(rows){
     `<b>${esc(r.backupId)}</b> ${esc(r.windows)} · point-in-time reach <b>${esc(r.reach)}</b>`).join("; ")}</p>`;
 }
 
+/* The backup steps that failed and wait for the next backup of their kind to carry them on (2.5.0, 2.2.0.5 S7):
+   each its run, entry, step and why. A step a later backup carried on is no longer listed. */
+function openStepsLine(rows){
+  if (!rows || !rows.length) return "";
+  const shown = rows.slice(0, 10).map(r => `run ${esc(r.run)}${r.server ? ` (${esc(r.server)})` : ""} of ${
+    esc(r.backupId)}: step ${esc(r.number)} ${esc(r.name)}${r.error ? ` - ${esc(String(r.error).slice(0, 160))}` : ""}`);
+  return `<p class="sec-note"><span class="sev warn">OPEN</span> ${esc(rows.length)} backup step(s) failed and wait
+    for the next backup of their kind to carry them on: ${shown.join("; ")}${
+    rows.length > 10 ? `; and ${esc(rows.length - 10)} more` : ""}.</p>`;
+}
+
 function backupFilesBlock(b, opts = {}){
   if (!b || !b.files || !b.files.length) return "";
   const fleet = !!opts.fleet;
@@ -293,14 +322,15 @@ function backupFilesBlock(b, opts = {}){
   const showServer = fleet && !opts.inner;   // the log block is one server's
   const body = b.files.map((f, i)=>{
     // Deleted once its repository copy was verified, or pruned by its retention: meant, not missing.
-    const gone = f.onServer ? f.onServer.state === "missing" : f.onDisk === false;
+    const gone = f.onServer ? ["missing", "damaged"].includes(f.onServer.state) : f.onDisk === false;
     const bad = (f.kind === "backup" && f.verdict !== "ok") || f.checksumMatches === false
       || gone || (f.repo && f.repo.state === "failed") || (f.virus && f.virus.status === "infected")
-      || (f.lastRestore && !f.lastRestore.proven);
+      || (f.lastRestore && !f.lastRestore.proven) || !!f.signature;
     const use = !f.usedCount ? "never" : f.restoredOk ? "ok" : "used";
     const verdict = f.kind === "backup"
       ? `<span class="sev ${f.verdict === "ok" ? "ok" : "crit"}">${esc(f.verdict)}</span>
-         <span class="sev ${VERIFY_CLS[f.engineVerify] ?? ""}" title="${esc(f.engineVerifyText)}">${esc(f.engineVerify)}</span>`
+         <span class="sev ${VERIFY_CLS[f.engineVerify] ?? ""}" title="${esc(f.engineVerifyText)}">${esc(f.engineVerify)}</span>${
+         f.signature ? ` <span class="sev crit" title="${esc(f.signature.reason)}">NOT SIGNED</span>` : ""}`
       : `<span class="sev">${esc(KIND_LABEL[f.kind])}</span>`;
     const count = f.repo && f.repo.total > 1 ? ` <span class="sev">${f.repo.total} files</span>` : "";
     const use_ = bfRestoreUseShort(f);
@@ -320,9 +350,10 @@ function backupFilesBlock(b, opts = {}){
       <td>${use_}</td>
     </tr>${bfDetailRow(f, i, showServer ? 11 : 10, idp)}`;
   }).join("");
-  const problems = b.notOk + b.changed + b.missing + b.notProven + b.infected;
+  const problems = b.notOk + b.changed + b.missing + (b.damaged || 0) + b.notProven + b.infected + (b.unsigned || 0);
   const summary = [`${b.shown} file(s)`, b.notOk ? `${b.notOk} not ok` : "",
     b.changed ? `${b.changed} changed` : "", b.missing ? `${b.missing} missing` : "",
+    b.damaged ? `${b.damaged} damaged` : "", b.unsigned ? `${b.unsigned} not signed` : "",
     b.infected ? `${b.infected} infected` : "", `${b.used} used for a restore`,
     `${b.restoredOk} with a restore done`, b.notProven ? `${b.notProven} copy not proven` : ""]
     .filter(Boolean).join(" · ");
@@ -339,7 +370,13 @@ function backupFilesBlock(b, opts = {}){
     : `<details class="fold" id="backupFiles"${problems ? " open" : ""}>
     <summary>Backup &amp; restore files — ${esc(summary)}</summary>
     <div class="in" data-bf="${idp}">`;
-  return `${head}
+  /* What a restore refuses, said above the table (2.4.0.1, rule R61): a row this node's data key does not verify. */
+  const signed = b.unsigned
+    ? `<p class="sec-note"><span class="sev crit">NOT SIGNED</span> ${esc(b.unsigned)} catalog row(s) are not signed by
+       this node's data key - restore refuses them (a prune or a release keeps their files). Each is marked NOT SIGNED
+       below, with why; the files are untouched and restorable with the engine's own tools.</p>`
+    : b.signaturesUnread ? `<p class="sec-note">Signatures not read: ${esc(b.signaturesUnread)}</p>` : "";
+  return `${head}${signed}
     ${opts.inner ? "" : `<p class="sec-note">${note} and every file a restore or a copy
       ${fleet ? "and every restore that used them," : "and every file a restore or a copy\n      carried to or from it,"} newest first, from the backup catalog. Size is in bytes as read when the
       file was written. SHA-256 is the checksum recorded then and never changed since; "= catalog"
@@ -351,7 +388,7 @@ function backupFilesBlock(b, opts = {}){
       verified), "restore fail" with its reason (the file failed, went in before the restore failed, or
       was never reached), "skipped" with the engine's reason; then how many restores were done and how
       many failed. Open a row for its files, sizes and checksums before and after encryption.</p>`}
-    ${retentionLine(b.retention)}
+    ${retentionLine(b.retention)}${openStepsLine(b.openSteps)}
     <div class="ffilters">
       ${fleet && !opts.inner ? `<label class="ffilter">Server <select class="ffsel" data-key="server">
         <option value="">All</option>${serverOpts}</select></label>` : ""}

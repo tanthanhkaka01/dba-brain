@@ -25,6 +25,7 @@ import json
 from pathlib import Path
 
 import pytest
+from conftest import whole
 
 from dbabrain.backup_restore.config import (
     DEFAULT_CLEANUP_RETENTION,
@@ -104,25 +105,17 @@ def test_every_backup_job_in_this_estate_states_its_retention():
 def test_a_backup_job_without_retention_is_refused(tmp_path):
     from dbabrain.backup_restore.backup import load_backup_jobs
 
-    config = {"backup_restore": {"backups": [{
+    config = {"backup_restore": {"backups": [whole("backup_entry", {
         "backup_id": "B1", "db_type": "sqlserver", "server_id": "S1", "active": True,
         "backup_dir": "/backup",
-        "jobs": [{"job": "database", "script": "x.ps1"}],
-    }]}}
+        "jobs": [whole("backup_job", {"job": "database", "script": "x.ps1"})],
+    })]}}
     path = tmp_path / "restore_config.json"
     path.write_text(json.dumps(config), encoding="utf-8")
     with pytest.raises(ValueError) as excinfo:
-        load_backup_jobs(path)
-    assert "cleanup_retention is required" in str(excinfo.value)
-
-
-def test_delete_backup_offers_a_dry_run():
-    """The engine has always accepted `dry_run`; only the flag was missing."""
-    from dbabrain.backup_restore import cli
-
-    args = cli.parse_args(["delete-backup", "--retention-seconds", "691200", "--dry-run"])
-    assert args.dry_run is True
-    assert cli.parse_args(["delete-backup"]).dry_run is False
+        load_backup_jobs(path, strict=True)
+    # Since P4 the entry's model refuses it first, naming the field it lacks.
+    assert "cleanup_retention: Field required" in str(excinfo.value)
 
 
 def test_the_delete_override_is_in_seconds_and_the_hours_form_is_converted_in_the_open():
@@ -163,21 +156,3 @@ def test_a_backup_job_states_its_retention_in_seconds_and_days_are_derived():
 
     assert "retention_days" not in {f.name for f in dataclasses.fields(BackupJob)}
 
-
-def test_the_cleanup_phase_announces_itself_to_the_store():
-    """`DELETE_START` / `DELETE_DONE`, like every other phase of the workflow.
-
-    Without them the store held `copy_start`, `copy_done`, `metadata_start`, `metadata_done`,
-    `start`, `end`, `error` — and nothing at all for the one phase that deletes files.
-    """
-    import inspect
-
-    from dbabrain.backup_restore import workflow
-
-    # Since 0.40.0 (1.375) the share-driven run's steps are the workflow's: the cleanup is step 10, said
-    # with its counts - SUCCESS alone could not tell thirteen deletions from none.
-    source = inspect.getsource(workflow.run_share_restore)
-    assert "say.plain(" in source
-    assert '"files_considered": _considered' in source
-    assert '"deleted": _deleted' in source
-    assert '{"pruned": _deleted, "skipped": f"{_considered} considered, "' in source

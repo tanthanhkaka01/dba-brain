@@ -29,6 +29,8 @@ from conftest import landing_of, run_restore_said
 
 from dbabrain.backup_restore import backup as backup_module
 from dbabrain.backup_restore import restore_by_id, restore_script, verified_cleanup
+from dbabrain.lib.model_rules import validated
+from dbabrain.lib.integrity import RestoreIntegrity
 
 # Its restore targets are lab machines the tests do not list in an inventory; a target whose
 # environment nothing states is refused since 0.39.0 (D-39.6) - see tests/conftest.py.
@@ -83,9 +85,11 @@ def test_a_full_a_differential_and_the_logs_are_each_said_with_their_backup():
 
 def test_a_whole_instance_step_is_said_as_its_plan_says_it():
     duplicate = {"op": "restore-full", "request": {"mode": "duplicate", "oracle_sid": "ORCL",
-                                                   "backup_location": "/stage/rman"}}
+                                                   "backup_location": "/stage/rman"},
+                 "duplicated": {"of": {"server_id": "SRC", "oracle_sid": "PROD"},
+                                "onto": {"server_id": "TGT", "oracle_sid": "ORCL"}}}
 
-    assert restore_by_id.step_said(duplicate).startswith("RMAN DUPLICATE of ORCL from /stage/rman")
+    assert restore_by_id.step_said(duplicate).startswith("RMAN DUPLICATE of PROD on SRC onto ORCL on TGT from /stage/rman")
 
 
 def test_a_step_that_cannot_be_described_is_named_by_its_command_and_fails_nothing():
@@ -104,10 +108,12 @@ def run(monkeypatch):
         job = SimpleNamespace(
             hash_timeout_seconds=3600, restore_id="R", db_type="sqlserver", server_id="SRC", target_server_id="TGT", env_secrets={},
             is_remote=remote, label="R (sqlserver)", landing=landing_of("APP"), overwrite_existing=False,
-            integrity=None, tier=None, target_backup_dir="/stage", cleanup_retention=86400,
+            integrity=RestoreIntegrity(), tier=None, target_backup_dir="/stage", cleanup_retention=86400,
             # The entry's own rules for a repository source are another file's; here the copy is stood
             # in for, and what it answers - encrypted or not - is what decides the clean-up.
-            restore_from="server", server_metadata=SimpleNamespace(enabled=False))
+            restore_from="server", server_metadata=SimpleNamespace(enabled=False),
+            # Its action and its kind's match choose its list of steps (2.5.0, 2.2.0.5).
+            action="restore", oracle_restore_method="")
         said: list[tuple[str, str, dict]] = []
         deleted: list[dict] = []
         monkeypatch.setattr(restore_script, "load_script_restores", lambda _p=None: [job])
@@ -118,7 +124,7 @@ def run(monkeypatch):
         monkeypatch.setattr(backup_module, "resolve_ssh_target", lambda server_id, **_: SimpleNamespace(server_id=server_id))
         monkeypatch.setattr(restore_script, "transfer_backup_to_target", lambda *a, **k: dict(transferred or {}))
         monkeypatch.setattr(restore_script, "prune_staged_backups",
-                            lambda *a, **k: {"pruned": 0, "retention_seconds": 86400})
+                            lambda *a, **k: {"ran": True, "pruned": 0, "retention_seconds": 86400})
 
         def delete_plain(job_, **kwargs):
             deleted.append(kwargs)
@@ -148,21 +154,25 @@ def run(monkeypatch):
 def test_each_step_of_the_chain_is_a_message_of_its_own_in_order(run):
     """Since 0.40.0 (1.375) the workflow says them as it calls them: each full and diff a start and a
     done numbered under its step (5.1, 6.1), each log under 7, the check 8 - and a step that does not
-    apply still said (2: in place, nothing copied; 4: no certificate)."""
+    apply still said (2: in place, nothing copied; 4: no certificate; 10: nothing staged), and one switched off
+    (3, 9: the entry's server_metadata) - each row of the kind's list since 2.5.0 (2.2.0.5)."""
     go, said, _deleted = run()
     go()
 
     assert [phase for phase, _message, _extra in said] == [
-        "STEP_SKIP", "METADATA_DONE", "CERT_DONE", "FULL_START", "FULL_DONE", "DIFF_START", "DIFF_DONE", "LOG_DONE",
-        "CHECK_START", "CHECK_DONE", "METADATA_DONE"]
+        "START", "RESTORE_COPY_SKIP", "RESTORE_METADATA_BEFORE_SKIP", "RESTORE_ENCRYPTION_KEY_SKIP",
+        "RESTORE_FULL_START", "RESTORE_FULL_DONE", "RESTORE_DIFF_START", "RESTORE_DIFF_DONE", "RESTORE_LOG_DONE",
+        "RESTORE_CHECK_START", "RESTORE_CHECK_DONE", "RESTORE_METADATA_AFTER_SKIP", "RESTORE_PLAIN_FILES_CLEARED_SKIP"]
     titles = [extra["flow_title"].split(" · ", 1)[-1] for _phase, _message, extra in said]
-    assert titles[3:8] == ["5.1 Restore full APP_COPY started", "5.1 Restore full APP_COPY done",
-                           "6.1 Restore diff APP_COPY started", "6.1 Restore diff APP_COPY done",
-                           "7.1 Restore log 3 files done"]
-    full_done = next(message for phase, message, _e in said if phase == "FULL_DONE")
+    assert titles[1:4] == ["2. Copy to TGT: none", "3. Instance metadata before the restore: off",
+                           "4. Encryption key: none"]
+    assert titles[4:9] == ["5.1 Restore FULL APP_COPY started", "5.1 Restore FULL APP_COPY done",
+                           "6.1 Restore DIFF APP_COPY started", "6.1 Restore DIFF APP_COPY done",
+                           "7.1 Restore LOG 3 files done"]
+    full_done = next(message for phase, message, _e in said if phase == "RESTORE_FULL_DONE")
     assert ("APP as APP_COPY: APP_FULL.bak (backup finished 2026-11-12 04:35:48) - left restoring for the next step"
             in full_done)
-    assert "recovered, the database is open" in next(message for phase, message, _e in said if phase == "LOG_DONE")
+    assert "recovered, the database is open" in next(message for phase, message, _e in said if phase == "RESTORE_LOG_DONE")
 
 
 def test_each_log_file_is_a_message_of_its_own_naming_the_file(run):
@@ -171,10 +181,10 @@ def test_each_log_file_is_a_message_of_its_own_naming_the_file(run):
     go, said, _deleted = run(steps=_steps_one_log_each())
     go()
 
-    logs = [(message, extra) for phase, message, extra in said if phase == "LOG_DONE"]
+    logs = [(message, extra) for phase, message, extra in said if phase == "RESTORE_LOG_DONE"]
     assert [extra["flow_title"].split(" · ", 1)[-1] for _m, extra in logs] == [
-        "7.1 Restore log APP_LOG_07.trn done", "7.2 Restore log APP_LOG_08.trn done",
-        "7.3 Restore log APP_LOG_09.trn done"]
+        "7.1 Restore LOG APP_LOG_07.trn done", "7.2 Restore LOG APP_LOG_08.trn done",
+        "7.3 Restore LOG APP_LOG_09.trn done"]
     assert "APP as APP_COPY: APP_LOG_07.trn (backup finished 2026-11-12 07:00:05)" in logs[0][0]
     assert "left restoring for the next step (1 of 3 logs)" in logs[0][0]
     assert "(3 of 3 logs)" in logs[2][0] and "recovered, the database is open" in logs[2][0]
@@ -186,8 +196,11 @@ def test_a_log_that_fails_is_named_by_its_file_and_the_ones_before_it_were_said(
     with pytest.raises(restore_by_id.RestoreByIdError) as failed:
         go()
 
-    assert str(failed.value).startswith("R: step 4 of 5 failed - APP as APP_COPY: log APP_LOG_08.trn (2 of 3 logs)")
-    assert [phase for phase, _m, _e in said if phase == "LOG_DONE"] == ["LOG_DONE"], \
+    # The flow says a log only once applied, so the failed one is named here - once, without the entry's name
+    # or a count of the chain's steps (2.5.0, 2.2.0.7).
+    assert str(failed.value) == ("APP as APP_COPY: log APP_LOG_08.trn (2 of 3 logs) (backup finished 2026-11-12 "
+                                 "08:00:05) - left restoring for the next step: Msg 3201: cannot open backup device")
+    assert [phase for phase, _m, _e in said if phase == "RESTORE_LOG_DONE"] == ["RESTORE_LOG_DONE"], \
         "the first log went in and was said; the second is the error's"
 
 
@@ -203,20 +216,20 @@ def test_the_check_and_the_certificate_are_steps_of_their_own_never_among_the_ch
     go()
 
     titles = {phase: extra["flow_title"].split(" · ", 1)[-1] for phase, _m, extra in said}
-    assert titles["CERT_DONE"] == "4. Certificate: none" and titles["CHECK_DONE"] == "8. Check done"
-    assert titles["CHECK_START"] == "8. Check started"
+    assert titles["RESTORE_ENCRYPTION_KEY_SKIP"] == "4. Encryption key: none"
+    assert titles["RESTORE_CHECK_DONE"] == "8. Check done"
+    assert titles["RESTORE_CHECK_START"] == "8. Check started"
 
 
-def test_a_step_that_fails_is_named_with_its_number_and_its_backup(run):
+def test_a_step_that_fails_after_its_start_was_said_is_its_engines_error_alone(run):
+    """The diff's 6.1 start named it, and step 11 says FAILED at step 6: the error is said once (2.5.0, 2.2.0.7)."""
     go, said, _deleted = run(fail_at="restore-diff")
 
     with pytest.raises(restore_by_id.RestoreByIdError) as failed:
         go()
 
-    text = str(failed.value)
-    assert text.startswith("R: step 2 of 3 failed - APP as APP_COPY: diff APP_DIFF.bak")
-    assert text.endswith("Msg 3201: cannot open backup device")
-    assert [phase for phase, _m, _e in said][-3:] == ["FULL_START", "FULL_DONE", "DIFF_START"], \
+    assert str(failed.value) == "Msg 3201: cannot open backup device"
+    assert [phase for phase, _m, _e in said][-3:] == ["RESTORE_FULL_START", "RESTORE_FULL_DONE", "RESTORE_DIFF_START"], \
         "the full went in and was said; the diff started, and its failure is the error's to say"
 
 
@@ -246,9 +259,9 @@ def test_a_restore_that_worked_deletes_the_files_it_decrypted_and_says_so(run):
     assert outcome["plain_deleted"] == {"plain_files": 2, "deleted": 2, "already_gone": 0, "bytes_deleted": 130,
                                         "earlier_runs": 0}
     assert not [warning for warning in outcome["warnings"] if "decrypted" in warning]
-    done = next(message for phase, message, _e in said if phase == "PLAIN_DONE")
+    done = next(message for phase, message, _e in said if phase == "RESTORE_PLAIN_FILES_CLEARED_DONE")
     assert done.startswith("10. Plain files cleared - ✅ 2 of 2 plain file(s) deleted on TGT (130 bytes)")
-    copied = next(message for phase, message, _e in said if phase == "COPY_DONE")
+    copied = next(message for phase, message, _e in said if phase == "RESTORE_COPY_DONE")
     assert "decrypted from the repository's encrypted copies" in copied
 
 
@@ -257,7 +270,7 @@ def test_it_deletes_only_after_the_databases_are_checked(run):
     go()
 
     phases = [phase for phase, *_ in said]
-    assert phases.index("CHECK_DONE") < phases.index("PLAIN_DONE")
+    assert phases.index("RESTORE_CHECK_DONE") < phases.index("RESTORE_PLAIN_FILES_CLEARED_DONE")
     assert len(deleted) == 1
 
 
@@ -268,7 +281,7 @@ def test_a_restore_that_failed_keeps_what_it_staged(run):
     with pytest.raises(restore_by_id.RestoreByIdError):
         go()
 
-    assert deleted == [] and "PLAIN_DONE" not in [phase for phase, *_ in said]
+    assert deleted == [] and "RESTORE_PLAIN_FILES_CLEARED_DONE" not in [phase for phase, *_ in said]
 
 
 def test_a_failed_check_keeps_them_too(run):
@@ -287,7 +300,7 @@ def test_a_copy_that_was_never_encrypted_is_left_to_the_retention(run):
     outcome = go()
 
     assert deleted == [] and outcome["plain_deleted"] is None
-    done = next(message for phase, message, _e in said if phase == "PLAIN_DONE")
+    done = next(message for phase, message, _e in said if phase == "RESTORE_PLAIN_FILES_CLEARED_DONE")
     assert "nothing was decrypted or staged plain for this restore" in done and "0 removed" in done
 
 
@@ -380,6 +393,25 @@ def test_the_runs_own_rows_say_the_staged_copy_is_gone(cleanup):
     restore_script.delete_decrypted_staging(job, target=object(), files=PLAIN, restore_run_id=5, catalog=catalog)
 
     assert marked == [(11, 0)], "only the file that was deleted"
+
+
+def test_a_cleanup_recorded_on_the_catalog_holds_the_restores_declared_answer(cleanup):
+    """``recorded`` was not declared (2.2, 1.653): ``A1A_PG_115_STORE_NOW_TO_ITDB01_NATIVE`` deleted its 409
+    plain files, recorded each, and was then said FAILED at step 10 - *plain_deleted.recorded: Extra inputs are
+    not permitted* - a restore that worked, reported as one that did not."""
+    job, _calls, _answer = cleanup
+    catalog = SimpleNamespace(
+        run_files=lambda run_id: [{"run_file_id": 11, "target_host_path": PLAIN[0]["path"]},
+                                  {"run_file_id": 12, "target_host_path": PLAIN[1]["path"]}],
+        set_run_file=lambda run_file_id, **values: None)
+
+    plain = restore_script.delete_decrypted_staging(job, target=object(), files=PLAIN, restore_run_id=5,
+                                                    catalog=catalog)
+
+    assert plain["recorded"] == 2
+    validated("output_restore_plain_deleted", plain, where="test")
+    validated("output_restore_by_id", {"restore_id": "R", "db_type": "postgresql", "steps": [], "warnings": [],
+                                       "plain_deleted": plain}, where="test")
 
 
 def test_a_store_that_fails_does_not_undo_the_cleanup(cleanup):

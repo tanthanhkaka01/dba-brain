@@ -26,6 +26,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import chain_read_by_position
+
 from dbabrain.backup_restore import restore_script
 from dbabrain.common import cli_backup_copy
 from dbabrain.lib import restore_space
@@ -104,6 +106,7 @@ def _first_request(monkeypatch, *, restore_from):
         raise _Stop
 
     monkeypatch.setattr(restore_script.common_cli, "run", run)
+    chain_read_by_position(monkeypatch, ["DB/FULL/DB_FULL_1.bak"])
     monkeypatch.setattr(restore_script, "_ssh_login", lambda target, **_k: {"host": "h"})
     monkeypatch.setattr(restore_script, "_repository_source", lambda job, **_k: (
         SimpleNamespace(container_name="", server_id="REPO"), "/mnt/nas/SRC", {}))
@@ -136,6 +139,7 @@ def test_a_dry_run_changes_no_mode_anywhere(monkeypatch):
         return {"files": [], "include": []}
 
     monkeypatch.setattr(restore_script.common_cli, "run", run)
+    chain_read_by_position(monkeypatch, ["DB/FULL/DB_FULL_1.bak"])
     monkeypatch.setattr(restore_script, "_ssh_login", lambda target, **_k: {"host": "h"})
     job = SimpleNamespace(restore_id="R", db_type="sqlserver", backup_dir="C:\\SQLBK", restore_from="server",
                           source_backup_host_dir="/b", target_backup_dir="/s/R", target_server_id="TGT",

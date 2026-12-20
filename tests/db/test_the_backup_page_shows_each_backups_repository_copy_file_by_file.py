@@ -250,24 +250,30 @@ def test_a_backups_copy_reaches_a_step_when_its_last_file_does():
     assert S.repository_facts(ROW, _members(), _sealed(only=["base.tar.zst"]), KEYS)["encryptedAt"] is None
 
 
-def _chain_row(file_id, kind, at, *, parent=None, engine="sqlserver", repo="verified", gone=True, name=None):
+def _chain_row(file_id, kind, at, *, parent=None, engine="sqlserver", repo="verified", gone=True, name=None, **chain):
+    """``chain``: the row's coordinates by short name (first, last, checkpoint, diff_base) - a chain is read by them
+    only (2.5.0.1), so a row meant to be in one carries them."""
     return {"file_id": file_id, "chain_parent_file_id": parent, "server_id": "S1", "database_name": "SALES",
             "engine": engine, "file_type": kind, "file_name": name or f"SALES_{kind}_{file_id}", "ended_at": at,
             "verdict": "ok", "state": "pruned" if gone else "present", "on_disk": 0 if gone else 1,
             "source_deleted_at": "2026-11-12T00:00:00Z" if gone else None,
             "pruned_by": "offload: released after its copy was verified" if gone else None,
-            "offload_state": repo, "offload_server_id": "REPO" if repo else None, "offload_verified_at": at if repo else None}
+            "offload_state": repo, "offload_server_id": "REPO" if repo else None, "offload_verified_at": at if repo else None,
+            **{f"chain_{key}": str(value) for key, value in chain.items()}}
 
+
+#: A WAL segment's size - the PostgreSQL rows' WAL positions are counted in it.
+SEG = 16 * 1024 * 1024
 
 SQL_CHAIN = [
-    _chain_row(1, "FULL", "2026-11-09T18:00:00Z"),
-    _chain_row(2, "LOG", "2026-11-09T18:15:00Z", parent=1),
-    _chain_row(3, "DIFF", "2026-11-10T20:00:00Z", parent=1),
-    _chain_row(4, "LOG", "2026-11-10T20:15:00Z", parent=1),
-    _chain_row(5, "DIFF", "2026-11-11T20:00:00Z", parent=1),
-    _chain_row(6, "LOG", "2026-11-11T20:15:00Z", parent=1),
-    _chain_row(7, "LOG", "2026-11-11T20:30:00Z", parent=1, gone=False),
-    _chain_row(8, "LOG", "2026-11-11T20:45:00Z", parent=1),
+    _chain_row(1, "FULL", "2026-11-09T18:00:00Z", first=100, last=200, checkpoint=150),
+    _chain_row(2, "LOG", "2026-11-09T18:15:00Z", parent=1, first=90, last=300),
+    _chain_row(3, "DIFF", "2026-11-10T20:00:00Z", parent=1, first=400, last=500, checkpoint=450, diff_base=150),
+    _chain_row(4, "LOG", "2026-11-10T20:15:00Z", parent=1, first=300, last=600),
+    _chain_row(5, "DIFF", "2026-11-11T20:00:00Z", parent=1, first=700, last=800, checkpoint=750, diff_base=150),
+    _chain_row(6, "LOG", "2026-11-11T20:15:00Z", parent=1, first=600, last=900),
+    _chain_row(7, "LOG", "2026-11-11T20:30:00Z", parent=1, gone=False, first=900, last=1000),
+    _chain_row(8, "LOG", "2026-11-11T20:45:00Z", parent=1, first=1000, last=1100),
 ]
 
 
@@ -290,10 +296,14 @@ def test_a_log_before_any_differential_chains_from_the_full_and_a_differential_n
 
 
 def test_an_incremental_of_another_engine_builds_on_every_one_since_the_full():
-    rows = [_chain_row(1, "FULL_BASE", "2026-11-08T18:00:00Z", engine="postgresql"),
-            _chain_row(2, "INCR_BASE", "2026-11-09T18:00:00Z", parent=1, engine="postgresql"),
-            _chain_row(3, "INCR_BASE", "2026-11-10T18:00:00Z", parent=1, engine="postgresql"),
-            _chain_row(4, "WAL", "2026-11-10T18:15:00Z", parent=1, engine="postgresql")]
+    rows = [_chain_row(1, "FULL_BASE", "2026-11-08T18:00:00Z", engine="postgresql",
+                       first=SEG + 40, last=SEG + 900, checkpoint=SEG + 40),
+            _chain_row(2, "INCR_BASE", "2026-11-09T18:00:00Z", parent=1, engine="postgresql",
+                       first=2 * SEG + 40, last=2 * SEG + 900, checkpoint=2 * SEG + 40, diff_base=SEG + 40),
+            _chain_row(3, "INCR_BASE", "2026-11-10T18:00:00Z", parent=1, engine="postgresql",
+                       first=3 * SEG + 40, last=3 * SEG + 900, checkpoint=3 * SEG + 40, diff_base=2 * SEG + 40),
+            _chain_row(4, "WAL", "2026-11-10T18:15:00Z", parent=1, engine="postgresql",
+                       name="000000010000000000000003", first=3 * SEG, last=4 * SEG)]
 
     chains = S.build_chains(rows, rows)
 
@@ -331,12 +341,17 @@ def test_a_file_with_no_full_before_it_says_so():
 def test_a_log_written_after_its_full_left_the_server_is_still_chained_to_that_full():
     """What the estate showed on 2026-11-12: the newest full had gone to the repository and been
     deleted on its server; the row's recorded link then pointed at an older full still lying there
-    (and, for the store's WAL, at none). The chain is read by time, so it is the newest full's."""
-    old_full = _chain_row(1, "FULL", "2026-11-07T18:14:00Z", repo="", gone=False)          # before the offload flow
-    old_diff = _chain_row(2, "DIFF", "2026-11-10T20:01:00Z", repo="", gone=False)
-    new_full = _chain_row(3, "FULL", "2026-11-11T04:31:00Z")                                  # released, verified
-    new_diff = _chain_row(4, "DIFF", "2026-11-11T05:02:00Z")
-    logs = [_chain_row(5 + n, "LOG", f"2026-11-11T0{5 + n}:15:00Z") for n in range(3)]
+    (and, for the store's WAL, at none). The chain is read from the newest full before the file, never from the
+    recorded link, and proven by its LSNs (2.5.0.1) - so it is the newest full's."""
+    old_full = _chain_row(1, "FULL", "2026-11-07T18:14:00Z", repo="", gone=False,          # before the offload flow
+                          first=100, last=200, checkpoint=150)
+    old_diff = _chain_row(2, "DIFF", "2026-11-10T20:01:00Z", repo="", gone=False,
+                          first=300, last=400, checkpoint=350, diff_base=150)
+    new_full = _chain_row(3, "FULL", "2026-11-11T04:31:00Z",                                  # released, verified
+                          first=500, last=600, checkpoint=550)
+    new_diff = _chain_row(4, "DIFF", "2026-11-11T05:02:00Z", first=700, last=800, checkpoint=750, diff_base=550)
+    logs = [_chain_row(5 + n, "LOG", f"2026-11-11T0{5 + n}:15:00Z", first=(650, 900, 1000)[n], last=(900, 1000, 1100)[n])
+            for n in range(3)]
     wrongly_linked = {**logs[-1], "chain_parent_file_id": 1}
 
     chain = S.build_chains([wrongly_linked], [old_full, old_diff, new_full, new_diff, *logs])[7]
@@ -347,9 +362,11 @@ def test_a_log_written_after_its_full_left_the_server_is_still_chained_to_that_f
 
 
 def test_a_new_full_begins_a_new_chain():
-    rows = [_chain_row(1, "FULL", "2026-11-02T18:00:00Z"), _chain_row(2, "DIFF", "2026-11-05T20:00:00Z"),
-            _chain_row(3, "LOG", "2026-11-05T20:15:00Z"), _chain_row(4, "FULL", "2026-11-09T18:00:00Z"),
-            _chain_row(5, "LOG", "2026-11-09T18:15:00Z")]
+    rows = [_chain_row(1, "FULL", "2026-11-02T18:00:00Z", first=100, last=200, checkpoint=150),
+            _chain_row(2, "DIFF", "2026-11-05T20:00:00Z", first=300, last=400, checkpoint=350, diff_base=150),
+            _chain_row(3, "LOG", "2026-11-05T20:15:00Z", first=250, last=500),
+            _chain_row(4, "FULL", "2026-11-09T18:00:00Z", first=600, last=700, checkpoint=650),
+            _chain_row(5, "LOG", "2026-11-09T18:15:00Z", first=500, last=800)]
 
     chains = S.build_chains([rows[2], rows[4]], rows)
 
@@ -364,13 +381,19 @@ def _catalog_with_a_chain(tmp_path):
     catalog = BackupCatalogStore(tmp_path / "c.sqlite")
     catalog.initialize()
     ids = {}
-    for server, database, name, kind, at in (
-            ("S1", "SALES", "F.bak", "FULL", "2026-11-09T18:00:00Z"), ("S1", "SALES", "D.bak", "DIFF", "2026-11-10T20:00:00Z"),
-            ("S1", "SALES", "L1.trn", "LOG", "2026-11-10T20:15:00Z"), ("S1", "SALES", "L2.trn", "LOG", "2026-11-10T20:30:00Z"),
-            ("S1", "OTHER", "O.bak", "FULL", "2026-11-09T18:00:00Z"), ("S2", "SALES", "S2.bak", "FULL", "2026-11-09T18:00:00Z")):
+    full, diff = {"chain_first": "100", "chain_last": "200", "chain_checkpoint": "150"}, {
+        "chain_first": "300", "chain_last": "400", "chain_checkpoint": "350", "chain_diff_base": "150"}
+    for server, database, name, kind, at, chain in (
+            ("S1", "SALES", "F.bak", "FULL", "2026-11-09T18:00:00Z", full),
+            ("S1", "SALES", "D.bak", "DIFF", "2026-11-10T20:00:00Z", diff),
+            ("S1", "SALES", "L1.trn", "LOG", "2026-11-10T20:15:00Z", {"chain_first": "350", "chain_last": "500"}),
+            ("S1", "SALES", "L2.trn", "LOG", "2026-11-10T20:30:00Z", {"chain_first": "500", "chain_last": "600"}),
+            ("S1", "OTHER", "O.bak", "FULL", "2026-11-09T18:00:00Z", full),
+            ("S2", "SALES", "S2.bak", "FULL", "2026-11-09T18:00:00Z", full)):
         ids[name] = catalog.record_backup_file(
             server_id=server, database_name=database, engine="sqlserver", file_name=name, file_type=kind,
-            file_path=f"/b/{name}", checksum_after_backup="a" * 64, size_bytes=1, verdict="ok", backup_ended_at=at)
+            file_path=f"/b/{name}", checksum_after_backup="a" * 64, size_bytes=1, verdict="ok", backup_ended_at=at,
+            **chain)
     return catalog, ids
 
 
@@ -487,8 +510,10 @@ def test_a_broken_chain_is_said_in_red_with_the_file_that_is_nowhere():
     assert "no chain" in none and "holds no full backup of this database taken before this file" in none
 
 def _swept_chain():
-    rows = [_chain_row(1, "FULL_BASE", "2026-11-07T18:00:00Z", engine="postgresql", repo=""),
-            _chain_row(2, "WAL", "2026-11-07T18:15:00Z", engine="postgresql", repo="")]
+    rows = [_chain_row(1, "FULL_BASE", "2026-11-07T18:00:00Z", engine="postgresql", repo="",
+                       first=SEG + 40, last=SEG + 900, checkpoint=SEG + 40),
+            _chain_row(2, "WAL", "2026-11-07T18:15:00Z", engine="postgresql", repo="",
+                       name="000000010000000000000001", first=SEG, last=2 * SEG)]
     return S.build_chains([rows[1]], rows)[2]
 
 

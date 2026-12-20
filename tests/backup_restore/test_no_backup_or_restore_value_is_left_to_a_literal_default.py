@@ -28,19 +28,13 @@ ANSWER_COUNTS = {
     ("backup_restore/backup.py", "match"),
     ("backup_restore/backup.py", "not_a_backup"),
     ("backup_restore/backup_messages.py", "files"),
-    ("backup_restore/certificate.py", "exit_code"),
-    ("backup_restore/cli.py", "databases_considered"),
-    ("backup_restore/cli.py", "duration_seconds"),
-    ("backup_restore/cli.py", "failed"),
-    ("backup_restore/cli.py", "skipped"),
-    ("backup_restore/cli.py", "success"),
-    ("backup_restore/copy_backup.py", "match"),
     ("backup_restore/copy_gate.py", "recopied"),
-    ("backup_restore/delete_backup.py", "size_bytes"),
     ("backup_restore/offload.py", "match"),
-    ("backup_restore/preflight.py", "exit_code"),
     ("backup_restore/repository_encryption.py", "encrypted_files"),
     ("backup_restore/repository_encryption.py", "size_bytes"),
+    # The check's counts onto the run row, moved here from workflow.py with the restore's steps (2.2.0.5).
+    ("backup_restore/restore_flow.py", "checked"),
+    ("backup_restore/restore_flow.py", "failed"),
     ("backup_restore/restore_messages.py", "already_gone"),
     ("backup_restore/restore_messages.py", "deleted"),
     ("backup_restore/restore_messages.py", "kept"),
@@ -53,22 +47,14 @@ ANSWER_COUNTS = {
     ("backup_restore/restore_script.py", "size_bytes"),
     ("backup_restore/restore_script.py", "skipped"),
     ("backup_restore/schedule.py", "files"),
-    ("backup_restore/workflow.py", "checked"),
-    ("backup_restore/workflow.py", "copied"),
-    ("backup_restore/workflow.py", "deleted"),
     ("backup_restore/workflow.py", "encrypted"),
     ("backup_restore/workflow.py", "failed"),
-    ("backup_restore/workflow.py", "files_considered"),
     ("backup_restore/workflow.py", "rows"),
     ("backup_restore/workflow.py", "size_bytes"),
-    ("backup_restore/workflow.py", "skipped"),
     ("common/backupfiles/sqlserver.py", "size"),
 }
 #: ``"?"`` in an error message naming a record that names nothing.
 MESSAGE_LABELS = {
-    ("backup_restore/cli.py", "target_id"),
-    ("backup_restore/config.py", "restore_id"),
-    ("backup_restore/config.py", "source_id"),
     ("lib/restore/stated.py", "backup_id"),
 }
 #: Every other literal, with why it is not a configuration value - or the debt it is.
@@ -77,16 +63,9 @@ OTHER = {
         "an answer's status, read off a command that gave none",
     ('backup_restore/cli.py', 'BACKUP_LEVEL', 'unset (script default: diff/incr)'):
         "a listing's wording for a job that states no level",
-    ('backup_restore/cli.py', 'action', 'restore'):
-        "a run row's metadata, read for a message",
-    ('backup_restore/cli.py', 'column', 'file_type'):
-        "a CLI request's own option (which column a report groups by)",
-    ('backup_restore/cli.py', 'restore_id', ','):
-        "a message's separator",
-    ('backup_restore/cli.py', 'restore_mode', 'LATEST'):
-        "a restore's answer, read for its summary",
-    ('backup_restore/cli.py', 'status', 'UNKNOWN'):
-        "a restore's answer, read for its summary",
+    ('backup_restore/catalog_correct.py', 'column', 'file_type'):
+        "catalog-correct's request: file_type is the only column a correction may change (input_catalog_correct, "
+        "2.2, 1.628 - it was read in cli.py)",
     ('backup_restore/events.py', 'restore_mode', 'LATEST'):
         "a run's metadata, read for its event",
     ('backup_restore/instance_bundle_store.py', 'type', 'file'):
@@ -97,8 +76,6 @@ OTHER = {
         "a message's wording",
     ('backup_restore/restore_by_id.py', 'op', 'a step'):
         "a message's wording",
-    ('backup_restore/restore_database.py', 'certificate_name', 'unknown'):
-        "an answer's wording",
     ('backup_restore/restore_messages.py', 'op', 'a step'):
         "a message's wording",
     ('backup_restore/restore_script.py', 'error', 'copy-files gave no answer for it'):

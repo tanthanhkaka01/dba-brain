@@ -19,6 +19,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+from conftest import whole
+
+from dbabrain.lib import errors
 from dbabrain.lib.data_sources import inventory_exclude_ip_prefixes
 from dbabrain.lib.inventory_render import EXCLUDE_IP_PREFIXES, _render_markdown
 from dbabrain.reports.inventory_report import build_models
@@ -35,7 +39,8 @@ INVENTORY = {
 def _write_reports_config(tmp_path: Path, payload: dict) -> Path:
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    (data_dir / "reports_config.json").write_text(json.dumps(payload), encoding="utf-8")
+    # Whole (P4): a reports_config without its required `reports` cannot be read at all.
+    (data_dir / "reports_config.json").write_text(json.dumps(whole("reports_config", payload)), encoding="utf-8")
     return data_dir
 
 
@@ -62,11 +67,14 @@ def test_the_configured_prefixes_are_what_the_operator_wrote(tmp_path: Path) -> 
     assert inventory_exclude_ip_prefixes(data_dir) == ("10.0.0.", "172.31.")
 
 
-def test_a_single_prefix_written_as_a_string_still_works(tmp_path: Path) -> None:
-    """Config is edited by hand, and a one-element list is exactly what gets typed as a string."""
+def test_a_single_prefix_written_as_a_string_is_refused(tmp_path: Path) -> None:
+    """Config is edited by hand, and a one-element list is exactly what gets typed as a string. Since the
+    strict models (2.2, P4) it is not read as a list: the field is a list, and the file is refused, naming it -
+    no coercion."""
     data_dir = _write_reports_config(tmp_path, {"inventory_exclude_ip_prefixes": "10.0.0."})
 
-    assert inventory_exclude_ip_prefixes(data_dir) == ("10.0.0.",)
+    with pytest.raises(errors.InvalidConfig, match="inventory_exclude_ip_prefixes"):
+        inventory_exclude_ip_prefixes(data_dir)
 
 
 def test_the_summary_page_shows_every_server_when_nothing_is_excluded() -> None:

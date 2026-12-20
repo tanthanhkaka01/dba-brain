@@ -15,19 +15,15 @@ chain is a thousand files, so the targets are hashed once per round, not once pe
 from __future__ import annotations
 
 import dataclasses
-import datetime
 import hashlib
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 import pytest
 
-from dbabrain.backup_restore import copy_backup as copy_module
-from dbabrain.backup_restore.copy_backup import _Gate, _copy_gated_via_sftp, _smbclient_download_selected_to_staging
 from dbabrain.backup_restore.copy_gate import FileToCopy, confirm_on_target, copy_verified_batch, summarize
 from dbabrain.db.backup_catalog import BackupCatalogStore
 from dbabrain.lib import integrity as I
 
-from tests.backup_restore.test_backup_restore import _FakeShare, _share, make_config
 
 
 def sha(data: bytes) -> str:
@@ -100,48 +96,6 @@ def test_a_file_already_on_the_target_is_proven_against_its_backup_without_readi
 
 
 # --------------------------------------------------------------------------- #
-# The smbclient pre-skip asks the gate instead of comparing sizes
-# --------------------------------------------------------------------------- #
-LISTING = (
-    "\\APPDB-DB$APPDB\\APPDB_Prod\\FULL\n"
-    "  APPDB_Prod_FULL_20260609_010000.bak      A  10  Tue Jun 09 01:00:00 2026\n"
-    "\n"
-    "\\APPDB-DB$APPDB\\APPDB_Prod\\LOG\n"
-    "  APPDB_Prod_LOG_20260609_020000.trn       A  10  Tue Jun 09 02:00:00 2026\n"
-)
-
-
-def _share_config(tmp_path):
-    return dataclasses.replace(
-        make_config(tmp_path), prod_backup_share=Path(r"\\192.0.2.250\SQLBK\APPDB-DB$APPDB"),
-        vm_import_unc=Path("/opt/import/ACME"),
-        copy_window_start_utc=datetime.datetime(2026, 6, 7, 5, 0, tzinfo=datetime.timezone.utc),
-        copy_window_end_utc=datetime.datetime(2026, 6, 10, 5, 0, tzinfo=datetime.timezone.utc))
-
-
-@pytest.mark.parametrize("proven, downloaded", [
-    (set(), ["FULL", "LOG"]),
-    ({"APPDB_Prod/FULL/APPDB_Prod_FULL_20260609_010000.bak"}, ["LOG"]),
-])
-def test_a_same_size_file_is_skipped_only_when_the_gate_proves_it(tmp_path, monkeypatch, proven, downloaded):
-    fake = _share(monkeypatch, _FakeShare(LISTING))
-    monkeypatch.setattr(copy_module, "_remote_destination_sizes", lambda config, *, logger=None:
-                        {"appdb_prod/full/appdb_prod_full_20260609_010000.bak": 10})
-    asked: list = []
-
-    def confirm(candidates):
-        asked.extend(candidates)
-        return proven
-
-    _staging, pre_skipped, _total = _smbclient_download_selected_to_staging(
-        _share_config(tmp_path), logger=None, confirm=confirm)
-
-    assert [rel for rel, _ in asked] == ["APPDB_Prod/FULL/APPDB_Prod_FULL_20260609_010000.bak"]
-    assert [g.split("\\")[2] for g in fake.gets()] == downloaded, "the same size alone is no reason to skip"
-    assert len(pre_skipped) == len(proven)
-
-
-# --------------------------------------------------------------------------- #
 # The SFTP push through the gate, end to end on a fake target
 # --------------------------------------------------------------------------- #
 class _Target:
@@ -195,187 +149,12 @@ def _staged(tmp_path, names):
     return root, sorted(p for p in root.rglob("*") if p.is_file())
 
 
-def _linux_config(tmp_path, *, integrity=True):
-    return dataclasses.replace(
-        make_config(tmp_path), vm_platform="linux", vm_import_unc=Path("/opt/import/ACME"),
-        source_id="ACME-192-0-2-250", target_id="LAB-192-0-2-40", restore_id="ACME_TO_LAB",
-        integrity=I.RestoreIntegrity(copy_retry_interval_seconds=0) if integrity else None)
-
-
-def test_the_sftp_copy_proves_every_file_and_records_it(tmp_path, monkeypatch, catalog):
-    target = _Target(corrupt={"/opt/import/ACME/APPDB_Prod/LOG/APPDB_Prod_LOG_1.trn": [True]})
-    monkeypatch.setattr(copy_module, "open_ssh_connection", lambda config: target)
-    monkeypatch.setattr("dbabrain.transport.common_cli.run", target.checksum)
-    root, files = _staged(tmp_path, {"APPDB_Prod_FULL_1.bak": b"full", "APPDB_Prod_LOG_1.trn": b"log"})
-    config = _linux_config(tmp_path)
-    gate = _Gate(config, catalog, logger=None)
-
-    results = _copy_gated_via_sftp(config, files, root=root, linux_import=PurePosixPath("/opt/import/ACME"),
-                                   gate=gate, logger=None, from_share=True)
-    summary = gate.finish()
-
-    assert sorted(r.status for r in results) == ["COPIED", "REPLACED"], "the LOG arrived wrong once and was recopied"
-    assert all(p.endswith(".dbabrain_partial") for p in target.puts), "always a temporary name, then a rename"
-    assert summary["proven"] is True and summary["files"] == 2
-    rows = {r["file_name"]: r for r in catalog.run_files(summary["restore_run_id"])}
-    assert rows["APPDB_Prod_LOG_1.trn"]["file_type"] == "LOG" and rows["APPDB_Prod_FULL_1.bak"]["file_type"] == "FULL"
-    assert rows["APPDB_Prod_LOG_1.trn"]["source_server_id"] == "ACME-192-0-2-250"
-    assert rows["APPDB_Prod_LOG_1.trn"]["source_path"].startswith(str(config.prod_backup_share)), \
-        "named on the share it came from, not the node's staging folder"
-    with catalog.connect() as conn:
-        assert conn.execute("SELECT phase FROM restore_runs").fetchone()[0] == "verified"
-
-
-def test_a_file_that_never_arrives_intact_fails_the_copy_and_refuses_the_run(tmp_path, monkeypatch, catalog):
-    target = _Target(corrupt={"/opt/import/ACME/APPDB_Prod/FULL/APPDB_Prod_FULL_1.bak": [True] * 4})
-    monkeypatch.setattr(copy_module, "open_ssh_connection", lambda config: target)
-    monkeypatch.setattr("dbabrain.transport.common_cli.run", target.checksum)
-    root, files = _staged(tmp_path, {"APPDB_Prod_FULL_1.bak": b"full"})
-    config = _linux_config(tmp_path)
-    gate = _Gate(config, catalog, logger=None)
-
-    results = _copy_gated_via_sftp(config, files, root=root,
-                                   linux_import=PurePosixPath("/opt/import/ACME"),
-                                   gate=gate, logger=None, from_share=True)
-    summary = gate.finish()
-
-    assert [r.status for r in results] == ["FAILED"], "a FAILED copy is what stops the restore"
-    assert summary["proven"] is False and "4 attempt(s)" in summary["unproven"][0]
-    with catalog.connect() as conn:
-        phase, reason = conn.execute("SELECT phase, refused_reason FROM restore_runs").fetchone()
-    assert phase == "refused" and "none arrived equal to the source" in reason
-
-
-def test_an_entry_without_an_integrity_block_is_refused_before_anything_is_copied(tmp_path, catalog):
-    with pytest.raises(I.IntegrityConfigError, match="states no integrity block"):
-        _Gate(_linux_config(tmp_path, integrity=False), catalog, logger=None)
-
-
 @pytest.mark.parametrize("relative, file_type", [
     ("APPDB/FULL/APPDB_FULL_1.bak", "FULL"), ("APPDB/DIFF/APPDB_DIFF_1.bak", "DIFF"),
     ("APPDB/LOG/APPDB_LOG_1.trn", "LOG"), ("APPDB_LOG_2.trn", "LOG"), ("_cert/db_ops_backup_cert.cer", "CERT"),
 ])
 def test_a_sql_server_files_type_is_read_from_the_layout_the_scripts_write(relative, file_type):
     assert I.sqlserver_file_type(relative) == file_type
-
-
-# --------------------------------------------------------------------------- #
-# A Windows node's copy (share to share, path to path) through the same gate - 1.213b
-# --------------------------------------------------------------------------- #
-def _windows_config(tmp_path):
-    return dataclasses.replace(
-        make_config(tmp_path), source_id="ACME-192-0-2-250", target_id="LAB-192-0-2-41",
-        restore_id="ACME_TO_WINLAB", integrity=I.RestoreIntegrity(copy_retry_interval_seconds=0))
-
-
-def _on_share(config, names):
-    files = []
-    for name, body in names.items():
-        path = Path(config.prod_backup_share) / "APPDB_Prod" / ("LOG" if name.endswith(".trn") else "FULL") / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(body)
-        files.append(path)
-    return sorted(files)
-
-
-def _target_of(config, name):
-    return Path(config.vm_import_unc) / "APPDB_Prod" / ("LOG" if name.endswith(".trn") else "FULL") / name
-
-
-def _corrupting_copy(monkeypatch, bad_times):
-    """shutil.copy2 that writes garbage the first ``bad_times[name]`` times a file is copied."""
-    real = copy_module.shutil.copy2
-    seen: list[str] = []
-
-    def copy2(source, target):
-        name = Path(source).name
-        seen.append(str(target))
-        if bad_times.get(name, 0) > 0:
-            bad_times[name] -= 1
-            Path(target).write_bytes(b"garbage")
-            return target
-        return real(source, target)
-    monkeypatch.setattr(copy_module.shutil, "copy2", copy2)
-    return seen
-
-
-def test_the_windows_copy_proves_every_file_through_a_temporary_name(tmp_path, monkeypatch, catalog):
-    config = _windows_config(tmp_path)
-    files = _on_share(config, {"APPDB_Prod_FULL_1.bak": b"full", "APPDB_Prod_LOG_1.trn": b"log"})
-    written = _corrupting_copy(monkeypatch, {"APPDB_Prod_LOG_1.trn": 1})
-    gate = _Gate(config, catalog, logger=None)
-
-    results = copy_module._copy_gated_locally(config, files, gate=gate, engine=copy_module.ENGINE_SHARE, logger=None)
-    summary = gate.finish()
-
-    assert sorted(r.status for r in results) == ["COPIED", "REPLACED"], "the LOG arrived wrong once and was recopied"
-    assert all(p.endswith(".dbabrain_partial") for p in written), "always a temporary name, then a rename"
-    assert not list(Path(config.vm_import_unc).rglob("*.dbabrain_partial")), "nothing left under a temporary name"
-    assert _target_of(config, "APPDB_Prod_LOG_1.trn").read_bytes() == b"log"
-    assert summary["proven"] is True and summary["files"] == 2
-    rows = {r["file_name"]: r for r in catalog.run_files(summary["restore_run_id"])}
-    assert rows["APPDB_Prod_LOG_1.trn"]["file_type"] == "LOG" and rows["APPDB_Prod_FULL_1.bak"]["file_type"] == "FULL"
-    attempts = catalog.attempts(rows["APPDB_Prod_LOG_1.trn"]["run_file_id"])
-    assert [a["result"] for a in attempts] == ["mismatch", "match"]
-    assert {a["copy_engine"] for a in attempts} == {"share"}, "the attempt names the engine that made it"
-    with catalog.connect() as conn:
-        assert conn.execute("SELECT phase FROM restore_runs").fetchone()[0] == "verified"
-
-
-@pytest.mark.parametrize("target_bytes, status, copied", [
-    (b"full", "SKIPPED_EXISTS", False),   # the backup's own bytes: proven, never re-read or copied
-    (b"FULL", "COPIED", True),            # the same size, other bytes: the size alone proves nothing
-])
-def test_a_same_size_windows_target_is_skipped_only_when_it_is_the_backups_bytes(
-        tmp_path, monkeypatch, catalog, target_bytes, status, copied):
-    config = _windows_config(tmp_path)
-    files = _on_share(config, {"APPDB_Prod_FULL_1.bak": b"full"})
-    target = _target_of(config, "APPDB_Prod_FULL_1.bak")
-    target.parent.mkdir(parents=True)
-    target.write_bytes(target_bytes)
-    monkeypatch.setattr(catalog, "stored_files", lambda **_kw: {
-        "APPDB_Prod_FULL_1.bak": {"checksum_after_backup": sha(b"full"), "file_id": None, "host_path": ""}})
-    written = _corrupting_copy(monkeypatch, {})
-    gate = _Gate(config, catalog, logger=None)
-
-    results = copy_module._copy_gated_locally(config, files, gate=gate, engine=copy_module.ENGINE_SHARE, logger=None)
-
-    assert [r.status for r in results] == [status]
-    assert bool(written) is copied
-    assert target.read_bytes() == b"full"
-    assert gate.finish()["proven"] is True
-
-
-def test_a_windows_file_that_never_arrives_intact_fails_the_copy_and_refuses_the_run(tmp_path, monkeypatch, catalog):
-    config = _windows_config(tmp_path)
-    files = _on_share(config, {"APPDB_Prod_FULL_1.bak": b"full"})
-    _corrupting_copy(monkeypatch, {"APPDB_Prod_FULL_1.bak": 99})
-    gate = _Gate(config, catalog, logger=None)
-
-    results = copy_module._copy_gated_locally(config, files, gate=gate, engine=copy_module.ENGINE_PYTHON, logger=None)
-    summary = gate.finish()
-
-    assert [r.status for r in results] == ["FAILED"], "a FAILED copy is what stops the restore"
-    assert summary["proven"] is False and "4 attempt(s)" in summary["unproven"][0]
-    with catalog.connect() as conn:
-        assert conn.execute("SELECT phase FROM restore_runs").fetchone()[0] == "refused"
-
-
-@pytest.mark.parametrize("engine", [copy_module.ENGINE_SHARE, copy_module.ENGINE_PYTHON])
-def test_no_copy_engine_runs_without_the_gate(tmp_path, monkeypatch, engine):
-    """``checksum_gate=off`` is gone: an entry without an integrity block is refused on every engine."""
-    config = dataclasses.replace(
-        make_config(tmp_path), prod_backup_share=Path(r"\\192.0.2.250\SQLBK"),
-        vm_import_unc=Path(r"\\192.0.2.41\IMPORT"), integrity=None)
-    monkeypatch.setattr(copy_module, "copy_engine", lambda _config: engine)
-    monkeypatch.setattr(copy_module, "store_share_logins", lambda _requests: None)
-    listed: list = []
-    monkeypatch.setattr(copy_module, "list_recent_backup_files_on_share", lambda *a, **k: listed.append(1) or [])
-    monkeypatch.setattr(copy_module, "list_recent_backup_files", lambda *a, **k: listed.append(1) or [])
-
-    with pytest.raises(I.IntegrityConfigError, match="states no integrity block"):
-        copy_module.run_copy_backup(config)
-    assert listed == [], "refused before the share is even listed"
 
 
 # --------------------------------------------------------------------------- #
@@ -504,7 +283,6 @@ def test_every_file_travels_with_the_size_and_sha256_its_source_was_just_hashed_
     """The point of the change (0.38.0, 1.329): the tar stream carried names. ``copy-files`` is
     handed each file's bytes and sha256 - the gate's own hash of the source, made a moment before -
     and writes over the staged name only when the stream holds to them."""
-    from dbabrain.backup_restore import restore_script
 
     hosts = _Hosts({"/b/A/base/F/backup_manifest": b"manifest", "/b/A/wal/0001": b"wal"})
 

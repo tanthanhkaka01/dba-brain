@@ -16,7 +16,7 @@
 #
 # Env: SOURCE_CONTAINER, TARGET_CONTAINER, BACKUP_DIR (path visible inside BOTH containers),
 #      RESTORE_ID, ORACLE_SID (default FREE), WALLET_DIR (optional TDE wallet on the host).
-# Exit: 0 on success. Prints RESULT=ok only when the restored database is open and queried.
+# Exit: 0 on success. Prints its {"result": {"status": "ok"}} line only when the restored database is open and queried.
 set -u
 
 source_container="${SOURCE_CONTAINER:-}"
@@ -26,8 +26,25 @@ restore_id="${RESTORE_ID:-oracle-restore}"
 oracle_sid="${ORACLE_SID:-FREE}"
 wallet_dir="${WALLET_DIR:-}"
 
-die() { printf 'RESULT=error phase=%s reason=%s\n' "${PHASE:-init}" "$1" >&2; exit 1; }
-phase() { PHASE="$1"; printf '\nPHASE=%s %s\n' "$1" "${2:-}"; }
+# Compact JSON, one object per line (2.2, 1.625; dbabrain.lib.script_receipt): a text quoted and escaped,
+# a whole number or null, true / false / null. Each phase is a {"restore_phase": ...} line, the end one
+# {"result": ...} line - RESULT= / PHASE= text until 1.625.
+json_text() {
+    local s="$1"
+    s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/}"; s="${s//$'\n'/\\n}"
+    printf '"%s"' "$s"
+}
+json_int() { case "$1" in ''|*[!0-9]*) printf 'null' ;; *) printf '%s' "$1" | sed 's/^0*\([0-9]\)/\1/' ;; esac; }
+json_bool() { case "$1" in yes|true) printf 'true' ;; no|false) printf 'false' ;; *) printf 'null' ;; esac; }
+
+die() {
+    printf '{"result":{"status":"error","phase":%s,"reason":%s}}\n' "$(json_text "${PHASE:-init}")" "$(json_text "$1")" >&2
+    exit 1
+}
+phase() {
+    PHASE="$1"
+    printf '{"restore_phase":{"phase":%s,"note":%s}}\n' "$(json_text "$1")" "$(json_text "${2:-}")"
+}
 
 # When this run began, so the verify step can prove the database it is looking at was produced
 # BY THIS RUN. See the freshness check at the end.
@@ -257,7 +274,7 @@ printf '%s' "$count" | grep -qE 'objects=[1-9]' \
 # --------------------------------------------------------------------------------------------
 # FRESHNESS. Everything above is satisfied just as well by *yesterday's* restored database still
 # running: open READ WRITE with a full dictionary is what the target looks like between drills.
-# So a DUPLICATE that silently did nothing would still have printed RESULT=ok, and the drill
+# So a DUPLICATE that silently did nothing would still have printed its ok result, and the drill
 # would have reported success every day while proving nothing about today's backups. RMAN
 # DUPLICATE ends in OPEN RESETLOGS, so resetlogs_time is the moment this run created the
 # database; requiring it to fall inside this run's own window is what ties the verdict to the work.
@@ -278,5 +295,11 @@ printf '%s' "$fresh" | grep -q '^FRESH' || die \
     "the target database was NOT created by this run (${fresh:-no resetlogs_time}); RMAN DUPLICATE \
 did not take effect and the database open here is a leftover from an earlier restore."
 
-printf '\nRESULT=ok restore_id=%s target=%s %s %s %s\n' \
-    "$restore_id" "$target_container" "$open_mode" "$count" "$fresh"
+# The answers read above, as the result's fields: "READ WRITE|NAME|DBID", "objects=N",
+# "FRESH|age_minutes=N|allowed_minutes=N".
+IFS='|' read -r db_open_mode db_name db_id <<< "$open_mode"
+IFS='|' read -r _fresh_word fresh_age fresh_allowed <<< "$fresh"
+printf '{"result":{"status":"ok","phase":"verify","restore_id":%s,"target":%s,"restored":{"open_mode":%s,"database_name":%s,"dbid":%s,"object_count":%s,"fresh":true,"age_minutes":%s,"allowed_minutes":%s}}}\n' \
+    "$(json_text "$restore_id")" "$(json_text "$target_container")" "$(json_text "$db_open_mode")" \
+    "$(json_text "$db_name")" "$(json_text "$db_id")" "$(json_int "${count#objects=}")" \
+    "$(json_int "${fresh_age#age_minutes=}")" "$(json_int "${fresh_allowed#allowed_minutes=}")"

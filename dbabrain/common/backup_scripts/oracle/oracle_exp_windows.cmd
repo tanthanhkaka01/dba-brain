@@ -15,7 +15,7 @@ rem     this script points TNS_ADMIN at a folder of its own holding one sqlnet.o
 rem     removed when it ends: the host's own files are not touched. "host" keeps the host's. exp then logs in with EXP_USER and EXP_PASSWORD, written to a
 rem     parameter file beside this script (only its owner reads %SystemRoot%\Temp) and deleted on
 rem     every way out.
-rem   * there is no SHA-256 on NT 5: the FILE line carries no sha256, and dbabrain hashes the file
+rem   * there is no SHA-256 on NT 5: the receipt carries no sha256, and dbabrain hashes the file
 rem     over the drive's share as soon as this script has ended (common.filechecksum).
 rem
 rem Layout, one dump and its log per run (UTC stamp, the Z says so):
@@ -33,58 +33,15 @@ rem   the password file's SYS password - or normal), EXP_VERIFY (imp_show - read
 rem   imp show=y, which writes nothing to the database - or none), IMP_VERIFY_PARAMS (imp's parameters
 rem   for that read, e.g. full=y show=y buffer=10485760 - required with imp_show), RETENTION_DAYS (dumps older than
 rem   this many days are deleted here; 0 deletes none).
-rem Exit: 0 on success, non-zero on failure. Prints RESULT=ok only on a completed run.
-rem Receipt: FILE<TAB>db=<SID><TAB>type=EXP_DUMP<TAB>size=<n><TAB>sha256=<TAB>verify=passed|failed|not_run
-rem   <TAB>encrypted=no<TAB>start=<UTC><TAB>note=...<TAB>host_path=<file><TAB>container=<TAB>path=<file>
+rem Exit: 0 on success, non-zero on failure. Prints {"result":{"status":"ok",...}} only on a completed run.
+rem Receipt (JSON lines since 2.2, 1.620 - output_script_line): one {"backup_file": ...} line for the dump -
+rem   type EXP_DUMP, its size, an empty sha256, imp's verify, its note - then {"result": ...} as the last line;
+rem   a refusal or failure prints {"result": {"status": "error", "reason": ...}} on stderr.
 
 setlocal EnableExtensions DisableDelayedExpansion
 set "HELPER=%~dpn0.helper.js"
 set "PARFILE=%~dpn0.par"
 set "OWN_TNS="
-
-for %%V in (ORACLE_BACKUP_METHOD BACKUP_DIR ORACLE_HOME ORACLE_SID NLS_LANG EXP_PARAMS EXP_SQLNET_AUTHENTICATION_SERVICES EXP_USER EXP_PASSWORD EXP_CONNECT_AS EXP_VERIFY RETENTION_DAYS) do (
-    if not defined %%V (
-        echo RESULT=error reason=%%V is not set 1>&2
-        exit /b 2
-    )
-)
-if /i not "%ORACLE_BACKUP_METHOD%"=="exp" (
-    echo RESULT=error reason=ORACLE_BACKUP_METHOD must be exp for this export script, got '%ORACLE_BACKUP_METHOD%' - the entry's oracle_backup_method 1>&2
-    exit /b 2
-)
-if not "%BACKUP_LEVEL%"=="0" (
-    echo RESULT=error reason=BACKUP_LEVEL must be 0: an export is always whole, got '%BACKUP_LEVEL%' 1>&2
-    exit /b 2
-)
-if defined RETENTION_ONLY_BEFORE (
-    rem forfiles cuts by whole days and cannot spare the files written after a moment.
-    echo RESULT=error reason=RETENTION_ONLY_BEFORE is not honoured here - this script deletes by age alone 1>&2
-    exit /b 2
-)
-if not "%EXP_CONNECT_AS%"=="sysdba" if not "%EXP_CONNECT_AS%"=="normal" (
-    echo RESULT=error reason=EXP_CONNECT_AS must be sysdba or normal, got '%EXP_CONNECT_AS%' 1>&2
-    exit /b 2
-)
-if /i not "%EXP_VERIFY%"=="imp_show" if /i not "%EXP_VERIFY%"=="none" (
-    echo RESULT=error reason=EXP_VERIFY must be imp_show or none, got '%EXP_VERIFY%' 1>&2
-    exit /b 2
-)
-echo.%EXP_PARAMS%| findstr /i /r "\<full=y\>" >nul || (
-    echo RESULT=error reason=EXP_PARAMS must hold full=y - this script's dump is the whole database's 1>&2
-    exit /b 2
-)
-echo.%EXP_PARAMS% %IMP_VERIFY_PARAMS%| findstr /i "userid= file= log= parfile=" >nul && (
-    echo RESULT=error reason=EXP_PARAMS and IMP_VERIFY_PARAMS may not name userid, file, log or parfile - the script sets them 1>&2
-    exit /b 2
-)
-if /i "%EXP_VERIFY%"=="imp_show" if not defined IMP_VERIFY_PARAMS (
-    echo RESULT=error reason=IMP_VERIFY_PARAMS is not set - EXP_VERIFY imp_show reads the dump back with it 1>&2
-    exit /b 2
-)
-if not exist "%ORACLE_HOME%\bin\exp.exe" (
-    echo RESULT=error reason=no exp.exe under ORACLE_HOME %ORACLE_HOME% 1>&2
-    exit /b 2
-)
 
 rem A helper in JScript, which every NT 5 has: the UTC time (cmd's %date% and %time% are local and
 rem in the regional format; wmic writes UTF-16), the parameter file holding the password (cmd's echo
@@ -92,6 +49,61 @@ rem would read & | < > in it), and a file's size above 2 GB.
 > "%HELPER%" echo var a=WScript.Arguments;var fso=new ActiveXObject("Scripting.FileSystemObject");
 >>"%HELPER%" echo function p(n){return ("0"+n).slice(-2)}
 >>"%HELPER%" echo if(a(0)=="stamp"){var d=new Date();var y=d.getUTCFullYear(),m=p(d.getUTCMonth()+1),dd=p(d.getUTCDate()),h=p(d.getUTCHours()),mi=p(d.getUTCMinutes()),s=p(d.getUTCSeconds());WScript.Echo(y+m+dd+"_"+h+mi+s+" "+y+"-"+m+"-"+dd+"T"+h+":"+mi+":"+s+"Z")}
+rem The receipt is JSON, one compact object per line (2.2, 1.620; dbabrain.lib.script_receipt): neither cmd
+rem nor NT 5's JScript 5.6 builds JSON, so the helper prints it - jq the quote, jt a text escaped (a quote, a
+rem backslash, every control character), jn a whole number or null (names the parfile branch's j and q do not touch). Written without a double quote, so cmd's
+rem quoting never toggles on these lines and each of < | ^ is escaped. Written first: a refusal is JSON too.
+>>"%HELPER%" echo var env=new ActiveXObject('WScript.Shell').Environment('PROCESS');function jq(){return String.fromCharCode(34)}
+>>"%HELPER%" echo function jt(s){s=String(s);var o=jq();for(var i=0;i^<s.length;i++){var k=s.charCodeAt(i);if(k==34^|^|k==92){o+=String.fromCharCode(92)+s.charAt(i)}else if(k^<32){o+=String.fromCharCode(92)+'u'+('000'+k.toString(16)).slice(-4)}else{o+=s.charAt(i)}}return o+jq()}
+>>"%HELPER%" echo function jn(s){return /^^[0-9]+$/.test(String(s))?String(parseInt(String(s),10)):'null'}function kv(k,v){return jq()+k+jq()+':'+v}function obj(k,parts){return '{'+kv(k,'{'+parts.join(',')+'}')+'}'}
+>>"%HELPER%" echo if(a(0)=='error'){WScript.Echo(obj('result',[kv('status',jt('error')),kv('reason',jt(env('REASON')))]))}
+>>"%HELPER%" echo if(a(0)=='file'){WScript.Echo(obj('backup_file',[kv('db',jt(env('ORACLE_SID'))),kv('type',jt('EXP_DUMP')),kv('size',jn(env('SIZE'))),kv('sha256',jt('')),kv('verify',jt(env('VERIFY'))),kv('encrypted','false'),kv('start',jt(env('STARTED'))),kv('note',jt(env('NOTE'))),kv('host_path',jt(env('DUMP'))),kv('container',jt('')),kv('path',jt(env('DUMP')))]))}
+>>"%HELPER%" echo if(a(0)=='ok'){WScript.Echo(obj('result',[kv('status',jt('ok')),kv('level',jt('0')),kv('export',jt(env('EXP_NOTE')=='with warnings'?'warnings':'ok')),kv('verify',jt(env('VERIFY'))),kv('retention_days',jn(env('RETENTION_DAYS'))),kv('instance_metadata',jt(env('INSTANCE_METADATA')))]))}
+
+for %%V in (ORACLE_BACKUP_METHOD BACKUP_DIR ORACLE_HOME ORACLE_SID NLS_LANG EXP_PARAMS EXP_SQLNET_AUTHENTICATION_SERVICES EXP_USER EXP_PASSWORD EXP_CONNECT_AS EXP_VERIFY RETENTION_DAYS) do (
+    if not defined %%V (
+        call :fail "%%V is not set"
+        exit /b 2
+    )
+)
+if /i not "%ORACLE_BACKUP_METHOD%"=="exp" (
+    call :fail "ORACLE_BACKUP_METHOD must be exp for this export script, got '%ORACLE_BACKUP_METHOD%' - the entry's oracle_backup_method"
+    exit /b 2
+)
+if not "%BACKUP_LEVEL%"=="0" (
+    call :fail "BACKUP_LEVEL must be 0: an export is always whole, got '%BACKUP_LEVEL%'"
+    exit /b 2
+)
+if defined RETENTION_ONLY_BEFORE (
+    rem forfiles cuts by whole days and cannot spare the files written after a moment.
+    call :fail "RETENTION_ONLY_BEFORE is not honoured here - this script deletes by age alone"
+    exit /b 2
+)
+if not "%EXP_CONNECT_AS%"=="sysdba" if not "%EXP_CONNECT_AS%"=="normal" (
+    call :fail "EXP_CONNECT_AS must be sysdba or normal, got '%EXP_CONNECT_AS%'"
+    exit /b 2
+)
+if /i not "%EXP_VERIFY%"=="imp_show" if /i not "%EXP_VERIFY%"=="none" (
+    call :fail "EXP_VERIFY must be imp_show or none, got '%EXP_VERIFY%'"
+    exit /b 2
+)
+echo.%EXP_PARAMS%| findstr /i /r "\<full=y\>" >nul || (
+    call :fail "EXP_PARAMS must hold full=y - this script's dump is the whole database's"
+    exit /b 2
+)
+echo.%EXP_PARAMS% %IMP_VERIFY_PARAMS%| findstr /i "userid= file= log= parfile=" >nul && (
+    call :fail "EXP_PARAMS and IMP_VERIFY_PARAMS may not name userid, file, log or parfile - the script sets them"
+    exit /b 2
+)
+if /i "%EXP_VERIFY%"=="imp_show" if not defined IMP_VERIFY_PARAMS (
+    call :fail "IMP_VERIFY_PARAMS is not set - EXP_VERIFY imp_show reads the dump back with it"
+    exit /b 2
+)
+if not exist "%ORACLE_HOME%\bin\exp.exe" (
+    call :fail "no exp.exe under ORACLE_HOME %ORACLE_HOME%"
+    exit /b 2
+)
+
 >>"%HELPER%" echo if(a(0)=="parfile"){var e=new ActiveXObject("WScript.Shell").Environment("PROCESS");var q=String.fromCharCode(34);var u=e("EXP_USER")+"/"+e("EXP_PASSWORD");if(e("EXP_CONNECT_AS")=="sysdba"){u=q+u+" as sysdba"+q}var f=fso.CreateTextFile(a(1),true);f.WriteLine("userid="+u);var w=String(e(a(2))).split(/\s+/);for(var j=0;j^<w.length;j++){if(w[j].length){f.WriteLine(w[j])}}for(var i=3;i^<a.length;i++){f.WriteLine(a(i))}f.Close()}
 >>"%HELPER%" echo if(a(0)=="size"){WScript.Echo(fso.FileExists(a(1))?String(fso.GetFile(a(1)).Size):"")}
 
@@ -198,22 +210,29 @@ if not "%RETENTION_DAYS%"=="0" (
     forfiles /p "%BACKUP_DIR%" /m "%ORACLE_SID%_FULL_*Z.dmp" /d -%RETENTION_DAYS% /c "cmd /c echo deleting @path & del /f /q @path" 2>nul
     forfiles /p "%BACKUP_DIR%" /m "%ORACLE_SID%_FULL_*Z.log" /d -%RETENTION_DAYS% /c "cmd /c del /f /q @path" 2>nul
 )
-del /f /q "%HELPER%" >nul 2>&1
 if defined OWN_TNS rmdir /s /q "%OWN_TNS%" >nul 2>&1
 
-echo FILE	db=%ORACLE_SID%	type=EXP_DUMP	size=%SIZE%	sha256=	verify=%VERIFY%	encrypted=no	start=%STARTED%	note=%NOTE%	host_path=%DUMP%	container=	path=%DUMP%
+cscript.exe //nologo //E:jscript "%HELPER%" file
 if "%VERIFY%"=="failed" (
-    echo RESULT=error reason=imp show=y could not read the dump back - see %LOG% 1>&2
+    call :fail "imp show=y could not read the dump back - see %LOG%"
     exit /b 1
 )
-rem What server-level state this backup holds, said by the script that took it (step 3's message).
-echo INSTANCE_METADATA=a full export holds the users, roles, grants and tablespace definitions; no controlfile, spfile or password file
-echo RESULT=ok backup_level=0 export=%EXP_NOTE% verify=%VERIFY% retention_days=%RETENTION_DAYS%
+rem What server-level state this backup holds, said by the script that took it (step 3's message): a field of
+rem its result (it was an INSTANCE_METADATA= line until 2.2, 1.620).
+set "INSTANCE_METADATA=a full export holds the users, roles, grants and tablespace definitions; no controlfile, spfile or password file"
+cscript.exe //nologo //E:jscript "%HELPER%" ok
+del /f /q "%HELPER%" >nul 2>&1
 exit /b 0
 
 :fail
 del /f /q "%PARFILE%" >nul 2>&1
-del /f /q "%HELPER%" >nul 2>&1
 if defined OWN_TNS rmdir /s /q "%OWN_TNS%" >nul 2>&1
-echo RESULT=error reason=%~1 1>&2
+call :die "%~1"
+del /f /q "%HELPER%" >nul 2>&1
+goto :eof
+
+rem The refusal as its JSON line, on stderr; the reason goes through the environment, never as an argument.
+:die
+set "REASON=%~1"
+cscript.exe //nologo //E:jscript "%HELPER%" error 1>&2
 goto :eof

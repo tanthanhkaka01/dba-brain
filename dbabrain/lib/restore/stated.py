@@ -70,10 +70,10 @@ from dbabrain.lib.time_window import LEGACY_TOP_LEVEL_FIELDS, WEEKDAY_NAMES
 
 __all__ = [
     "BACKUP_ENTRY", "BACKUP_JOB", "DEFAULT_REPEAT_SECONDS", "FIELDS", "HOME", "MSSQL_USER_RAN_ON", "NOTIFY_RAN_ON",
-    "NOTIFY_RULES",
+    "NOTIFY_RULES", "WARNING_RAN_ON", "WARNING_RULE",
     "RESTORE_PARSER_DEFAULTS", "SCRIPT_RESTORE", "SHARE_RESTORE", "Stated", "StatedError", "kind_of",
     "misplaced", "place_fields", "ran_on", "require_in_place", "require_stated", "section_above",
-    "state_record", "state_restore_fields", "unstated",
+    "state_backup_levels", "state_record", "state_restore_fields", "unstated",
 ]
 
 
@@ -92,13 +92,16 @@ BACKUP_JOB = "backup job"
 #: ran on. Matches the sql_tasks default.
 DEFAULT_REPEAT_SECONDS = 300
 
-#: The two rules of a ``notify`` object (``lib.notify.NOTIFY_RULE_NAMES``), and what a backup job or
+#: The three rules of a ``notify`` object (``lib.notify.NOTIFY_RULE_NAMES``), and what a backup job or
 #: restore entry that states no rule had been running on: on, routed by the event's own severity, to
 #: the level's own chat - ``backup_restore.config.BACKUP_RESTORE_NOTIFY_DEFAULTS``. Plain
 #: values rather than that object: ``lib.notify`` validates a level against the node's config, and
 #: ``upgrade-config`` works from its request alone (rules R09). The suite holds the two to each other.
-NOTIFY_RULES = ("logging_on_run", "alert_on_error")
+#: ``alert_on_warning`` (2026-12-18) ran on the record's own ``alert_on_error`` - a warning went by that rule until
+#: then - so that rule, as read, is what a record that states none is given (:data:`WARNING_RAN_ON`).
+NOTIFY_RULES = ("logging_on_run", "alert_on_warning", "alert_on_error")
 NOTIFY_RAN_ON = {"enabled": True, "telegram_chat": "", "chat_id": ""}
+WARNING_RULE, WARNING_RAN_ON = "alert_on_warning", "alert_on_error"
 
 #: What a share-driven restore entry reads where its file states nothing - the parser merges this
 #: table under the ``backup_restore`` block and the entry, so the entry LOADS on it. Since 0.39.0
@@ -263,6 +266,12 @@ def _oracle(record: dict[str, Any], _above: Any = None) -> bool:
     return _text(record, "db_type").lower() == "oracle"
 
 
+def _oracle_rman(record: dict[str, Any], _above: Any = None) -> bool:
+    """An Oracle entry that backs up with RMAN - one whose ``oracle_backup_method`` is rman or not stated yet (every
+    Oracle entry before 2.88.28 ran RMAN)."""
+    return _oracle(record) and _text(record, "oracle_backup_method").lower() in ("", "rman")
+
+
 def _signs_in_with_a_password(_job: dict[str, Any], entry: Any = None) -> bool:
     """A SQL Server backup job whose entry hands its script ``MSSQL_PASSWORD``: the script and the
     prune sign in with a SQL login, and which login is the job's ``env.MSSQL_USER``. Without a password
@@ -304,11 +313,36 @@ def _listed(record: dict[str, Any], _above: Any = None) -> bool:
     return bool(_integrity.listed_through_a_shell(record.get("db_type")))
 
 
+def _as_the_reference_states(name: str) -> Callable[[dict[str, Any], Any, Any], Any]:
+    """What ``upgrade-config`` writes for an entry's window, read from the reference (``shared_objects.upgrade_writes``)
+    - never a number of this code's."""
+    def stated(_record: dict[str, Any], _above: Any = None, _parent: Any = None) -> Any:
+        from dbabrain.lib import shared_objects
+
+        return shared_objects.upgrade_writes("backup_entry", name)
+    return stated
+
+
 def _listing_ran_on(record: dict[str, Any], _above: Any = None, _parent: Any = None) -> int:
     return _integrity.LISTING_TIMEOUT_SECONDS[_integrity.listed_through_a_shell(record.get("db_type"))]
 
 
 _LISTING = "how long one listing of its backup directory may run (RMAN's report, the directory walk)"
+
+
+_LEVEL = ("which level the job takes - full, diff or log: the kind of backup it is, whose list of steps its run "
+          "follows (2.5.0, item 2.2.0.5)")
+
+
+def _level_ran_on(job: dict[str, Any], _above: Any = None, parent: Any = None) -> Any:
+    """What a job's run took: the level its ``env.BACKUP_LEVEL`` names on its entry's engine, else the one its script
+    writes (``lib.backup_level.level_of_job``) - unknown when neither tells: ``upgrade-config`` then names the job and
+    writes nothing, and its run is refused until it states one."""
+    from dbabrain.lib.backup_level import level_of_job
+
+    engine = _text(parent, "db_type") if isinstance(parent, dict) else ""
+    level = level_of_job(engine, job.get("env"), job.get("script"))
+    return _UNKNOWN if level is None else level
 
 
 def _postgresql(record: dict[str, Any], _above: Any = None) -> bool:
@@ -421,14 +455,23 @@ def _rule_as_read(holder: Any, rule: str, base: dict[str, Any]) -> dict[str, Any
             "chat_id": str(raw.get("chat_id") or "").strip()}
 
 
-def _notify_ran_on(rule: str, part: str) -> Callable[[dict[str, Any], Any, Any], Any]:
-    def ran(record: dict[str, Any], above: Any, parent: Any) -> Any:
-        holders = _holders(record, "notify", above)
-        view: dict[str, Any] = {"notify": holders[0]["notify"]} if holders else {}
-        view.update({name: record[name] for name in NOTIFY_RULES if name in record})
+def _notify_rule_ran_on(record: dict[str, Any], above: Any, parent: Any, rule: str) -> dict[str, Any] | None:
+    """One notify rule of ``record`` as its loader reads it - ``None`` for a shape the parser refuses."""
+    holders = _holders(record, "notify", above)
+    view: dict[str, Any] = {"notify": holders[0]["notify"]} if holders else {}
+    view.update({name: record[name] for name in NOTIFY_RULES if name in record})
+    if rule == WARNING_RULE:
+        # What a record that states no alert_on_warning ran on: its own alert_on_error, as read (2026-12-18).
+        base = _notify_rule_ran_on(record, above, parent, WARNING_RAN_ON)
+    else:
         # A job's rule is its entry's where it states none (backup_restore.backup.load_backup_jobs).
         base = _rule_as_read(parent, rule, NOTIFY_RAN_ON) if isinstance(parent, dict) else dict(NOTIFY_RAN_ON)
-        resolved = _rule_as_read(view, rule, base) if base is not None else None
+    return _rule_as_read(view, rule, base) if base is not None else None
+
+
+def _notify_ran_on(rule: str, part: str) -> Callable[[dict[str, Any], Any, Any], Any]:
+    def ran(record: dict[str, Any], above: Any, parent: Any) -> Any:
+        resolved = _notify_rule_ran_on(record, above, parent, rule)
         return _UNKNOWN if resolved is None else resolved[part]
 
     return ran
@@ -535,6 +578,8 @@ _ORACLE_SID = ("the Oracle instance the entry backs up - its SID, held to the in
                "a backup without it backed up whatever the container's profile exported")
 _ORACLE_BACKUP_METHOD = ("how the entry backs up - rman, exp or expdp; the script it runs refuses another "
                          "method, and its files are catalogued by it")
+_ORACLE_RMAN_COMPRESSION = ("whether RMAN writes the pieces compressed - basic (AS COMPRESSED BACKUPSET, no licence "
+                             "needed) or none; RMAN decompresses on restore by itself")
 _ORACLE_RESTORE_METHOD = ("how the entry restores - rman (DUPLICATE of the recorded chain) or imp (an export's "
                           "dump imported into a pluggable database)")
 _RECORD_CHAIN = ("whether the source's RMAN is asked for the restore chain after each backup, and its answer kept "
@@ -607,10 +652,8 @@ SCRIPT_RESTORE_FIELDS: tuple[Stated, ...] = _RESTORE_COMMON + (
            "BYTE (the dump's own columns) or CHAR (every character column CHAR-length first)", applies=_imports),
     Stated("env.IMP_TIMEOUT_SECONDS", "7200", "how long the import may run, in seconds", applies=_imports),
     # 1.518 phase 4: what restore-by-id read when the env said nothing - a SID and two folders written in
-    # the code. Every Oracle entry on the master states its SID; the PostgreSQL ones ran on the folders.
-    Stated("env.ORACLE_SID", "FREE", "the instance the restore lands in and is checked on", applies=_oracle),
-    Stated("env.PGDATA", "/var/lib/postgresql/18/docker", "the target's data directory the restore rebuilds",
-           applies=_postgresql),
+    # the code. The SID and the data directory are the target instance's since 2.2 (1.604: instance_name / sid,
+    # pg_data_dir on db_instances.json, refused on an entry's env); the staging stays the entry's choice.
     Stated("env.PG_STAGING", "/var/lib/postgresql/dbabrain_staging",
            "where the target combines the base backups before they become its data directory", applies=_postgresql),
     # 1.518 phase 3b: the restore steps' own limits when the request stated none.
@@ -701,10 +744,22 @@ BACKUP_ENTRY_FIELDS: tuple[Stated, ...] = (
     # 2.88.28 (the operator: *distinguish RMAN from the export in the config*): every Oracle entry
     # before it ran RMAN, so that is what upgrade-config writes.
     Stated("oracle_backup_method", "rman", _ORACLE_BACKUP_METHOD, applies=_oracle),
+    # 2.2 (1.607; the operator, 2026-12-15: *why not compressed - ok, do it*): every RMAN entry before it wrote its
+    # pieces uncompressed, so that is what upgrade-config writes; an entry chooses basic.
+    Stated("oracle_rman_compression", "none", _ORACLE_RMAN_COMPRESSION, applies=_oracle_rman),
     # 1.518 phase 4: the listing a prune reads (Oracle, PostgreSQL - SQL Server is listed through the instance).
     Stated("listing_timeout_seconds", _listing_ran_on, _LISTING, applies=_listed),
     # 1.518 phase 4: what each hashing may take - the run's new files, the scrub, the backfill, the certificate.
     Stated("hash_timeout_seconds", _integrity.HASH_TIMEOUT_SECONDS, _HASH),
+    # 2.2.0.1 (the operator, 2026-12-17: *a stated window, e.g. 1500 s* - and of both: *no hard code*): what
+    # upgrade-config writes is the reference's own upgrade_writes. The late hash had no limit before (2.2, 1.621).
+    Stated("late_hash_window_seconds", _as_the_reference_states("late_hash_window_seconds"),
+           "how long after its backup ended a file its run could not hash may still be hashed by a later pass - "
+           "past it the file is deleted at its source unproven and never offloaded (0: never late)"),
+    # 2.5.0 (2.2.0.5 Q6): a run the catalog could not be written for was never recorded at all before.
+    Stated("unrecorded_recover_window_seconds", _as_the_reference_states("unrecorded_recover_window_seconds"),
+           "how long after its backup ended a run the catalog could not be written for may still be recorded by a later "
+           "backup, every file held to its kept receipt - past it the run is abandoned and its files deleted unproven"),
     # 1.518 phase 4: what backup-stop may take - a common.cli request states its own limits.
     Stated("stop_timeout_seconds", _integrity.STOP_TIMEOUT_SECONDS,
            "how long stopping a running backup may take - its process tree, then its sessions"),
@@ -714,6 +769,9 @@ BACKUP_ENTRY_FIELDS: tuple[Stated, ...] = (
 BACKUP_JOB_FIELDS: tuple[Stated, ...] = (
     *_schedule_and_notify(timeout_ran_on=BACKUP_SCRIPT_TIMEOUT_RAN_ON),
     Stated("env", {}, _ENV),
+    # 2.5.0 (2.2.0.5 Q10; the operator: *a field that decides what a backup does is required*): the job's level is the
+    # kind of backup whose list of steps its run follows - read from its BACKUP_LEVEL and its script, never its name.
+    Stated("level", _level_ran_on, _LEVEL),
     # 1.518 (the operator, 2026-12-10: *sa must not be the default*): the Linux script and the prune signed
     # in as sa when a job named no user. Stated now; upgrade-config writes the sa those jobs ran as, where
     # a reader sees it and can name a login of its own.
@@ -728,8 +786,9 @@ BACKUP_JOB_FIELDS: tuple[Stated, ...] = (
 #: a value stated in both places was two answers for one run (the 1.247 entries' retention stopped the
 #: 2.88.85 deploy). The kind a field may NOT appear on, mapped to the fields and the kind that is their home.
 _ENTRY_ONLY = ("backup_dir", _retention.FIELD, *_retention.LEGACY_FIELDS, "env_secrets", "server_metadata",
-               "scrub_files_per_run", "record_chain", "oracle_sid", "oracle_backup_method")
-_JOB_ONLY = ("notify", "env", "time_window", "script", "databases", "all_databases")
+               "scrub_files_per_run", "record_chain", "oracle_sid", "oracle_backup_method",
+               "oracle_rman_compression")
+_JOB_ONLY = ("notify", "env", "time_window", "script", "databases", "all_databases", "level")
 HOME: dict[str, tuple[str, tuple[str, ...]]] = {
     BACKUP_JOB: (BACKUP_ENTRY, _ENTRY_ONLY),
     BACKUP_ENTRY: (BACKUP_JOB, _JOB_ONLY),
@@ -878,6 +937,43 @@ def _where(kind: str, record: dict[str, Any], index: int, parent: dict[str, Any]
         owner = (parent or {}).get("backup_id") or "?"
         return f"backup_restore.backups[{owner}].jobs[{record.get('job') or index}]"
     return f"backup_restore.restores[{record.get('restore_id') or index}]"
+
+
+def state_backup_levels(document: dict[str, Any]) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Every backup job of a ``restore_config.json`` states its ``level`` (2.5.0, item 2.2.0.5, Q10): written where it
+    states none, at the level its ``env.BACKUP_LEVEL`` and its script say it takes. A job neither tells is a conflict,
+    named with what it states - its file is not written, and its level is the operator's to state (never its name's).
+    A job whose stated level is not the one its BACKUP_LEVEL names is a conflict too: one run, two answers.
+    ``(changes, conflicts)``."""
+    from dbabrain.lib.backup_level import level_of_job
+
+    changes: list[dict[str, str]] = []
+    conflicts: list[dict[str, str]] = []
+    section = document.get("backup_restore") if isinstance(document, dict) else None
+    backups = section.get("backups") if isinstance(section, dict) else None
+    for index, entry in enumerate(backups if isinstance(backups, list) else []):
+        jobs = entry.get("jobs") if isinstance(entry, dict) else None
+        for job_index, job in enumerate(jobs if isinstance(jobs, list) else []):
+            if not isinstance(job, dict):
+                continue
+            where = _where(BACKUP_JOB, job, job_index, entry)
+            read = level_of_job(_text(entry, "db_type"), job.get("env"), job.get("script"))
+            stated = job.get("level")
+            if stated is not None:
+                if read is not None and str(stated) != read:
+                    conflicts.append({"where": where, "reason": (
+                        f"states level {stated!r} and its env.BACKUP_LEVEL names {read!r} - state one level")})
+                continue
+            if read is None:
+                env = job.get("env") if isinstance(job.get("env"), dict) else {}
+                conflicts.append({"where": where, "reason": (
+                    f"states no level, and neither its env.BACKUP_LEVEL ({env.get('BACKUP_LEVEL')!r}) nor its "
+                    f"script ({job.get('script')!r}) tells one - state level full, diff or log on the job")})
+                continue
+            job["level"] = read
+            changes.append({"where": where, "field": "level",
+                            "value": f"{json_text(read)}, read from its env.BACKUP_LEVEL and its script"})
+    return changes, conflicts
 
 
 def state_restore_fields(document: dict[str, Any]) -> list[dict[str, str]]:

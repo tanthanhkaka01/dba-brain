@@ -23,6 +23,8 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
+from conftest import whole
+
 from dbabrain.common import self_status
 from dbabrain.db import ops_status
 from dbabrain.lib import node_role
@@ -227,8 +229,9 @@ def test_the_bot_states_each_apps_newest_run_from_its_store(monkeypatch, tmp_pat
 
     from dbabrain.telegram import command_processor
 
+    # Whole records (P4): the bot reads the file, and its reader leaves out a partial one.
     (tmp_path / "app_commands.json").write_text(json.dumps({"app_commands": [
-        _command("APP-A"), _command("APP-B")]}), encoding="utf-8")
+        whole("app_command", _command("APP-A")), whole("app_command", _command("APP-B"))]}), encoding="utf-8")
     seen = {}
 
     def latest(store, codes, *, since):

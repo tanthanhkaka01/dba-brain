@@ -16,13 +16,18 @@ from dbabrain.logging_ops import log_event
 
 
 # Which id identifies a run. A backup job is keyed by backup_id; everything else in this
-# app (restore-latest, restore-workflow, copy-backup, delete-backup, verify-restore) is a
-# step of a restore entry and is keyed by restore_id.
+# app (restore-workflow, restore-by-id, verify-restore) is a step of a restore entry and is
+# keyed by restore_id.
 BACKUP_COMMAND_PREFIX = "backup"
 #: The commands that are steps of a BACKUP flow and are named by its backup_id: the backup itself and
 #: its offload (copy, encrypt, delete at the source, repository check - 2026-11-11: the offload's
 #: messages read "restore_id=<unknown>").
-BACKUP_FLOW_COMMANDS = (BACKUP_COMMAND_PREFIX, "offload")
+#: ``entry_refused``: a backup entry the loader kept out of every pass (2.2, 1.622), named by its backup_id.
+REFUSED_ENTRY_COMMAND = "entry_refused"
+#: A restore entry the loader kept out of every pass (2.2, 1.623) - a step of no backup flow, so named by its
+#: restore_id.
+RESTORE_REFUSED_COMMAND = "restore_entry_refused"
+BACKUP_FLOW_COMMANDS = (BACKUP_COMMAND_PREFIX, "offload", REFUSED_ENTRY_COMMAND)
 UNKNOWN_RUN_ID = "<unknown>"
 
 

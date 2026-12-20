@@ -105,8 +105,7 @@ def _run_cmd_command(argv: list[str]) -> int:
         if not allowed:
             return response.emit(response.fail(
                 "run-cmd",
-                'not confirmed; run-cmd needs "confirm": true and a typed yes '
-                '(or "assume_yes": true when unattended).',
+                f"not confirmed; run-cmd takes {confirm.CONFIRM_FORMS}.",
                 data={"gates": report.to_dict().get("gates")}))
         session = host_ops.open_host_session(target)
     except Exception as exc:  # noqa: BLE001 - report as a response like every other command.
@@ -305,7 +304,7 @@ def _probe_host_command(argv: list[str]) -> int:
     _ = config_path
     if not str(request.get("host") or "").strip():
         return response.emit(response.fail(
-            "probe-host", 'needs "host" (and "port" or "ports") - common.cli reads no configuration '
+            "probe-host", 'needs "host" (and "ports") - common.cli reads no configuration '
                           "(rules R09), so a server_id is only the label; the caller states the "
                           "address (dbabrain.lib.data_sources.request_fill does it from data/)."))
 

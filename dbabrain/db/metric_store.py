@@ -24,6 +24,27 @@ METRIC_SCHEMA_VERSION = 6
 STATUS_CHECK = "ck_metric_results_status"
 
 
+#: Every server, and every (server, metric) that has a row, each read by one probe of
+#: ``ix_metric_results_server_metric_time`` - never by reading the rows behind it (2.5.0.9).
+_SERVERS_CTE = ("servers(server_id) AS (SELECT min(server_id) FROM metric_results "
+                "UNION ALL SELECT (SELECT min(m.server_id) FROM metric_results m WHERE m.server_id > servers.server_id) "
+                "FROM servers WHERE servers.server_id IS NOT NULL)")
+_PAIRS_CTE = (f"{_SERVERS_CTE}, pairs(server_id, metric_code) AS (SELECT s.server_id, "
+              "(SELECT min(m.metric_code) FROM metric_results m WHERE m.server_id = s.server_id) "
+              "FROM servers s WHERE s.server_id IS NOT NULL AND s.server_id <> '' "
+              "UNION ALL SELECT p.server_id, (SELECT min(m.metric_code) FROM metric_results m "
+              "WHERE m.server_id = p.server_id AND m.metric_code > p.metric_code) "
+              "FROM pairs p WHERE p.metric_code IS NOT NULL)")
+
+
+def _newest_cte(window: str) -> str:
+    """``newest(server_id, metric_code, collected_at)``: the moment of each metric's newest collection in ``window``
+    (a condition on ``m.collected_at``) on each server, of ``pairs``."""
+    return ("newest(server_id, metric_code, collected_at) AS (SELECT p.server_id, p.metric_code, "
+            "(SELECT max(m.collected_at) FROM metric_results m WHERE m.server_id = p.server_id "
+            f"AND m.metric_code = p.metric_code AND {window}) FROM pairs p WHERE p.metric_code IS NOT NULL)")
+
+
 class MetricStore:
     """Metric runs/results/target-health store.
 
@@ -92,18 +113,13 @@ class MetricStore:
                 column_name="normalized_error_signature",
                 column_sql="normalized_error_signature VARCHAR(4000)",
             )
-            conn.execute(
-                """
-                CREATE INDEX IF NOT EXISTS ix_metric_results_daily_report_created
-                    ON metric_results(daily_report_created);
-                """
-            )
+            # ix_metric_results_daily_report_created is retired (index_check.RETIRED, ORD 559).
             conn.execute(history_view_sql(sqlite=self.target.is_sqlite))
-            # 2.0.0: every table has its primary key - a SQLite store's archives keyed here, once.
+            # 2.0.0: every table has its primary key - a SQLite store's archives held to it here (2.3: read, never rebuilt).
             if self.target.is_sqlite:
-                from dbabrain.db.archive_keys import key_sqlite_archives
+                from dbabrain.db.archive_keys import require_keyed_sqlite_archives
 
-                key_sqlite_archives(conn)
+                require_keyed_sqlite_archives(conn)
                 held = True
             else:
                 held = hold_results_to_the_stored_statuses(conn)
@@ -173,6 +189,34 @@ class MetricStore:
                 + "ORDER BY collected_at ASC",
                 (*codes, cutoff_text(days, as_of=as_of), *( (ceiling,) if ceiling else () )),
             ).fetchall()
+        return [dict(row) for row in rows]
+
+    def fetch_newest_collections(self, *, codes: list[str], days: int, as_of: str | None = None) -> list[dict]:
+        """The rows of each metric's newest collection on each server inside the window - what is true now.
+
+        A current-state page read the whole window through :meth:`fetch_health_metrics` and kept the newest collection
+        in Python: 4.2 million rows and 6 GB of memory for the few thousand drawn (2026-12-19). Here the newest moment
+        of every (server, metric) is one probe of ``ix_metric_results_server_metric_time``. Rows with no ``server_id``
+        are answered whole, as before: their reader tells them apart by address."""
+        if not codes:
+            return []
+        wanted = ", ".join("(CAST(? AS VARCHAR(255)))" for _ in codes)
+        ceiling = as_of_text(as_of)
+        window = "m.collected_at >= ?" + (" AND m.collected_at <= ?" if ceiling else "")
+        bounds = (cutoff_text(days, as_of=as_of), *((ceiling,) if ceiling else ()))
+        columns = ("ip", "server_id", "db_name", "metric_code", "metric_item", "metric_value", "metric_unit", "status",
+                   "message", "collected_at")
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"WITH RECURSIVE wanted(metric_code) AS (VALUES {wanted}), {_SERVERS_CTE}, "
+                "pairs(server_id, metric_code) AS (SELECT s.server_id, w.metric_code FROM servers s CROSS JOIN wanted w "
+                f"WHERE s.server_id IS NOT NULL AND s.server_id <> ''), {_newest_cte(window)} "
+                f"SELECT {', '.join('r.' + column for column in columns)} FROM newest n JOIN metric_results r "
+                "ON r.server_id = n.server_id AND r.metric_code = n.metric_code AND r.collected_at = n.collected_at "
+                f"UNION ALL SELECT {', '.join(columns)} FROM metric_results m "
+                f"WHERE (server_id IS NULL OR server_id = '') AND metric_code IN ({','.join('?' for _ in codes)}) "
+                f"AND {window} ORDER BY collected_at ASC",
+                (*codes, *bounds, *codes, *bounds)).fetchall()
         return [dict(row) for row in rows]
 
     def fetch_execution_times(self, *, codes: list[str], days: int,
@@ -258,18 +302,12 @@ class MetricStore:
             # therefore landed in a different partition. 192.0.2.250 showed 17 critical lock
             # results on the fleet page while its own page showed blocking at zero.
             rows = conn.execute(
-                "SELECT server_id, status, metric_code, count(*) AS n, max(collected_at) AS newest "
-                "FROM ("
-                "  SELECT server_id, metric_code, status, collected_at,"
-                "         MAX(collected_at) OVER ("
-                "           PARTITION BY server_id, metric_code"
-                "         ) AS snapshot_at"
-                "  FROM metric_results"
-                "  WHERE collected_at >= ? AND server_id IS NOT NULL AND server_id <> ''"
-                + (" AND collected_at <= ?" if ceiling else "")
-                + ") latest "
-                "WHERE collected_at = snapshot_at "
-                "GROUP BY server_id, status, metric_code",
+                f"WITH RECURSIVE {_PAIRS_CTE}, "
+                + _newest_cte("m.collected_at >= ?" + (" AND m.collected_at <= ?" if ceiling else ""))
+                + " SELECT r.server_id, r.status, r.metric_code, count(*) AS n, max(r.collected_at) AS newest "
+                "FROM newest n JOIN metric_results r ON r.server_id = n.server_id "
+                "AND r.metric_code = n.metric_code AND r.collected_at = n.collected_at "
+                "GROUP BY r.server_id, r.status, r.metric_code",
                 (cutoff, *((ceiling,) if ceiling else ())),
             ).fetchall()
 
@@ -297,7 +335,7 @@ class MetricStore:
             entry["warning_codes"] = sorted(set(entry["warning_codes"]))
         return severity
 
-    def fetch_current_problems(self, *, days: int, limit: int = 4000) -> dict[str, list[dict]]:
+    def fetch_current_problems(self, *, days: int, judged_codes: list[str], limit: int = 4000) -> dict[str, list[dict]]:
         """Every not-OK row of each metric's newest collection, per server.
 
         This is the fleet page's half of "one classifier, two pages". The fleet page used to
@@ -305,32 +343,23 @@ class MetricStore:
         single informational paragraph, so 42 current blocked sessions had no critical card and a
         95 ms latency finding existed only on the server page.
 
-        The two logging-only metrics are pulled in whatever their status says, because their SQL
-        returns OK on every branch and :func:`health_model.report_judged_severity` is what decides
-        them. Everything else is filtered in SQL: not-OK rows are a small fraction of a snapshot,
+        ``judged_codes`` - the metrics the page grades by value (``page_rules.graded_codes``) - are pulled in whatever
+        their status says, because their SQL returns OK on every branch. Everything else is filtered in SQL: not-OK rows are a small fraction of a snapshot,
         and a metric like MAINTENANCE_INDEX_USAGE emits ~29k rows per collection that must never
         be pulled into a report process.
         """
-        judged = ", ".join("?" for _ in health_model.REPORT_JUDGED_CODES)
+        judged = (f" OR r.metric_code IN ({', '.join('?' for _ in judged_codes)})" if judged_codes else "")
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT server_id, metric_code, metric_item, metric_value, metric_unit, status, "
-                "       message, collected_at "
-                "FROM ("
-                "  SELECT server_id, metric_code, metric_item, metric_value, metric_unit, status,"
-                "         message, collected_at,"
-                "         MAX(collected_at) OVER ("
-                "           PARTITION BY server_id, metric_code"
-                "         ) AS snapshot_at"
-                "  FROM metric_results"
-                "  WHERE collected_at >= ? AND server_id IS NOT NULL AND server_id <> ''"
-                ") latest "
-                "WHERE collected_at = snapshot_at "
-                "  AND (upper(COALESCE(status, '')) NOT IN ('OK', 'LOGGING') "
-                f"       OR metric_code IN ({judged})) "
-                "ORDER BY server_id, metric_code, metric_item "
+                f"WITH RECURSIVE {_PAIRS_CTE}, {_newest_cte('m.collected_at >= ?')} "
+                "SELECT r.server_id, r.metric_code, r.metric_item, r.metric_value, r.metric_unit, r.status, "
+                "       r.message, r.collected_at "
+                "FROM newest n JOIN metric_results r ON r.server_id = n.server_id "
+                "AND r.metric_code = n.metric_code AND r.collected_at = n.collected_at "
+                f"WHERE (upper(COALESCE(r.status, '')) NOT IN ('OK', 'LOGGING'){judged}) "
+                "ORDER BY r.server_id, r.metric_code, r.metric_item "
                 "LIMIT ?",
-                (cutoff_text(days), *health_model.REPORT_JUDGED_CODES, int(limit)),
+                (cutoff_text(days), *judged_codes, int(limit)),
             ).fetchall()
         by_server: dict[str, list[dict]] = {}
         for row in rows:
@@ -357,30 +386,32 @@ class MetricStore:
         cutoff = cutoff_text(days, as_of=as_of)
         ceiling = as_of_text(as_of)
         failures = ", ".join(f"'{name}'" for name in event_policy.COLLECTOR_FAILURE_ERROR_TYPES)
-        # One pass. The aggregates are windowed rather than grouped so the newest row's own
-        # status and message can ride along: "this metric last succeeded 37 hours ago" is only
-        # half an answer without "and what it says now is Login failed for user 'dbabrain'".
+        # The aggregates are read from ix_metric_results_server_metric_time_status alone, then the newest
+        # row's own status and message are fetched beside them: "this metric last succeeded 37 hours ago" is
+        # only half an answer without "and what it says now is Login failed for user 'dbabrain'". Windowed
+        # over whole rows, every message of the window was read and sorted for the one kept (2.5.0.9).
         success = ("upper(COALESCE(status, '')) <> 'ERROR' "
                    f"AND upper(COALESCE(error_type, '')) NOT IN ({failures})")
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT server_id, metric_code, db_type, collector_type, status, message, "
-                "       last_attempt, last_success, rows_in_window "
-                "FROM ("
-                "  SELECT server_id, metric_code, db_type, collector_type, status, message,"
-                "         MAX(collected_at) OVER (PARTITION BY server_id, metric_code)"
-                "             AS last_attempt,"
-                f"         MAX(CASE WHEN {success} THEN collected_at END)"
-                "             OVER (PARTITION BY server_id, metric_code) AS last_success,"
-                "         COUNT(*) OVER (PARTITION BY server_id, metric_code) AS rows_in_window,"
-                "         ROW_NUMBER() OVER ("
-                "           PARTITION BY server_id, metric_code"
-                "           ORDER BY collected_at DESC, result_id DESC"
-                "         ) AS recency"
+                "WITH attempts AS ("
+                "  SELECT server_id, metric_code, MAX(collected_at) AS last_attempt,"
+                f"         MAX(CASE WHEN {success} THEN collected_at END) AS last_success,"
+                "         COUNT(*) AS rows_in_window"
                 "  FROM metric_results"
                 "  WHERE collected_at >= ? AND server_id IS NOT NULL AND server_id <> ''"
                 + ("  AND collected_at <= ? " if ceiling else "")
-                + ") latest "
+                + "  GROUP BY server_id, metric_code) "
+                "SELECT server_id, metric_code, db_type, collector_type, status, message, "
+                "       last_attempt, last_success, rows_in_window "
+                "FROM ("
+                "  SELECT r.server_id, r.metric_code, r.db_type, r.collector_type, r.status, r.message,"
+                "         a.last_attempt, a.last_success, a.rows_in_window,"
+                "         ROW_NUMBER() OVER (PARTITION BY r.server_id, r.metric_code"
+                "                            ORDER BY r.result_id DESC) AS recency"
+                "  FROM attempts a JOIN metric_results r ON r.server_id = a.server_id"
+                "   AND r.metric_code = a.metric_code AND r.collected_at = a.last_attempt"
+                ") latest "
                 "WHERE recency = 1",
                 (cutoff, *((ceiling,) if ceiling else ())),
             ).fetchall()
@@ -663,6 +694,19 @@ class MetricStore:
                 (target_id, metric_code),
             ).fetchone()
         return str(row["collected_at"]) if row else None
+
+    def fetch_catalog_reads(self, *, server_id: str, levels: list[str] | None, statuses: list[str], reads: int,
+                            newer_than: str) -> list[dict[str, Any]]:
+        """The backups of one server the estate still holds - what a ``store_reads`` with ``source:
+        backup_catalog`` hands a collector (2.2.0, ORD 559; ``db.backup_catalog.held_backup_reads``). The
+        catalog lives in this store; a store where it was never created answers no backup."""
+        from dbabrain.db.backup_catalog import held_backup_reads
+
+        with self.connect() as conn:
+            if not backend_mod.table_exists(conn, "backup_runs"):
+                return []
+            return held_backup_reads(conn, server_id=server_id, levels=levels, statuses=statuses,
+                                     reads=reads, newer_than=newer_than)
 
     def fetch_reads(
         self,
@@ -1101,7 +1145,7 @@ def _filters(
     return ("WHERE " + " AND ".join(clauses), params) if clauses else ("", params)
 
 
-def cutoff_text(days: int, *, as_of: str | None = None) -> str:
+def cutoff_text(days: float, *, as_of: str | None = None) -> str:
     """UTC timestamp ``days`` before now (or before ``as_of``), in the store's text format.
 
     The store keeps timestamps as ISO-8601 UTC text, so a window can be expressed as a plain string
@@ -1109,7 +1153,7 @@ def cutoff_text(days: int, *, as_of: str | None = None) -> str:
     ``interval`` arithmetic, and nothing for the dialect translator to get wrong.
     """
     end = _parse_as_of(as_of) or datetime.now(timezone.utc)
-    return (end - timedelta(days=int(days))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return (end - timedelta(days=float(days))).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _parse_as_of(as_of: str | None) -> datetime | None:
@@ -1195,35 +1239,11 @@ ARCHIVE_HISTORY_INDEX_COLUMNS = "server_id, metric_code, collected_at"
 LEGACY_STATUS_AS = {"WARN": "WARNING", "UNKNOWN": "WARNING", None: "NO_DATA"}
 
 
-def hold_results_to_the_stored_statuses(conn: Any) -> bool:
-    """Bring a PostgreSQL store's ``metric_results.status`` to one vocabulary and hold it there.
-
-    ``CREATE TABLE IF NOT EXISTS`` leaves a table made before version 5 without the CHECK, so it is
-    added here - run twice, it changes nothing. In order:
-
-    1. Every status the table holds, read through ``ix_metric_results_status`` one value at a time
-       (a loose index scan: a handful of index probes, never the 19 GB table).
-    2. Each one outside :data:`metric_status.RESULT_STATUSES` rewritten through the same index
-       (:data:`LEGACY_STATUS_AS`; any other word to ``ERROR``). This comes first because a CHECK
-       added ``NOT VALID`` is still checked on every UPDATE - and the report marks old rows
-       (``daily_report_created``), which a single row left ``WARN`` would then fail.
-    3. The CHECK added ``NOT VALID``: from then on every insert and update is held to it, and step 2
-       has already made the old rows pass. ``VALIDATE CONSTRAINT`` would read the whole table to
-       prove it again, so it is not run here; an operator can, in a quiet hour.
-
-    ``ALTER TABLE`` needs the table's strongest lock for an instant, and the table is written all
-    the time: behind a long report read, every insert would queue behind the ALTER. So it waits at
-    most five seconds, in a savepoint, and gives up rather than stall collection - answering False,
-    and the caller leaves the schema version alone so the next process tries again.
-
-    The archive is left as it is: it has no index on ``status`` to rewrite it by, nothing writes to
-    its old rows, and every row it gains from now on comes from the live table, already held.
-    """
-    present = conn.execute(
-        "SELECT 1 AS present FROM pg_constraint WHERE conname = ? AND conrelid = 'metric_results'::regclass",
-        (STATUS_CHECK,)).fetchone()
-    if present:
-        return True
+def status_rewrites(conn: Any) -> list[dict[str, Any]]:
+    """Every ``metric_results.status`` outside :data:`metric_status.RESULT_STATUSES`, the word it would be stored
+    as, and how many rows hold it - read only, through ``ix_metric_results_status`` one value at a time (a loose
+    index scan and one count per old word: a handful of index probes, never the 19 GB table). ``from`` is ``None``
+    for rows with no status. The answer of ``db.cli metric-statuses`` and the start's reason to refuse (F5)."""
     held_by_index = conn.execute(
         "WITH RECURSIVE seen AS ("
         " SELECT min(status) AS status FROM metric_results"
@@ -1234,6 +1254,7 @@ def hold_results_to_the_stored_statuses(conn: Any) -> bool:
     statuses: list[str | None] = [row["status"] for row in held_by_index]
     if conn.execute("SELECT 1 AS present FROM metric_results WHERE status IS NULL LIMIT 1").fetchone():
         statuses.append(None)
+    rewrites: list[dict[str, Any]] = []
     for status in statuses:
         if metric_status.is_stored(status):
             continue
@@ -1241,10 +1262,67 @@ def hold_results_to_the_stored_statuses(conn: Any) -> bool:
         if stored is None:
             normalized = metric_status.normalize(status)
             stored = normalized if metric_status.is_stored(normalized) else "ERROR"
-        if status is None:
-            conn.execute("UPDATE metric_results SET status = ? WHERE status IS NULL", (stored,))
+        where, params = ("status IS NULL", ()) if status is None else ("status = ?", (status,))
+        rows = conn.execute(f"SELECT COUNT(*) AS n FROM metric_results WHERE {where}", params).fetchone()
+        rewrites.append({"from": status, "to": stored, "rows": int((rows or {"n": 0})["n"] or 0)})
+    return rewrites
+
+
+def rewrite_statuses(conn: Any, rewrites: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rewrite each old status word as :func:`status_rewrites` planned it - one UPDATE per word, through the
+    index - and answer how many rows each changed. The operator's ``db.cli metric-statuses --apply``; nothing at
+    start runs it (2.3, audit 2026-12-17 F5). The caller commits."""
+    done = []
+    for rewrite in rewrites:
+        if rewrite["from"] is None:
+            cursor = conn.execute("UPDATE metric_results SET status = ? WHERE status IS NULL", (rewrite["to"],))
         else:
-            conn.execute("UPDATE metric_results SET status = ? WHERE status = ?", (stored, status))
+            cursor = conn.execute("UPDATE metric_results SET status = ? WHERE status = ?",
+                                  (rewrite["to"], rewrite["from"]))
+        done.append({**rewrite, "changed": int(cursor.rowcount or 0)})
+    return done
+
+
+def hold_results_to_the_stored_statuses(conn: Any) -> bool:
+    """Hold a PostgreSQL store's ``metric_results.status`` to one vocabulary by a CHECK.
+
+    ``CREATE TABLE IF NOT EXISTS`` leaves a table made before version 5 without the CHECK, so it is
+    added here - run twice, it changes nothing. In order:
+
+    1. Every status the table holds outside :data:`metric_status.RESULT_STATUSES` (:func:`status_rewrites`).
+       Any one stops the start with :class:`StoreTableNotAsBuilt`, naming each word, its rows and the word it
+       would be, and the operator's command that rewrites them (``db.cli metric-statuses``, then ``--apply``).
+       Until 2.3 the start rewrote them itself (``WARN`` -> ``WARNING``, NULL -> ``NO_DATA``, any other word ->
+       ``ERROR``); the operator, 2026-12-17: *the code never changes, drops or deletes by itself* (audit F5).
+       The CHECK cannot come first: one added ``NOT VALID`` is still checked on every UPDATE, and the report
+       marks old rows (``daily_report_created``), which a single row left ``WARN`` would then fail.
+    2. The CHECK added ``NOT VALID``: from then on every insert and update is held to it, and every old row
+       already passes. ``VALIDATE CONSTRAINT`` would read the whole table to prove it again, so it is not run
+       here; an operator can, in a quiet hour.
+
+    ``ALTER TABLE`` needs the table's strongest lock for an instant, and the table is written all
+    the time: behind a long report read, every insert would queue behind the ALTER. So it waits at
+    most five seconds, in a savepoint, and gives up rather than stall collection - answering False,
+    and the caller leaves the schema version alone so the next process tries again.
+
+    The archive is left as it is: it has no index on ``status`` to read it by, nothing writes to
+    its old rows, and every row it gains from now on comes from the live table, already held.
+    """
+    present = conn.execute(
+        "SELECT 1 AS present FROM pg_constraint WHERE conname = ? AND conrelid = 'metric_results'::regclass",
+        (STATUS_CHECK,)).fetchone()
+    if present:
+        return True
+    rewrites = status_rewrites(conn)
+    if rewrites:
+        from dbabrain.db.store_schema import StoreTableNotAsBuilt
+
+        found = "; ".join(f"{rewrite['rows']} row(s) {rewrite['from'] if rewrite['from'] is not None else 'with no status'}"
+                          f" -> {rewrite['to']}" for rewrite in rewrites)
+        raise StoreTableNotAsBuilt(
+            f"store table metric_results holds status words this version does not store: {found}. dbabrain does not "
+            "rewrite stored rows at start - read `python -m dbabrain.db.cli metric-statuses`, run it with --apply "
+            f"when the operator decides, then start again: the start adds {STATUS_CHECK}")
     conn.execute("SAVEPOINT metric_status_check")
     try:
         conn.execute("SET LOCAL lock_timeout = '5s'")
@@ -1323,8 +1401,15 @@ CREATE INDEX IF NOT EXISTS ix_metric_results_server_metric_time
 -- metric. INSTANCE_CLOCK, 2026-12-05, held all four metrics passes for 13 minutes on it.
 CREATE INDEX IF NOT EXISTS ix_metric_results_target_metric_time
     ON metric_results(target_id, metric_code, collected_at);
+-- SLA counts each target's minutes over its window from these columns alone (sla_store.minute_counts and
+-- minute_details), so with all of them in the index PostgreSQL reads it without the table: through the
+-- three-column one it fetched every row from the heap - 280 thousand rows over 23 GB for one 30-day policy,
+-- 22.6 s, and SLA ran every five minutes for 211 s on average (ORD 559, 2026-12-16). Key columns, not
+-- INCLUDE: SQLite reads the same statement.
+CREATE INDEX IF NOT EXISTS ix_metric_results_server_metric_time_status
+    ON metric_results(server_id, metric_code, collected_at, target_id, status, error_type);
 CREATE INDEX IF NOT EXISTS ix_metric_results_status ON metric_results(status);
-CREATE INDEX IF NOT EXISTS ix_metric_results_importance ON metric_results(importance);
+-- ix_metric_results_importance is retired (index_check.RETIRED, ORD 559).
 
 CREATE TABLE IF NOT EXISTS metric_results_archive
 (

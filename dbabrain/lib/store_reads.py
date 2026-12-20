@@ -19,6 +19,9 @@ from typing import Any
 
 #: The variable the engine hands the reads over in - ``metrics.collector.STORE_READS_ENV`` says the same.
 HANDOVER_ENV = "DBABRAIN_STORE_READS"
+#: The variable a grader reads its hand-over from (one JSON value) - the collector sets it, each grader reads it;
+#: defined once here, where both already import from (tests/tree/test_no_duplicate_definitions.py).
+GRADER_READING_ENV = "DBABRAIN_READING"
 
 #: The units an inventory's rows are written in beside its items - the words of its output contract.
 UNREADABLE_UNIT = "unreadable"   # a section that could not be read; its item names the section

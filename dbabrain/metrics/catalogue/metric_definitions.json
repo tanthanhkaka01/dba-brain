@@ -4411,9 +4411,10 @@
       "max_rows": 500,
       "collector_env": {
         "OS_EVENT_SIGNAL_WINDOW_SECONDS": 3600,
-        "OS_EVENT_SIGNAL_CRITICAL_COUNT": 10
+        "OS_EVENT_SIGNAL_CRITICAL_COUNT": 10,
+        "OS_EVENT_LASTING_WINDOW_SECONDS": 86400
       },
-      "note": "2.1.0 (audit 20261211, Windows gap 1 / (d) 7, Linux 4.4): graded by what an event says, not by how many: signal:storage, signal:filesystem, signal:hardware and signal:service_crash (Windows: disk / storport / iScsiPrt, Ntfs 50 / 55 / 98 / 140, WHEA-Logger, Service Control Manager 7031 / 7034 by id at any level; Linux: the kernel log's I/O errors, filesystem errors, machine checks and hung tasks) over OS_EVENT_SIGNAL_WINDOW_SECONDS (3600), WARNING from one, CRITICAL from OS_EVENT_SIGNAL_CRITICAL_COUNT (10); an uncorrected WHEA error or a database service's crash CRITICAL at once. The per-log error count is LOGGING context. Linux: a journal the login cannot read is one LOGGING row saying so, never 0 events OK."
+      "note": "2.1.0 (audit 20261211, Windows gap 1 / (d) 7, Linux 4.4): graded by what an event says, not by how many: signal:storage, signal:filesystem, signal:hardware and signal:service_crash (Windows: disk / storport / iScsiPrt, Ntfs 50 / 55 / 98 / 140, WHEA-Logger, Service Control Manager 7031 / 7034 by id at any level; Linux: the kernel log's I/O errors, filesystem errors, machine checks and hung tasks) over OS_EVENT_SIGNAL_WINDOW_SECONDS (3600), WARNING from one, CRITICAL from OS_EVENT_SIGNAL_CRITICAL_COUNT (10); an uncorrected WHEA error or a database service's crash CRITICAL at once. The per-log error count is LOGGING context. Linux: a journal the login cannot read is one LOGGING row saying so, never 0 events OK. 2.5.0.2: a bad block or a corrupt filesystem does not heal - read over OS_EVENT_LASTING_WINDOW_SECONDS (86400), one is CRITICAL in every run while it is in that window."
     },
     {
       "metric_id": 61,
@@ -4632,6 +4633,7 @@
       "collector_type": "store",
       "file": "store/os_cpu_busy_interval.py",
       "store_reads": {
+        "source": "metric_results",
         "metric_code": "OS_CPU_COUNTERS",
         "target": "same",
         "items": [
@@ -5913,6 +5915,24 @@
       "execution_error_severity": "WARNING",
       "collector_type": "docker",
       "file": "postgresql/022_postgresql_last_backup_result.sh",
+      "store_reads": {
+        "source": "backup_catalog",
+        "metric_code": null,
+        "target": "same_server",
+        "items": ["full", "diff"],
+        "fields": ["database_name", "level", "file_types", "backup_id", "ended_at"],
+        "reads": 1,
+        "max_age_seconds": 3024000,
+        "statuses": ["DONE"]
+      },
+      "grader": {
+        "file": "graders/backup_last_result.py",
+        "node_reads": [],
+        "reference_timeout_seconds": null
+      },
+      "collector_env": {
+        "CATALOG_FILE_TYPES": "FULL_BASE,INCR_BASE"
+      },
       "time_window": {
         "repeat_interval": 3600,
         "retry_interval": 300,
@@ -7284,6 +7304,7 @@
       "collector_type": "store",
       "file": "store/inventory_change.py",
       "store_reads": {
+        "source": "metric_results",
         "metric_code": "SECURITY_DATA_ENCRYPTION",
         "target": "same",
         "items": null,
@@ -7412,6 +7433,7 @@
       "collector_type": "store",
       "file": "store/inventory_change.py",
       "store_reads": {
+        "source": "metric_results",
         "metric_code": "SECURITY_HOST_ADMINS",
         "target": "same",
         "items": null,
@@ -7527,6 +7549,7 @@
         "CLOCK_CRITICAL_SECONDS": 60
       },
       "store_reads": {
+        "source": "metric_results",
         "metric_code": "OS_CLOCK",
         "target": "same_server",
         "items": [
@@ -7840,11 +7863,12 @@
         }
       },
       "max_rows": 200,
-      "note": "Linux and Windows. The USE method's saturation and errors for memory, which OS_MEMORY_USAGE's percent used does not show. Linux: swapping (pages swapped in and out per second, WARNING at OS_SWAP_WARN_PAGES_PER_SEC 100), oom_kills from the kernel log over OS_OOM_WINDOW_SECONDS 3600 (WARNING from one; a login that cannot read the log gets 'cannot be read', never 0), major_faults and PSI memory (not graded). Windows: swapping as Memory\\Pages/sec (hard faults incl. mapped files, WARNING at OS_PAGES_WARN_PER_SEC 1000), commit_charge (committed over the commit limit, WARNING at OS_COMMIT_WARN_PERCENT 90 - at 100 allocations fail), low_memory_events (Resource-Exhaustion-Detector 2004 over OS_OOM_WINDOW_SECONDS, WARNING from one), available_mb. Thresholds are collector_env on the target's metric_overrides. 2.1.0 (audit 20261211, Windows gaps 6 / 10): Windows adds low_memory (the low-memory resource notification SQL Server watches, CRITICAL while signalled), available_mb WARNING below OS_AVAILABLE_MB_WARN (256) and free_system_ptes WARNING below OS_FREE_PTES_WARN (5000); Linux reads a zero oom_kill counter as no kill since boot when the kernel log cannot be read; the kills between two reads of the counter are OS_OOM_KILLS_INTERVAL's (a store metric, 2.1.0).",
+      "note": "Linux and Windows. The USE method's saturation and errors for memory, which OS_MEMORY_USAGE's percent used does not show. Linux: swapping (pages swapped in and out per second, WARNING at OS_SWAP_WARN_PAGES_PER_SEC 100), oom_kills from the kernel log over OS_OOM_WINDOW_SECONDS 3600 (WARNING from one; a login that cannot read the log gets 'cannot be read', never 0), major_faults and PSI memory (not graded). Windows: swapping as Memory\\Pages/sec (hard faults incl. mapped files, WARNING at OS_PAGES_WARN_PER_SEC 1000), commit_charge (committed over the commit limit, WARNING at OS_COMMIT_WARN_PERCENT 90 - at 100 allocations fail), low_memory_events (Resource-Exhaustion-Detector 2004 over OS_OOM_WINDOW_SECONDS, WARNING from one), available_mb. Thresholds are collector_env on the target's metric_overrides. 2.1.0 (audit 20261211, Windows gaps 6 / 10): Windows adds low_memory (the low-memory resource notification SQL Server watches, CRITICAL while signalled), available_mb WARNING below OS_AVAILABLE_MB_WARN (256) and free_system_ptes WARNING below OS_FREE_PTES_WARN (5000); Linux reads a zero oom_kill counter as no kill since boot when the kernel log cannot be read; the kills between two reads of the counter are OS_OOM_KILLS_INTERVAL's (a store metric, 2.1.0). 2.2 (1.595): Windows swapping is a WARNING only while the page file holds memory (Paging File % Usage at OS_PAGEFILE_WARN_PERCENT 5 or more) - Pages/sec also counts mapped-file reads, and a host reading files fast with an empty page file is not swapping.",
       "collector_env": {
         "OS_SWAP_WARN_PAGES_PER_SEC": 100,
         "OS_PAGES_WARN_PER_SEC": 1000,
         "OS_COMMIT_WARN_PERCENT": 90,
+        "OS_PAGEFILE_WARN_PERCENT": 5,
         "OS_OOM_WINDOW_SECONDS": 3600,
         "OS_AVAILABLE_MB_WARN": 256,
         "OS_FREE_PTES_WARN": 5000
@@ -8996,7 +9020,8 @@
           "sql_settings": {
             "lookback_hours": 4,
             "warmup_hours": 24,
-            "total_below_target_pct": 80
+            "total_below_target_pct": 80,
+            "engine_at_target_pct": 95
           }
         }
       ],
@@ -9005,7 +9030,7 @@
         "label": "Memory pressure (last hours)",
         "action": "SQL Server or the OS signalled low memory: check max server memory against the RAM, what else runs on the host, and the queries holding the largest memory grants."
       },
-      "note": "SQL Server, every version (2.1.0, the 2026-12-11 SQL Server audit, gap 5): low-memory notifications in RING_BUFFER_RESOURCE_MONITOR over the last 4 hours, by the OS or the engine - any WARNING; Total Server Memory below 80 % of Target after 24 h of uptime LOGGING. Read from the instance's own ring buffer in one collection. Every 15 minutes."
+      "note": "SQL Server, every version (2.1.0, the 2026-12-11 SQL Server audit, gap 5): low-memory notifications in RING_BUFFER_RESOURCE_MONITOR over the last 4 hours, by the OS or the engine - any WARNING; Total Server Memory below 80 % of Target after 24 h of uptime LOGGING. Read from the instance's own ring buffer in one collection. Every 15 minutes. 2.2 (1.595): graded by who raised it - by the OS WARNING; by the engine alone WARNING only while Total Server Memory is at engine_at_target_pct (95) of Target, else LOGGING (caches trimmed below the target, not a shortage)."
     },
     {
       "metric_id": 203,
@@ -9890,6 +9915,7 @@
       "collector_type": "store",
       "file": "store/os_disk_latency_interval.py",
       "store_reads": {
+        "source": "metric_results",
         "metric_code": "OS_DISK_COUNTERS",
         "target": "same",
         "items": null,
@@ -10008,6 +10034,7 @@
       "collector_type": "store",
       "file": "store/os_network_interval.py",
       "store_reads": {
+        "source": "metric_results",
         "metric_code": "OS_NETWORK_COUNTERS",
         "target": "same",
         "items": null,
@@ -10127,6 +10154,7 @@
       "collector_type": "store",
       "file": "store/os_oom_kills_interval.py",
       "store_reads": {
+        "source": "metric_results",
         "metric_code": "OS_MEMORY_COUNTERS",
         "target": "same",
         "items": [
@@ -10192,6 +10220,7 @@
       "collector_type": "store",
       "file": "store/sqlserver_log_write_interval.py",
       "store_reads": {
+        "source": "metric_results",
         "metric_code": "PERFORMANCE_LOG_BY_DATABASE",
         "target": "same",
         "items": null,
@@ -10259,6 +10288,7 @@
       "collector_type": "store",
       "file": "store/postgresql_workload_interval.py",
       "store_reads": {
+        "source": "metric_results",
         "metric_code": "PERFORMANCE_WORKLOAD_COUNTERS",
         "target": "same",
         "items": [
@@ -10339,6 +10369,7 @@
       "collector_type": "store",
       "file": "store/postgresql_checkpoint_interval.py",
       "store_reads": {
+        "source": "metric_results",
         "metric_code": "POSTGRES_CHECKPOINT_PRESSURE",
         "target": "same",
         "items": [
@@ -10408,6 +10439,7 @@
       "collector_type": "store",
       "file": "store/inventory_change.py",
       "store_reads": {
+        "source": "metric_results",
         "metric_code": "POSTGRES_IDENTITY_ROLE",
         "target": "same",
         "items": null,
@@ -10472,6 +10504,7 @@
       "collector_type": "store",
       "file": "store/inventory_change.py",
       "store_reads": {
+        "source": "metric_results",
         "metric_code": "SQL_CONFIGURATION",
         "target": "same",
         "items": null,
@@ -10552,6 +10585,7 @@
         }
       ],
       "store_reads": {
+        "source": "metric_results",
         "metric_code": "PERFORMANCE_IO_LATENCY",
         "target": "same",
         "items": null,
@@ -10625,6 +10659,7 @@
       "collector_type": "store",
       "file": "store/oracle_pga_over_allocation.py",
       "store_reads": {
+        "source": "metric_results",
         "metric_code": "ORACLE_PGA_USAGE",
         "target": "same",
         "items": [
@@ -10741,6 +10776,7 @@
       "collector_type": "store",
       "file": "store/oracle_wait_class_share.py",
       "store_reads": {
+        "source": "metric_results",
         "metric_code": "ORACLE_WAIT_CLASS_TOTALS",
         "target": "same",
         "items": null,
@@ -10808,6 +10844,7 @@
       "collector_type": "store",
       "file": "store/oracle_dbms_job_failures.py",
       "store_reads": {
+        "source": "metric_results",
         "metric_code": "JOB_FAILED",
         "target": "same",
         "items": null,
@@ -10874,6 +10911,7 @@
       "collector_type": "store",
       "file": "store/sqlserver_data_file_read_latency_interval.py",
       "store_reads": {
+        "source": "metric_results",
         "metric_code": "PERFORMANCE_IO_LATENCY",
         "target": "same",
         "items": null,
@@ -10962,6 +11000,7 @@
         }
       ],
       "store_reads": {
+        "source": "metric_results",
         "metric_code": "PERFORMANCE_IO_LATENCY",
         "target": "same",
         "items": null,

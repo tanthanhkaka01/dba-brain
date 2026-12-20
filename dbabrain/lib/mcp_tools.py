@@ -24,6 +24,7 @@ Pure: the file's rules, the tool list and the text each tool is described by. Th
 
 from __future__ import annotations
 
+import copy
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -45,9 +46,41 @@ DEFAULTS: dict[str, Any] = {
     "store_query_max_rows": 500,
     "store_query_timeout_seconds": 60,
     "store_blocked_tables": ["web_users", "web_sessions", "web_login_attempts"],
+    # 2.6.0.2 (the operator, 2026-12-19): what a user below the admin level reads, by group - stated, never what is
+    # left; a table of a later version is closed until a group names it. The key and certificate tables
+    # (repository_keys, backup_certificates) hold sealed envelopes: the admin's, with every mcp_* table.
+    "store_open_tables": [
+        {"group": "metrics", "tables": ["metric_results", "metric_results_all", "metric_results_archive", "metric_runs",
+                                        "target_health"]},
+        {"group": "sql_tasks", "tables": ["sql_runs"]},
+        {"group": "sla", "tables": ["sla_results", "sla_runs"]},
+        {"group": "backup_restore", "tables": ["backup_runs", "backup_files", "backup_file_checks", "backup_restore_history",
+                                        "catalog_corrections", "copy_attempts", "flow_kinds", "flow_kind_match",
+                                        "flow_kind_steps", "flow_seed_loads", "flow_steps", "repository_encrypted_files",
+                                        "repository_encrypted_rows", "restore_chain_files", "restore_run_files",
+                                        "restore_runs", "run_corrections", "run_steps"]},
+        {"group": "runs", "tables": ["job_runs", "job_runs_history"]},
+    ],
+    # Rows of an open table answered to the admin only: every MCP call is a job_runs row.
+    "store_rows_held_back": [
+        {"table": "job_runs", "column": "job_code", "prefix": "mcp."},
+        {"table": "job_runs_history", "column": "job_code", "prefix": "mcp."},
+    ],
     "disabled_tools": [],
     "tool_set": "by-object",
 }
+
+#: How a call's user is proved (2.3, item 2.3.0.1): fields of this file read and held by ``lib.mcp_users``
+#: (``parse_relay_settings``), stated in the shipped file - values live only there, never here. Not required by
+#: :func:`parse_mcp_tools`, which lists the tools: a node that does not state them runs no call at all - neither a relayed
+#: one nor a local one, which runs as ``local_user_id`` (the operator, 2026-12-17).
+#: ``certificate_warn_days`` (2.3): how long before the node's registration certificate ends its admin is warned.
+#: ``pass_clock_slack_seconds`` (2.3): how far this machine's clock may be from dbabrain.dev's when a frame's pass is
+#: read (``lib.frame_pass``) - a stated field since 2.3, a constant of 300 before.
+#: ``redirect_hosts`` / ``redirect_host_required`` (2.90.07, ORD 568): where a tunnel key's sign-in may have sent its
+#: code (the pass's ``redirect_host``), and whether a pass naming none is refused (``mcp.server``).
+RELAY_FIELDS = ("security_level", "tunnel_key_seconds", "invite_seconds", "local_user_id", "certificate_warn_days",
+                "pass_clock_slack_seconds", "redirect_hosts", "redirect_host_required")
 
 #: Which catalogue the server offers (ORD 516, Phase 3): ``by-object`` - the 49 tools, one per object - or
 #: ``grouped`` - the same 109 operations in 22 tools, one per area a DBA thinks in, split where a risk differs
@@ -142,11 +175,17 @@ TERMINAL_TOOLS = frozenset({"ask", "authorize"})
 
 #: The node's own machinery for its files at rest (2.0.0, 1.500): ``sealed-file`` makes a node's sealed tree and
 #: opens its files - the operator's and the node's own work, at the node; over MCP it would put a worker's
-#: configuration back in clear wherever a request said.
-NODE_ONLY_TOOLS = frozenset({"sealed-file"})
+#: configuration back in clear wherever a request said. ``build-digest`` (2.4.0.1) measures the files of a build: what
+#: the node states to dbabrain.dev by itself, and an operator runs on an image before it is switched to.
+NODE_ONLY_TOOLS = frozenset({"sealed-file", "build-digest"})
 
 #: Taken off MCP (ORD 516, the operator 2026-12-08: *looks superfluous*) - run at the node.
 OFF_MCP_TOOLS = frozenset({"due-check"})
+
+#: A restore's steps one by one (2.2, 1.593): each took the host, the Oracle home and SID and the backup path from the
+#: request (rules R09). Over MCP a restore runs its entry (``run-restore`` ``entry``); these run at the node's CLI.
+ENTRY_ONLY_OVER_MCP = frozenset({"restore-full", "restore-diff", "restore-log", "restore-key", "restore-metadata",
+                                 "verify-restore"})
 
 
 @dataclass(frozen=True)
@@ -171,6 +210,33 @@ class Tool:
     former_field: str = ""
     #: ``command`` (a common.cli command per operation) or ``store`` (the server's own reads of the runtime store).
     kind: str = "command"
+
+
+#: A restore by its entry (2.2, 1.593): not ``common.cli`` commands (those work from the request alone, rules R09) but
+#: the node's own run of ``backup_restore restore-workflow``, started by the MCP server (``dbabrain.mcp.entry_restore``).
+RESTORE_ENTRY = "restore-entry"
+RESTORE_ENTRY_PLAN = "restore-entry-plan"
+ENTRY_COMMANDS = frozenset({RESTORE_ENTRY, RESTORE_ENTRY_PLAN})
+#: The operations the restore steps were offered under: called, they are answered with ``run-restore entry``.
+RESTORE_STEPS_RETIRED = ("full", "diff", "log", "key", "metadata")
+
+_ENTRY_FIELDS = [
+    {"field": "restore_id", "type": "string", "required": True,
+     "purpose": "The restore entry of restore_config.json - what is restored, from where, onto which target, under "
+                "which names; list-restores lists them. An incident restore is an entry of its own."},
+    {"field": "point_in_time", "type": "string", "required": False,
+     "purpose": "Restore to this moment, 'YYYY-MM-DD HH:MM:SS +HH:MM'. Absent: the latest the chain reaches."},
+]
+#: Their requests, shaped as the reference shapes a command's (``request_schema`` reads them alike).
+ENTRY_INPUT: dict[str, dict[str, Any]] = {
+    RESTORE_ENTRY: {"object": "input_restore_entry", "kind": "input", "commands": [RESTORE_ENTRY], "fields": [
+        *_ENTRY_FIELDS,
+        {"field": "dry_run", "type": "boolean", "required": True,
+         "purpose": "true: the plan only - nothing copied or restored; false: start the restore on the node, as the "
+                    "schedule starts it, and answer at once with how to follow it."}]},
+    RESTORE_ENTRY_PLAN: {"object": "input_restore_entry_plan", "kind": "input", "commands": [RESTORE_ENTRY_PLAN],
+                         "fields": list(_ENTRY_FIELDS)},
+}
 
 
 def _op(command: str, *former: str, sets: dict[str, Any] | None = None, reads: bool = False) -> Operation:
@@ -227,7 +293,9 @@ TOOLS: dict[str, Tool] = {
         "credentials": _op("check-credentials"), "secrets": _op("check-secret"),
         "secret-literals": _op("check-secret-literals"), "identifiers": _op("check-identifiers")}),
     "check-instance": Tool("check", {
-        "restore": _op("verify-restore"), "metadata": _op("sqlserver-verify-instance"),
+        # 2.2 (1.593): the restore's plan BY ITS ENTRY - the chain, the room on the target, the steps - as the CLI and the
+    # schedule read it; it ran verify-restore on a host, a home and a SID the caller stated.
+    "restore": _op(RESTORE_ENTRY_PLAN, "verify-restore"), "metadata": _op("sqlserver-verify-instance"),
         "patch-precheck": _op("sqlserver-precheck", "sqlserver-cu-check"),
         "patch-build": _op("sqlserver-verify-build", "sqlserver-cu-check"),
         # 2.1 (G-06): two databases side by side, read only - a check of what a copy or a restore made.
@@ -241,10 +309,13 @@ TOOLS: dict[str, Tool] = {
     "run-sql-script": _one("run-sqlcmd"),
     "run-cmd": _one("run-cmd"),
     "run-backup": Tool("operation", {"stop": _op("backup-stop"), "start": _op("backup-database")}),
-    "run-restore": Tool("operation", {
-        "full": _op("restore-full", "restore"), "diff": _op("restore-diff", "restore"),
-        "log": _op("restore-log", "restore"), "key": _op("restore-key"), "metadata": _op("restore-metadata")},
-        former_field="step"),
+    # 2.2 (1.593, the operator 2026-12-14: *MCP must run as dbabrain runs on the CLI and on the schedule*): one restore
+    # is its entry, run whole - the key, the chain, the metadata, the check - by `restore-workflow --restore-id`, started
+    # on the node as Telegram starts it. The steps one by one (full / diff / log / key / metadata) took the host, the
+    # Oracle home and SID and the backup path from the caller; they are answered with this operation, and run nothing.
+    "run-restore": Tool("operation", {"entry": _op(RESTORE_ENTRY, "restore", "restore-full", "restore-diff", "restore-log",
+                                                   "restore-key", "restore-metadata")},
+                        former_field="step"),
     "run-metric-batch": _one("metric-batch"),
     "manage-staging": Tool("operation", {"finish": _op("finish-staging"), "prepare": _op("prepare-staging")}),
     "manage-instance": Tool("operation", {
@@ -350,9 +421,8 @@ TOOLS_GROUPED: dict[str, Tool] = {
         "start": _held("run-backup", "start"), "stop": _held("run-backup", "stop"),
         "pack": _held("pack-files", "backup-folder")}),
     "run-restore": Tool("operation", {
-        "prepare-staging": _held("manage-staging", "prepare"), "key": _held("run-restore", "key"),
-        "full": _held("run-restore", "full"), "diff": _held("run-restore", "diff"), "log": _held("run-restore", "log"),
-        "metadata": _held("run-restore", "metadata"), "finish-staging": _held("manage-staging", "finish")},
+        "prepare-staging": _held("manage-staging", "prepare"), "entry": _held("run-restore", "entry"),
+        "finish-staging": _held("manage-staging", "finish")},
         former_field=TOOLS["run-restore"].former_field),
     "run-cmd": TOOLS["run-cmd"],
     "manage-host": Tool("operation", {
@@ -459,7 +529,7 @@ def not_an_mcp_tool(tool: str, tools: dict[str, Tool] | None = None) -> str:
     return f"{tool} is not an MCP tool (the tool list names every one)."
 
 #: Commands that only read, whose names say otherwise.
-READ_ONLY_COMMANDS = frozenset({"due-check", "key-status", "read-file", "self-status", "smb-list",
+READ_ONLY_COMMANDS = frozenset({RESTORE_ENTRY_PLAN, "due-check", "key-status", "read-file", "self-status", "smb-list",
                                 # 1.3.0, 1.435: a retention rule's plan - its `delete` is refused since 0.38.0.
                                 "prune-backup-files",
                                 # 1.1.0, 1.421: SQL of their own, the request's names written as literals;
@@ -550,6 +620,16 @@ class McpSettings:
     store_blocked_tables: tuple[str, ...]
     disabled_tools: tuple[str, ...]
     tool_set: str = "by-object"
+    #: 2.6.0.2: ``((group, tables), ...)`` read below the admin level, and the rows of them held back.
+    store_open_tables: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    store_rows_held_back: tuple[Any, ...] = ()
+
+    def store_reading(self, *, admin: bool) -> Any:
+        """Who reads the store for one call (``lib.store_reading.StoreReading``)."""
+        from dbabrain.lib.store_reading import StoreReading, open_names
+
+        return StoreReading(admin=admin, open_tables=open_names(self.store_open_tables),
+                            held_back=tuple(self.store_rows_held_back))
 
     @property
     def tools(self) -> dict[str, Tool]:
@@ -618,7 +698,7 @@ def parse_mcp_tools(document: Any) -> McpSettings:
     if missing:
         raise McpToolsError(f"{FILE_NAME} does not state {', '.join(missing)} - every field is stated; "
                             "`dbabrain common upgrade-config` writes the shipped value.")
-    unknown = sorted(set(document) - set(DEFAULTS))
+    unknown = sorted(set(document) - set(DEFAULTS) - set(RELAY_FIELDS))
     if unknown:
         raise McpToolsError(f"{FILE_NAME}: unknown field(s) {', '.join(unknown)}.")
     for field in ("enabled", "log_calls"):
@@ -630,7 +710,25 @@ def parse_mcp_tools(document: Any) -> McpSettings:
         store_query_max_rows=_int(document, "store_query_max_rows", low=1),
         store_query_timeout_seconds=_int(document, "store_query_timeout_seconds", low=1),
         store_blocked_tables=_names(document, "store_blocked_tables"),
-        disabled_tools=_names(document, "disabled_tools"), tool_set=_tool_set(document))
+        disabled_tools=_names(document, "disabled_tools"), tool_set=_tool_set(document),
+        **_store_reading(document))
+
+
+def _store_reading(document: dict[str, Any]) -> dict[str, Any]:
+    from dbabrain.lib.store_reading import (
+        StoreReadingError,
+        check_held_are_open,
+        parse_held_back,
+        parse_open_tables,
+    )
+
+    try:
+        groups = parse_open_tables(document["store_open_tables"], where=f"{FILE_NAME}: store_open_tables")
+        held = parse_held_back(document["store_rows_held_back"], where=f"{FILE_NAME}: store_rows_held_back")
+        check_held_are_open(groups, held, where=FILE_NAME)
+    except StoreReadingError as exc:
+        raise McpToolsError(str(exc)) from exc
+    return {"store_open_tables": groups, "store_rows_held_back": held}
 
 
 def _tool_set(document: dict[str, Any]) -> str:
@@ -644,8 +742,7 @@ def state_mcp_tools(document: dict[str, Any]) -> list[str]:
     """Write the shipped value of every field the document does not state; the fields written."""
     added = [field for field in DEFAULTS if field not in document]
     for field in added:
-        value = DEFAULTS[field]
-        document[field] = list(value) if isinstance(value, list) else value
+        document[field] = copy.deepcopy(DEFAULTS[field])
     return added
 
 
@@ -663,6 +760,7 @@ def command_entries(reference: list[dict[str, Any]]) -> dict[str, dict[str, Any]
             for command in item.get("commands") or []:
                 if str(command) not in refused:
                     entries[str(command)] = item
+    entries.update(ENTRY_INPUT)
     return dict(sorted(entries.items()))
 
 
@@ -1015,6 +1113,11 @@ def choose(tool: str, request: dict[str, Any], own_fields: dict[str, set[str]],
             raise McpCallRefused(f"{tool} takes `{spec.field}` ({', '.join(spec.operations)}) - `{spec.former_field}` "
                                  "is its old name.")
         value = request.pop(spec.field, None)
+        if tool == "run-restore" and value in RESTORE_STEPS_RETIRED:
+            raise McpCallRefused(
+                f"run-restore runs a restore by its entry, as the schedule and the CLI run it: operation entry with "
+                f"restore_id (and dry_run). The {value} step alone took the host, the Oracle home and the backup path "
+                "from the caller; it is not offered over MCP since 2.2. Nothing ran.")
         if value not in spec.operations:
             raise McpCallRefused(f"{tool} takes `{spec.field}`: {', '.join(spec.operations)} - got {value!r}.")
     operation = spec.operations[value]

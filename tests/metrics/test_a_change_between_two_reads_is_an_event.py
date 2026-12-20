@@ -20,14 +20,13 @@ from __future__ import annotations
 import dataclasses
 import importlib.util
 import json
-import warnings
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from conftest import metric_run
 
-from dbabrain.lib import store_reads_upgrade
+from dbabrain.lib import severity_map, store_reads_upgrade
 from dbabrain.lib.interval_rates import message_fields
 from dbabrain.metrics import collector
 from dbabrain.metrics.definitions import load_metric_definitions
@@ -226,7 +225,11 @@ def test_a_targets_severity_map_reaches_a_change_row_under_the_change_metrics_co
         _stored("group:sudo:alice", first), _stored("group:sudo:alice", second), _stored("group:sudo:mallory", second)])
     lab = dataclasses.replace(TARGET, metrics_config={"metric_overrides": {
         "SECURITY_HOST_ADMINS_CHANGE": {"severity_map": {"ERROR": "LOGGING"}}}})
-    assert [row.status for row in _run(lab, shipped) if row.metric_unit == "change"] == ["LOGGING"]
+    changes = [row for row in _run(lab, shipped) if row.metric_unit == "change"]
+    # Stored at its grade; told at LOGGING where an alert is decided (2.4.0.3).
+    assert [row.status for row in changes] == ["ERROR"]
+    assert [severity_map.alert_level(lab.metrics_config, row.metric_code, row.metric_item, row.status)
+            for row in changes] == ["LOGGING"]
 
 
 # --------------------------------------------------------------------------- the catalog and its upgrade
@@ -246,16 +249,21 @@ def test_no_metric_states_change_alert_any_more():
         assert [item["metric_code"] for item in document["metrics"] if "change_alert" in item] == [], path
 
 
-def test_a_node_catalog_still_stating_change_alert_loads_and_is_told_to_upgrade(tmp_path):
+def test_a_node_catalog_still_stating_change_alert_leaves_that_metric_out_until_it_is_upgraded(tmp_path, capsys):
+    """Since P4 the catalog is read through its model, strict: ``change_alert`` is a key the model does not
+    declare, so the metric stating it is left out and said on stderr - and its change metric, which reads it
+    from the store, then names a metric the catalog does not hold. ``upgrade-config`` (the next test) is the way
+    back."""
+    from dbabrain.lib.errors import InvalidConfig
+
     document = json.loads(SHIPPED.read_text(encoding="utf-8"))
     next(item for item in document["metrics"] if item["metric_code"] == "SECURITY_HOST_ADMINS")["change_alert"] = {
         "added": "ERROR"}
     path = tmp_path / "metric_definitions.json"
     path.write_text(json.dumps(document), encoding="utf-8")
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
+    with pytest.raises(InvalidConfig, match="'SECURITY_HOST_ADMINS' is not a metric of this catalog"):
         load_metric_definitions(path)
-    assert any("run upgrade-config" in str(item.message) for item in caught)
+    assert "change_alert: Extra inputs are not permitted" in capsys.readouterr().err
 
 
 def test_upgrade_config_moves_a_nodes_change_alert_into_its_change_metric():

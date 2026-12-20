@@ -1,10 +1,12 @@
-"""The assistant's tools only read, and nothing secret leaves through them (0.34.0, 1.260).
+"""The assistant's tools only read, and nothing secret leaves through them (0.34.0, 1.260; 2.6.0.5).
 
 The operator, 2026-10-31: *read only for now.* The model chooses what to call and with what, and a
 row, a log line or a file it reads can tell it anything - so the limit is held by the tool, not by
-the prompt: a statement that writes is refused before it runs, a path outside the readable roots or
-on the denied list is refused, and every value of the encrypted secret store is taken out of every
-result before the model or the store sees it.
+the prompt: a statement that writes is refused before it runs, and every value of the encrypted secret
+store is taken out of every result before the model or the store sees it. Since 2.6.0.5 (the operator,
+2026-12-19: *drop the separate tools, keep the common MCP*) the tools are the MCP server's that only read,
+``read-store`` among them, read as over MCP: the node's ``mcp_tools.json`` limits and lists, and below the
+asker's ``store_admin_level`` only the open tables; the assistant's own eight are neither offered nor run.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from dbabrain.db.backend import StoreTarget
+from dbabrain.lib import mcp_tools as M
 from dbabrain.lib import ai_assist as A
 from dbabrain.telegram import ai_tools as T
 
@@ -96,88 +99,97 @@ def test_an_oracle_package_that_only_reads_and_a_column_named_like_a_function_st
     assert T.read_only_sql(sql)
 
 
-def _context(tmp_path: Path, **changes) -> T.ToolContext:
+#: The assistant's own tools until 2.6.0.5.
+DROPPED = ("store_schema", "store_query", "list_files", "read_file", "grep_files", "run_sql", "bot_commands",
+           "backup_runbook")
+#: The shipped MCP settings - a node states its own.
+SHIPPED_MCP = Path(M.__file__).resolve().parents[1] / "mcp" / "catalogue" / M.FILE_NAME
+
+
+def _context(tmp_path: Path, *, store_admin: bool = True, mcp_changes: dict | None = None,
+             **changes) -> T.ToolContext:
     document = A.shipped_document()
     document.update(changes)
     settings = A.parse_ai_assist(document)
     db = tmp_path / "store.sqlite"
     with sqlite3.connect(db) as conn:
-        conn.execute("CREATE TABLE job_runs (job_code TEXT, status TEXT)")
-        conn.executemany("INSERT INTO job_runs VALUES (?, ?)", [("A", "DONE"), ("B", "ERROR"), ("C", "DONE")])
+        conn.execute("CREATE TABLE job_runs (job_code TEXT, status TEXT, message TEXT)")
+        conn.executemany("INSERT INTO job_runs VALUES (?, ?, ?)", [
+            ("A", "DONE", "ok"), ("B", "ERROR", "connect with stored-value-kept-out-41"), ("C", "DONE", "ok"),
+            ("mcp.read-store", "DONE", "MCP read-store by ana")])
         conn.execute("CREATE TABLE web_users (name TEXT, password_hash TEXT)")
-    (tmp_path / "data").mkdir()
-    (tmp_path / "logs").mkdir()
-    (tmp_path / "data" / "db_instances.json").write_text('{"x": "token=abc"}', encoding="utf-8")
-    (tmp_path / "data" / "encrypted_secret_text.json").write_text("{}", encoding="utf-8")
-    (tmp_path / "logs" / "metrics.log").write_text("ok\nERROR connect to db with stored-value-kept-out-41\nok\n",
-                                                   encoding="utf-8")
-    (tmp_path / "secrets").mkdir()
-    (tmp_path / "secrets" / "secret_text.json").write_text("{}", encoding="utf-8")
+        conn.execute("CREATE TABLE mcp_requests (user_id TEXT, ip TEXT)")
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "db_instances.json").write_text('{"x": "token=abc"}', encoding="utf-8")
+    mcp = json.loads(SHIPPED_MCP.read_text(encoding="utf-8"))
+    mcp.update(mcp_changes or {})
+    (data / M.FILE_NAME).write_text(json.dumps(mcp), encoding="utf-8")
     return T.ToolContext(settings=settings, store_target=StoreTarget.coerce(str(db)), tool_root=tmp_path,
-                         commands_path=tmp_path / "data" / "telegram_support_commands.json",
-                         users_path=tmp_path / "data" / "telegram_users.json", asker_user_id="1",
-                         redact=T.Redactor({"STORE_REF": "stored-value-kept-out-41"}))
+                         commands_path=data / "telegram_support_commands.json",
+                         users_path=data / "telegram_users.json", asker_user_id="1",
+                         redact=T.Redactor({"STORE_REF": "stored-value-kept-out-41"}), data_dir=data,
+                         mcp=T.mcp_read_tools(data), store_admin=store_admin)
 
 
-def test_store_query_reads_and_caps_its_rows(tmp_path):
-    context = _context(tmp_path, store_query_max_rows=2)
-    output = T.run_tool(context, "store_query", {"sql": "SELECT job_code, status FROM job_runs ORDER BY job_code"})
+def _query(context: T.ToolContext, sql: str, **extra) -> T.ToolOutput:
+    return T.run_tool(context, "read-store", {"view": "query", "sql": sql, **extra})
+
+
+def test_read_store_reads_and_caps_its_rows_at_the_nodes_mcp_limit(tmp_path):
+    context = _context(tmp_path, mcp_changes={"store_query_max_rows": 2})
+    output = _query(context, "SELECT job_code, status FROM job_runs ORDER BY job_code")
     data = json.loads(output.content)
-    assert not output.is_error
+    assert not output.is_error, output.content
     assert data["rows"] == [["A", "DONE"], ["B", "ERROR"]] and data["truncated"] is True
 
 
-def test_store_query_cannot_write_even_past_the_check(tmp_path):
+def test_read_store_cannot_write_even_past_the_check(tmp_path):
     context = _context(tmp_path)
     # The guard refuses it by word; the read-only connection is the second line.
-    output = T.run_tool(context, "store_query", {"sql": "INSERT INTO job_runs VALUES ('X', 'DONE')"})
-    assert output.is_error
+    assert _query(context, "INSERT INTO job_runs VALUES ('X', 'DONE', '')").is_error
     with sqlite3.connect(tmp_path / "store.sqlite") as conn:
-        assert conn.execute("SELECT COUNT(*) FROM job_runs").fetchone()[0] == 3
+        assert conn.execute("SELECT COUNT(*) FROM job_runs").fetchone()[0] == 4
 
 
-def test_store_schema_leaves_out_the_blocked_tables(tmp_path):
-    data = json.loads(T.run_tool(_context(tmp_path), "store_schema", {}).content)
-    assert "job_runs" in data["tables"] and "web_users" not in data["tables"]
+def test_read_store_takes_its_fields_wrapped_as_a_command_tools_are(tmp_path):
+    output = T.run_tool(_context(tmp_path), "read-store", {"request": {"view": "query", "sql": "SELECT 1 AS one"}})
+    assert not output.is_error and json.loads(output.content)["rows"] == [[1]]
 
 
-def test_a_file_outside_the_roots_or_on_the_denied_list_is_refused(tmp_path):
-    context = _context(tmp_path)
-    for path in ("data/encrypted_secret_text.json", "secrets/secret_text.json", "../outside.txt", "/etc/passwd"):
-        output = T.run_tool(context, "read_file", {"path": path})
-        assert output.is_error, path
+def test_the_schema_leaves_out_the_blocked_tables_even_for_an_admin(tmp_path):
+    data = json.loads(T.run_tool(_context(tmp_path), "read-store", {"view": "schema"}).content)
+    assert "job_runs" in data["tables"] and "mcp_requests" in data["tables"] and "web_users" not in data["tables"]
+    again = tmp_path / "again"
+    again.mkdir()
+    assert "web_users" in _query(_context(again), "SELECT * FROM web_users").content
 
 
-def test_a_secret_in_a_log_never_reaches_the_model(tmp_path):
-    context = _context(tmp_path)
-    output = T.run_tool(context, "grep_files", {"pattern": "ERROR", "path": "logs"})
+def test_below_the_store_admin_level_the_open_tables_only_without_the_mcp_rows(tmp_path):
+    context = _context(tmp_path, store_admin=False)
+    assert "mcp_requests is the admin's" in _query(context, "SELECT * FROM mcp_requests").content
+    rows = json.loads(_query(context, "SELECT job_code FROM job_runs ORDER BY job_code").content)["rows"]
+    assert rows == [["A"], ["B"], ["C"]]
+    assert "mcp_requests" not in json.loads(T.run_tool(context, "read-store", {"view": "schema"}).content)["tables"]
+
+
+def test_a_secret_in_a_store_row_never_reaches_the_model(tmp_path):
+    output = _query(_context(tmp_path), "SELECT message FROM job_runs WHERE job_code = 'B'")
     assert "stored-value-kept-out-41" not in output.content and "***" in output.content
-    read = T.run_tool(context, "read_file", {"path": "data/db_instances.json"})
-    assert "abc" not in read.content, "a token=... shape is masked even when its value is not in the store"
-
-
-def test_list_files_hides_what_is_denied(tmp_path):
-    data = json.loads(T.run_tool(_context(tmp_path), "list_files", {"path": "data"}).content)
-    names = [entry["name"] for entry in data["entries"]]
-    assert "db_instances.json" in names and "encrypted_secret_text.json" not in names
 
 
 def test_tools_mode_off_offers_no_tool_and_runs_none(tmp_path):
     context = _context(tmp_path, tools_mode="off")
-    assert T.tool_definitions(context.settings) == []
-    assert T.run_tool(context, "store_query", {"sql": "SELECT 1"}).is_error
+    assert T.tool_definitions(context.settings, context.mcp) == []
+    assert _query(context, "SELECT 1").is_error
 
 
-def test_a_switched_off_tool_is_neither_offered_nor_run(tmp_path):
-    context = _context(tmp_path, run_sql_enabled=False)
-    assert "run_sql" not in [tool["name"] for tool in T.tool_definitions(context.settings)]
-    assert T.run_tool(context, "run_sql", {"server_id": "X", "sql": "SELECT 1"}).is_error
-
-
-def test_run_sql_refuses_a_server_off_its_list_before_connecting(tmp_path):
-    context = _context(tmp_path, run_sql_server_ids=["SQLSERVER-A"])
-    output = T.run_tool(context, "run_sql", {"server_id": "SQLSERVER-B", "sql": "SELECT 1"})
-    assert output.is_error and "may not reach SQLSERVER-B" in output.content
+@pytest.mark.parametrize("name", DROPPED)
+def test_a_dropped_tool_of_the_assistants_own_is_neither_offered_nor_run(tmp_path, name):
+    context = _context(tmp_path)
+    assert name not in [tool["name"] for tool in T.tool_definitions(context.settings, context.mcp)]
+    output = T.run_tool(context, name, {"sql": "SELECT 1", "path": "data", "pattern": "x", "server_id": "X"})
+    assert output.is_error and f"no tool {name} is available" in output.content
 
 
 def test_a_long_result_is_cut_and_says_so():
@@ -188,7 +200,8 @@ def test_a_long_result_is_cut_and_says_so():
 def test_the_tool_list_never_changes_between_questions(tmp_path):
     """It is part of the cached prefix: the same settings give the same bytes."""
     context = _context(tmp_path)
-    assert json.dumps(T.tool_definitions(context.settings)) == json.dumps(T.tool_definitions(context.settings))
+    assert (json.dumps(T.tool_definitions(context.settings, context.mcp))
+            == json.dumps(T.tool_definitions(context.settings, context.mcp)))
 
 
 # --------------------------------------------------------------------------- #
@@ -205,67 +218,3 @@ def test_a_comment_mysql_executes_is_refused():
     with pytest.raises(T.ReadOnlyRefusal, match="executed by MySQL"):
         T.read_only_sql("SELECT 1 /*!50000 , (SELECT 1) */")
     assert T.read_only_sql("SELECT '/*! not a comment */' AS x")
-
-
-def test_grep_on_the_tool_root_searches_the_readable_roots_only(tmp_path):
-    context = _context(tmp_path)
-    (tmp_path / ".git").mkdir()
-    (tmp_path / ".git" / "config").write_text("needle outside the roots\n", encoding="utf-8")
-    (tmp_path / "logs" / "x.log").write_text("needle inside\n", encoding="utf-8")
-    for path in ("", ".", "/", "./"):
-        output = T.run_tool(context, "grep_files", {"pattern": "needle", "path": path})
-        assert "inside" in output.content and "outside" not in output.content, path
-    assert T.run_tool(context, "read_file", {"path": "."}).is_error
-
-
-def test_the_plaintext_secret_source_is_denied_wherever_it_lies(tmp_path):
-    context = _context(tmp_path)
-    (tmp_path / "data" / "secret_text.json").write_text('{"A": "x"}', encoding="utf-8")
-    assert T.run_tool(context, "read_file", {"path": "data/secret_text.json"}).is_error
-    assert "secret_text.json" not in T.run_tool(context, "list_files", {"path": "data"}).content
-
-
-def test_bot_commands_gives_what_a_one_line_command_needs_without_the_menu_file(tmp_path):
-    """The worker carries the commands' JSON, not the BotFather menu: a command still says what it
-    does, and each argument its position and whether it takes the rest of the line."""
-    context = _context(tmp_path)
-    (tmp_path / "data" / "telegram_users.json").write_text(
-        json.dumps({"telegram_users": [{"user_id": "1", "user_type": 100, "active": True}]}), encoding="utf-8")
-    (tmp_path / "data" / "telegram_support_commands.json").write_text(json.dumps({"telegram_support_commands": [{
-        "command_id": 20, "command_text": "spbot_run_sql_task", "command_type": 50, "reply_default": 0,
-        "reply_text": "", "is_group": 1, "is_private": 1, "need_file": 0, "action_type": "cli_execute",
-        "action_config": {"start_text": "SQL task #{sql_id} started", "parameters": [
-            {"name": "sql_id", "source": "arg", "position": 1, "required": True, "prompt_text": "Which sql_id?"},
-            {"name": "task_params", "source": "arg", "position": 3, "consume_rest": True,
-             "prompt_text": "This task takes its parameters in order"},
-            {"name": "confirm", "source": "arg", "position": 2, "required": True, "pattern": "yes"}]}}]}),
-        encoding="utf-8")
-    data = json.loads(T.run_tool(context, "bot_commands", {"find": "parameters in order"}).content)
-    command = data["commands"][0]
-    assert command["description"] == "SQL task #{sql_id} started"
-    by_name = {item["name"]: item for item in command["parameters"]}
-    assert by_name["task_params"]["position"] == 3 and by_name["task_params"]["takes_rest_of_line"] is True
-    assert by_name["confirm"]["pattern"] == "yes"
-    assert command["asker_may_run_in_private_chat"] is True
-
-
-
-def test_an_installed_package_is_read_where_it_is_installed(tmp_path):
-    """A wheel puts dbabrain/ in site-packages, not in the tool root, and on a new install the
-    assistant could not read the guide it is told to follow (1.267, 2026-11-06)."""
-    context = _context(tmp_path)
-    assert not (tmp_path / "dbabrain").exists()
-    output = T.run_tool(context, "read_file", {"path": "dbabrain/common/agents_guide.md", "find": "instance-add"})
-    assert not output.is_error and "instance-add" in output.content
-    assert output.content.startswith("dbabrain/common/agents_guide.md")
-    listing = json.loads(T.run_tool(context, "list_files", {"path": ""}).content)
-    assert "dbabrain" in [entry["path"] for entry in listing["entries"]]
-    # Nothing beside the package is reached through it.
-    escaped = T.run_tool(context, "read_file", {"path": "dbabrain/../pyproject.toml"})
-    assert escaped.is_error
-
-
-def test_a_search_of_a_path_that_is_not_there_says_so(tmp_path):
-    context = _context(tmp_path)
-    output = T.run_tool(context, "grep_files", {"path": "data/nowhere.md", "pattern": "x"})
-    assert output.is_error and "does not exist" in output.content

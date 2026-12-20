@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
+from conftest import whole
 
 from dbabrain.common import app_command_admin, field_migration
 from dbabrain.lib import data_sources
@@ -52,18 +52,21 @@ def test_an_instance_switched_off_under_either_name_is_off():
     assert is_target_enabled({})
 
 
-def test_the_inventory_loader_hands_every_reader_both_spellings(tmp_path):
+def test_the_inventory_loader_hands_every_reader_both_spellings(tmp_path, capsys):
+    # Since P4 a record is read through its model: one written in the old spellings is left out, by name - only
+    # a record in the standard names reaches a reader, which is still handed the old ones beside them.
     (tmp_path / "db_instances.json").write_text(json.dumps({"db_instances": [
         {"server_id": "A", "enabled": False, "env": "prod", "ord": 3, "database": "sales"},
-        {"server_id": "B", "active": True, "environment": "dev", "sort_order": 1,
-         "database_name": "hr"},
+        whole("db_instance", {"server_id": "B", "active": True, "environment": "dev", "sort_order": 1,
+                              "database_name": "hr"}),
     ]}), encoding="utf-8")
 
-    old, new = data_sources.load_db_instances(tmp_path)
+    [new] = data_sources.load_db_instances(tmp_path)
 
-    assert (old["active"], old["environment"], old["sort_order"], old["database_name"]) == (
-        False, "prod", 3, "sales")
+    assert new["server_id"] == "B"
     assert (new["enabled"], new["env"], new["ord"], new["database"]) == (True, "dev", 1, "hr")
+    said = capsys.readouterr().err
+    assert "db_instances.json:db_instances[0] (A) is left out" in said and "enabled: Extra inputs" in said
 
 
 def test_the_loader_never_changes_the_file(tmp_path):
@@ -203,77 +206,35 @@ def test_a_nested_block_with_the_same_key_name_is_left_alone(tmp_path):
         "db_instances": [{"active": True, "metrics": {"enabled": False}}]}
 
 
-def test_a_restore_entry_reads_its_mappings_under_either_name():
-    from dbabrain.backup_restore.config import _parse_database_mappings
-
-    mapping = [{"source_database": "APP", "target_database": "APP_DRILL"}]
-    for name in ("database_mappings", "databases"):
-        value = field_names.read({name: mapping}, "restore_entry", "database_mappings")
-        parsed = _parse_database_mappings(value)
-        assert [(m.source_database, m.target_database) for m in parsed] == [
-            ("APP", "APP_DRILL")]
-
-
-_RESTORE_BASE = {"restore_id": "R", "source": {"backup_share": "//s/b"},
-                 "target": {"vm_import_unc": "//t/i", "credential_target": "192.0.2.9"},
-                 "vm_import_local": "C:/i", "vm_log_unc": "//t/l", "vm_log_local": "C:/l",
-                 "restore_data_dir_on_vm": "/d", "cleanup_retention": 86400}
-
-
-def _upgraded(tmp_path, entry):
-    """``entry`` as upgrade-config's field-names and restore-machine-ids steps leave it."""
-    from dbabrain.common import config_upgrade
-
-    (tmp_path / "restore_config.json").write_text(json.dumps(
-        {"backup_restore": {"restores": [entry]}}), encoding="utf-8")
-    config_upgrade.upgrade({"data_dir": str(tmp_path), "dry_run": False,
-                            "steps": ["field-names", "restore-machine-ids"]})
-    return json.loads((tmp_path / "restore_config.json").read_text(encoding="utf-8"))[
-        "backup_restore"]["restores"][0]
-
-
-def test_a_restore_names_its_machines_on_the_entry_and_an_old_id_is_refused_by_name(tmp_path):
-    """`server_id` / `target_server_id` on the entry, one spelling (1.518): `source.id`,
-    `source.server_id` and `target.id` are refused by name, and upgrade-config moves them."""
-    from dbabrain.backup_restore.config import parse_restore_config as parse
-
-    base = _RESTORE_BASE
-    standard = parse({**base, "server_id": "SRC-1", "target_server_id": "TGT-1"})
-    assert (standard.source_id, standard.target_id) == ("SRC-1", "TGT-1")
-    for block, key in (("source", "id"), ("source", "server_id"), ("target", "id")):
-        old = {**base, block: {**base[block], key: "OLD"}}
-        with pytest.raises(ValueError, match=rf"{block}\.{key} \(state"):
-            parse(old)
-    old = {**base, "source": {**base["source"], "id": "SRC-OLD"},
-           "target": {**base["target"], "id": "TGT-OLD"}}
-    moved = parse(_upgraded(tmp_path, old))
-    assert (moved.source_id, moved.target_id) == ("SRC-OLD", "TGT-OLD")
-    moved = parse(_upgraded(tmp_path, {**base, "source": {**base["source"], "server_id": "SRC-OLD"}}))
-    assert moved.source_id == "SRC-OLD"
-
-
 def test_a_restore_naming_a_machine_no_inventory_has_is_dangling(tmp_path):
     from dbabrain.lib import config_references
 
     (tmp_path / "db_instances.json").write_text(json.dumps(
-        {"db_instances": [{"server_id": "SRC-1"}]}), encoding="utf-8")
+        {"db_instances": [whole("db_instance", {"server_id": "SRC-1"})]}), encoding="utf-8")
     (tmp_path / "restore_config.json").write_text(json.dumps({"backup_restore": {"restores": [
-        {"restore_id": "R", "server_id": "SRC-1", "target_server_id": "MSSQL-DOCKER-192-0-2-9"},
+        whole("restore_entry", {"restore_id": "R", "server_id": "SRC-1", "target_server_id": "MSSQL-DOCKER-192-0-2-9"}),
     ]}}), encoding="utf-8")
     result = config_references.check(tmp_path)
     assert [item["value"] for item in result["dangling"]] == ["MSSQL-DOCKER-192-0-2-9"]
 
 
 def test_a_switched_off_instance_is_read_as_off_under_either_spelling(tmp_path):
-    """The reference rules say `active`; a file not yet migrated says `enabled`."""
+    """The reference rules say `active`; a file not yet migrated says `enabled` - and since P4 such a record is
+    left out by the model, so its pointers are neither dangling nor inactive: nothing reads them."""
     from dbabrain.lib import config_references
+
+    (tmp_path / "users.json").write_text(json.dumps({"database_credentials": []}), encoding="utf-8")
+    (tmp_path / "db_instances.json").write_text(json.dumps({"db_instances": [
+        whole("db_instance", {"server_id": "A", "active": False, "default_credential_name": "GONE"}),
+    ]}), encoding="utf-8")
+    result = config_references.check(tmp_path)
+    assert result["dangling"] == [] and [i["value"] for i in result["inactive"]] == ["GONE"]
 
     (tmp_path / "db_instances.json").write_text(json.dumps({"db_instances": [
         {"server_id": "A", "enabled": False, "default_credential_name": "GONE"},
     ]}), encoding="utf-8")
-    (tmp_path / "users.json").write_text(json.dumps({"database_credentials": []}), encoding="utf-8")
     result = config_references.check(tmp_path)
-    assert result["dangling"] == [] and [i["value"] for i in result["inactive"]] == ["GONE"]
+    assert result["dangling"] == [] and result["inactive"] == []
 
 
 def test_a_telegram_record_is_switched_on_under_either_spelling_and_absent_means_on():
@@ -309,33 +270,6 @@ def test_a_remote_login_is_written_with_note_not_notes(tmp_path):
     assert credential["note"] == "legacy spelling in the request" and "notes" not in credential
 
 
-def test_a_restore_reads_its_secret_refs_under_one_name_and_an_old_one_is_refused_by_name(tmp_path):
-    """`password_env` meant an environment variable in ssh_auth and a store ref here; the ref is
-    `password_ref` now, the only spelling read (1.518). An entry written before is refused by the
-    field's name - never read quietly - and upgrade-config writes it in the one spelling."""
-    from dbabrain.backup_restore.config import OLD_BLOCK_SPELLINGS, parse_restore_config as parse
-
-    base = {"restore_id": "R", "vm_import_local": "C:/i", "vm_log_unc": "//t/l",
-            "vm_log_local": "C:/l", "restore_data_dir_on_vm": "/d", "cleanup_retention": 86400}
-    new = parse({**base, "source": {"backup_share": "//s/b", "password_ref": "SRC_NEW"},
-                 "target": {"vm_import_unc": "//t/i", "password_ref": "VM_NEW",
-                            "sql_password_ref": "SQL_NEW"}})
-    assert (new.prod_smb_password_env, new.vm_password_env, new.restore_sql_password_env) == (
-        "SRC_NEW", "VM_NEW", "SQL_NEW")
-    for block in ("source", "target"):
-        for old_name in field_names.RENAMES[f"restore_{block}"]:
-            assert old_name in OLD_BLOCK_SPELLINGS[block]
-            entry = {**base, "source": {"backup_share": "//s/b"}, "target": {"vm_import_unc": "//t/i"}}
-            entry[block] = {**entry[block], old_name: "OLD"}
-            with pytest.raises(ValueError, match=rf"{block}\.{old_name} \(state"):
-                parse(entry)
-    old = {**base, "source": {"backup_share": "//s/b", "password_env": "SRC_OLD"},
-           "target": {"vm_import_unc": "//t/i", "password_env": "VM_OLD", "sql_password_env": "SQL_OLD"}}
-    moved = parse(_upgraded(tmp_path, old))
-    assert (moved.prod_smb_password_env, moved.vm_password_env, moved.restore_sql_password_env) == (
-        "SRC_OLD", "VM_OLD", "SQL_OLD")
-
-
 def test_an_sla_policy_reads_its_title_and_synonyms_under_the_standard_names_first():
     from dbabrain.sla.policies import parse_sla_policy
 
@@ -369,29 +303,3 @@ def test_a_docker_connection_is_registered_under_the_standard_names():
     assert '"db_type": spec.engine' in source and '"password_ref": spec.password_env' in source
     assert '"engine":' not in source and '"password_env":' not in source
 
-
-def test_the_sources_form_is_written_in_the_one_spelling_too(tmp_path):
-    """The parser still reads the `sources[]` form (each item inheriting the block's own source / target), so
-    an old spelling refused there must be one upgrade-config writes - the reference's paths, which field-names
-    walks, cannot name a form no file holds."""
-    from dbabrain.backup_restore.config import load_restore_configs
-    from dbabrain.common import config_upgrade
-
-    share = {"vm_import_unc": "//t/i", "vm_import_local": "C:/i", "vm_log_unc": "//t/l", "vm_log_local": "C:/l"}
-    old = {"backup_restore": {
-        "cleanup_retention": 86400,
-        "target": {"id": "TGT-1", "credential_target": "192.0.2.9", "password_env": "VM_REF",
-                   "sql_password_env": "SQL_REF", "restore_data_dir": "/d"},
-        "sources": [{"source": {"id": "SRC-1", "backup_share": "//s/b", "password_env": "SRC_REF",
-                                "api_link_get_cer": "https://vault.example/cert"},
-                     "target": share, "restore_all_databases": True}]}}
-    (tmp_path / "restore_config.json").write_text(json.dumps(old), encoding="utf-8")
-    with pytest.raises(ValueError, match="an old spelling is not read"):
-        load_restore_configs(tmp_path / "restore_config.json")
-    config_upgrade.upgrade({"data_dir": str(tmp_path), "dry_run": False,
-                            "steps": ["field-names", "restore-machine-ids"]})
-    [config] = load_restore_configs(tmp_path / "restore_config.json")
-    assert (config.source_id, config.target_id) == ("SRC-1", "TGT-1")
-    assert (config.prod_smb_password_env, config.vm_password_env, config.restore_sql_password_env) == (
-        "SRC_REF", "VM_REF", "SQL_REF")
-    assert config.certificate_api_url == "https://vault.example/cert"

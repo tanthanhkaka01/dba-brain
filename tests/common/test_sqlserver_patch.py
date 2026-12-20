@@ -15,6 +15,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from conftest import whole
 
 from dbabrain.common import host_ops, sqlserver_patch as patch
 from dbabrain.common.evidence import FAIL, OK, GateReport
@@ -142,8 +143,9 @@ def data_dir(tmp_path):
         json.dumps(
             {
                 "db_instances": [
-                    {
+                    whole("db_instance", {
                         "server_id": "TEST-10-0-0-5",
+                        "active": True,
                         "ip": "10.0.0.5",
                         "port": 1433,
                         "db_type": "sqlserver",
@@ -151,15 +153,16 @@ def data_dir(tmp_path):
                         "instance_name": "APPDB",
                         "cmd_access": {"method": "ssh", "auth_type": "password",
                                        "credential_name": "win_admin"},
-                    },
-                    {
+                    }),
+                    whole("db_instance", {
                         "server_id": "TEST-LINUX",
+                        "active": True,
                         "ip": "10.0.0.7",
                         "db_type": "postgresql",
                         "platform": "linux",
                         "cmd_access": {"method": "ssh", "auth_type": "password",
                                        "credential_name": "win_admin"},
-                    },
+                    }),
                 ]
             }
         ),
@@ -171,11 +174,13 @@ def data_dir(tmp_path):
                 "database_credentials": [],
                 "remote_credentials": [
                     {
+                        "server_id": "TEST-10-0-0-5",
                         "host": "10.0.0.5",
                         "credentials": [{"credential_name": "win_admin", "username": "admin",
                                          "password_ref": "PW"}],
                     },
                     {
+                        "server_id": "TEST-LINUX",
                         "host": "10.0.0.7",
                         "credentials": [{"credential_name": "win_admin", "username": "tuser",
                                          "password_ref": "PW"}],

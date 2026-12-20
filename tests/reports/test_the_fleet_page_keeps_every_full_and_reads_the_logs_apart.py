@@ -43,7 +43,7 @@ def _backup(catalog, server, name, *, file_type, ended):
         checksum_after_backup=SHA, size_bytes=10, verdict="ok", engine_verify="passed", backup_ended_at=ended)
 
 
-def _a_full_and_more_logs_than_the_page_held(catalog, server="SRV-A", logs=sections.ROW_LIMIT + 20):
+def _a_full_and_more_logs_than_the_page_held(catalog, server="SRV-A", logs=520):
     _backup(catalog, server, "APPDB_FULL_20261101_000000Z.bak", file_type="FULL", ended="2026-11-01T00:00:00Z")
     for n in range(logs):
         _backup(catalog, server, f"APPDB_LOG_{n:05d}.trn", file_type="LOG",
@@ -84,7 +84,7 @@ def test_a_full_older_than_a_servers_newest_500_logs_is_on_the_page(tmp_path, ca
 
     assert [f["type"] for f in files["files"]] == ["FULL"], "the full is there, and no log is embedded"
     assert files["logs"] == [{"server": "SRV-A", "file": "backup-restore-logs_srv-a.json",
-                              "count": sections.ROW_LIMIT + 20}]
+                              "count": sections.catalog_rows() + 20}]
 
 
 def test_each_servers_logs_are_a_file_of_their_own_beside_the_page_and_its_day(tmp_path, catalog):
@@ -101,13 +101,13 @@ def test_each_servers_logs_are_a_file_of_their_own_beside_the_page_and_its_day(t
 
 
 def test_a_servers_log_file_holds_its_newest_thousand(tmp_path, catalog):
-    _a_full_and_more_logs_than_the_page_held(catalog, logs=sections.LOG_ROW_LIMIT + 5)
+    _a_full_and_more_logs_than_the_page_held(catalog, logs=sections.log_rows() + 5)
 
     page.build_page(sqlite_path=catalog.sqlite_path, output_dir=tmp_path, stamp="s", snapshot_date="d")
     logs = json.loads((tmp_path / "backup-restore-logs_srv-a.json").read_text(encoding="utf-8"))
 
-    assert logs["shown"] == sections.LOG_ROW_LIMIT == 1000
-    assert sum(1 for f in logs["files"] if f.get("chain")) == sections.LOG_ROW_LIMIT, \
+    assert logs["shown"] == sections.log_rows() == 1000
+    assert sum(1 for f in logs["files"] if f.get("chain")) == sections.log_rows(), \
         "every log of the file carries its chain, not only the first 500"
 
 

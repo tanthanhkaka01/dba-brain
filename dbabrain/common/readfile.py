@@ -19,6 +19,8 @@ import base64
 import hashlib
 import re
 import shlex
+import sys
+from dataclasses import replace
 from typing import Any
 
 from dbabrain.common.hostcmd import WINDOWS, Host, HostCommandError, parse_host, run
@@ -42,6 +44,11 @@ def read_file(request: dict[str, Any]) -> dict[str, Any]:
     if unknown:
         raise ReadFileError(f"read-file: unknown field(s) {', '.join(unknown)}; it takes {', '.join(sorted(FIELDS))}.")
     host = parse_host(request.get("host"))
+    if not request.get("host") and sys.platform == "win32":
+        # No host is this machine, and this machine is Windows: read as Windows. Taken as Linux, every
+        # path here was refused "must be absolute" - the assistant's read of `data/...` on a Windows
+        # node among them (ORD 535 P06, 2026-12-15).
+        host = replace(host, runtime=WINDOWS)
     path = str(request.get("path") or "")
     if not path or path != path.strip() or any(ord(c) < 32 for c in path):
         raise ReadFileError("path is required: one full path, no surrounding space or control character.")

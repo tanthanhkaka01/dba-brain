@@ -20,7 +20,10 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from conftest import target_instance, whole
+
 from dbabrain.common import verifyrestore
+from tests.conftest import ORACLE_MOUNTED, ORACLE_OPEN
 
 
 #: What restore-by-id states from an entry (1.518: verify-restore has no default).
@@ -53,7 +56,7 @@ def _timeouts() -> list[int]:
 
 
 def test_postgresql_runs_pg_amcheck_on_every_database(monkeypatch):
-    seen = _runs(monkeypatch, ("f\n3\n", 0), ("", 0))
+    seen = _runs(monkeypatch, ("{\"in_recovery\" : false, \"replay_paused\" : false, \"databases\" : 4}\n3\n", 0), ("", 0))
     answer = verifyrestore.verify({"timeout_seconds": 300, "db_type": "postgresql", "host": {}, "consistency": True, **LIMITS})
     assert answer["ok"] and "pg_amcheck clean" in answer["databases"][0]["detail"]
     assert '"$AM" -U postgres --all --install-missing --heapallindexed' in seen[1]
@@ -63,38 +66,38 @@ def test_postgresql_runs_pg_amcheck_on_every_database(monkeypatch):
 
 
 def test_postgresql_corruption_fails_the_drill(monkeypatch):
-    _runs(monkeypatch, ("f\n3\n", 0), ("heap table \"public.t\", block 7: invalid line pointer", 2))
+    _runs(monkeypatch, ("{\"in_recovery\" : false, \"replay_paused\" : false, \"databases\" : 4}\n3\n", 0), ("heap table \"public.t\", block 7: invalid line pointer", 2))
     row = verifyrestore.verify({"timeout_seconds": 300, "db_type": "postgresql", "host": {}, "consistency": True, **LIMITS})["databases"][0]
     assert not row["ok"] and "invalid line pointer" in row["detail"]
 
 
 def test_postgresql_without_pg_amcheck_is_not_called_clean(monkeypatch):
-    _runs(monkeypatch, ("f\n3\n", 0), ("PG_AMCHECK_MISSING", 3))
+    _runs(monkeypatch, ("{\"in_recovery\" : false, \"replay_paused\" : false, \"databases\" : 4}\n3\n", 0), ("PG_AMCHECK_MISSING", 3))
     row = verifyrestore.verify({"timeout_seconds": 300, "db_type": "postgresql", "host": {}, "consistency": True, **LIMITS})["databases"][0]
     assert not row["ok"] and "not checked" in row["detail"]
 
 
 def test_oracle_validates_and_reads_the_corruption_view(monkeypatch):
-    seen = _runs(monkeypatch, ("READ WRITE 1", 0), ("Finished validate", 0), ("CORRUPT_BLOCKS=0", 0))
+    seen = _runs(monkeypatch, (ORACLE_OPEN, 0), ("Finished validate", 0), ("CORRUPT_BLOCKS=0", 0))
     answer = verifyrestore.verify({"timeout_seconds": 300, "db_type": "oracle", "host": {}, "oracle_sid": "FREE", "consistency": True, **LIMITS})
     assert answer["ok"] and "no corrupt block" in answer["databases"][0]["detail"]
     assert "VALIDATE CHECK LOGICAL DATABASE" in seen[1] and "ORACLE_SID=FREE" in seen[1]
 
 
 def test_oracle_corrupt_blocks_fail_the_drill(monkeypatch):
-    _runs(monkeypatch, ("READ WRITE 1", 0), ("Finished validate", 0), ("CORRUPT_BLOCKS=4", 0))
+    _runs(monkeypatch, (ORACLE_OPEN, 0), ("Finished validate", 0), ("CORRUPT_BLOCKS=4", 0))
     row = verifyrestore.verify({"timeout_seconds": 300, "db_type": "oracle", "host": {}, "consistency": True, **LIMITS})["databases"][0]
     assert not row["ok"] and "CORRUPT_BLOCKS=4" in row["detail"]
 
 
 def test_a_database_that_did_not_open_is_not_validated(monkeypatch):
-    seen = _runs(monkeypatch, ("MOUNTED", 0))
+    seen = _runs(monkeypatch, (ORACLE_MOUNTED, 0))
     assert not verifyrestore.verify({"timeout_seconds": 300, "db_type": "oracle", "host": {}, "consistency": True, **LIMITS})["ok"]
     assert len(seen) == 1
 
 
 def test_without_consistency_nothing_more_runs(monkeypatch):
-    seen = _runs(monkeypatch, ("f\n3\n", 0))
+    seen = _runs(monkeypatch, ("{\"in_recovery\" : false, \"replay_paused\" : false, \"databases\" : 4}\n3\n", 0))
     assert verifyrestore.verify({"timeout_seconds": 300, "db_type": "postgresql", "host": {}})["ok"] and len(seen) == 1
 
 
@@ -158,8 +161,9 @@ def test_restore_by_id_asks_for_it_from_the_entry(monkeypatch):
     from dbabrain.backup_restore import restore_by_id
 
     monkeypatch.setattr(restore_by_id, "_visible_dir", lambda job: "/b")
+    target_instance(monkeypatch)
     for checkdb in (True, False):
-        job = SimpleNamespace(restore_timeout_seconds=7200, listing_timeout_seconds=300, recovery_timeout_seconds=1800, verify_timeout_seconds=300, checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="ORA", env={"ORACLE_SID": "FREE"}, env_secrets={}, checkdb=checkdb)
+        job = SimpleNamespace(restore_timeout_seconds=7200, listing_timeout_seconds=300, recovery_timeout_seconds=1800, verify_timeout_seconds=300, checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="ORA", env={}, env_secrets={}, checkdb=checkdb)
         steps = restore_by_id._plan_oracle(job, {}, point_in_time="", host={}, data_dir=None)
         assert steps[-1]["request"]["consistency"] is checkdb
 
@@ -168,7 +172,7 @@ def test_restore_by_id_asks_for_it_from_the_entry(monkeypatch):
 # How long, and on how many connections (0.37.0)
 # --------------------------------------------------------------------------- #
 def test_postgresql_checks_on_the_stated_jobs_within_the_stated_limit_kept_on_the_host(monkeypatch):
-    seen = _runs(monkeypatch, ("f\n3\n", 0), ("", 0))
+    seen = _runs(monkeypatch, ("{\"in_recovery\" : false, \"replay_paused\" : false, \"databases\" : 4}\n3\n", 0), ("", 0))
     answer = verifyrestore.verify({"timeout_seconds": 300, "db_type": "postgresql", "host": {}, "consistency": True, **LIMITS,
                                    "consistency_timeout_seconds": 7200, "consistency_jobs": 4})
     assert answer["ok"]
@@ -192,7 +196,7 @@ def test_without_a_stated_limit_the_check_is_refused_not_given_an_hour(monkeypat
 
 
 def test_a_check_stopped_at_its_limit_is_not_checked_and_says_which_field_to_raise(monkeypatch):
-    _runs(monkeypatch, ("f\n3\n", 0), ("PG_AMCHECK_TIMED_OUT", 124))
+    _runs(monkeypatch, ("{\"in_recovery\" : false, \"replay_paused\" : false, \"databases\" : 4}\n3\n", 0), ("PG_AMCHECK_TIMED_OUT", 124))
     row = verifyrestore.verify({"timeout_seconds": 300, "db_type": "postgresql", "host": {}, "consistency": True, **LIMITS,
                                 "consistency_timeout_seconds": 600})["databases"][0]
     assert not row["ok"] and "within 600 s" in row["detail"] and "checkdb_timeout_seconds" in row["detail"]
@@ -210,7 +214,7 @@ def test_the_command_sent_turns_a_stopped_check_into_its_own_word(monkeypatch, t
     bash = r"C:\Program Files\Git\bin\bash.exe" if os.name == "nt" else shutil.which("sh")
     if not bash or not os.path.exists(bash):
         pytest.skip("no POSIX shell here")
-    seen = _runs(monkeypatch, ("f\n3\n", 0), ("", 0))
+    seen = _runs(monkeypatch, ("{\"in_recovery\" : false, \"replay_paused\" : false, \"databases\" : 4}\n3\n", 0), ("", 0))
     verifyrestore.verify({"timeout_seconds": 300, "db_type": "postgresql", "host": {}, "consistency": True, **LIMITS})
     tools = tmp_path / "bin"
     tools.mkdir()
@@ -231,7 +235,7 @@ def _posix(path) -> str:
 
 
 def test_oracle_validate_runs_within_the_stated_limit(monkeypatch):
-    _runs(monkeypatch, ("READ WRITE 1", 0), ("Finished validate", 0), ("CORRUPT_BLOCKS=0", 0))
+    _runs(monkeypatch, (ORACLE_OPEN, 0), ("Finished validate", 0), ("CORRUPT_BLOCKS=0", 0))
     verifyrestore.verify({"timeout_seconds": 300, "db_type": "oracle", "host": {}, "consistency": True, **LIMITS,
                           "consistency_timeout_seconds": 5400})
     assert _timeouts()[1] == 5400
@@ -269,7 +273,8 @@ def test_restore_by_id_passes_the_entrys_limits_on_every_engine(monkeypatch):
     from dbabrain.backup_restore import restore_by_id
 
     monkeypatch.setattr(restore_by_id, "_visible_dir", lambda job: "/b")
-    job = SimpleNamespace(restore_timeout_seconds=7200, listing_timeout_seconds=300, recovery_timeout_seconds=1800, verify_timeout_seconds=300, restore_id="ORA", env={"ORACLE_SID": "FREE"}, env_secrets={}, checkdb=True,
+    target_instance(monkeypatch)
+    job = SimpleNamespace(restore_timeout_seconds=7200, listing_timeout_seconds=300, recovery_timeout_seconds=1800, verify_timeout_seconds=300, restore_id="ORA", env={}, env_secrets={}, checkdb=True,
                           checkdb_timeout_seconds=7200, checkdb_jobs=4)
     request = restore_by_id._plan_oracle(job, {}, point_in_time="", host={}, data_dir=None)[-1]["request"]
     assert request["consistency_timeout_seconds"] == 7200 and request["consistency_jobs"] == 4
@@ -283,14 +288,17 @@ def test_a_script_restore_entry_reads_its_limits_and_refuses_a_bad_one(tmp_path)
     from dbabrain.backup_restore.restore_script import load_script_restores
 
     def load(**over):
-        entry = {"restore_id": "STORE_DRILL", "db_type": "postgresql", "server_id": "SRC",
-                 "target_server_id": "TGT", "backup_dir": "/out", "script": "postgresql",
-                 "target_backup_dir": "/opt/db_ops/restore_staging/STORE_DRILL", "source_backup_host_dir": "/opt/out",
-                 "cleanup_retention": 86400, "time_window": {"from_hour": 0, "to_hour": 23},
-                 "env": {"PG_OS_USER": "postgres"}, **over}
+        # A whole entry (P4): the reader leaves out one that breaks its model, so the limits are read off a
+        # record it keeps.
+        entry = whole("restore_entry", {
+            "restore_id": "STORE_DRILL", "db_type": "postgresql", "server_id": "SRC",
+            "target_server_id": "TGT", "backup_dir": "/out", "script": "postgresql",
+            "target_backup_dir": "/opt/db_ops/restore_staging/STORE_DRILL", "source_backup_host_dir": "/opt/out",
+            "cleanup_retention": 86400, "time_window": {"from_hour": 0, "to_hour": 23},
+            "env": {"PG_OS_USER": "postgres"}, **over})
         path = tmp_path / "restore_config.json"
         path.write_text(json.dumps({"backup_restore": {"restores": [entry]}}), encoding="utf-8")
-        return load_script_restores(path)
+        return load_script_restores(path, strict=True)
 
     job = load()[0]
     assert (job.checkdb_timeout_seconds, job.checkdb_jobs) == (3600, 1)
@@ -298,3 +306,19 @@ def test_a_script_restore_entry_reads_its_limits_and_refuses_a_bad_one(tmp_path)
     assert (job.checkdb_timeout_seconds, job.checkdb_jobs) == (7200, 4)
     with pytest.raises(Exception, match="checkdb_jobs"):  # noqa: B017 - the loader's own error type
         load(checkdb_jobs=40)
+
+
+def test_the_answers_summary_says_why_a_database_is_not_usable(monkeypatch):
+    """2.2, 1.652: the store's PIT drill (2026-12-16) failed as "1 database(s) checked, 1 not usable." while its row
+    said pg_amcheck had been stopped at its limit - a reader of the alert could not tell a limit from a broken
+    database."""
+    from dbabrain.common import cli_restorestep
+
+    _runs(monkeypatch, ("{\"in_recovery\" : false, \"replay_paused\" : false, \"databases\" : 4}\n3\n", 0),
+          ("PG_AMCHECK_TIMED_OUT", 124))
+    data, said = cli_restorestep._dispatch("verify-restore", {
+        "timeout_seconds": 300, "db_type": "postgresql", "host": {}, "consistency": True, **LIMITS})
+
+    assert data["failed"] == 1
+    assert said.startswith("1 database(s) checked, 1 not usable - cluster: ")
+    assert "pg_amcheck did not finish within 3600 s and was stopped" in said

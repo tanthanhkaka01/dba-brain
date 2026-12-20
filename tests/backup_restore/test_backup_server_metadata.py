@@ -16,7 +16,7 @@ import json
 
 import pytest
 
-from conftest import write_sqlserver_instance_policy
+from conftest import whole, write_sqlserver_instance_policy
 
 from dbabrain.backup_restore import server_metadata as sm
 
@@ -150,10 +150,10 @@ def inventory(tmp_path):
     under test is host + container -> instance, which needs an inventory, not this inventory.
     """
     (tmp_path / "db_instances.json").write_text(json.dumps({"db_instances": [
-        {"server_id": "LAB-HOST", "db_type": "host", "ip": "10.0.0.9", "enabled": True},
-        {"server_id": "LAB-MSSQL-1433", "db_type": "sqlserver", "ip": "10.0.0.9", "port": 1433,
-         "instance_name": "mssql_primary", "enabled": True,
-         "default_credential_name": "c", "metrics": {"enabled": True}},
+        whole("db_instance", {"server_id": "LAB-HOST", "db_type": "host", "ip": "10.0.0.9", "active": True}),
+        whole("db_instance", {"server_id": "LAB-MSSQL-1433", "db_type": "sqlserver", "ip": "10.0.0.9", "port": 1433,
+                              "instance_name": "mssql_primary", "active": True,
+                              "default_credential_name": "c", "metrics": {"enabled": True}}),
     ]}), encoding="utf-8")
     (tmp_path / "users.json").write_text(json.dumps({"database_credentials": [
         {"server_id": "LAB-MSSQL-1433", "db_type": "sqlserver",
@@ -199,9 +199,9 @@ def test_an_inactive_lab_with_metrics_off_is_still_a_replay_target(tmp_path):
     The resolver read only the monitored instances and refused *No SQL Server instance matches
     container*, though the restore entry named the instance exactly (0.26.0 §1.78)."""
     (tmp_path / "db_instances.json").write_text(json.dumps({"db_instances": [
-        {"server_id": "LAB-252-MSSQLLAB-1433", "db_type": "sqlserver", "ip": "10.0.0.252", "port": 1433,
-         "instance_name": "MSSQLSERVER", "container_name": "MSSQL_LAB_252_1433", "active": False,
-         "metrics": {"enabled": False}},
+        whole("db_instance", {"server_id": "LAB-252-MSSQLLAB-1433", "db_type": "sqlserver", "ip": "10.0.0.252",
+                              "port": 1433, "instance_name": "MSSQLSERVER", "container_name": "MSSQL_LAB_252_1433",
+                              "active": False, "metrics": {"enabled": False}}),
     ]}), encoding="utf-8")
     plan = sm.parse_server_metadata({"enabled": True}, label="X", for_restore=True)
 
@@ -240,6 +240,103 @@ def test_the_replay_request_carries_the_restore_entrys_own_artifacts(monkeypatch
     assert captured["include"] == ["logins"]
     assert captured["phase"] == "pre-database"
     assert captured["confirm"] is True and captured["assume_yes"] is True
+
+
+# --------------------------------------------------------------------------- #
+# What crosses into the request is what the request declares (2.5.0, 2.2.0.2)
+# --------------------------------------------------------------------------- #
+# Seven SQL Server FULLs lost their export at every FULL from 2.89.89 on: the block's own `note` was carried
+# into the request as an extra and the strict input_sqlserver_instance refused it - "request.note: Extra inputs
+# are not permitted". What crosses is read from the reference now, and the request is held to it here.
+
+def _held_to_its_reference(command, request):
+    """The request as the command checks it: its object, out of the reference, with every finding."""
+    from dbabrain.backup_restore import instance_metadata
+    from dbabrain.lib import model_rules, models
+
+    assert command in (instance_metadata.EXPORT_COMMAND, instance_metadata.REPLAY_COMMAND)
+    assert models.COMMAND_REQUESTS[command] == "input_sqlserver_instance"
+    return model_rules.problems(models.COMMAND_REQUESTS[command], request)
+
+
+def _sent(monkeypatch, name):
+    captured = {}
+
+    def _fake(request):
+        captured.update(request)
+        return {"ok": True}
+
+    monkeypatch.setattr(f"dbabrain.backup_restore.instance_metadata.{name}", _fake)
+    return captured
+
+
+def test_a_field_its_request_declares_is_carried_into_the_export(monkeypatch):
+    from dbabrain.backup_restore import instance_metadata
+
+    plan = sm.parse_server_metadata(
+        {"enabled": True, "credential_name": "sqlserver_backup_login", "note": "why"}, label="SRV_FULL")
+    sent = _sent(monkeypatch, "export_instance")
+
+    sm.export_for_backup(plan, server_id="SRV", bundle_dir="/tmp/x")
+
+    assert sent["credential_name"] == "sqlserver_backup_login"
+    assert _held_to_its_reference(instance_metadata.EXPORT_COMMAND, sent) == []
+
+
+def test_the_blocks_own_note_is_never_carried_into_the_export(monkeypatch):
+    from dbabrain.backup_restore import instance_metadata
+
+    plan = sm.parse_server_metadata(
+        {"enabled": True, "artifacts": ["logins"], "on_unsupported": "skip", "repository_path": "/r/SRV/_i",
+         "note": "Exports logins beside every FULL."}, label="SRV_FULL")
+    sent = _sent(monkeypatch, "export_instance")
+
+    sm.export_for_backup(plan, server_id="SRV", bundle_dir="/tmp/x")
+
+    assert plan.note == "Exports logins beside every FULL."
+    assert "note" not in sent and "repository_path" not in sent
+    assert _held_to_its_reference(instance_metadata.EXPORT_COMMAND, sent) == []
+
+
+def test_the_blocks_own_note_is_never_carried_into_a_restores_replay(monkeypatch):
+    """The same block on a restore: its replay would have been refused for the note, as the export was."""
+    from dbabrain.backup_restore import instance_metadata
+
+    plan = sm.parse_server_metadata(
+        {"enabled": True, "target": "T", "artifacts": ["logins"], "phases": ["pre-database"], "source": "server",
+         "server_id": "BUNDLE-HOST", "path": "D:\\bundle", "listing_timeout_seconds": 60,
+         "on_unsupported": "skip", "note": "Replays the logins before the databases."},
+        label="SRV_TO_LAB", for_restore=True)
+    sent = _sent(monkeypatch, "replay_instance")
+
+    sm.replay_for_restore(plan, phase="pre-database", bundle_dir="/tmp/x", target="T")
+
+    assert "note" not in sent
+    # The block's server_id names where its bundle is - never the instance the replay goes to.
+    assert "server_id" not in sent and sent["target"] == "T"
+    assert _held_to_its_reference(instance_metadata.REPLAY_COMMAND, sent) == []
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_key_neither_the_block_nor_its_request_declares_is_refused_by_name(enabled):
+    """Carried, the command refuses it after a good backup; dropped, a misspelled field is never applied.
+    Refused when the entry is read - switched off too, because a misspelled `enabled` is how a block goes off."""
+    with pytest.raises(sm.ServerMetadataConfigError) as refused:
+        sm.parse_server_metadata({"enabled": enabled, "credentail_name": "x"}, label="SRV_FULL")
+
+    said = str(refused.value)
+    assert "SRV_FULL: server_metadata.credentail_name" in said
+    assert "input_sqlserver_instance" in said
+
+
+def test_the_note_is_the_blocks_own_field_and_not_one_its_request_declares():
+    """What the earlier fix got wrong: `note` belongs to the block's plan, not to a list of names not to carry."""
+    from dbabrain.backup_restore import instance_metadata
+
+    assert "note" in sm.block_fields() and "extras" not in sm.block_fields()
+    for command in (instance_metadata.EXPORT_COMMAND, instance_metadata.REPLAY_COMMAND):
+        assert "note" not in sm.request_fields(command)
+        assert "credential_name" in sm.request_fields(command)
 
 
 # --------------------------------------------------------------------------- #

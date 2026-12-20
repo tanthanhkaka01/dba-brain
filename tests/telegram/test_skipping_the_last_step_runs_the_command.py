@@ -54,7 +54,7 @@ class _Chat:
         self.commands_path = tmp_path / "telegram_support_commands.json"
         self.commands_path.write_text(json.dumps({"telegram_support_commands": [COMMAND]}), encoding="utf-8")
         (tmp_path / "telegram_users.json").write_text(json.dumps(
-            {"telegram_users": [{"user_id": USER, "user_type": 2, "status": "active"}]}), encoding="utf-8")
+            {"telegram_users": [{"user_id": USER, "user_type": 2, "active": True}]}), encoding="utf-8")
         (tmp_path / "telegram_groups.json").write_text(json.dumps({"telegram_groups": []}), encoding="utf-8")
         self.store = DbaBrainStore(self.sqlite_path)
         # The bot that runs /spbot_backup is the worker's (APP-TELEGRAM runs there); the suite's default

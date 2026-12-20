@@ -12,8 +12,14 @@ import socket
 
 from dbabrain.lib import node_identity, run_claim
 from dbabrain.db import backend as backend_mod
-from dbabrain.db.store_base import RunAlreadyClaimed, _claim_pid, _claim_started
+from dbabrain.db.store_base import RunAlreadyClaimed, _claim_pid, _claim_started, latest_row_per_key_sql
 
+
+#: What the "newest run per task-and-target" reads answer, from the alias ``r`` of latest_row_per_key_sql.
+_SQL_RUN_COLUMNS = ("r.sql_run_id, r.run_key, r.sql_id, r.sql_code, r.target_no, r.server_id, r.db_type, "
+                    "r.service_name, r.instance_name, r.database_name, r.credential_name, r.status, r.level, "
+                    "r.message, r.started_at, r.finished_at, r.duration_ms, r.row_count, r.error_text, "
+                    "r.metadata_json")
 
 class SqlRunsMixin:
 
@@ -153,41 +159,13 @@ class SqlRunsMixin:
             return int(cursor.rowcount or 0) > 0
 
     def fetch_latest_done_or_running_sql_runs_by_run_key(self) -> dict[str, sqlite3.Row]:
+        """The newest done-or-running row of every run_key - one index walk per key (ORD 559)."""
         self.initialize()
         with self.connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT
-                    sql_run_id,
-                    run_key,
-                    sql_id,
-                    sql_code,
-                    target_no,
-                    server_id,
-                    db_type,
-                    service_name,
-                    instance_name,
-                    database_name,
-                    credential_name,
-                    status,
-                    level,
-                    message,
-                    started_at,
-                    finished_at,
-                    duration_ms,
-                    row_count,
-                    error_text,
-                    metadata_json
-                FROM sql_runs
-                WHERE status IN ('done', 'running')
-                  AND sql_run_id IN (
-                    SELECT max(sql_run_id)
-                    FROM sql_runs
-                    WHERE status IN ('done', 'running')
-                    GROUP BY run_key
-                );
-                """
-            ).fetchall()
+            rows = conn.execute(latest_row_per_key_sql(
+                table="sql_runs", key="run_key", row_id="sql_run_id", columns=_SQL_RUN_COLUMNS,
+                row_filter="m.status IN ('done', 'running')",
+            )).fetchall()
         return {str(row["run_key"]): row for row in rows}
 
     def sql_run_started_since(self, run_key: str, since: str) -> bool:
@@ -206,39 +184,12 @@ class SqlRunsMixin:
         return row is not None
 
     def fetch_latest_sql_runs_by_run_key(self) -> dict[str, sqlite3.Row]:
+        """The newest row of every run_key, whatever its status - one index walk per key (ORD 559)."""
         self.initialize()
         with self.connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT
-                    sql_run_id,
-                    run_key,
-                    sql_id,
-                    sql_code,
-                    target_no,
-                    server_id,
-                    db_type,
-                    service_name,
-                    instance_name,
-                    database_name,
-                    credential_name,
-                    status,
-                    level,
-                    message,
-                    started_at,
-                    finished_at,
-                    duration_ms,
-                    row_count,
-                    error_text,
-                    metadata_json
-                FROM sql_runs
-                WHERE sql_run_id IN (
-                    SELECT max(sql_run_id)
-                    FROM sql_runs
-                    GROUP BY run_key
-                );
-                """
-            ).fetchall()
+            rows = conn.execute(latest_row_per_key_sql(
+                table="sql_runs", key="run_key", row_id="sql_run_id", columns=_SQL_RUN_COLUMNS,
+            )).fetchall()
         return {str(row["run_key"]): row for row in rows}
 
     def fetch_running_sql_runs(self) -> list:

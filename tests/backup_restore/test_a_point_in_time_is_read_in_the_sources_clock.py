@@ -18,6 +18,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import restore_target
+
 from dbabrain.backup_restore import restore_by_id as R
 from dbabrain.backup_restore import source_clock
 from dbabrain.lib.restore.moment import MomentError, utc_moment_text
@@ -161,16 +163,17 @@ def test_a_bare_moment_with_no_clock_is_refused_with_why(clock):
 # Oracle's UNTIL TIME, back in the source's clock
 # --------------------------------------------------------------------------- #
 def _oracle_job():
-    return SimpleNamespace(restore_timeout_seconds=7200, listing_timeout_seconds=300, recovery_timeout_seconds=1800, verify_timeout_seconds=300, checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="ORA_TO_LAB", target_visible_dir="/stage", env={"ORACLE_SID": "FREE"},
+    return SimpleNamespace(restore_timeout_seconds=7200, listing_timeout_seconds=300, recovery_timeout_seconds=1800, verify_timeout_seconds=300, checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="ORA_TO_LAB", target_visible_dir="/stage", env={}, db_type="oracle", target_server_id="TGT",
                            env_secrets={}, overwrite_existing=True, checkdb=True)
 
 
 @pytest.mark.parametrize("offset, stopat", [(420, "2026-11-16 15:00:00"), (0, "2026-11-16 08:00:00"),
                                             (-300, "2026-11-16 03:00:00")])
-def test_until_time_is_the_moment_in_the_sources_clock(monkeypatch, offset, stopat):
+def test_until_time_is_the_moment_in_the_sources_clock(monkeypatch, tmp_path, offset, stopat):
     monkeypatch.setattr(R, "_locked", lambda: False)
+    restore_target(tmp_path)  # the SID and home are the target instance's (1.604)
     steps = R._plan_oracle(_oracle_job(), {}, point_in_time="2026-11-16 08:00:00 +00:00", host={"host": "t"},
-                           data_dir=None, clock_offset_minutes=offset)
+                           data_dir=tmp_path, clock_offset_minutes=offset)
     assert steps[0]["request"]["stopat"] == stopat
 
 

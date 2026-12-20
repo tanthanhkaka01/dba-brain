@@ -35,7 +35,7 @@ def prepare_store(tmp_path, text):
     write_json(
         tmp_path / "telegram_users.json",
         "telegram_users",
-        [{"user_id": "100", "user_type": 1, "status": "active"}],
+        [{"user_id": "100", "user_type": 1, "active": True}],
     )
     write_json(tmp_path / "telegram_groups.json", "telegram_groups", [])
 

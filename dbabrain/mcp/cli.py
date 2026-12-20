@@ -8,6 +8,14 @@
     dbabrain mcp connect [--home DIR] [--relink]
                                               this machine as YOUR node of dbabrain.dev: claude.ai
                                               on the web and the phone reach this dbabrain
+    dbabrain mcp register REQUEST [--home DIR]
+                                              register this linked node (its node_id) and its admin (the
+                                              linked account) with dbabrain.dev - first of all; run it
+                                              again to rotate the node's certificate (2.3)
+    dbabrain mcp user-set | user-remove | user-list | role-set | role-remove | role-list
+                 | tie | untie | invite | invite-revoke | invite-list | requests
+                                              the node's MCP users, kept in its store; each change checked
+                                              as a whole set and said on Telegram (docs/16, 2.3)
     dbabrain mcp call   TOOL REQUEST [--home DIR]
                                               one tool without Claude: REQUEST is the tool's arguments,
                                               inline JSON, @file or - ; for a command tool
@@ -57,7 +65,8 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--allowed-host", action="append", default=[],
                                  help="a Host header the tunnel delivers, e.g. mcp-origin.dbabrain.dev (--http)")
         if name == "connect":
-            command.add_argument("--server", default="https://mcp.dbabrain.dev", help="the connector")
+            # No --server (2.3, the operator 2026-12-17): the link goes where the node's dbabrain key says (its signed
+            # srv), and the relay where the server record dbabrain.dev signed for the token says - never a typed address.
             command.add_argument("--relink", action="store_true", help="link again (a new token)")
             command.add_argument("--wait-for-link", action="store_true",
                                  help="as a service: never start a link; wait until a token is stored "
@@ -68,7 +77,12 @@ def _parser() -> argparse.ArgumentParser:
             # ({"server_id": ...}) and met "request.server_id: required". The wrapping is what an MCP client sends.
             command.add_argument("arguments", help="the tool's arguments as an MCP client sends them - for a command "
                                                    "tool {\"request\": {...}}, e.g. '{\"request\": {}}' for "
-                                                   "list-targets: JSON, @file or -")
+                                                   "list-targets; read-store takes its fields flat, '{\"view\": \"schema\"}', "
+                                                   "or wrapped the same way: JSON, @file or -")
+    # The node's MCP users (2.3): register, user-set ... each sets `users_command`.
+    from dbabrain.mcp import users_cli
+
+    users_cli.add_arguments(sub)
     return parser
 
 
@@ -83,6 +97,52 @@ def _node(home: str | None) -> Any:
     root = resolve_tool_root(home=os.environ.get("DBABRAIN_HOME") or None)
     os.environ.setdefault("DBABRAIN_HOME", str(root))
     return load_node(tool_root=root, data_dir=resolve_data_dir(tool_root=root))
+
+
+def _ready(node: Any, users: Any) -> str:
+    """'' when the relay may start; else why (plan A7, the operator 2026-12-17: *no registration, no relay*): the node
+    knows the account it was linked for, that account is an admin of its users (``check_linked_admin``), and its
+    registration holds whole - asked of dbabrain.dev first (``relay.keep_status``), so a node started by hand needs no
+    scheduler to have reached it; a try that fails is said, and the signed answer kept before is read against the
+    contact window as it is. Asked by ``connect_node`` only after the link: a node is linked before it registers."""
+    from dbabrain.lib.mcp_users import McpUsersError
+    from dbabrain.mcp import relay
+
+    try:
+        linked = relay.stored_account(node)
+    except Exception as exc:  # noqa: BLE001 - the store: said
+        return f"this node's registration cannot be read from its store ({type(exc).__name__}: {exc})."
+    if not linked:
+        return "this node does not know the account it was linked for - run `dbabrain mcp connect --relink`."
+    try:
+        users.check_linked_admin(linked)
+    except McpUsersError as exc:
+        return f"{exc}. Register the node and its admin first: `dbabrain mcp register @admin.json`."
+    except Exception as exc:  # noqa: BLE001 - the store: said
+        return f"this node's users cannot be read ({type(exc).__name__}: {exc})."
+    try:
+        relay.keep_status(node)
+    except Exception as exc:  # noqa: BLE001 - said; the kept signed answer is judged below as it is
+        print(f"dbabrain mcp connect: dbabrain.dev's status was not refreshed ({exc})", file=sys.stderr)
+    why = relay.registration_why(node)
+    return f"this node's registration does not hold - {why}." if why else ""
+
+
+def stacks_on_signal() -> bool:
+    """``kill -USR1 <pid>`` writes every thread's stack to this process's stderr, and the process goes on (2.3).
+
+    The worker's relay once spun with its loop held for hours (2.89.98, 2026-12-17): alive, at full CPU, answering
+    nothing, saying nothing - and the container has no py-spy or gdb to ask it where. ``faulthandler`` writes from its
+    own C handler, so the dump comes even while Python code spins and never yields. True when it is set; False on a
+    system with no SIGUSR1 (Windows), where there is nothing to register."""
+    import faulthandler
+    import signal
+
+    usr1 = getattr(signal, "SIGUSR1", None)
+    if usr1 is None or not hasattr(faulthandler, "register"):
+        return False
+    faulthandler.register(usr1, file=sys.stderr, all_threads=True)
+    return True
 
 
 def _arguments(text: str) -> dict[str, Any]:
@@ -125,13 +185,22 @@ def main(argv: list[str] | None = None) -> int:
             _answer_stream()
             sys.stdout.write(text)
         return 0
-    node = _node(args.home)
+    try:
+        node = _node(args.home)
+    except Exception as exc:  # noqa: BLE001 - a node that cannot be read is a sentence, exit 2 - never a traceback
+        print(f"dbabrain mcp: this node cannot be read - {exc}", file=sys.stderr)
+        return 2
+    if getattr(args, "users_command", None):
+        from dbabrain.mcp import users_cli
+
+        _answer_stream()
+        return users_cli.run(args, node)
     if args.command == "connect":
         # 1.0.0 (K4): linking this node to dbabrain.dev's connector needs a dbabrain key (D2).
         from dbabrain.lib import dbabrain_key
 
         refused = dbabrain_key.said_at_the_door(
-            dbabrain_key.gate_here("mcp", data_dir=getattr(node, "data_dir", None)), app="dbabrain mcp")
+            dbabrain_key.link_gate_here(data_dir=getattr(node, "data_dir", None)), app="dbabrain mcp")
         if refused is not None:
             return refused
     elif args.command == "serve":
@@ -168,8 +237,13 @@ def main(argv: list[str] | None = None) -> int:
         except ImportError as exc:
             print(f"dbabrain mcp connect needs the MCP extra: {install_hint('mcp')} ({exc})", file=sys.stderr)
             return 2
+        users = node.users()
+        stacks_on_signal()
         try:
-            connect_node(node, server=args.server.rstrip("/"), relink=args.relink, wait_for_link=args.wait_for_link)
+            connect_node(node, relink=args.relink, wait_for_link=args.wait_for_link,
+                         accounts_of=users.accounts_of, redeem_invite=users.redeem_invite,
+                         pending_invites=users.pending_invites, accounts_answered=users.accounts_answered,
+                         ready=lambda: _ready(node, users))
         except ImportError as exc:
             print(f"dbabrain mcp connect needs the MCP extra: {install_hint('mcp')} ({exc})", file=sys.stderr)
             return 2
@@ -184,8 +258,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "call":
         from dbabrain.mcp.server import call_tool
 
-        print(call_tool(node, args.tool, _arguments(args.arguments)))
-        return 0
+        text = call_tool(node, args.tool, _arguments(args.arguments))
+        print(text)
+        # ORD 535 P09: a refused call exited 0, so a script went on as if it had run. The answer is the same text;
+        # the exit says whether it held (1 when the tool answered success false).
+        try:
+            answer = json.loads(text)
+        except ValueError:
+            return 0
+        return 1 if isinstance(answer, dict) and answer.get("success") is False else 0
     try:
         from dbabrain.mcp.server import build_server
 

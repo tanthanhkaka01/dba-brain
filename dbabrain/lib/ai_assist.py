@@ -27,12 +27,17 @@ from typing import Any
 from dbabrain.lib import errors
 
 FILE_NAME = "ai_assist.json"
-#: The level the shipped file names: the chat the assistant answers in is a group whose
-#: notify_level is this (telegram_groups.json), as every other app names its chat - never a list of
-#: ids here that a supergroup move leaves pointing at a chat nobody writes in (the operator, 2026-10-31).
+#: The level the guides give the assistant's group: the chat the assistant answers in is a group whose
+#: notify_level is the level telegram_chat names (telegram_groups.json), as every other app names its chat -
+#: never a list of ids here that a supergroup move leaves pointing at a chat nobody writes in (the operator,
+#: 2026-10-31). Not shipped in the file (2.2.0, ORD 535 G01): a node names it once its group exists.
 AI_ASSIST_LEVEL = "ai_assist"
 #: The field this file had until then; upgrade-config gives its chats the level instead.
 RETIRED_CHAT_IDS = "chat_ids"
+#: The fields of the assistant's own tools (store_schema, store_query, list_files, read_file, grep_files, run_sql,
+#: bot_commands, backup_runbook), dropped in 2.6.0.5 - the operator, 2026-12-19: *drop the separate tools, keep the
+#: common MCP*. upgrade-config takes them out of a node's file; nothing reads them.
+RETIRED_TOOL_FIELDS = ("store_query_enabled", "store_query_max_rows", "store_query_timeout_seconds", "store_query_blocked_tables", "files_enabled", "file_roots", "file_denied", "file_max_chars", "grep_max_matches", "grep_max_file_bytes", "run_sql_enabled", "run_sql_server_ids", "run_sql_credential_name", "run_sql_max_rows", "run_sql_timeout_seconds", "bot_commands_enabled", "backup_runbook_enabled")
 
 #: ``output_config.effort`` of the Messages API.
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -44,7 +49,9 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 PROVIDERS = ("anthropic", "dbabrain")
 #: What a settings file from before 1.0.0 ran on - its own Anthropic key (``upgrade-config`` writes it).
 EARLIER_PROVIDER = "anthropic"
-RELAY_BASE_URL = "https://mcp.dbabrain.dev/ai"
+#: The AI relay's path on dbabrain.dev - put after the address of the node's server record (2.3, the operator
+#: 2026-12-17: dbabrain.dev's address is a signed record, never a constant here; ``telegram.ai_assist``).
+RELAY_PATH = "/ai"
 RELAY_MODEL = "claude-haiku-5-5"
 RELAY_EFFORT = "medium"
 RELAY_MAX_OUTPUT_TOKENS = 8000
@@ -107,10 +114,14 @@ SETTINGS_FIELDS: tuple[FieldSpec, ...] = (
        "Who answers: anthropic - this node's own Anthropic key (api_key_ref); dbabrain - the AI through dbabrain.dev, "
        "paid by the node's dbabrain key (free: $1 a month, model claude-haiku-5-5 at effort medium, "
        "max_output_tokens_turn 8000 at most - stated here, or the file is refused).", choices=PROVIDERS),
-    _f("telegram_chat", "level_or_levels", AI_ASSIST_LEVEL,
+    # 2.2.0 (ORD 535 G01, the operator 2026-12-14: *no fallback, no example value*): shipped "ai_assist", a
+    # pointer to a level no group had - check-references failed a node whose groups were made for alerts only.
+    _f("telegram_chat", "level_or_levels", [],
        "The notify level - or a list of them - whose chats the assistant answers in: each the active group "
        "in telegram_groups.json with that notify_level (or level_chat_map's entry), as every app's "
-       "telegram_chat names its chat. An empty list answers in no group (private chats only)."),
+       "telegram_chat names its chat. Shipped empty: no group until a node gives one a level "
+       "(telegram group-level --level ai_assist) and names that level here. An empty list answers in no "
+       "group (private chats only)."),
     _f("private_chat_enabled", "bool", False,
        "Also answer the active users of users[] in their own private chat with the bot. There every message "
        "is addressed to the assistant (no @mention); anyone else's private chat is never read."),
@@ -173,40 +184,18 @@ SETTINGS_FIELDS: tuple[FieldSpec, ...] = (
     _f("tool_result_max_chars", "int", 30000, "One tool result sent to the model, at most; a longer one is cut and says so.",
        minimum=1000),
     _f("tool_kept_output_chars", "int", 200000, "One tool result kept in the store, at most.", minimum=1000),
-    _f("store_query_enabled", "bool", True, "The store_schema and store_query tools."),
-    _f("store_query_max_rows", "int", 200, "Rows store_query returns, at most.", minimum=1),
-    _f("store_query_timeout_seconds", "int", 30, "store_query's statement timeout.", minimum=1),
-    _f("store_query_blocked_tables", "str_list", ["web_users", "web_sessions", "web_login_attempts"],
-       "Store tables no tool reads."),
-    _f("files_enabled", "bool", True, "The list_files, read_file and grep_files tools."),
-    _f("file_roots", "str_list", ["data", "assets", "logs", "runtime/output", "dbabrain", "config.json"],
-       "The tool root's folders and files the file tools may read, relative to the tool root."),
-    # Every spelling of the secret store: the encrypted one, the plaintext source wherever a node
-    # keeps it (data/secret_text.json is still a resolvable path), and an archived copy.
-    _f("file_denied", "str_list", ["*secret_text*.json", "**/secrets/**", "**/ssh_keys/**", "*.pem",
-                                   "*.key", "*.pfx", "*.p12", ".env", "*.env", "*.sqlite", "*.lock", "*.pyc"],
-       "Patterns no file tool reads, whatever the roots say."),
-    _f("file_max_chars", "int", 30000, "read_file's text, at most.", minimum=1000),
-    _f("grep_max_matches", "int", 200, "grep_files' matches, at most.", minimum=1),
-    _f("grep_max_file_bytes", "int", 20000000, "A file larger than this is not searched by grep_files.", minimum=1),
-    _f("run_sql_enabled", "bool", True, "The run_sql tool: a read-only SELECT on a monitored server."),
-    _f("run_sql_server_ids", "str_list", [], "The server_ids run_sql may reach; empty = every server with a database."),
-    _f("run_sql_credential_name", "str", "", "A read-only login for run_sql; empty = the instance's own credential."),
-    _f("run_sql_max_rows", "int", 200, "Rows run_sql returns, at most.", minimum=1),
-    _f("run_sql_timeout_seconds", "int", 60, "run_sql's connect and statement timeout.", minimum=1),
-    _f("bot_commands_enabled", "bool", True,
-       "The bot_commands tool: the Telegram commands the asker may run, so an answer can propose one."),
-    _f("backup_runbook_enabled", "bool", True,
-       "The backup_runbook tool: how to run one backup or restore entry by hand - the exact command "
-       "lines, the worker form and the Telegram command, built from the entry's own configuration; a "
-       "line that changes something only for an asker whose Telegram level may run it."),
     # 2.1 (1.569), the operator, 2026-12-11: *give it the full set of tools, read-only*. The MCP server's tools
     # that only read, run as the MCP server runs them (lib.mcp_calls) - its node file switches one off for both.
+    # 2.6.0.5 (the operator, 2026-12-19: *drop the separate tools, keep the common MCP*): these are the assistant's
+    # only tools - read-store among them, held to mcp_tools.json's lists as it is over MCP.
     _f("mcp_read_tools_enabled", "bool", True,
-       "The MCP server's read-only tools (list-targets, list-objects, read-instance, read-object, read-host, "
-       "check-config, check-instance ...): every tool data/mcp_tools.json offers and marks read-only, run as the MCP "
-       "server runs it, read-store left out (store_query is that read). A tool that changes something is never "
-       "offered."),
+       "The assistant's tools: the MCP server's that only read (list-targets, list-objects, read-instance, "
+       "read-object, read-host, read-store, check-config, check-instance ...) - every tool data/mcp_tools.json offers "
+       "and marks read-only, run as the MCP server runs it. A tool that changes something is never offered."),
+    _f("store_admin_level", "int", 100,
+       "The asker's level - Telegram's, or the web console's for the report pages' box - from which read-store "
+       "reads every store table but the blocked ones; below it, mcp_tools.json's open tables only. The node's "
+       "operator at its command line always reads as an admin.", minimum=1),
     # 2.1 (1.569), the operator, 2026-12-11: *attach the AI Q&A and the feedback box to the report pages*.
     _f("web_min_level", "int_or_null", 90,
        "The web console level a signed-in reader needs for the corner box on the report pages - ask the "

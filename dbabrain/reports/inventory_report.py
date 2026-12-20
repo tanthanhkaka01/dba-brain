@@ -22,6 +22,7 @@ from __future__ import annotations
 from dbabrain.lib.coerce import as_float
 from dbabrain.lib.data_sources import inventory_exclude_ip_prefixes
 from dbabrain.lib.inventory_render import backup_latest_by_type, on_the_report
+from dbabrain.reports.server_series import volume_key
 from dbabrain.lib.inventory_render import DEFAULT_INVENTORY, DISK_CRIT_PCT, DISK_WARN_PCT, EXCLUDE_IP_PREFIXES, _primary_db  # noqa: F401 - one definition
 
 import datetime
@@ -34,6 +35,7 @@ from pathlib import Path
 
 from dbabrain.lib import backup_policy
 from dbabrain.lib import health_model as _health_model
+from dbabrain.lib import page_rules as page_rule_table
 from dbabrain.reports import inventory_health
 from dbabrain.reports import page_texts
 from dbabrain.reports.inventory_health import merged_drives, merged_sql_resources
@@ -46,14 +48,9 @@ from dbabrain.lib.timezone import (file_stamp, format_display_text, format_offse
 
 TEMPLATE_HTML = Path(__file__).resolve().parent / "templates" / "inventory_report.html"
 
-STALE_LOG_HOURS = 48
 #: What a curated note from the canonical inventory file is prefixed with wherever it is listed
 #: beside live findings: it was written by hand at some point and is not re-read (A14).
 STATIC_NOTE_PREFIX = "[documented note, not re-read] "
-# Beyond this, a server's health blocks are "last known", not "current". The metrics run
-# hourly at worst, so a day of silence means the collector is not reaching this target —
-# and its numbers must not be shown as if they were taken today.
-STALE_DATA_HOURS = 24
 UNCAPPED_MEM_MB = 2147483647
 
 _EDITION_SHORT = [
@@ -227,6 +224,10 @@ def _fmt_cpu(cfg) -> str:
     return f"{value} ⚠ stored, asked {seen}" if seen else f"{value} ⚠ stored"
 
 
+def _cost_advice(cost) -> str:
+    return page_rule_table.cost_advice(page_texts.page_rules(), as_float(cost))
+
+
 def _build_cfg(server) -> dict:
     sr = merged_sql_resources(server)
     if not sr:
@@ -256,6 +257,7 @@ def _build_cfg(server) -> dict:
         "cpuSeenAt": cpu.get("cpu_seen_at") or "",
         "maxdop": cpu.get("max_degree_of_parallelism"),
         "cost": cpu.get("cost_threshold_for_parallelism"),
+        "costAdvice": _cost_advice(cpu.get("cost_threshold_for_parallelism")),
         "maxmemMB": mem.get("max_server_memory_mb"),
         "committedMB": mem.get("sql_committed_mb"),
         "tempdb": tempdb,
@@ -280,6 +282,9 @@ def _disk_sev(d: dict) -> str:
 
 def _build_disks(server) -> list:
     out = []
+    # A volume on a failing disk is that signal's severity however empty it is (2.5.0.6); ``room`` is its own.
+    damage = (server.get("os_health") or {}).get("failing_disk")
+    worse = {"CRITICAL": "crit", "WARNING": "warn"}.get((damage or {}).get("status"))
     for mount, info in merged_drives(server).items():
         label = info.get("logical_volume_name")
         m = f"{mount} {label}" if label else mount
@@ -318,6 +323,12 @@ def _build_disks(server) -> list:
             # estate): no figure of it is today's. A server with its metrics off printed D: "0.2/2047.98 GB free"
             # in an orange badge with no date. Say that nothing current was read instead.
             entry.update(freeGB=None, totalGB=None, flag="not collected", sev="idle")
+        entry["room"] = entry["sev"]
+        disk = damage["volumes"].get(volume_key(mount)) if damage else None
+        if disk:
+            entry["failing"] = f"{'disk failing' if worse == 'crit' else 'disk errors'} · {disk}"
+            if entry["sev"] != "crit":
+                entry["sev"] = worse
         out.append(entry)
     return out
 
@@ -467,7 +478,7 @@ def _build_freshness(server) -> dict:
         "lastChecked": str(st.get("last_checked") or ""),
         # No live metrics at all, or metrics that could not read the database: either way the
         # numbers on this row are the last known ones, not the current ones.
-        "stale": bool(as_of == "" or (age_hours is not None and age_hours > STALE_DATA_HOURS)),
+        "stale": bool(as_of == "" or (age_hours is not None and age_hours > page_texts.page_rules()["stale_after_seconds"]["fleet"] / 3600)),
         "collectFailed": db_meta not in ("", "ok", "not_applicable"),
         "collectReason": str(st.get("reason") or "")[:200],
     }
@@ -487,12 +498,15 @@ def _build_inv(server) -> str:
     return " · ".join(parts)
 
 
+def _graded(code: str, value) -> str:
+    return _health_model.current_severity(code=code, status="", value=value, rules=page_texts.page_rules())
+
+
 def _ple_severity(model) -> str:
-    """Page life expectancy by the rule both pages share (``health_model.report_judged_severity``:
-    CRITICAL under 300 s, WARNING under 2000 s). The fleet page had its own - a red badge under 500,
+    """Page life expectancy by the rule both pages share (``page_rules.judged_metrics``). The fleet page had its own - a red badge under 500,
     a warning card and status under 2000, never critical - so 150 s read as a warning and 400 s
     as red (audit 2026-11-05, A10)."""
-    return _health_model.report_judged_severity("PAGE_LIFE_EXPECTANCY", model.get("ple"))
+    return _graded("PAGE_LIFE_EXPECTANCY", model.get("ple"))
 
 
 def _status(model) -> str:
@@ -503,10 +517,14 @@ def _status(model) -> str:
     it is **crit**, not 'no data'. This keeps the fleet KPI counts consistent with the crit
     items shown in Priority Attention. A host is 'idle' only when nothing actionable at all
     was collected. Disk severity follows the metric-computed ``st`` (CRITICAL/WARNING)."""
-    # A server whose blocks are older than STALE_DATA_HOURS (or that no live metric ever reached)
+    # A server whose blocks are older than ``stale_after_seconds.fleet`` (or that no live metric ever reached)
     # carries its last merged values, not current ones: it is graded 'idle' and said to be stale,
     # never counted crit / warn on what it looked like days ago. A server with its metrics switched
     # off kept a near-full September disk and read critical (audit 2026-11-05, A4).
+    # A damaged backup file is read from the catalog, not from a sample: current however old the samples are, so it
+    # is counted before staleness - the server page's verdict says CRITICAL on it the same way (2.4.0.2).
+    if model.get("damaged"):
+        return "crit"
     if (model.get("freshness") or {}).get("stale"):
         return "idle"
     bk = model["backup"]
@@ -546,6 +564,9 @@ def _status(model) -> str:
     if osh.get("cpuStatus") in ("CRITICAL", "WARNING") or osh.get("memStatus") in ("CRITICAL", "WARNING"):
         return "warn"
     if model.get("oracle") and (model["total"] or 0) > (model["online"] or 0):
+        return "warn"
+    # An OS nobody watches is a WARNING, no state of its own (2.4.0.2, Q2): its disks and services say nothing here.
+    if model.get("unwatched"):
         return "warn"
     # --- IDLE (no actionable data) vs OK ---
     # A host with no database is fully inventoried once its OS metrics land; DB-level
@@ -587,6 +608,13 @@ def _merge_findings(server) -> list:
         if item not in merged:
             merged.append(item)
     return merged
+
+
+def display_order(data: dict) -> list[str]:
+    """The server_ids in the order every page lists them - the fleet page's rows and the server metrics page's
+    picker (:func:`build_models`), and the index reports' picker (ORD 559: it sorted by name)."""
+    _scope, models = build_models(data, exclude_ip_prefixes=inventory_exclude_ip_prefixes())
+    return [str(model.get("server_id") or "") for model in models]
 
 
 def build_models(data: dict, *, exclude_ip_prefixes=EXCLUDE_IP_PREFIXES):
@@ -638,14 +666,14 @@ def build_models(data: dict, *, exclude_ip_prefixes=EXCLUDE_IP_PREFIXES):
             "online": online,
             "total": total,
             "ple": ph.get("page_life_expectancy") if ph else None,
-            "pleSev": _health_model.report_judged_severity(
-                "PAGE_LIFE_EXPECTANCY", ph.get("page_life_expectancy") if ph else None),
+            "pleSev": _graded("PAGE_LIFE_EXPECTANCY", ph.get("page_life_expectancy") if ph else None),
             "sessions": ph.get("active_session_count") if ph else None,
             "backup": _build_backup(s),
             "ha": " · ".join(str(x) for x in ((s.get("ha") or {}).get("mode"),
                                               (s.get("ha") or {}).get("role")) if x) or "none_documented",
             "cfg": _build_cfg(s),
             "disks": _build_disks(s),
+            "failingDisk": oh.get("failing_disk"),
             "dbs": db0.get("database_names") or db0.get("schemas") or [],
             "databases": _build_databases(s),
             "inv": _build_inv(s),
@@ -673,6 +701,13 @@ def build_models(data: dict, *, exclude_ip_prefixes=EXCLUDE_IP_PREFIXES):
             # per-server page renders the same block from the same builder, and a fleet
             # page that summarised it differently would describe the same hour two ways.
             "workload": s.get("workload") or {},
+            # What the server page's verdict counts beside the metrics (2.4.0.2), from the overlay's blocks: the
+            # damaged backup files inside their restore window, and whether the OS is watched.
+            "damaged": s.get("damaged_backups") or [],
+            "unwatched": s.get("os_unwatched") or {},
+            # Current findings whose alert a severity_map lowers (2.4.0.3, Q3): a server carrying many maps stands out.
+            "silenced": sum(1 for group in (s.get("metric_problems") or []) for item in group.get("items") or []
+                            if item.get("silencedTo")),
         }
         if dt == "oracle":
             model["oracle"] = True
@@ -694,7 +729,11 @@ def build_models(data: dict, *, exclude_ip_prefixes=EXCLUDE_IP_PREFIXES):
     os_only = sum(1 for m in models if m.get("osOnly"))
     health = sum(1 for m in models if m["total"] is not None)
     scope = {"servers": len(models), "sqlserver": sql, "oracle": ora, "postgresql": pg,
-             "os_only": os_only, "health": health}
+             "os_only": os_only, "health": health,
+             # 2.4.0.2: the damaged backup files inside their restore window, and the servers whose OS is not watched.
+             "damaged_files": sum(len(m.get("damaged") or []) for m in models),
+             "damaged_servers": sum(1 for m in models if m.get("damaged")),
+             "os_unwatched": sum(1 for m in models if m.get("unwatched"))}
     return scope, models
 
 
@@ -796,9 +835,12 @@ def _metric_problem_cards(models: list) -> list:
             entry["items"] += int(group.get("count") or 0)
             entry["tags"].append(_ip_tag(model))
             when = str(group.get("collectedAt") or "")
+            silenced = sorted({str(item.get("silencedTo")) for item in group.get("items") or [] if item.get("silencedTo")})
             entry["lines"].append(
                 f"{model['role']} ({model['ip']}) — {group.get('headline') or ''}"
-                + (f" [sampled {format_display_text(when)}]" if when else ""))
+                + (f" [sampled {format_display_text(when)}]" if when else "")
+                # Graded as shown; its alert told lower by a severity_map (2.4.0.3).
+                + (f" [silenced: alert at {', '.join(silenced)}]" if silenced else ""))
 
     cards = []
     for code, entry in by_code.items():
@@ -865,8 +907,28 @@ def _monitoring_gap_cards(models: list) -> list:
     return cards
 
 
-def build_triage(models: list) -> list:
+def _damaged_and_unwatched_cards(models: list) -> list:
+    """The two cards of what the verdict counts beside the metrics (2.4.0.2), built before the stale servers are set
+    aside: a damaged backup is the catalog's fact and an unwatched OS the inventory's switch, neither a sample."""
     cards = []
+    damaged = [m for m in models if m.get("damaged")]
+    if damaged:
+        cards.append(_card(
+            "damaged_backups", sev="crit", tags=[_ip_tag(m) for m in damaged],
+            count=sum(len(m["damaged"]) for m in damaged), servers_count=len(damaged),
+            servers="; ".join(f"{m['role']} ({m['ip']}) - " + "; ".join(item["said"] for item in m["damaged"][:3])
+                              + (f" (+{len(m['damaged']) - 3} more)" if len(m["damaged"]) > 3 else "")
+                              for m in damaged)))
+    unwatched = [m for m in models if m.get("unwatched")]
+    if unwatched:
+        cards.append(_card(
+            "os_unwatched", sev="warn", tags=[_ip_tag(m) for m in unwatched], count=len(unwatched),
+            servers="; ".join(f"{m['role']} ({m['ip']}) - {m['unwatched']['said']}" for m in unwatched)))
+    return cards
+
+
+def build_triage(models: list) -> list:
+    cards = _damaged_and_unwatched_cards(models)
 
     # A stale server's blocks are its last known values (A4): one card names them with their age,
     # and none of the cards below is built from them.
@@ -1032,10 +1094,21 @@ def build_triage(models: list) -> list:
             # `sev` is the collector's verdict (_build_disks); the page's own percentages decide
             # only for a drive no collector graded. A second "or free < 10" here listed
             # a 6.45 % drive (the collector's WARNING) as critically low (2026-11-05).
-            if _disk_sev(d) == "crit":
+            room = d.get("room") or _disk_sev(d)
+            if room == "crit":
                 crit_disk.append(label)
-            elif _disk_sev(d) == "warn":
+            elif room == "warn":
                 warn_disk.append(label)
+    # A disk its host's own log reports errors of: one line per server, the volumes on it named (2.5.0.6).
+    failing = [(m, m["failingDisk"]) for m in models if m.get("failingDisk")]
+    if failing:
+        cards.append(_card(
+            "disk_failing",
+            sev="crit" if any(found["status"] == "CRITICAL" for _m, found in failing) else "warn",
+            tags=[f"{_ip_tag(m)} {', '.join(sorted(found['volumes'])) or 'volume not named'}" for m, found in failing],
+            count=len(failing),
+            detail="; ".join(f"{_ip_tag(m)} — {found['said']}" for m, found in failing),
+        ))
     if crit_disk:
         cards.append(_card(
             "disk_critical",
@@ -1123,7 +1196,7 @@ def build_triage(models: list) -> list:
 
     drift = [m for m in models if not m.get("oracle") and not m["cfg"].get("govMissing")
              and (m["cfg"].get("backupCompr") == 0 or m["cfg"].get("remoteDac") == 0
-                  or m["cfg"].get("optAdhoc") == 0 or (m["cfg"].get("cost") or 99) < 30)]
+                  or m["cfg"].get("optAdhoc") == 0 or m["cfg"].get("costAdvice"))]
     if drift:
         cards.append(_card(
             "config_drift",
@@ -1155,7 +1228,7 @@ def build_fleet_linked_servers(sqlite_path, *, days: int, as_of: str | None = No
     from dbabrain.reports.server_report import LINKED_SERVER_CODE, build_linked_servers
 
     by_server: dict[str, list[dict]] = {}
-    for row in MetricStore(sqlite_path).fetch_health_metrics(
+    for row in MetricStore(sqlite_path).fetch_newest_collections(
             codes=[LINKED_SERVER_CODE], days=int(days), as_of=as_of):
         by_server.setdefault(str(row.get("server_id") or ""), []).append(row)
 
@@ -1191,6 +1264,7 @@ def render_html(scope, models, triage, date_iso, linked_servers=None, report_dir
             .replace("__UTC_OFFSET_LABEL__", format_offset(offset_minutes()))
             .replace("__SCOPE__", json_for_html(scope))
             .replace("__SERVERS__", json_for_html(models, indent=2))
+            .replace("__METERS__", json_for_html(page_texts.page_rules()["meters"]))
             .replace("__TRIAGE__", json_for_html(triage, indent=2))
             .replace("__LINKED_SERVERS__",
                      json_for_html(linked_servers or [], indent=2)))
@@ -1216,6 +1290,11 @@ def _max_mem(mb):
 
 
 def _disk_text(d: dict) -> str:
+    """A drive's room, and the disk under it where the host's log reports errors of it."""
+    return f"{_disk_room_text(d)} — {d['failing']}" if d.get("failing") else _disk_room_text(d)
+
+
+def _disk_room_text(d: dict) -> str:
     mount = f"`{d['m']}`"
     free_gb, total_gb, free_pct = d.get("freeGB"), d.get("totalGB"), d.get("free")
     if free_gb is not None and total_gb is not None:
@@ -1326,7 +1405,7 @@ def render_md(scope, models, triage, date_iso) -> str:
         if m.get("oracle") or c.get("govMissing"):
             continue
         cost = c.get("cost")
-        cost_txt = f"✗ {cost}" if (cost is not None and cost < 30) else _fmt(cost)
+        cost_txt = f"✗ {cost}" if c.get("costAdvice") else _fmt(cost)
         blocked = "—" if c.get("blockedThr") is None else ("✓" if c["blockedThr"] > 0 else "✗")
         xp = "—" if c.get("xpcmd") is None else ("! on" if c["xpcmd"] == 1 else "off")
         L.append(f"| **{m['role']}** `{m['ip']}` | {_fmt_cpu(c)} | {_fmt(c.get('maxdop'))} | {cost_txt} "

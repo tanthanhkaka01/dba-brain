@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib import errors
 from dbabrain.lib.metric_score import target_score as _target_score  # noqa: F401 - one definition
 from dbabrain.lib.text_format import format_utc as _format_utc  # noqa: F401 - one definition, see that module
@@ -15,10 +16,11 @@ from typing import Any
 from dbabrain.lib.data_sources import DEFAULT_DATA_DIR, load_config_metric_targets, resolve_config_metric_target
 from dbabrain.lib.policy_engine import apply_report_policy, render_policy_event, row_status, status_rank
 from dbabrain.lib.rows import row_text
+from dbabrain.lib.file_lock import FileLock, LockHeld
 from dbabrain.db.queue_message import queue_message, store_block_from
 from dbabrain.lib.time_window import TimeWindow, is_time_window_open, parse_time_window_config, repeat_due, time_window_closed_reason
 from dbabrain.lib import data_sources
-from dbabrain.lib import restart_events
+from dbabrain.lib import restart_events, severity_map
 from dbabrain.db.metric_definitions import definition_supports_db_type
 from dbabrain.db.metric_store import MetricStore
 from dbabrain.db.metric_results import rows_by_target
@@ -215,7 +217,8 @@ def create_metric_history_report(
         collected_at_gte=window_start_text,
         collected_at_lte=window_end_text,
     )
-    rows = _filter_rows_for_reports(rows)
+    # A metric's history is not an alert: each row at its grade (2.4.0.3).
+    rows = _filter_rows_for_reports(rows, alert=False)
     if not rows:
         raise ValueError(
             "No stored metric data found for "
@@ -349,7 +352,6 @@ def run_scheduled_reports(
     logger: Any | None = None,
     scheduler_trigger_time: str | None = None,
     config: Any | None = None,
-    only_report_codes: frozenset[str] | None = None,
 ) -> dict[str, Any]:
     store = DbaBrainStore(sqlite_path)
     report_configs = load_report_configs(reports_config_path, logger=logger)
@@ -357,12 +359,21 @@ def run_scheduled_reports(
     trigger_time = scheduler_trigger_time or _format_utc(evaluated_at)
     results = []
 
+    claims = _report_claims_dir(config)
     for report_config in report_configs:
         report_code = str(report_config["report_code"])
-        if only_report_codes is not None and report_code not in only_report_codes:
-            # 1.478: no dbabrain key - the alerts run, every other report waits for one.
+        claim = _claim_report(claims, report_code)
+        if claim is False:
+            # Another pass is evaluating this report now (the inventory build runs ~20 minutes): this pass
+            # leaves it to that one and goes on to the next, so an alert due every 3 minutes is not held
+            # behind a page build (2.2, 1.594). report_send_state is that pass's to write.
+            if logger is not None:
+                from dbabrain.logging_ops import log_event
+
+                log_event(logger, level="info",
+                          message=f"reports.scheduled.skip|report_code={report_code}|reason=claimed by another pass")
             results.append({"report_code": report_code, "created": 0, "queued": 0,
-                            "skipped_reason": "needs a dbabrain key"})
+                            "skipped_reason": CLAIMED_BY_ANOTHER_PASS})
             continue
         try:
             result = _run_one_scheduled_report(
@@ -392,6 +403,9 @@ def run_scheduled_reports(
                 log_event(logger, level="error",
                           message=f"reports.scheduled.error|report_code={report_code}|error={error}")
             result = {"report_code": report_code, "created": 0, "queued": 0, "error": error}
+        finally:
+            if claim is not None and claim is not False:
+                claim.__exit__(None, None, None)
         results.append(result)
 
     return {
@@ -405,10 +419,39 @@ def run_scheduled_reports(
     }
 
 
+#: Why a pass left a report alone: another pass holds its claim (2.2, 1.594).
+CLAIMED_BY_ANOTHER_PASS = "claimed by another pass"
+
+
+def _report_claims_dir(config: Any | None) -> Path | None:
+    """Where this node's report claims are: ``<runtime_dir>/report_claims``. No config (a direct call, a test): no
+    claim, as the metrics batch takes none without a store."""
+    runtime_dir = getattr(config, "runtime_dir", None)
+    return Path(runtime_dir) / "report_claims" if runtime_dir else None
+
+
+def _claim_report(claims: Path | None, report_code: str) -> FileLock | None | bool:
+    """Claim one report for this pass: the lock, ``False`` when another pass holds it, ``None`` with no claims
+    folder.
+
+    ``APP-REPORTS-CREATE`` is ``async`` since 2.2 (1.594): the daemon starts a pass while one runs, so a pass
+    must refuse its own duplicates (``lib/run_mode.py``). The claim is a lock on a file of this node held by
+    the open handle - a pass that dies releases it with its process, and no claim is left behind. The due check
+    reads ``report_send_state`` after the claim is taken (``_run_one_scheduled_report``), so a report the
+    other pass has just sent is not due again here."""
+    if claims is None:
+        return None
+    claim = FileLock(claims / re.sub(r"[^A-Za-z0-9._-]", "_", report_code), wait=False)
+    try:
+        claim.__enter__()
+    except LockHeld:
+        return False
+    return claim
+
+
 def load_report_configs(path: str | Path = DEFAULT_REPORTS_CONFIG_PATH, *, logger: Any | None = None) -> list[dict[str, Any]]:
     config_path = Path(path)
-    with config_path.open("r", encoding="utf-8-sig") as file:
-        raw = json.load(file)
+    raw = load_json_file(config_path)
     reports = raw.get("reports")
     if not isinstance(reports, list):
         raise errors.InvalidConfig(f"reports_config must contain a reports list: {config_path}")
@@ -579,11 +622,17 @@ def create_metric_report_for_level(
         # not run yet, which is the half that was eating the critical rows.
         swept_metric_codes = {str(row["metric_code"] or "") for row in rows
                               if str(row["metric_code"] or "")}
+        #
+        # One window below the cutoff, not all of history (ORD 559, 2026-12-16): the next pass fetches from
+        # its own cutoff up, so a row older than this one's is never fetched again whether marked or not.
+        # The band is the rows that fell out of the window since the last pass - every three minutes, the
+        # window fifteen - and a pass after a longer pause leaves the older ones unmarked and unreachable.
         if swept_metric_codes and active_target_ids and collected_at_gte:
             marked_daily_report_rows += report_store.mark_metric_daily_report_created_for_scope(
                 metric_codes=swept_metric_codes,
                 target_ids=active_target_ids,
                 collected_at_lte=collected_at_gte,
+                collected_at_gte=_metric_freshness_cutoff(seconds=2 * int(freshness_seconds or 0)),
             )
     return {
         "created": 1 + len(restart_report_ids),
@@ -1342,7 +1391,10 @@ def _chart_summary_only_metric_codes() -> set[str]:
     return codes
 
 
-def _filter_rows_for_reports(rows: list[object]) -> list[object]:
+def _filter_rows_for_reports(rows: list[object], *, alert: bool = True) -> list[object]:
+    """The rows a metric report reads: not a collect-only metric, not a target whose reports are off, not a metric its
+    target does not report - and, for an ``alert``, each told at the level its target's severity_map says
+    (:func:`_told_at_alert_level`). A history of one metric (``alert=False``) shows each row at its grade."""
     collect_only = _collect_only_metric_codes()
     if collect_only:
         # Rows are mapping-like (sqlite3.Row / dict), the same access the target filter below
@@ -1357,10 +1409,24 @@ def _filter_rows_for_reports(rows: list[object]) -> list[object]:
         return rows
     reports_enabled_by_id = {str(target.target_id): bool(getattr(target, "reports_enabled", True)) for target in targets}
     silenced_by_id = {str(target.target_id): _report_disabled_metric_codes(target) for target in targets}
-    return [row for row in rows
+    kept = [row for row in rows
             if reports_enabled_by_id.get(str(row["target_id"] or ""), True)
             and row_text(row, "metric_code").upper()
             not in silenced_by_id.get(str(row["target_id"] or ""), frozenset())]
+    return _told_at_alert_level(kept, targets) if alert else kept
+
+
+def _told_at_alert_level(rows: list[object], targets: list[object]) -> list[object]:
+    """Each row at the level its target's ``severity_map`` tells it at (2.4.0.3; the operator, 2026-12-18: *the map
+    belongs to the report side; a result graded CRITICAL stays CRITICAL, only the alert is lowered*).
+
+    The store holds the grade since 2.4.0.3; the map is read here, from today's ``db_instances.json``
+    (``lib.severity_map``), so lifting a map tells the next pass's rows at their grade. A row told at another level
+    is a copy whose ``status`` is that level and whose message ends with the words the collector used to write -
+    every reader after this one (the levels, the counts, the lines) reads it as it read a lowered row before. A row
+    no map touches is returned as it came."""
+    return severity_map.told_rows(rows, {str(target.target_id): getattr(target, "metrics_config", None) or {}
+                                         for target in targets})
 
 
 def _report_disabled_metric_codes(target: object) -> frozenset[str]:
@@ -1410,11 +1476,12 @@ def _fetch_backup_metric_rows(store: DbaBrainStore, *, cutoff: datetime) -> list
         return []
     metric_store = MetricStore(store.target)
     metric_store.initialize()
-    return list(metric_store.fetch_results_since(
+    # Told at each target's alert level, as the report read them while the collector lowered them (2.4.0.3).
+    return _told_at_alert_level(list(metric_store.fetch_results_since(
         metric_codes=metric_codes,
         since=cutoff.strftime("%Y-%m-%dT%H:%M:%SZ"),
         db_type="sqlserver",
-    ))
+    )), load_config_metric_targets(data_dir=DEFAULT_DATA_DIR))
 
 
 def _backup_health_metric_codes() -> list[str]:
@@ -1571,7 +1638,7 @@ def _backup_instance_stats(*, rows: list[object], target_lookup: dict[str, objec
                 instance["job_message"] = _short_message(str(row["message"] or ""))
             continue
 
-        if _synthetic_backup_metric_row(row):
+        if _synthetic_backup_metric_row(row, role):
             continue
 
         database_name = _backup_database_name(row)
@@ -1671,8 +1738,9 @@ def _backup_database_name(row: object) -> str:
     return item
 
 
-def _synthetic_backup_metric_row(row: object) -> bool:
-    role = _backup_health_roles().get(str(row["metric_code"] or "").upper(), "")
+def _synthetic_backup_metric_row(row: object, role: str) -> bool:
+    """``role`` is the caller's: read here, the whole metric policy was loaded again for every row - about 40 ms
+    each, 30 minutes for a week's 46,000 rows, and the report was stopped at its limit every time (2026-12-19)."""
     if role not in {"last_result", "age"}:
         return False
     message = _short_message(str(row["message"] or "")).lower()
@@ -2223,7 +2291,7 @@ def _metric_config_intervals() -> dict[str, int]:
     if not definitions_path.exists():
         return intervals
     try:
-        data = json.loads(definitions_path.read_text(encoding="utf-8-sig"))
+        data = load_json_file(definitions_path)
     except (OSError, ValueError):
         return intervals
     for item in data.get("metrics") or []:

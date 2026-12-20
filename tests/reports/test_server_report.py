@@ -12,10 +12,11 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from conftest import whole
 
 from dbabrain.db import DbaBrainStore
+from dbabrain.reports.page_texts import page_rules
 from dbabrain.reports.server_report import (
-    MAX_POINTS,
     PAGE_NAME,
     build_server_pages,
     load_server_series,
@@ -292,7 +293,7 @@ def test_a_dense_series_is_bucket_averaged_not_truncated(tmp_path):
     seed(path, rows)
 
     series = load_server_series(path, server_id=SERVER, days=7)[0][0]
-    assert len(series["points"]) <= MAX_POINTS
+    assert len(series["points"]) <= page_rules()["charts"]["max_points"]
     assert series["max"] == 100.0                      # real percentage domain
     assert series["observedMax"] == 99.0               # stats use full data, not the sample
     assert max(p[1] for p in series["points"]) == 99.0  # and the spike survives the downsample
@@ -395,7 +396,6 @@ def test_rebuilding_the_same_day_overwrites_instead_of_adding_files(sqlite_path,
 # The verdict: the page has to answer "is this server healthy" before anything else.
 # --------------------------------------------------------------------------- #
 from dbabrain.reports.server_report import (  # noqa: E402
-    STALE_AFTER_SECONDS,
     build_areas,
     build_payload,
     build_problems,
@@ -465,13 +465,13 @@ def test_data_older_than_the_collection_interval_is_UNKNOWN_not_HEALTHY():
     """A server nobody has collected from in hours is not "healthy" — the page would be
     describing the past. The verdict says UNKNOWN and the score is capped."""
     stale = _series("OS_CPU_USAGE", "cpu_usage", 12.0, "OK",
-                    minutes_ago=int(STALE_AFTER_SECONDS / 60) + 30)
+                    minutes_ago=int(page_rules()["stale_after_seconds"]["server"] / 60) + 30)
     payload = build_payload([stale], [], now=NOW)
 
     assert payload["health"]["status"] == "UNKNOWN"
     assert payload["health"]["stale"] is True
     assert payload["health"]["score"] <= 40
-    assert payload["health"]["ageSeconds"] > STALE_AFTER_SECONDS
+    assert payload["health"]["ageSeconds"] > page_rules()["stale_after_seconds"]["server"]
 
 
 def test_no_data_at_all_is_UNKNOWN():
@@ -487,10 +487,10 @@ def test_the_two_metrics_the_collector_never_alerts_on_are_judged_by_the_report(
     slow_disk = _series("PERFORMANCE_IO_LATENCY", r"E:\data.mdf", 120.0, "OK", unit="ms")
     assert series_severity(slow_disk) == "CRITICAL"
 
-    areas = {a["key"]: a for a in build_areas([slow_disk])}
-    assert areas["disk_latency"]["status"] == "CRITICAL"
-    assert areas["disk_latency"]["reportJudged"] is True      # the tile says whose rule it is
-    assert "report rule" in areas["disk_latency"]["threshold"]
+    # The Disk latency tile no longer reads it (2.2, ORD 559): each engine's interval metrics, graded by their
+    # collectors - test_the_disk_latency_tile_reads_each_engines_interval_metrics.py.
+    areas = {a["key"]: a for a in build_areas([slow_disk], db_type="sqlserver")}
+    assert areas["disk_latency"]["sourceCode"] == "" and areas["disk_latency"]["reportJudged"] is False
 
     # A collector-judged metric is taken at its word, not re-decided.
     assert series_severity(_series("OS_CPU_USAGE", "cpu_usage", 99.0, "OK")) == "OK"
@@ -558,8 +558,8 @@ def test_the_cadence_exemption_reads_the_metric_catalog(tmp_path):
 
     catalog = tmp_path / "metric_definitions.json"
     catalog.write_text(json.dumps({"metrics": [
-        {"metric_code": "WEEKLY_ONE", "time_window": {"repeat_interval": 604800}},
-        {"metric_code": "EVERY_30_MIN", "time_window": {"repeat_interval": 1800}},
+        whole("metric_definition", {"metric_code": "WEEKLY_ONE", "time_window": {"repeat_interval": 604800}}),
+        whole("metric_definition", {"metric_code": "EVERY_30_MIN", "time_window": {"repeat_interval": 1800}}),
     ]}), encoding="utf-8")
     intervals = metric_intervals(catalog)
 
@@ -573,8 +573,8 @@ def test_the_sparse_item_exemption_reads_the_metric_catalog(tmp_path):
 
     catalog = tmp_path / "metric_definitions.json"
     catalog.write_text(json.dumps({"metrics": [
-        {"metric_code": "THRESHOLD_ONLY", "report_policy": {"sparse_items": True}},
-        {"metric_code": "ALWAYS_EMITS", "report_policy": {"collect_only": True}},
+        whole("metric_definition", {"metric_code": "THRESHOLD_ONLY", "report_policy": {"sparse_items": True}}),
+        whole("metric_definition", {"metric_code": "ALWAYS_EMITS", "report_policy": {"collect_only": True}}),
     ]}), encoding="utf-8")
 
     assert sparse_item_metric_codes(catalog) == {"THRESHOLD_ONLY"}

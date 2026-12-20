@@ -21,6 +21,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from conftest import whole
 
 from dbabrain.backup_restore import restore_by_id
 from dbabrain.lib.restore import onto_source as O
@@ -194,7 +195,7 @@ def _source_entry(**over):
              "sql_runs_as": {"login": "os", "username": "Administrator", "credential_name": "remote_tpro"},
              "database_mappings": [{"source_database": "SALESDB_STG", "target_database": "SALESDB_STG_pit"}]}
     entry.update(over)
-    return entry
+    return whole("restore_entry", entry)
 
 
 def _load_one(tmp_path, entry):
@@ -204,7 +205,7 @@ def _load_one(tmp_path, entry):
 
     path = tmp_path / "restore_config.json"
     path.write_text(json.dumps({"backup_restore": {"restores": [entry]}}), encoding="utf-8")
-    return load_script_restores(path)[0]
+    return load_script_restores(path, strict=True)[0]
 
 
 def test_the_loader_takes_an_entry_onto_its_source_with_no_container(tmp_path):
@@ -219,5 +220,8 @@ def test_the_loader_still_asks_a_second_instance_on_that_machine_for_its_contain
 
 
 def test_the_loader_asks_an_entry_onto_its_source_for_its_own_staging(tmp_path):
+    # Left out, not "": an empty one the entry's model already refuses as blank (P4).
+    entry = _source_entry(restore_onto_source=True)
+    entry.pop("target_backup_dir")
     with pytest.raises(ValueError, match="requires target_backup_dir"):
-        _load_one(tmp_path, _source_entry(restore_onto_source=True, target_backup_dir=""))
+        _load_one(tmp_path, entry)

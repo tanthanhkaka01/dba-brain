@@ -23,6 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import step_row
 from dbabrain.backup_restore import backup as B
 from dbabrain.backup_restore import backup_messages as BM
 from dbabrain.backup_restore import restore_script as R
@@ -189,11 +190,17 @@ def _ctx(catalog):
 
 def test_after_an_oracle_backup_its_sources_rman_is_asked_and_the_answer_kept(asked):
     catalog = _Catalog([{"host_path": "/srv/ora/backup/l0a"}, {"host_path": "/srv/ora/backup/ctl_a"}])
-    assert workflow._record_rman_chain(_item(), run_id=7, ctx=_ctx(catalog)) == {"pieces": 2, "clock_offset_minutes": 420}
+    assert workflow._record_rman_chain(_item(), run_id=7, ctx=_ctx(catalog)) == {
+        "piece_count": 2, "clock_offset_minutes": 420, "error": None}
     command, request = asked[0]
     assert command == "prepare-staging" and request["plan_only"] is True and request["make_readable"] is False
     assert request["source_dir"] == "/srv/ora/backup", "the folder as the server itself names it"
-    assert request["chain"] == {"db_type": "oracle", "backup_dir": "/opt/oracle/backup", "container": "ORA_C"}
+    assert request["chain"] == {"db_type": "oracle", "backup_dir": "/opt/oracle/backup", "container": "ORA_C",
+                                "oracle_home": "", "oracle_sid": ""}
+    from dbabrain.lib import shared_objects
+
+    # The chain is its declared object (2.2, 1.619): it was free_form while its parser read seven keys.
+    assert not shared_objects.check_record("input_staging_chain", request["chain"], where="chain", in_config=False)
     assert catalog.recorded == [(7, {"pieces": ["l0a", "ctl_a"], "clock_offset_minutes": 420})]
 
 
@@ -212,19 +219,20 @@ def test_a_question_that_fails_leaves_the_backup_standing_and_keeps_why(monkeypa
     monkeypatch.setattr(common_cli, "run", fails)
     catalog = _Catalog()
     answer = workflow._record_rman_chain(_item(), run_id=7, ctx=_ctx(catalog))
-    assert answer == {"error": "RuntimeError: RMAN-06004: catalog not available"}
+    assert answer == {"piece_count": 0, "clock_offset_minutes": None,
+                      "error": "RuntimeError: RMAN-06004: catalog not available"}
     assert catalog.recorded == [(7, {"error": "RuntimeError: RMAN-06004: catalog not available"})]
 
 
 def _step3(chain):
-    return BM.backup_done(_item(), result=SimpleNamespace(status="done", error_text=""),
+    return BM.backup_done(_item(), step_row("backup_done", 3, "Backup on S done"), result=SimpleNamespace(status="done", error_text=""),
                           started_at="2026-11-16T01:00:00Z", finished_at="2026-11-16T01:01:00Z",
                           catalog_summary={"files": 2, "verified": 2}, scrub=None, anomalies=[], markers=[],
                           server_metadata=None, chain=chain)
 
 
 def test_step_3_says_the_chain_was_kept_or_why_it_was_not():
-    assert "✅ RMAN chain recorded: 2 piece(s)" in "\n".join(_step3({"pieces": 2})["flow_lines"])
+    assert "✅ RMAN chain recorded: 2 piece(s)" in "\n".join(_step3({"piece_count": 2, "clock_offset_minutes": None, "error": None})["flow_lines"])
     lines = _step3({"error": "RuntimeError: boom"})["flow_lines"]
     assert any(line.startswith("⚠ RMAN chain not recorded - RuntimeError: boom") for line in lines)
     assert "done" in _step3({"error": "x"})["flow_title"], "the backup itself stands"
@@ -254,7 +262,7 @@ def _load(tmp_path, **fields):
     document["backup_restore"]["backups"] = [entry]
     path = tmp_path / "restore_config.json"
     path.write_text(json.dumps(document), encoding="utf-8")
-    return B.load_backup_jobs(path)
+    return B.load_backup_jobs(path, strict=True)
 
 
 def test_an_oracle_entry_loads_what_it_states(tmp_path):
@@ -332,21 +340,35 @@ def from_repository(monkeypatch, repository):
     return repository
 
 
-def test_the_restores_plan_asks_the_repository_for_the_recorded_pieces_not_for_a_chain(from_repository):
+def _chosen(monkeypatch, pieces):
+    """Since 2.2.0 (1.592) an RMAN restore copies the chain the catalog's SCNs name - held by
+    tests/lib/test_a_restore_copies_the_chain_its_positions_name.py; here it is given."""
+    from dbabrain.lib.restore.position_chain import Chosen
+
+    chosen = Chosen(engine="oracle", include=tuple(pieces), paths=tuple(pieces), members=("2",), logs=1,
+                    first_log="", last_log="", reached=False, said="the chain read by SCN")
+    monkeypatch.setattr(R, "_position_chain", lambda *_a, **_k: chosen)
+    return chosen
+
+
+def test_the_restores_plan_asks_the_repository_for_the_pieces_read_by_scn_not_for_a_chain(monkeypatch,
+                                                                                          from_repository):
+    _chosen(monkeypatch, ["l0a", "ctl_a", "arc2"])
     plan = R.plan_transfer(_job(), source=SimpleNamespace(server_id="ORA-SRC", container_name="ORA_C"),
                            target=SimpleNamespace(server_id="LAB"), point_in_time="", catalog=object())
     asked = from_repository.calls[0][1]
     assert asked["include"] == ["l0a", "ctl_a", "arc2"] and "chain" not in asked
     assert asked["source_dir"] == "/mnt/nas/ORA-SRC/database"
-    assert plan["chain_said"] == "the RMAN chain recorded after run 2"
-    assert not any("recorded RMAN chain not on the repository" in why for why in plan["would_refuse"])
+    assert plan["chain_said"] == "the chain read by SCN"
+    assert not any("not at the source" in why for why in plan["would_refuse"])
 
 
-def test_a_recorded_piece_the_repository_lost_is_named_and_refused_before_anything_is_copied(from_repository):
+def test_a_piece_the_repository_lost_is_named_and_refused_before_anything_is_copied(monkeypatch, from_repository):
+    _chosen(monkeypatch, ["l0a", "ctl_a", "arc2"])
     from_repository.listed.remove("arc2.age")
     plan = R.plan_transfer(_job(), source=SimpleNamespace(server_id="ORA-SRC", container_name="ORA_C"),
                            target=SimpleNamespace(server_id="LAB"), point_in_time="", catalog=object())
-    assert any("1 piece(s) of the recorded RMAN chain not on the repository - arc2" in why
+    assert any("1 file(s) of the chain read by position not at the source - arc2" in why
                for why in plan["would_refuse"])
     with pytest.raises(R.CopyNotProvenError, match="arc2. Nothing was copied"):
         R.transfer_backup_to_target(_job(), source=SimpleNamespace(server_id="ORA-SRC", container_name="ORA_C"),
@@ -390,7 +412,7 @@ def test_a_job_naming_another_sid_than_its_entry_is_refused(tmp_path):
     path = tmp_path / "restore_config.json"
     path.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(ValueError, match="one entry backs up one instance"):
-        B.load_backup_jobs(path)
+        B.load_backup_jobs(path, strict=True)
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
@@ -439,7 +461,7 @@ def test_without_the_names_two_folders_are_still_refused_and_a_chain_split_acros
 
 
 def _source_of(monkeypatch, pieces):
-    monkeypatch.setattr(R, "_oracle_recorded_pieces", lambda job, **_k: (pieces, "said"))
+    _chosen(monkeypatch, pieces)
     monkeypatch.setattr("dbabrain.backup_restore.backup.resolve_ssh_target",
                         lambda server_id, **_k: SimpleNamespace(server_id=server_id, container_name=""))
     catalog = SimpleNamespace(repository_locations=lambda **_k: list(ACROSS_THE_UPGRADE),

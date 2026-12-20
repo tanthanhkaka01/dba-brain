@@ -37,6 +37,8 @@ from pathlib import Path
 
 import pytest
 
+from conftest import machine
+
 
 REPO = Path(__file__).resolve().parents[2]
 POISON = "{poison"
@@ -165,7 +167,9 @@ def _cases(work: Path) -> dict[str, tuple[str, dict, str]]:
         "list-backup-files": ("list-backup-files", {"db_type": "postgresql", "timeout_seconds": 300, "path": str(backups)}, "ok"),
         "create-db-docker": ("create-db-docker", {
             "name": "LAB_GUARD", "engine": "postgres", "version": "18", "mode": "single",
-            "host": "192.0.2.10", "ssh_user": "u", "ssh_password": "p", "password": "x",
+            # The host is the `remote` login object (2.2: the request is held to its model - the flat
+            # host / ssh_user / ssh_password this case sent were keys the command never read).
+            "remote": {"host": "192.0.2.10", "username": "u", "password": "p"}, "password": "x",
             # A complete request states the folder: the command assumes none (0.29.0).
             "containers_dir": "/opt/guard/containers",
             "dry_run": True}, "ok"),
@@ -173,7 +177,7 @@ def _cases(work: Path) -> dict[str, tuple[str, dict, str]]:
             "connection": {"db_type": "postgresql", "host": "127.0.0.1", "port": 1, "username": "u",
                            "password": "p", "database": "d"},
             "sql": "select 1", "connect_timeout_seconds": 3}, "reached"),
-        "probe-host": ("probe-host", {"host": "127.0.0.1", "port": 1, "timeout_seconds": 2}, "reached"),
+        "probe-host": ("probe-host", {"host": "127.0.0.1", "ports": [1], "timeout_seconds": 2}, "reached"),
         # A key login states itself: the username and (here, the agent's) key. `sre` sends exactly
         # this, so a users.json it never needed must not be able to stop it.
         "run-cmd": ("run-cmd", {
@@ -246,6 +250,8 @@ def _finished_offline(work: Path) -> dict[str, tuple[str, dict, str]]:
             "path": str(work / "absent"), "must_be_under": str(work)}], "dry_run": True,
             "timeout_seconds": 600}, "ok"),
         "read-file": ("read-file", {"host": _HERE, "path": str(work / "junk.txt")}, "ok"),
+        # 2.4.0.1: the package this command runs from, measured - its own files are all it reads.
+        "build-digest": ("build-digest", {}, "ok"),
         "list-files": ("list-files", {"host": _HERE, "folder": str(work), "timeout_seconds": 60}, "ok"),
         # Refused before any host is reached: an expired key never encrypts, whatever the root holds.
         "encrypt-file": ("encrypt-file", {"host": {"runtime": "linux", "host": "192.0.2.1"},
@@ -350,11 +356,11 @@ def _stated_cases(work: Path) -> dict[str, tuple[str, dict, str]]:
         "query-plan": ("query-plan", {"connection": _SQL, "sql_text": "select 1", "timeout_seconds": 3},
                        _SQL_REACHED),
         # An unreachable instance is an answer, not a failure: the status says so.
-        "db-status": ("db-status", {"connection": _SQL, "timeout_seconds": 3}, "ok"),
+        "db-status": ("db-status", {"connection": _SQL}, "ok"),
         "create-table-from-xlsx": ("create-table-from-xlsx", {
             "connection": _SQL, "database_name": "d", "table_name": "t", "file_path": str(sheet),
             "timeout_seconds": 3}, _SQL_REACHED),
-        "trace-session": ("trace-session", {"connection": _SQL, "spid": 55, "timeout_seconds": 3},
+        "trace-session": ("trace-session", {"connection": _SQL, "session_id": 55, "timeout_seconds": 3},
                           _SQL_REACHED),
         "copy-schema": ("copy-schema", {
             "source": {"connection": _SQL, "database_name": "d", "schema": "s"},
@@ -391,7 +397,9 @@ _ON_AN_EMPTY_ROOT = {
     # The field the Telegram command sends (0.25.0, 1.66), and the chats a new install has (1.67).
     "add-sql": {"db_type": "sqlserver", "server_id": "LAB-192-0-2-10", "display_name": "count the drill",
                 "sql_text": "select 1"},
-    "instance-add": {"server_id": "LAB-192-0-2-10", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab", "port": 1433},
+    # Every field its engine requires stated (2.2, 1.604, rules R59): an incomplete one is refused before anything.
+    "instance-add": machine({"server_id": "LAB-192-0-2-10", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB",
+                             "environment": "lab", "port": 1433}),
     "remote-credential-add": {"server_id": "LAB-192-0-2-10", "username": "tuser",
                               "password_ref": "LAB_OS_PASSWORD", "host": "192.0.2.10"},
     "secret-set": {"ref": "LAB_PASSWORD", "value": "not-a-real-password"},
@@ -414,7 +422,8 @@ _TEST_KEY = "a-throwaway-passphrase-for-this-test-only"
 #: A recovery key's public half for the sealed tree's runs; its private half was thrown away.
 _RECOVERY_RECIPIENT = "age1wujcyqhx9flw37xl2smfqzn3l8cmhkhrrcd8tgga3pxm4w96m3nq4zstyf"
 
-_INSTANCE = {"server_id": "LAB-192-0-2-10", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab", "port": 1433}
+_INSTANCE = machine({"server_id": "LAB-192-0-2-10", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB",
+                     "environment": "lab", "port": 1433})
 
 
 def _on_a_root_init_wrote(work: Path, root: Path) -> dict[str, list[tuple[str, dict]]]:

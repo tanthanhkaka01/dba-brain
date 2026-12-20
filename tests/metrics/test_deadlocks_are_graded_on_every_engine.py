@@ -91,16 +91,23 @@ def test_the_scheduler_takes_the_interval_of_the_variant_that_runs_on_the_target
     assert collector._repeat_interval_for(metric, _Target("sqlserver", 16)) == 150
 
 
-def test_a_variant_interval_must_be_seconds(tmp_path):
+def test_a_variant_interval_must_be_seconds(tmp_path, capsys):
+    """Since P4 a variant is read through its model (metric_variant): one whose interval is not a number of
+    seconds is left out and said on stderr, and the metric loads with the variants that are whole."""
     catalogue = json.loads(Path(shipped_config("metric_definitions.json")).read_text(encoding="utf-8"))
     for metric in catalogue["metrics"]:
         if metric["metric_code"] == "LOCK_DEADLOCK_RECENT":
-            metric["variants"][0]["repeat_interval"] = 0
+            broken = metric["variants"][0]
+            broken["repeat_interval"] = 0
+            stated = len(metric["variants"])
     path = tmp_path / "metric_definitions.json"
     path.write_text(json.dumps(catalogue), encoding="utf-8")
 
-    with pytest.raises(Exception, match="repeat_interval must be a number of seconds"):
-        load_metric_definitions(path)
+    metric = next(item for item in load_metric_definitions(path) if item.metric_code == "LOCK_DEADLOCK_RECENT")
+
+    assert broken["name"] not in {variant.name for variant in metric.variants}
+    assert len(metric.variants) == stated - 1
+    assert "metric_variant: repeat_interval: Input should be greater than or equal to 1" in capsys.readouterr().err
 
 
 # --------------------------------------------------------------------------------------------- #

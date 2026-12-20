@@ -14,10 +14,12 @@ defaults stay - a lab estate connects exactly as before - and two switches now e
 
 from __future__ import annotations
 
+import json
 import ssl
 import types
 
 import pytest
+from conftest import whole
 
 from dbabrain.common import db_connect, metric_batch, sql_execution, sql_run
 from dbabrain.db import postgres_store
@@ -113,9 +115,9 @@ def test_the_switch_reaches_a_metric_s_request(tmp_path, monkeypatch):
 
     data_dir = tmp_path / "data"
     data_dir.mkdir()
-    (data_dir / "db_instances.json").write_text(
-        '{"db_instances": [{"site": "LAB", "ip": "192.0.2.30", "db_type": "sqlserver", '
-        '"service_name": "LAB01", "enabled": true, "sqlserver_tls_verify": true}]}', encoding="utf-8")
+    (data_dir / "db_instances.json").write_text(json.dumps({"db_instances": [whole("db_instance", {
+        "server_id": "LAB-192-0-2-30", "site": "LAB", "ip": "192.0.2.30", "db_type": "sqlserver",
+        "service_name": "LAB01", "active": True, "sqlserver_tls_verify": True})]}), encoding="utf-8")
     monkeypatch.setattr("dbabrain.metrics.targets.load_database_inventory", lambda *_a, **_k: [])
     monkeypatch.setattr("dbabrain.metrics.targets.load_credentials_file", lambda *_a, **_k: [])
 

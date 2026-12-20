@@ -65,6 +65,7 @@ def test_disk_model_keeps_actual_capacity_and_metric_driven_severity():
         "totalGB": 250.0,
         "st": "WARNING",
         "sev": "warn",
+        "room": "warn",
     }
     html = render_html(scope, models, [], "2026-07-22")
     markdown = render_md(scope, models, [], "2026-07-22")

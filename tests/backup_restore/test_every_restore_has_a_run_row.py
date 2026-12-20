@@ -9,7 +9,6 @@ opened, nor which scheduler run it belonged to. "Every backup and restore run sa
 
 from __future__ import annotations
 
-import dataclasses
 from types import SimpleNamespace
 
 import pytest
@@ -46,73 +45,9 @@ def _row(catalog, run_id):
 
 
 # --------------------------------------------------------------------------- #
-# The share-driven (SQL Server) workflow
-# --------------------------------------------------------------------------- #
-def _share_driven(tmp_path, monkeypatch, catalog, *, unusable=0):
-    from dbabrain.backup_restore import cli
-    from dbabrain.backup_restore.copy_backup import CopyBackupResult
-    from dbabrain.backup_restore.delete_backup import DeleteBackupResult
-    from dbabrain.lib.config import DbaBrainConfig
-    from tests.backup_restore.test_backup_restore import make_config
-
-    config = dataclasses.replace(
-        make_config(tmp_path), restore_id="NIGHTLY", source_id="ACME-192-0-2-250", target_id="LAB-192-0-2-40",
-        vm_credential_target="192.0.2.40", restore_sql_username="sa", restore_sql_password_env="TARGET_SA",
-        restore_sql_instance_on_vm="localhost,1433")
-    monkeypatch.setattr(cli, "_open_catalog", lambda *_a, **_k: catalog)
-    monkeypatch.setattr(cli, "run_target_preflight", lambda config, logger=None, **_: None)
-
-    def copy(step_config, logger=None, force=False, catalog=None):
-        run_id = catalog.start_restore_run(action="restore", restore_id=step_config.restore_id,
-                                           source_server_id=step_config.source_id,
-                                           target_server_id=step_config.target_id, copy_max_retry=3,
-                                           phase="copying")
-        catalog.set_restore_run(run_id, phase="verified")
-        return CopyBackupResult(returncode=0, source_backup_dir=tmp_path, local_import_dir=tmp_path,
-                                files_considered=2, copied=2, skipped=0, file_results=(),
-                                restore_run_id=run_id, integrity={"proven": True})
-
-    monkeypatch.setattr(cli, "run_copy_backup", copy)
-    monkeypatch.setattr("dbabrain.backup_restore.workflow.restore_share_server", lambda **_: {
-        "status": "SUCCESS", "per_database_restore_status": {"SALES": "SUCCESS", "ORDERS": "SUCCESS"}})
-    monkeypatch.setattr(cli, "run_delete_backup", lambda *a, **k: DeleteBackupResult(
-        returncode=0, target_backup_dir=tmp_path, cleanup_retention=0, files_considered=0, deleted=0,
-        file_results=()))
-    monkeypatch.setattr(cli, "_load_secrets", lambda **_: {"TARGET_SA": "x"})
-    monkeypatch.setattr(cli, "_verify_plan", lambda *a, **k: ({"db_type": "sqlserver"}, ""))
-    monkeypatch.setattr(cli.common_cli, "run", lambda op, request: {
-        "ok": not unusable, "checked": 2, "failed": unusable,
-        "databases": [{"database_name": "SALES", "ok": True}, {"database_name": "ORDERS", "ok": not unusable}]})
-    app_config = DbaBrainConfig(log_dir=tmp_path / "logs", runtime_dir=tmp_path / "runtime",
-                                sqlite_path=tmp_path / "runtime" / "dbabrain.sqlite")
-    return cli.run_restore_workflow(restore_configs=[config], app_config=app_config, job_run_id=4711)
-
-
-def test_a_share_driven_restore_row_goes_to_done_with_its_databases_and_its_scheduler_run(
-        tmp_path, monkeypatch, catalog):
-    _share_driven(tmp_path, monkeypatch, catalog)
-
-    row = _row(catalog, 1)
-    assert catalog.phases[1] == ["verified", "restoring", "verifying_db", "done"]
-    assert (row["phase"], row["databases_ok"], row["databases_failed"]) == ("done", 2, 0)
-    # The newest asked (2.0.0, 1.504): the moment it was asked, and latest.
-    assert (row["job_run_id"], row["latest"], row["point_in_time"]) == (4711, 1, row["started_at"])
-    assert row["ended_at"]
-
-
-def test_a_database_that_does_not_open_leaves_the_row_in_error_with_the_count(tmp_path, monkeypatch, catalog):
-    with pytest.raises(Exception, match="cannot be opened"):
-        _share_driven(tmp_path, monkeypatch, catalog, unusable=1)
-
-    row = _row(catalog, 1)
-    assert (row["phase"], row["databases_ok"], row["databases_failed"]) == ("error", 1, 1)
-    assert "cannot be opened" in row["error_text"]
-
-
-# --------------------------------------------------------------------------- #
 # The script-driven path (PostgreSQL, Oracle, container SQL Server)
 # --------------------------------------------------------------------------- #
-PLAN = [{"op": "restore-full", "request": {"db_type": "postgresql"}},
+PLAN = [{"op": "restore-full", "request": {"db_type": "postgresql", "backup_path": "/b/A/base/20261029T0000Z_FULL"}},
         {"op": "verify-restore", "request": {"db_type": "postgresql"}}]
 
 
@@ -132,12 +67,12 @@ def _script(monkeypatch, catalog, *, remote, checked=2, failed=0):
     monkeypatch.setattr("dbabrain.backup_restore.backup.resolve_ssh_target", lambda *a, **k: SimpleNamespace(host="h"))
     monkeypatch.setattr(restore_by_id, "_execute", lambda op, request: (
         {"ok": not failed, "checked": checked, "failed": failed} if op == "verify-restore" else {"ok": True}))
-    monkeypatch.setattr(restore_script, "prune_staged_backups", lambda *a, **k: {"pruned": 0})
+    monkeypatch.setattr(restore_script, "prune_staged_backups",
+                        lambda *a, **k: {"ran": True, "pruned": 0, "retention_seconds": 0})
 
     def transfer(job, **kwargs):
-        run_id = catalog.start_restore_run(action="restore", restore_id=job.restore_id,
-                                           source_server_id=job.server_id, target_server_id=job.target_server_id,
-                                           copy_max_retry=3, phase="copying")
+        # The copy goes into the run step 0 opened (2.5.0, 2.2.0.5) - the gate moves it on to `verified`.
+        run_id = kwargs["restore_run_id"]
         catalog.set_restore_run(run_id, phase="verified")
         return {"copied": 1, "skipped": 0, "bytes_copied": 1, "include": [], "restore_run_id": run_id}
 
@@ -164,7 +99,8 @@ def test_a_copied_restores_row_carries_on_from_its_copy_to_done(monkeypatch, cat
     _script(monkeypatch, catalog, remote=True)
 
     row = _row(catalog, 1)
-    assert catalog.phases[1] == ["verified", "restoring", "verifying_db", "done"]
+    # Step 1 moves it past its plan into the copy, which the gate proves.
+    assert catalog.phases[1] == ["copying", "verified", "restoring", "verifying_db", "done"]
     assert (row["target_server_id"], row["job_run_id"], row["databases_ok"]) == ("LAB-B", 99, 2)
 
 

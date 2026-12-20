@@ -26,7 +26,7 @@ import pytest
 
 pyrage = pytest.importorskip("pyrage")
 
-from conftest import repository_key
+from conftest import repository_key, step_row
 
 from dbabrain.backup_restore import repository_encryption as E  # noqa: E402
 from dbabrain.common import deleteverified, repoencrypt  # noqa: E402
@@ -535,6 +535,12 @@ def _age(file_id=7, path="/nas/SRV-01/APPDB/FULL/a.bak.age", sha=AGE_SHA, size=4
 
 
 class _ReleaseCatalog:
+    def file_verdicts(self, ids, **_kwargs):
+        # Every row this double holds was signed by this node (2.4.0.1).
+        from dbabrain.lib.data_signature import Verdict
+
+        return {int(i): Verdict("ok", "signed") for i in ids}
+
     def __init__(self, newest="2099-01-01T00:00:00Z"):
         self.newest, self.set = newest, []
 
@@ -699,6 +705,27 @@ def test_an_age_left_by_a_killed_encryption_is_adopted_once_it_decrypts_to_the_c
 
 
 @needs_sh
+def test_an_adopted_age_is_proven_at_a_moment_and_says_it_was_adopted(world, monkeypatch):
+    # 2.2, 1.617: the adoption answered proven_at "adopted" - a word where a time belongs.
+    import re
+
+    row, path = _row(world)
+    _pass(world, [_row(world, 9, "OTHER_FULL.bak", PLAIN + b"x")[0]])
+    key = world.store.keys(server_id="SRV-01")[0]
+    repoencrypt.encrypt_file(_encrypt_request(path, world.repo, key["recipient"], key_id=int(key["key_id"]),
+                                              key_expires_at=key["encrypt_until"]), now=lambda: world.now)
+    answers = []
+    real = E._adopt_orphan
+    monkeypatch.setattr(E, "_adopt_orphan", lambda *a, **k: answers.append(real(*a, **k)) or answers[-1])
+
+    _pass(world, [row])
+
+    [adopted] = answers
+    assert adopted["adopted"] is True
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", str(adopted["proven_at"])), adopted["proven_at"]
+
+
+@needs_sh
 def test_an_age_that_does_not_decrypt_to_the_catalogs_file_is_never_adopted_or_deleted(world):
     row, path = _row(world)
     _pass(world, [_row(world, 9, "OTHER_FULL.bak", PLAIN + b"x")[0]])
@@ -753,8 +780,8 @@ def test_a_waiting_step_reads_as_waiting_in_the_flow_message_not_as_an_error():
     the process ends and a later pass says 7 and 8 again (the operator, 2026-11-16)."""
     from dbabrain.backup_restore import backup_messages as BM
 
-    flow = BM.encrypt_done("B1", {"rows": 1, "encrypted": 0, "failed": []}, waiting=1, repository="REPO")
-    assert flow["flow_title"] == "B1 · 7. Encrypt waiting"
+    flow = BM.encrypt_done("B1", step_row("encrypt_done", 7, "Encrypt done"), {"rows": 1, "encrypted": 0, "failed": []}, waiting=1, repository="REPO")
+    assert flow["flow_title"] == "B1 · 7. Encrypt done: waiting"
     assert flow["flow_lines"][0].startswith("⏳ 1 file(s) still being encrypted on REPO")
     assert not any(line.startswith("❌") for line in flow["flow_lines"])
 

@@ -44,6 +44,12 @@ def net(monkeypatch):
 class _Catalog:
     """What release_sources reads and writes for one base backup directory."""
 
+    def file_verdicts(self, ids, **_kwargs):
+        # Every row this double holds was signed by this node (2.4.0.1).
+        from dbabrain.lib.data_signature import Verdict
+
+        return {int(i): Verdict("ok", "signed") for i in ids}
+
     def __init__(self, members, newest="2026-11-10T00:00:00Z"):
         self.members, self.newest, self.set = members, newest, []
 

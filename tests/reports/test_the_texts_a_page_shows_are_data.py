@@ -25,6 +25,7 @@ import json
 from pathlib import Path
 
 import pytest
+from conftest import whole
 
 from dbabrain.lib import report_texts
 from dbabrain.reports import inventory_report, page_texts, server_health, server_series, workload
@@ -109,9 +110,10 @@ def test_every_copy_of_the_definitions_carries_the_same_labels():
 
 def test_the_reader_takes_labels_from_the_file_it_is_given(tmp_path):
     path = tmp_path / "metric_definitions.json"
-    path.write_text(json.dumps({"metrics": [{"metric_code": "A", "report_policy": {"label": " Alpha "}},
-                                            {"metric_code": "B", "report_policy": {"label": ""}},
-                                            {"metric_code": "C"}]}), encoding="utf-8")
+    path.write_text(json.dumps({"metrics": [
+        whole("metric_definition", {"metric_code": "A", "report_policy": {"label": " Alpha "}}),
+        whole("metric_definition", {"metric_code": "B", "report_policy": {"label": ""}}),
+        whole("metric_definition", {"metric_code": "C"})]}), encoding="utf-8")
 
     assert server_series.metric_labels(path) == {"A": "Alpha"}
     assert server_series.metric_labels(tmp_path / "missing.json") == {}
@@ -123,14 +125,13 @@ def test_the_reader_takes_labels_from_the_file_it_is_given(tmp_path):
 def test_every_area_of_the_page_has_its_three_texts_in_the_shipped_file():
     areas = _json(SHIPPED_REPORTS)["page_texts"]["areas"]
 
-    assert set(areas) == {spec["key"] for spec in server_health.AREAS}
+    assert set(areas) == {spec["key"] for spec in _json(SHIPPED_REPORTS)["health_areas"]}
     for key, entry in areas.items():
         assert all(str(entry.get(field) or "").strip() for field in ("label", "threshold", "note")), key
 
 
-def test_the_area_table_in_the_code_holds_structure_and_no_words():
-    for spec in server_health.AREAS:
-        assert not {"label", "threshold", "note"} & set(spec), spec["key"]
+def test_the_code_holds_no_area_table_and_none_of_its_words():
+    assert not hasattr(server_health, "AREAS")
     shown = _strings(server_health)
     assert not [text for text in shown if "page life expectancy" in text.lower() or "TempDB filling" in text]
 
@@ -190,8 +191,10 @@ def test_a_metric_with_no_sentence_falls_back_to_its_areas_note_as_that_engine_r
 # --------------------------------------------------------------------------- #
 CARDS = ("metric_problem", "metrics_failing", "metrics_overdue", "metrics_no_evidence", "stale_servers",
          "services_stopped", "log_rpo_violated", "backup_not_graded", "backup_aging", "not_inventoried",
-         "no_log_requirement", "failed_logins", "passwords_old", "low_ple", "disk_critical", "disk_low",
-         "wrong_edition", "not_encrypted", "xp_cmdshell", "no_dr", "inventory_notes", "config_drift")
+         "no_log_requirement", "failed_logins", "passwords_old", "low_ple", "disk_critical", "disk_failing",
+         "disk_low",
+         "wrong_edition", "not_encrypted", "xp_cmdshell", "no_dr", "inventory_notes", "config_drift",
+         "damaged_backups", "os_unwatched")
 
 
 def test_every_card_of_the_fleet_page_has_its_text_in_the_shipped_file():
@@ -334,12 +337,14 @@ def test_upgrade_config_writes_both_files_and_copies_each_aside_first(tmp_path):
     assert policy["label"] == "System log errors" and "journalctl" in policy["action_by_platform"]["linux"]
     assert policy["thresholds"] == {} and "report_policy" not in _json(metrics)["metrics"][1]
     assert set(_json(reports)["page_texts"]) == {"areas", "fleet_cards"} and _json(reports)["reports"] == []
+    assert _json(reports)["health_areas"] == _json(SHIPPED_REPORTS)["health_areas"]
     assert "report-texts" in config_upgrade.STEPS
     assert config_upgrade._report_texts(tmp_path, dry_run=False, before_write=copied.append)["files"][0]["records_changed"] == 0
 
 
 def test_the_shipped_file_and_its_example_carry_the_same_page_texts():
     assert _json(SHIPPED_REPORTS)["page_texts"] == _json(EXAMPLE_REPORTS)["page_texts"]
+    assert _json(SHIPPED_REPORTS)["health_areas"] == _json(EXAMPLE_REPORTS)["health_areas"]
 
 
 def test_until_it_has_run_a_page_reads_the_shipped_text_and_never_draws_a_card_with_no_words(tmp_path):
@@ -353,7 +358,9 @@ def test_until_it_has_run_a_page_reads_the_shipped_text_and_never_draws_a_card_w
 
 def test_an_entry_the_node_states_is_the_nodes_whole_and_the_rest_is_the_shipped(tmp_path):
     node = tmp_path / "reports_config.json"
-    node.write_text(json.dumps({"page_texts": {"fleet_cards": {"no_dr": {"title": "No DR plan"}},
+    # `reports` is the file's own required list (P4): a document without it is not read at all.
+    node.write_text(json.dumps({"reports": [],
+                                "page_texts": {"fleet_cards": {"no_dr": {"title": "No DR plan"}},
                                                "areas": "not an object"}}), encoding="utf-8")
 
     read = page_texts.page_texts(node)

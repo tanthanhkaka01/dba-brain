@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib import errors
 import json
 from dataclasses import dataclass, field
@@ -141,8 +142,7 @@ def load_sre_operational_config(config_path: str | Path) -> SreOperationalConfig
     path = Path(config_path)
     if not path.exists():
         raise FileNotFoundError(f"SRE config not found: {path}")
-    with path.open("r", encoding="utf-8-sig") as fh:
-        raw = json.load(fh)
+    raw = load_json_file(path)
     if not isinstance(raw, dict):
         raise ValueError(f"SRE config must be a JSON object: {path}")
     sre_raw = raw.get("sre") or {}

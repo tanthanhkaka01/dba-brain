@@ -8,13 +8,18 @@ of the process made the secrets that were already on disk usable.
 
 So the node holds its copy against the file it came from (its modification time and size): a
 changed file is decrypted again, and the redactor is rebuilt from it, so a secret stored after the
-start is both usable and hidden from every answer. An unchanged file costs one ``stat``.
+start is both usable and hidden from every answer. An unchanged file costs one ``stat``. A store that cannot be read
+answers no call (2.3): an answer redacted against nothing could carry any secret.
 """
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
+
+import pytest
+from conftest import run_locally_as_an_admin
 
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib.secret_text import set_secret_text
@@ -24,8 +29,10 @@ KEY = "mcp-node-reads-again"
 
 
 def _node(data: Path) -> S.Node:
-    return S.Node(data_dir=data, config_path=None, settings=M.parse_mcp_tools(dict(M.DEFAULTS)),
+    node = S.Node(data_dir=data, config_path=None, settings=M.parse_mcp_tools(dict(M.DEFAULTS)),
                   reference=[], operations=set())
+    run_locally_as_an_admin(node)
+    return node
 
 
 def _touch_later(path: Path) -> None:
@@ -70,11 +77,25 @@ def test_an_unchanged_store_is_not_decrypted_again(tmp_path, monkeypatch):
     assert reads == []
 
 
+def test_a_store_that_cannot_be_read_answers_no_call(tmp_path, monkeypatch):
+    # Until 2.3 the node went on with no secrets - and so with nothing to redact an answer against.
+    set_secret_text(tmp_path, "FIRST", "v", key=KEY)
+    monkeypatch.delenv("DBABRAIN_SECRET_KEY", raising=False)
+    node = _node(tmp_path)
+
+    answer = json.loads(S.call_tool(node, "list-targets", {}))
+
+    assert answer["success"] is False and answer["refused"] == S.REFUSED_SECRETS
+    assert "secret store cannot be read" in answer["error"]
+
+
 def test_a_store_that_becomes_readable_clears_the_error(tmp_path, monkeypatch):
     set_secret_text(tmp_path, "FIRST", "v", key=KEY)
     monkeypatch.delenv("DBABRAIN_SECRET_KEY", raising=False)
     node = _node(tmp_path)
-    assert node.secrets() == {} and node.secrets_error
+    with pytest.raises(S.SecretsUnreadable, match="cannot be read"):
+        node.secrets()
+    assert node.secrets_error
 
     monkeypatch.setenv("DBABRAIN_SECRET_KEY", KEY)
     set_secret_text(tmp_path, "SECOND", "w", key=KEY)

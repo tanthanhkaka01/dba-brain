@@ -142,11 +142,15 @@ def app_command(app_command_id, *, repeat_interval=1, timeout=60, active=True, c
             "timeout": timeout,
         },
         "active": active,
+        # Every field stated (P4): a record that leaves one to a default is left out by the reader. `sync`, one
+        # at a time, on every node, is what these tests mean when they say nothing.
+        "sort_order": 1,
+        "app_code": app_command_id,
+        "node_role": "all",
+        "run_mode": run_mode or "sync",
+        "max_parallel": max_parallel if max_parallel is not None else (4 if run_mode == "async" else 1),
+        "note": f"{app_command_id} as a test schedules it.",
     }
-    if run_mode:
-        record["run_mode"] = run_mode
-    if max_parallel is not None:
-        record["max_parallel"] = max_parallel
     return record
 
 
@@ -492,18 +496,18 @@ def test_app_daemon_log_includes_scope(monkeypatch):
     ]
 
 
-def test_missing_log_scope_raises_clear_validation_error(tmp_path):
+def test_a_command_missing_its_log_scope_is_left_out_and_said(tmp_path, capsys):
+    """Since the strict models (2.2, P4) the reader leaves a record without a required field out, naming the
+    field on stderr, and the other commands still run - no longer a RuntimeError that stops the whole file."""
     data_dir = tmp_path / "data"
     command = app_command("APP-METRICS")
     command.pop("log_scope")
-    write_app_commands(data_dir, [command])
+    write_app_commands(data_dir, [command, app_command("APP-TELEGRAM")])
 
-    try:
-        daemon.load_app_commands(data_dir / "app_commands.json")
-    except RuntimeError as exc:
-        assert "app_command_id=APP-METRICS missing required log_scope" in str(exc)
-    else:
-        raise AssertionError("missing log_scope should fail fast")
+    commands = daemon.load_app_commands(data_dir / "app_commands.json")
+
+    assert "APP-METRICS" not in commands and "APP-TELEGRAM" in commands
+    assert "app_commands[0] (APP-METRICS) is left out - it breaks app_command: log_scope: Field required" in capsys.readouterr().err
 
 
 def test_runtime_log_records_command_execution_metadata(tmp_path):

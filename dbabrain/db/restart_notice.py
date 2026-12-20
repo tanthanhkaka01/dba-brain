@@ -17,7 +17,7 @@ from typing import Any
 
 from dbabrain.db import lockdown_store
 from dbabrain.db.metric_store import MetricStore
-from dbabrain.lib import data_sources, page_banner, restart_events
+from dbabrain.lib import data_sources, page_banner, restart_events, severity_map
 from dbabrain.lib.text_format import format_utc
 
 _CACHE: dict[int, tuple[float, dict[str, str]]] = {}
@@ -25,9 +25,10 @@ _CACHE: dict[int, tuple[float, dict[str, str]]] = {}
 
 def _restarts(now: datetime | None = None) -> tuple[float, dict[str, str]]:
     """``(hours, {server_id: line})`` of the servers that restarted in the last ``restart_notice_hours``,
-    in the order they came back. Only the CRITICAL events: a lab's ``severity_map`` logs its findings and
-    alerts none, so its restarts are no red block either (the operator, 2026-12-11: the lab VM 187.136's
-    container restart was on every page)."""
+    in the order they came back. Only the events told at CRITICAL: a lab's ``severity_map`` logs its findings and
+    alerts none, so its restarts are no red block either (the operator, 2026-12-11: a lab VM's container restart was
+    on every page). The block is the alert's reminder, so it reads the alert level - since 2.4.0.3 the store holds the
+    grade and the map is applied here, as the alerts apply it (``lib.severity_map.told_rows``)."""
     source: Any = lockdown_store.page_source()
     if source is None:
         return 0.0, {}
@@ -39,7 +40,10 @@ def _restarts(now: datetime | None = None) -> tuple[float, dict[str, str]]:
         if hours:
             store = MetricStore.from_config(source) if hasattr(source, "store") else MetricStore(source)
             moment = now or datetime.now(timezone.utc)
-            rows = [row for row in store.restart_event_rows(since=format_utc(moment - timedelta(hours=hours + 1)))
+            maps = {str(target.target_id): getattr(target, "metrics_config", None) or {}
+                    for target in data_sources.load_config_metric_targets()}
+            rows = [row for row in severity_map.told_rows(
+                        store.restart_event_rows(since=format_utc(moment - timedelta(hours=hours + 1))), maps)
                     if str(row["status"] or "").upper() == "CRITICAL"]
             grouped = restart_events.group_by_server(restart_events.in_window(rows, hours=hours, now=moment))
             answer = (hours, {server: line for server, events in grouped.items()

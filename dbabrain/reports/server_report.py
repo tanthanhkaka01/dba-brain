@@ -45,6 +45,7 @@ from dbabrain.reports import backup_catalog_sections, restores_table
 from dbabrain.reports import inventory_health
 from dbabrain.reports import workload as workload_block
 from dbabrain.reports import workload_attribution
+from dbabrain.reports.page_texts import page_rules
 from dbabrain.lib.paths import DEFAULT_DATA_DIR
 from dbabrain.lib import page_banner, page_kit
 from dbabrain.lib import target_flags
@@ -53,17 +54,8 @@ from dbabrain.lib.timezone import format_offset, offset_minutes
 from dbabrain.lib.time_window import window_of
 from dbabrain.reports.server_series import (  # noqa: F401 - re-exported: every name kept its address
     CRITICAL_STATUSES,
-    DATABASE_SIZE_CODES,
-    DIAGNOSTIC_CODES,
-    LATE_CADENCE_MULTIPLE,
-    LATE_FLOOR_SECONDS,
-    MAX_DATABASE_SIZE_ITEMS,
-    MAX_ITEMS_PER_METRIC,
-    MAX_POINTS,
     METRIC_DEFINITIONS,
     metric_labels,
-    MIN_POINTS,
-    PRIMARY_CODES,
     QUERY_STORE_CODE,
     SEVERITY_RANK,
     WARNING_STATUSES,
@@ -93,21 +85,23 @@ from dbabrain.reports.server_series import (  # noqa: F401 - re-exported: every 
     sparse_item_metric_codes,
 )
 from dbabrain.reports.server_health import (  # noqa: F401 - re-exported: every name kept its address
-    AREAS,
-    AREA_CODES,
-    STALE_AFTER_SECONDS,
     _age_hint,
     _backup_area_state,
     _selector_matches,
     _value_text,
     area_members,
     build_areas,
+    build_findings,
+    collection_state,
     build_health,
     build_problems,
     build_timeline,
+    health_areas,
     metric_action,
     metric_action_for,
+    mark_silenced,
     metric_actions,
+    os_unwatched,
     series_downgraded,
     series_severity,
 )
@@ -118,7 +112,6 @@ from dbabrain.reports.server_sections import (  # noqa: F401 - re-exported: ever
     JOB_INVENTORY_CODE,
     LINKED_SERVER_CODE,
     OS_VOLUME_CODE,
-    QUERY_STORE_FINDINGS_HOURS,
     QUERY_STORE_ISSUES_CODE,
     SERVER_PRINCIPALS_CODE,
     VOLUME_SECTION_CODES,
@@ -182,9 +175,7 @@ from dbabrain.reports.server_oracle import (  # noqa: F401 - re-exported: every 
 )
 from dbabrain.reports.server_latency import (  # noqa: F401 - re-exported: every name kept its address
     LATENCY_CODES,
-    LATENCY_DAYS,
     PROBE_CODE,
-    PROBE_DAYS,
     ORACLE_WAIT_HISTOGRAM_CODE,
     POSTGRES_STATEMENT_TOTALS_CODE,
     QUERY_LATENCY_PERCENTILES_CODE,
@@ -192,7 +183,6 @@ from dbabrain.reports.server_latency import (  # noqa: F401 - re-exported: every
 )
 from dbabrain.reports.server_diagnostics import (  # noqa: F401 - re-exported: every name kept its address
     DIAGNOSTICS_CODES,
-    DIAGNOSTICS_DAYS,
     build_diagnostics,
 )
 
@@ -221,36 +211,6 @@ def index_usage_file_name(server_id: str) -> str:
 
 def page_href(server_id: str) -> str:
     return f"{PAGE_NAME}?server={_slug(server_id)}"
-
-
-def collection_state(record: dict | None) -> dict:
-    """Whether metrics are collected from this server, and if not, since when and why.
-
-    G-14 (2.1): ``server-metrics.html?server=acme-192-0-2-197`` showed only inventory fields and the
-    operator asked why so little - its ``metrics.enabled`` was false, and nothing on the page said so.
-    The reason and the date are what ``metric-toggle`` keeps in ``metrics.off_notes`` (G-15); a record
-    switched off by hand before that has neither, and the page says the switch alone. ``{}`` when
-    everything is collected, so a collecting server's page is exactly as it was.
-    """
-    if not isinstance(record, dict):
-        return {}
-    metrics = record.get("metrics") if isinstance(record.get("metrics"), dict) else {}
-    notes = metrics.get("off_notes") if isinstance(metrics.get("off_notes"), dict) else {}
-
-    def noted(scope: str) -> dict:
-        note = notes.get(scope) if isinstance(notes.get(scope), dict) else {}
-        return {"since": str(note.get("at") or ""), "reason": str(note.get("reason") or "")}
-
-    if not target_flags.is_target_enabled(record):
-        return {"off": True, "scope": "server", "since": "", "reason": ""}
-    if not target_flags.is_metrics_enabled(record):
-        return {"off": True, "scope": "all", **noted("all")}
-    classes = [str(item or "").strip().lower() for item in (metrics.get("disabled_collector_types") or [])
-               if str(item or "").strip()]
-    if classes:
-        return {"off": False, "collectorsOff": [{"collector": name, **noted(f"collector:{name}")}
-                                                for name in classes]}
-    return {}
 
 
 _REFERENCE = re.compile(r"reference [^(]*\(([^)]+)\)")
@@ -320,8 +280,11 @@ def build_payload(series: list[dict], omitted: list[dict], *, now: int | None = 
                   restore_file_rows: list[dict] | None = None,
                   backup_repository: dict[int, dict] | None = None,
                   backup_chains: dict[int, dict] | None = None,
+                  backup_signatures: dict | None = None,
+                  backup_open_steps: list[dict] | None = None,
                   restore_runs: list[dict] | None = None,
                   collection: dict | None = None,
+                  damaged: list[dict] | None = None,
                   platform: str = "", db_type: str = "") -> dict:
     """Everything the page renders for one server.
 
@@ -329,14 +292,19 @@ def build_payload(series: list[dict], omitted: list[dict], *, now: int | None = 
     (see :func:`load_server_context`): both need rows the chart pipeline deliberately drops — the
     per-database backup evidence is not a time series, and a metric that produced no rows at all
     has no series to be late.
+
+    ``damaged``: the catalog's damaged files of this server still inside their restore window
+    (``backup_catalog_sections.damaged_breaks``); with ``collection`` they are the facts the verdict counts that no
+    metric carries (``build_findings``, 2.4.0.2).
     """
     now = now if now is not None else int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+    unwatched = os_unwatched(collection, os_collector=target_flags.OS_COLLECTOR_TYPE)
     # What to do is worded for this server's operating system and engine (metric_action_for).
     problems = build_problems(series, now=now, platform=platform, db_type=db_type)
     # Worst first inside every group: with 23 database files a "disk latency" section is 23
     # charts, and the one at 94 ms must not be the twentieth one down the page.
     def worst_first(entry):
-        if entry["code"] in DATABASE_SIZE_CODES:
+        if entry.get("tier") == "database_size":
             kind = 0 if entry["code"] == "DATABASE_DATA_SIZE" else 1
             return (-SEVERITY_RANK[series_severity(entry)], 1, entry["item"].casefold(), kind)
         return (-SEVERITY_RANK[series_severity(entry)], 0, entry["label"], entry["item"])
@@ -347,15 +315,20 @@ def build_payload(series: list[dict], omitted: list[dict], *, now: int | None = 
     # procedures is the same fact twice, and the chip is the useless half.
     cards = sorted((entry for entry in series
                     if entry["static"] and entry["code"] != LINKED_SERVER_CODE), key=worst_first)
+    # The severity each one is coloured by is decided here, once: the page grades nothing itself.
+    charts, cards = ([{**entry, "severity": series_severity(entry)} for entry in group] for group in (charts, cards))
     workload = workload_block.build_workload(workload_rows or [])
     return {
-        "health": build_health(series, problems, now=now, freshness=freshness),
+        "health": build_health(series, problems, now=now, freshness=freshness,
+                               findings=build_findings(damaged=damaged, unwatched=unwatched)),
         "areas": build_areas(series, backup=backup, freshness=freshness, workload=workload,
-                             db_type=db_type, platform=platform),
+                             db_type=db_type, platform=platform, damaged=damaged, unwatched=unwatched),
         "problems": problems,
         "clock": build_clock(series),
         "timeline": build_timeline(series),
         "cards": cards,
+        # The colour limits of the figures the page draws itself (page_rules.meters).
+        "meters": page_rules()["meters"],
         "linkedServers": build_linked_servers(linked_rows or []),
         "capacity": build_capacity(capacity_rows or [], server_id=server_id),
         "volumes": build_volumes(volume_rows or []),
@@ -374,8 +347,10 @@ def build_payload(series: list[dict], omitted: list[dict], *, now: int | None = 
         # With each entry's retention and point-in-time reach (1.233), read from the catalog.
         "backupFiles": {**backup_catalog_sections.build_files(backup_file_rows or [], restore_file_rows or [],
                                                               server_id=server_id, repository=backup_repository,
-                                                              chains=backup_chains),
-                        "retention": backup_catalog_sections.build_retention(retention_rows or [])},
+                                                              chains=backup_chains, signatures=backup_signatures),
+                        "retention": backup_catalog_sections.build_retention(retention_rows or []),
+                        # Its backups' steps that failed and wait for the next backup of their kind (2.2.0.5 S7).
+                        "openSteps": backup_catalog_sections.build_open_steps(backup_open_steps or [])},
         # The restores of or onto this server, each with the files it applied in order (0.39.0, 1.365):
         # the fleet page's own Restores table (restores_table), carried as HTML so it is drawn once.
         "restores": restores_table.for_server(restore_runs or []),
@@ -498,6 +473,12 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
     # chart pipeline drops (per-database backup evidence is not a series; a metric that returned
     # nothing at all has no series to be late), and neither is worth a round trip per server.
     store = MetricStore(sqlite_path)
+    rules = page_rules()
+
+    def read_back(section: str) -> float:
+        """The days a section reads, counted back from the newest: its own span, never more than the page's window."""
+        return min(float(days), rules["read_back_seconds"][section] / 86400)
+
     freshness_rows = store.fetch_metric_freshness(days=int(days), as_of=as_of)
     backup_rows: dict[str, list[dict]] = {}
     # Every engine's backup-result code, not SQL Server's alone: the policy reads
@@ -510,7 +491,7 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
     # section reads the store rows directly. Only the newest collection per server counts — a
     # linked server that was removed last week must not linger in the table.
     linked_rows: dict[str, list[dict]] = {}
-    for row in store.fetch_health_metrics(codes=[LINKED_SERVER_CODE], days=int(days), as_of=as_of):
+    for row in store.fetch_newest_collections(codes=[LINKED_SERVER_CODE], days=int(days), as_of=as_of):
         linked_rows.setdefault(str(row.get("server_id") or ""), []).append(row)
     # Capacity wants the whole history, not the latest snapshot: a slope needs samples.
     capacity_rows: dict[str, list[dict]] = {}
@@ -519,67 +500,68 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
     # Logins and database users: inventories, so only the newest collection counts. A login
     # dropped last week must not linger in the table any more than a removed linked server does.
     access_rows: dict[str, list[dict]] = {}
-    for row in store.fetch_health_metrics(codes=[SERVER_PRINCIPALS_CODE, DATABASE_USERS_CODE],
-                                          days=int(days), as_of=as_of):
+    for row in store.fetch_newest_collections(codes=[SERVER_PRINCIPALS_CODE, DATABASE_USERS_CODE],
+                                              days=int(days), as_of=as_of):
         access_rows.setdefault(str(row.get("server_id") or ""), []).append(row)
     # Query Store coverage: a once-a-day inventory of every database, so the newest collection is
     # the whole truth and a database dropped last week must not linger in the table.
     query_store_rows: dict[str, list[dict]] = {}
-    for row in store.fetch_health_metrics(codes=[QUERY_STORE_CODE], days=int(days), as_of=as_of):
+    for row in store.fetch_newest_collections(codes=[QUERY_STORE_CODE], days=int(days), as_of=as_of):
         query_store_rows.setdefault(str(row.get("server_id") or ""), []).append(row)
     # Latency percentiles: Query Store intervals, Oracle wait event histograms, PG statement totals.
-    # Capped at LATENCY_DAYS whatever the window: an interval is the newest two collections.
+    # Its own span whatever the window: an interval is the newest two collections, and a seven-day fetch of a
+    # 15-minute metric would load rows nothing renders.
     latency_rows: dict[str, list[dict]] = {}
-    for row in store.fetch_health_metrics(codes=LATENCY_CODES, days=min(int(days), LATENCY_DAYS),
+    for row in store.fetch_health_metrics(codes=LATENCY_CODES, days=read_back("latency"),
                                           as_of=as_of):
         latency_rows.setdefault(str(row.get("server_id") or ""), []).append(row)
     # The connection probe: a day of INSTANCE_STATUS times, narrow rows - not fetch_health_metrics,
     # which would carry ~2,900 messages a target with them.
     probe_rows: dict[str, list[dict]] = {}
-    for row in store.fetch_execution_times(codes=[PROBE_CODE], days=min(int(days), PROBE_DAYS),
+    for row in store.fetch_execution_times(codes=[PROBE_CODE], days=read_back("probe"),
                                            as_of=as_of):
         probe_rows.setdefault(str(row.get("server_id") or ""), []).append(row)
     # Operational diagnostics: error/alert log, ADR incidents, dumps, server log, corruption.
-    # Capped at DIAGNOSTICS_DAYS whatever the window: these are current-state readings.
+    # Its own span whatever the window: these are current states, and an older run's finding that has cleared must
+    # not be brought forward.
     diagnostics_rows: dict[str, list[dict]] = {}
     for row in store.fetch_health_metrics(codes=list(DIAGNOSTICS_CODES),
-                                          days=min(int(days), DIAGNOSTICS_DAYS),
+                                          days=read_back("diagnostics"),
                                           as_of=as_of):
         diagnostics_rows.setdefault(str(row.get("server_id") or ""), []).append(row)
     # Query Store findings: one row per regressed or heavy query plan over the last day, each
     # marked still-happening or cleared against the newest collection.
-    # A day of them, not the page's window and not the newest run alone: see
-    # QUERY_STORE_FINDINGS_HOURS. A 15-minute metric over seven days would load 672 runs per server.
+    # Not the page's window and not the newest run alone: a 15-minute metric over seven days would load 672 runs per server.
     query_store_issue_rows: dict[str, list[dict]] = {}
     for row in store.fetch_health_metrics(codes=[QUERY_STORE_ISSUES_CODE],
-                                          days=max(1, QUERY_STORE_FINDINGS_HOURS // 24), as_of=as_of):
+                                          days=read_back("query_store_findings"), as_of=as_of):
         query_store_issue_rows.setdefault(str(row.get("server_id") or ""), []).append(row)
     # Scheduled jobs: a nightly inventory, so the newest collection is the whole truth — a job
     # deleted last week must not linger in the table any more than a removed linked server does.
     job_rows: dict[str, list[dict]] = {}
-    for row in store.fetch_health_metrics(codes=[JOB_INVENTORY_CODE], days=int(days), as_of=as_of):
+    for row in store.fetch_newest_collections(codes=[JOB_INVENTORY_CODE], days=int(days), as_of=as_of):
         job_rows.setdefault(str(row.get("server_id") or ""), []).append(row)
     # Oracle tablespaces and their datafiles: an inventory of what exists, so the newest
     # collection is the whole truth — a datafile added this morning must appear, and one dropped
     # last week must not linger.
     tablespace_rows: dict[str, list[dict]] = {}
-    for row in store.fetch_health_metrics(codes=TABLESPACE_SECTION_CODES, days=int(days),
-                                          as_of=as_of):
+    for row in store.fetch_newest_collections(codes=TABLESPACE_SECTION_CODES, days=int(days),
+                                              as_of=as_of):
         tablespace_rows.setdefault(str(row.get("server_id") or ""), []).append(row)
     # Host storage: what volumes exist, how large they are, how full. An inventory of the
     # current state, so the newest collection is the whole truth — a volume unmounted this
     # morning must stop being listed, and a new one must appear.
     volume_rows: dict[str, list[dict]] = {}
-    for row in store.fetch_health_metrics(codes=VOLUME_SECTION_CODES, days=int(days), as_of=as_of):
+    for row in store.fetch_newest_collections(codes=VOLUME_SECTION_CODES, days=int(days), as_of=as_of):
         volume_rows.setdefault(str(row.get("server_id") or ""), []).append(row)
     # The Oracle-only sections: pools and limits, segments and objects, redo and archiving, top
     # SQL. All four are inventories of the current state, so the newest collection is the whole
     # truth — an object made valid this morning must stop being listed.
     oracle_rows: dict[str, list[dict]] = {}
-    for row in store.fetch_health_metrics(codes=ORACLE_SECTION_CODES, days=int(days), as_of=as_of):
+    for row in store.fetch_newest_collections(codes=ORACLE_SECTION_CODES, days=int(days), as_of=as_of):
         oracle_rows.setdefault(str(row.get("server_id") or ""), []).append(row)
     # The workload counters, and the only section that wants *every* sample rather than the
-    # newest: a rate is the difference between two of them. Capped at two days regardless of the
+    # newest: a rate is the difference between two of them. Capped at its own span regardless of the
     # report window — the widest reading the page shows is 24 hours, and a seven-day fetch of a
     # 15-minute metric would load five days of rows nothing renders.
     # The attribution codes ride on the same fetch. They are this page's alone — the fleet overlay
@@ -587,14 +569,14 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
     workload_rows: dict[str, list[dict]] = {}
     for row in store.fetch_health_metrics(codes=workload_block.WORKLOAD_CODES
                                           + workload_attribution.ATTRIBUTION_CODES,
-                                          days=min(int(days), workload_block.WORKLOAD_DAYS),
+                                          days=read_back("workload"),
                                           as_of=as_of):
         workload_rows.setdefault(str(row.get("server_id") or ""), []).append(row)
     # The per-database section. Indexed by the same helper the fleet overlay uses, which reduces
     # each metric to its newest collection per server — a database table must be a snapshot, not
     # a week of samples stacked up (the mistake the fragmentation list made on 2026-08-13).
     database_index = inventory_health.index_by_server(
-        store.fetch_health_metrics(codes=DATABASE_SECTION_CODES, days=int(days), as_of=as_of))
+        store.fetch_newest_collections(codes=list(DATABASE_SECTION_CODES), days=int(days), as_of=as_of))
     # "Now" is the moment the report describes. Rebuilding 1 August against today's clock would
     # mark every one of that day's collections stale by two days and paint the whole fleet
     # UNKNOWN — a rebuilt past report has to be judged by its own date.
@@ -610,6 +592,15 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
             catalog.initialize()
         except Exception:  # noqa: BLE001 - the page is still built, without the two sections
             catalog = None
+
+    # The damaged backup files of every server, read once (2.4.0.2) - today's, like the catalog.
+    damaged_by_server: dict[str, list[dict]] = {}
+    if catalog is not None:
+        try:
+            for row in catalog.damaged_files():
+                damaged_by_server.setdefault(str(row.get("server_id") or ""), []).append(row)
+        except Exception:  # noqa: BLE001 - the page is still built; the backup tile reads the policy alone
+            damaged_by_server = {}
 
     # The switches are today's (db_instances.json): a page rebuilt for a past day (as_of) says none.
     records: dict[str, dict] = {}
@@ -629,12 +620,18 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
             continue
         series, omitted = load_server_series(sqlite_path, server_id=server_id, days=days,
                                              as_of=as_of)
+        # Today's severity_map marks each entry whose alert it lowers (2.4.0.3); a past day's page has no switches.
+        series = mark_silenced(series, (records.get(server_id.lower()) or {}).get("metrics"))
         freshness = build_freshness(freshness_rows.get(server_id, []), now=now, days=int(days))
         backup = backup_policy.evaluate_backup_policy(
             health_model.latest_snapshot(backup_rows.get(server_id, [])), server_id=server_id,
             policy=data_sources.load_backup_policy())
-        catalog_rows = (catalog.server_backup_files(server_id, limit=backup_catalog_sections.ROW_LIMIT)
+        catalog_rows = (catalog.server_backup_files(server_id, limit=backup_catalog_sections.catalog_rows())
                         if catalog else [])
+        retention = catalog.retention_by_entry(server_id=server_id) if catalog is not None else []
+        damaged = (backup_catalog_sections.load_damaged(catalog, damaged_by_server[server_id], retention=retention,
+                                                        now=now)
+                   if catalog is not None and damaged_by_server.get(server_id) else [])
         payload = build_payload(series, omitted, now=now, backup=backup, freshness=freshness,
                                 linked_rows=health_model.latest_snapshot(
                                     linked_rows.get(server_id, [])),
@@ -664,21 +661,24 @@ def build_server_pages(*, sqlite_path: str | Path, models: list[dict], output_di
                                 # The model's facts are the inventory's, read now: a page rebuilt
                                 # for a past day (as_of) gets none rather than today's values.
                                 server_detail=None if as_of else build_server_detail(model),
-                                retention_rows=(catalog.retention_by_entry(server_id=server_id)
-                                                if catalog is not None else []),
+                                retention_rows=retention,
                                 backup_file_rows=catalog_rows,
                                 backup_repository=(backup_catalog_sections.load_repository(catalog, catalog_rows)
                                                    if catalog else {}),
                                 backup_chains=(backup_catalog_sections.load_chains(catalog, catalog_rows)
                                                if catalog else {}),
+                                backup_signatures=(backup_catalog_sections.load_signatures(catalog, catalog_rows)
+                                                   if catalog else None),
+                                backup_open_steps=(catalog.open_backup_steps(server_id=server_id) if catalog else []),
                                 restore_file_rows=(catalog.server_restore_files(
-                                    server_id, limit=backup_catalog_sections.ROW_LIMIT) if catalog else []),
+                                    server_id, limit=backup_catalog_sections.catalog_rows()) if catalog else []),
                                 # By the run's own source and target, not server_restore_chains: that
                                 # lists chain files by their source only, so a restore onto this server
                                 # and one that failed before its first file would be missing.
                                 restore_runs=(catalog.restore_history(
-                                    server_id=server_id, limit=restores_table.RESTORE_ROWS) if catalog else []),
+                                    server_id=server_id, limit=restores_table.restore_rows()) if catalog else []),
                                 collection=collection_state(records.get(server_id.lower())),
+                                damaged=damaged,
                                 platform=str(model.get("osFamily") or ""), db_type=str(model.get("dbType") or ""))
         file_name = series_file_name(server_id)
         # archive_only is a backfill: it produces the dated copy of a past day and must leave the

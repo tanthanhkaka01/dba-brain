@@ -380,7 +380,7 @@ def _ai_key_command(argv: list[str]) -> int:
     data_dir = Path(DEFAULT_DATA_DIR)
     settings_path = data_dir / ai_rules.FILE_NAME
     try:
-        document = load_json_file(settings_path) if settings_path.is_file() else ai_rules.shipped_document()
+        document = load_json_file(settings_path, raw=True) if settings_path.is_file() else ai_rules.shipped_document()
     except Exception as exc:  # noqa: BLE001 - a broken file is said, never replaced
         return response.emit(response.fail(
             "ai-key", f"{settings_path} cannot be read ({exc}); fix or remove it and run ai-key again - "
@@ -551,7 +551,8 @@ def _sql_target_add_command(argv: list[str]) -> int:
     return response.emit(response.ok(
         "sql-target-add",
         message=f"{verb} target {outcome['target_no']} of sql_id {outcome['sql_id']} on "
-                f"{outcome['server_id']} - wrote {', '.join(outcome['files_written'])}",
+                f"{outcome['server_id']} - wrote {', '.join(outcome['files_written'])}"
+                + "".join(f" WARNING: {w}" for w in outcome["warnings"]),
         data=outcome))
 
 
@@ -1240,7 +1241,9 @@ def collect_self_status(config_path: str | None = None, *,
 
     # The store is named, never connected to: this command has to keep answering when the store
     # is the thing that is down, which is exactly when someone asks what version is running.
-    store_text = None
+    # An object (output_self_status_store), not a line: the answer is declared as one, and a line of
+    # text failed it (2.3 - read-node's status view answered "store: Input should be a valid dictionary").
+    store_facts = None
     # Bound before the try, not inside it: when there is no config this command still has to
     # answer - that is the whole point of it - and reading `config` in the call below then raised
     # UnboundLocalError instead. The private tree has a config.json at its root, so only the
@@ -1262,15 +1265,20 @@ def collect_self_status(config_path: str | None = None, *,
             # cannot answer "which store is this node on", which is the only reason to read it.
             # Asked on 2026-09-15 by an operator looking at exactly that line, with three schemas
             # in that database and no way to tell from here which one was live.
-            _schema = str(getattr(postgres, "schema", "") or "").strip()
-            store_text = (f"postgresql {getattr(postgres, 'username', '?')}@"
-                          f"{getattr(postgres, 'host', '?')}:{getattr(postgres, 'port', '?')}"
-                          f"/{getattr(postgres, 'database', '?')}"
-                          + (f" schema={_schema}" if _schema else ""))
+            port = getattr(postgres, "port", None)
+            store_facts = {
+                "backend": "postgresql",
+                "host": str(getattr(postgres, "host", "") or ""),
+                "port": port if isinstance(port, int) and not isinstance(port, bool) else None,
+                "database": str(getattr(postgres, "database", "") or ""),
+                "schema": str(getattr(postgres, "schema", "") or "").strip(),
+                "username": str(getattr(postgres, "username", "") or ""),
+            }
         elif backend:
-            store_text = f"{backend} {getattr(getattr(store_config, 'sqlite', None), 'path', '')}"
+            store_facts = {"backend": str(backend),
+                           "path": str(getattr(getattr(store_config, "sqlite", None), "path", "") or "")}
     except Exception:  # noqa: BLE001 - no config is a fact about the install, not an error here.
-        store_text = None
+        store_facts = None
         config = None
 
     # Resolved here rather than inside self_status: this is the composition root, and everything
@@ -1289,7 +1297,7 @@ def collect_self_status(config_path: str | None = None, *,
 
     facts = self_status.collect(
         tool_root=Path(TOOL_ROOT), version=__version__,
-        public_version=public_version, store=store_text,
+        public_version=public_version, store=store_facts,
         runtime_dir=runtime_dir, web=web_facts)
 
     # What this node schedules, from config; when each last ran, as the caller stated it.
@@ -1407,16 +1415,15 @@ def _dispatch(argv: list[str]) -> int:
         if str((request or {}).get("format") or "json").strip().lower() == "txt":
             print(target_resolve.format_target_list())
             return 0
+        from dbabrain.lib.data_sources.target_resolve import target_count_message
+
         targets = target_resolve.list_target_instances()
-        enabled = [item for item in targets if item.get("enabled", True)]
+        active = [item for item in targets if item.get("active", True)]
         return response.emit(response.ok(
             "list-targets",
-            message=(f"{len(enabled)} target(s) you can address"
-                     + (f"; {len(targets) - len(enabled)} switched off (enabled: false) - listed, and nothing "
-                        "scheduled runs on them."
-                        if len(targets) != len(enabled) else ".")),
+            message=target_count_message(len(targets), len(active)),
             data={"targets": targets},
-            metrics={"target_count": len(targets), "enabled_count": len(enabled)},
+            metrics={"target_count": len(targets), "active_count": len(active)},
         ))
     if argv[0] == "run-sql":
         return _run_sql_command(argv[1:])
@@ -1491,6 +1498,10 @@ def _dispatch(argv: list[str]) -> int:
         from dbabrain.common import cli_filetransfer
 
         return cli_filetransfer.run(argv[0], argv[1:], read_request=_read_json_request)
+    if argv[0] == "build-digest":
+        from dbabrain.common import cli_build_digest
+
+        return cli_build_digest.run(argv[0], argv[1:], read_request=_read_json_request)
     if argv[0] == "file-checksum":
         from dbabrain.common import cli_filechecksum
 

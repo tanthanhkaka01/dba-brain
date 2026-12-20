@@ -27,8 +27,9 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from dbabrain.lib import interval_rates
+from dbabrain.lib import interval_rates, page_rules as rule_table
 from dbabrain.lib.coerce import as_epoch, as_float
+from dbabrain.reports.page_texts import page_rules
 
 #: What the builder reads. Also the list the reports fetch from the store — declared once here so a
 #: page cannot ask for a code this module does not know how to render.
@@ -55,22 +56,6 @@ MESSAGE_FIELDS = ("counters_since", "cpu_count", "schedulers_online", "pools_acc
                   "edition", "logical_cpus", "process_since", "db_process", "timed_statistics")
 #: Keys of a pivoted sample that are not counters.
 META_FIELDS = frozenset({"collected_at", "sources", *MESSAGE_FIELDS})
-
-#: The intervals every table is reported over. ``min_fraction`` is what a span has to reach before
-#: it may be labelled as this window — see :func:`interval_rates.window_delta`. The newest pair has
-#: no fraction because it is not claiming to cover a period; it *is* the period.
-WINDOWS: list[dict[str, Any]] = [
-    {"key": "now", "label": "latest interval", "hours": 1.0, "newest_pair": True},
-    {"key": "hour", "label": "last hour", "hours": 1.0, "min_fraction": 0.5},
-    {"key": "day", "label": "last 24 hours", "hours": 24.0, "min_fraction": 0.5},
-]
-
-#: How far back a report reads these counters. Two days covers the widest interval the
-#: pages show (24 hours) with a day of slack for a worker that fell behind, and is
-#: deliberately independent of whatever `days` window the report itself was asked for:
-#: a seven-day report would otherwise load five days of a 15-minute metric to render
-#: the same three columns.
-WORKLOAD_DAYS = 2
 
 _MB = 1024.0 * 1024.0
 
@@ -273,14 +258,14 @@ def _deltas(samples: list[dict[str, Any]], fields: list[str], *,
     if not fields or len(samples) < 2:
         return {}
     found: dict[str, dict[str, Any]] = {}
-    for window in WINDOWS:
-        if window.get("newest_pair"):
+    for window in page_rules()["windows"]:
+        if window.get("newest_only"):
             delta = interval_rates.interval_delta(
-                samples, fields=fields, max_pair_hours=window["hours"],
+                samples, fields=fields, max_pair_hours=window["seconds"] / 3600,
                 allow_partial=allow_partial)
         else:
             delta = interval_rates.window_delta(
-                samples, fields=fields, window_hours=window["hours"],
+                samples, fields=fields, window_hours=window["seconds"] / 3600,
                 min_fraction=window["min_fraction"], allow_partial=allow_partial)
         if delta:
             found[window["key"]] = delta
@@ -410,7 +395,7 @@ def _sampled(samples: list[dict[str, Any]], item: str) -> dict[str, dict[str, fl
     """A per-collection average (``item``, over ``cpu_sample_minutes``) summarised per window.
 
     Weighted by the minutes each collection covered, and refused below the fraction of the window
-    :data:`WINDOWS` asks of a counter - an hour built from two collections is half an hour.
+    ``page_rules.windows`` asks of a counter - an hour built from two collections is half an hour.
     Collections are kept when they fall *after* the window opens: each one averages the minutes
     before it, so the collection at the window's start describes the quarter before the window.
     """
@@ -426,13 +411,13 @@ def _sampled(samples: list[dict[str, Any]], item: str) -> dict[str, dict[str, fl
     stamped.sort()
     newest = stamped[-1][0]
     found: dict[str, dict[str, float]] = {}
-    for window in WINDOWS:
-        if window.get("newest_pair"):
+    for window in page_rules()["windows"]:
+        if window.get("newest_only"):
             inside = stamped[-1:]
         else:
-            inside = [entry for entry in stamped if entry[0] > newest - window["hours"] * 3600]
+            inside = [entry for entry in stamped if entry[0] > newest - window["seconds"]]
         minutes = sum(entry[2] for entry in inside)
-        if not window.get("newest_pair") and minutes < window["hours"] * 60 * window["min_fraction"]:
+        if not window.get("newest_only") and minutes < window["seconds"] / 60 * window["min_fraction"]:
             continue
         found[window["key"]] = {
             "avg": sum(entry[1] * entry[2] for entry in inside) / minutes,
@@ -594,7 +579,7 @@ def build_workload(rows: list[dict]) -> dict:
     # A window exists when the counters have one, or - on an engine whose only workload reading is
     # its CPU from the host, PostgreSQL - when the CPU rows do. Each states the span it measured.
     windows = []
-    for window in WINDOWS:
+    for window in page_rules()["windows"]:
         seconds = (counter_deltas.get(window["key"]) or {}).get("seconds")             or cpu["seconds"].get(window["key"])
         if seconds:
             windows.append({"key": window["key"], "label": window["label"], "seconds": seconds})
@@ -695,6 +680,8 @@ def build_workload(rows: list[dict]) -> dict:
         "cpu": facts,
         "cpuNote": cpu["note"],
         "windows": windows,
+        # The fleet page's one column: the graded window, the newest interval where it has none yet.
+        "shownWindows": [page_rules()["graded_window"], rule_table.newest_window(page_rules())["key"]],
         "groups": [{"name": name, "rows": groups[name]} for name in order if groups.get(name)],
         "cache": cache,
         "waits": _build_waits(wait_samples, wait_deltas),
@@ -727,10 +714,10 @@ def _build_memory(samples: list[dict[str, Any]]) -> dict:
 
     windows: list[dict[str, Any]] = []
     summaries: dict[str, dict[str, Any]] = {}
-    for window in WINDOWS:
+    for window in page_rules()["windows"]:
         summary = interval_rates.window_gauge(
-            samples, fields=fields, window_hours=window["hours"],
-            newest_only=bool(window.get("newest_pair")))
+            samples, fields=fields, window_hours=window["seconds"] / 3600,
+            newest_only=bool(window.get("newest_only")))
         if not summary:
             continue
         summaries[window["key"]] = summary
@@ -821,6 +808,7 @@ def _build_waits(samples: list[dict[str, Any]], deltas: dict[str, dict[str, Any]
         if values and any((v.get("seconds") or 0) > 0 for v in values.values()):
             waits.append({"item": item, "values": values})
 
-    rank_key = "hour" if "hour" in deltas else next(iter(deltas))
+    rules = page_rules()
+    rank_key = rules["graded_window"] if rules["graded_window"] in deltas else next(iter(deltas))
     waits.sort(key=lambda w: -((w["values"].get(rank_key) or {}).get("seconds") or 0))
-    return waits[:12]
+    return waits[:rules["table_rows"]["waits"]]

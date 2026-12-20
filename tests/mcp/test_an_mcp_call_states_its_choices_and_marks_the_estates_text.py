@@ -24,6 +24,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import run_locally_as_an_admin, whole
 
 from dbabrain.lib import mcp_calls
 from dbabrain.lib import mcp_tools as M
@@ -35,12 +36,15 @@ REPO = Path(__file__).resolve().parents[2]
 
 @pytest.fixture
 def data_dir(tmp_path):
-    """One SQL Server switched off in the inventory, one switched on."""
+    """One SQL Server switched off in the inventory, one switched on - whole records, by the record's own
+    ``active`` (a record that breaks its model is left out of the inventory, P4)."""
     (tmp_path / "db_instances.json").write_text(json.dumps({"db_instances": [
-        {"server_id": "LAB-OFF", "ip": "10.0.0.5", "port": 1433, "db_type": "sqlserver", "platform": "linux",
-         "instance_name": "MSSQLSERVER", "default_credential_name": "lab_dba", "enabled": False},
-        {"server_id": "LAB-ON", "ip": "10.0.0.6", "port": 1433, "db_type": "sqlserver", "platform": "linux",
-         "instance_name": "MSSQLSERVER", "default_credential_name": "lab_dba"},
+        whole("db_instance", {"server_id": "LAB-OFF", "ip": "10.0.0.5", "port": 1433, "db_type": "sqlserver",
+                              "platform": "linux", "instance_name": "MSSQLSERVER",
+                              "default_credential_name": "lab_dba", "active": False}),
+        whole("db_instance", {"server_id": "LAB-ON", "ip": "10.0.0.6", "port": 1433, "db_type": "sqlserver",
+                              "platform": "linux", "instance_name": "MSSQLSERVER",
+                              "default_credential_name": "lab_dba", "active": True}),
     ]}), encoding="utf-8")
     (tmp_path / "users.json").write_text(json.dumps({"database_credentials": [
         {"server_id": server_id, "db_type": "sqlserver", "credentials": [
@@ -54,6 +58,7 @@ def _node(data_dir):
     node = S.Node(data_dir=data_dir, config_path=None, settings=M.parse_mcp_tools(dict(M.DEFAULTS)),
                   reference=shared_objects.load(REPO / "data"), operations=M.operation_commands(catalogue))
     node._secrets = {"DBA_REF": "a-stored-password"}
+    run_locally_as_an_admin(node)
     return node
 
 
@@ -109,7 +114,7 @@ def test_a_store_read_is_marked_because_the_store_keeps_what_servers_said(data_d
     node = _node(data_dir)
     monkeypatch.setattr(node, "config", lambda: None)
 
-    answer = S._store_tool(node, "store-query", {"sql": "SELECT error_text FROM job_runs"})
+    answer = S._store_tool(node, "store-query", {"sql": "SELECT error_text FROM job_runs"}, admin=True)
 
     assert next(iter(answer)) == M.UNTRUSTED_FIELD
 

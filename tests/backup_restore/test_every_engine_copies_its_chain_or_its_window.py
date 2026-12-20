@@ -7,10 +7,13 @@ took their chain, SQL Server always took the whole directory.
 
 The rule now, the same for every engine and both ways to a target:
 
-* ``chain`` - the backups the restore applies. SQL Server: each database's newest FULL, its newest
-  DIFF and the LOGs after them - never ``_cert/`` (0.37.0: the certificate is imported from
-  dbabrain's vault). PostgreSQL: the newest ``_FULL``, its ``_INCR``s and
-  ``wal/``. Oracle: the pieces RMAN names.
+* ``chain`` - the backups the restore applies - never ``_cert/`` (0.37.0: the certificate is imported from
+  dbabrain's vault). Oracle: the pieces RMAN names. PostgreSQL and SQL Server: never chosen by ``common`` since
+  2.2.0 (1.592) - the restore reads the chain by LSN from the catalog (``lib.restore.position_chain``) and states
+  it as ``include``: PostgreSQL's bases and WAL segments, SQL Server's full, differential and logs per database;
+  asked for either ``chain``, ``common`` refuses (the operator, 2026-12-14: *remove the rule by name*; drill 5 of
+  ORD 531 copied a SQL Server log by its name that ended where its differential ended). An Oracle RMAN restore states its chain read by SCN
+  the same way; the RMAN rule below is ``common``'s, for a request that asks it for a ``chain``.
 * ``window`` - the chain AND every other file the source wrote in ``copy_recent_hours``: every
   restore point of the window, never fewer backups than the chain.
 * a point in time copies everything, in either mode.
@@ -166,7 +169,9 @@ class _Source:
         self._sftp = _tree(root, layout)
 
     def open_stream(self, command, timeout_seconds=None):
-        if "rman target" in command:                       # Oracle: the preview names pieces
+        if "v$backup_redolog" in command:                  # Oracle: no log backup to stop at
+            text = '{"next_change":null}\n'
+        elif "rman target" in command:                     # Oracle: the preview names pieces
             text = "".join(f"  Piece Name: {ORACLE_DIR}/{name}\n" for name in ORACLE_CHAIN)
         elif "v$backup_piece" in command:                  # Oracle: the catalog from that L0 on
             text = "".join(f"{ORACLE_DIR}/{name}\n" for name in ORACLE_CHAIN)
@@ -190,14 +195,18 @@ class _Target:
 
 
 def _copied(engine: str, layout: dict[str, float], *, selection: str,
-            point_in_time: str = "") -> list[str]:
+            point_in_time: str = "", include: tuple[str, ...] | None = None) -> list[str]:
     """The files one copy moves onto an empty staging: the chain read on the source, then what
     ``prepare_staging`` answers as still to travel with the window - the list ``copy-files`` is
     handed (0.38.0; until then the same selection was streamed by ``copy-backup-dir`` itself)."""
     root = ORACLE_DIR if engine == "oracle" else "/src"
     source = _Source(root, layout)
-    include = backup_copy.chain_include(engine, source, source_dir=root, backup_dir=root,
-                                        container="ORACLE_LAB", point_in_time=point_in_time)
+    # PostgreSQL's and SQL Server's chains are stated by the restore, read by LSN (2.2.0); RMAN is asked here.
+    if include is None:
+        include = (PG_STATED if engine == "postgresql"
+                   else tuple(sorted(SQL_AT_THE_MOMENT if point_in_time else SQL_CHAIN)) if engine == "sqlserver"
+                   else backup_copy.chain_include(engine, source, source_dir=root, backup_dir=root,
+                                                  container="ORACLE_LAB", point_in_time=point_in_time))
     prepared = backup_copy.prepare_staging(
         source_session=source, source_dir=root, target_session=_Target(), target_dir="/dst",
         include=include, window_since=(NOW - WINDOW * HOURS) if selection == "window" else None)
@@ -213,12 +222,25 @@ def _within(layout: dict[str, float], hours: float) -> set[str]:
 # --------------------------------------------------------------------------- #
 # PostgreSQL
 # --------------------------------------------------------------------------- #
-PG_CHAIN = {rel for rel in POSTGRESQL
-            if "20261003T050007Z_FULL" in rel or "20261003T051015Z_INCR" in rel or rel.startswith("wal/")}
+#: What a restore states for this layout when the catalog's LSNs name the newest full, its incremental and
+#: the one segment from the incremental's start - held by tests/lib/test_a_restore_copies_the_chain_its_
+#: positions_name.py.
+PG_STATED = ("base/20261003T050007Z_FULL/", "base/20261003T051015Z_INCR/", "wal/000000010000000000000043")
+PG_CHAIN = {rel for rel in POSTGRESQL if rel.startswith(PG_STATED)}
 
 
-def test_postgresql_chain_moves_the_newest_full_its_incremental_and_the_wal():
-    assert _copied("postgresql", POSTGRESQL, selection="chain") == sorted(PG_CHAIN)
+def test_postgresql_moves_exactly_the_chain_its_restore_states_and_no_other_wal():
+    moved = _copied("postgresql", POSTGRESQL, selection="chain")
+
+    assert moved == sorted(PG_CHAIN)
+    assert "wal/000000010000000000000042" not in moved, "wal/ never travels whole"
+
+
+@pytest.mark.parametrize("moment", ["", "2026-10-03 03:45:00 +00:00"])
+def test_common_never_chooses_a_postgresql_chain_from_the_names(moment):
+    source = _Source("/src", POSTGRESQL)
+    with pytest.raises(backup_copy.ChainUnknownError, match="read by LSN from the backup catalog"):
+        backup_copy.chain_include("postgresql", source, source_dir="/src", point_in_time=moment)
 
 
 def test_postgresql_window_adds_every_backup_of_the_window_to_the_chain():
@@ -232,16 +254,20 @@ def test_postgresql_window_adds_every_backup_of_the_window_to_the_chain():
 # --------------------------------------------------------------------------- #
 # SQL Server (a copy to another machine)
 # --------------------------------------------------------------------------- #
+#: Before the newest full: the 03:00Z chain, its logs to the first one past the moment (03:45Z).
+SQL_AT_THE_MOMENT = {"LABTEST/FULL/LABTEST_FULL_20261003_030012Z.bak", "LABTEST/LOG/LABTEST_LOG_20261003_032001Z.trn",
+                     "LABTEST/LOG/LABTEST_LOG_20261003_043006Z.trn"}
 SQL_CHAIN = {"LABTEST/FULL/LABTEST_FULL_20261003_050004Z.bak",
              "LABTEST/DIFF/LABTEST_DIFF_20261003_051012Z.bak",
              "LABTEST/LOG/LABTEST_LOG_20261003_052026Z.trn",
              "LABTEST/LOG/LABTEST_LOG_20261003_052519Z.trn"}
 
 
-def test_sqlserver_chain_moves_the_newest_full_diff_the_logs_after_and_never_the_certificate():
+def test_sqlserver_chain_moves_exactly_the_chain_its_restore_states_and_never_the_certificate():
     """It took the whole directory until 2026-10-03, whatever the entry asked for. The certificate
     travelled with it until 0.37.0 - the operator: kept in dbabrain, copied by its own command,
-    never with the backups."""
+    never with the backups. The chain is the one read by LSN (held by tests/lib/test_a_restore_copies_the_
+    chain_its_positions_name.py)."""
     assert _copied("sqlserver", SQLSERVER, selection="chain") == sorted(SQL_CHAIN)
 
 
@@ -249,7 +275,7 @@ def test_a_whole_directory_copy_never_carries_the_certificate_or_its_key():
     flat = {"APPDB_20261003_050000Z.bak": 0.5, "_cert/db_ops_backup_cert.cer": 13.0,
             "_cert/db_ops_backup_cert.pvk": 13.0, "stray.pvk": 1.0, "old/_CERT/x.cer": 1.0}
 
-    assert _copied("sqlserver", flat, selection="chain") == ["APPDB_20261003_050000Z.bak"]
+    assert _copied("sqlserver", flat, selection="window", include=()) == ["APPDB_20261003_050000Z.bak"]
 
 
 def test_sqlserver_window_adds_every_backup_of_the_window_to_the_chain():
@@ -260,22 +286,13 @@ def test_sqlserver_window_adds_every_backup_of_the_window_to_the_chain():
     assert "LABTEST/FULL/LABTEST_FULL_20261003_030012Z.bak" not in moved
 
 
-def test_sqlserver_a_database_with_no_full_is_copied_whole():
-    """The chain cannot be settled without a FULL; a narrowed copy that guessed would fail the
-    restore, a whole one only costs time - and the other database still gets its chain."""
-    layout = {**SQLSERVER, "ORPHAN/LOG/ORPHAN_LOG_20261003_052000Z.trn": 0.1,
-              "ORPHAN/DIFF/ORPHAN_DIFF_20261003_040000Z.bak": 1.5}
-
-    moved = _copied("sqlserver", layout, selection="chain")
-
-    assert moved == sorted(SQL_CHAIN | {"ORPHAN/LOG/ORPHAN_LOG_20261003_052000Z.trn",
-                                        "ORPHAN/DIFF/ORPHAN_DIFF_20261003_040000Z.bak"})
-
-
-def test_sqlserver_a_layout_without_full_diff_log_folders_is_copied_whole():
-    flat = {"APPDB_20261003_050000Z.bak": 0.5, "APPDB_20261002_050000Z.bak": 24.5}
-
-    assert _copied("sqlserver", flat, selection="chain") == sorted(flat)
+@pytest.mark.parametrize("moment", ["", "2026-10-03 03:45:00 +00:00"])
+@pytest.mark.parametrize("layout", [SQLSERVER, {"APPDB_20261003_050000Z.bak": 0.5}])
+def test_common_never_chooses_a_sql_server_chain_from_the_names(moment, layout):
+    """Neither from the ``FULL|DIFF|LOG`` folders and the stamps in the names, nor - a layout it could not read -
+    by copying the whole folder, as it did until 2.2.0."""
+    with pytest.raises(backup_copy.ChainUnknownError, match="read by LSN from the backup catalog"):
+        backup_copy.chain_include("sqlserver", _Source("/src", layout), source_dir="/src", point_in_time=moment)
 
 
 # --------------------------------------------------------------------------- #
@@ -298,7 +315,7 @@ def test_oracle_chain_reaches_back_to_the_level_0_the_newest_log_can_recover(mon
         def open_stream(self, command, timeout_seconds=None):
             asked.append(command)
             if "v$backup_redolog" in command:            # the newest log backup in the directory
-                text = "   2898894\n"
+                text = '{"next_change":2898894}\n'
             elif "rman target" in command:                # the level 0 RMAN would use up to there
                 piece = older_l0 if "UNTIL SCN 2898894" in command else newer_l0
                 text = f"  Piece Name: {ORACLE_DIR}/{piece}\n"
@@ -312,6 +329,29 @@ def test_oracle_chain_reaches_back_to_the_level_0_the_newest_log_can_recover(mon
 
     assert any("RESTORE DATABASE UNTIL SCN 2898894 PREVIEW" in command for command in asked)
     assert set(include) == {older_l0, newer_l0}
+
+
+@pytest.mark.parametrize("answer, until", [
+    ('{"next_change":2898894}\n', 2898894),
+    ('{"next_change":null}\n', None),
+])
+def test_the_newest_log_scn_is_the_sources_declared_answer(answer, until):
+    class _Source:
+        def open_stream(self, command, timeout_seconds=None):
+            return None, _Out(answer), None
+
+    assert backup_copy._oracle_newest_log_scn(_Source(), "ORACLE_LAB", ORACLE_DIR) == until
+
+
+@pytest.mark.parametrize("answer", ["   2.898894E+06\n", "   2898894\n", "ORA-01034: ORACLE not available\n", ""])
+def test_a_newest_log_scn_not_given_as_its_object_leaves_the_chain_unknown(answer):
+    # 2.2, 1.615: a line of digits was the SCN; E-notation (a NUMWIDTH too narrow) or an error read as "no log".
+    class _Source:
+        def open_stream(self, command, timeout_seconds=None):
+            return None, _Out(answer), None
+
+    with pytest.raises(backup_copy.ChainUnknownError, match="did not say which SCN"):
+        backup_copy._oracle_newest_log_scn(_Source(), "ORACLE_LAB", ORACLE_DIR)
 
 
 def test_no_sql_sent_through_printf_carries_a_format_character():
@@ -336,26 +376,14 @@ def test_oracle_window_adds_every_piece_of_the_window_to_the_chain():
 # A point in time: the chain that reaches the moment (0.39.0, 1.360), in either mode
 # --------------------------------------------------------------------------- #
 MOMENT = "2026-10-03 03:45:00 +00:00"
-#: Before the newest full: the 03:00Z chain. SQL Server's logs run to the first one past the moment.
-CHAIN_AT_THE_MOMENT = {
-    "postgresql": {"base/20261003T030018Z_FULL/backup_manifest", "base/20261003T030018Z_FULL/global/pg_control",
-                   "base/20261003T031022Z_INCR/backup_manifest", "base/20261003T031022Z_INCR/global/pg_control",
-                   "wal/000000010000000000000041", "wal/000000010000000000000042",
-                   "wal/000000010000000000000043"},
-    "sqlserver": {"LABTEST/FULL/LABTEST_FULL_20261003_030012Z.bak", "LABTEST/LOG/LABTEST_LOG_20261003_032001Z.trn",
-                  "LABTEST/LOG/LABTEST_LOG_20261003_043006Z.trn"},
-}
-
-
 @pytest.mark.parametrize("selection", ["chain", "window"])
-@pytest.mark.parametrize("engine,layout", [("postgresql", POSTGRESQL), ("sqlserver", SQLSERVER)])
-def test_a_point_in_time_copies_the_chain_that_reaches_the_moment(engine, layout, selection):
+def test_a_point_in_time_copies_the_chain_that_reaches_the_moment(selection):
     """It copied the whole directory - from the repository every file of every chain, where one newest
-    log not yet sealed refused the run. Now the newest full at or before the moment and what follows
-    it up to the moment; a window still adds its own files. Never the certificate (0.37.0)."""
-    moved = set(_copied(engine, layout, selection=selection, point_in_time=MOMENT))
+    log not yet sealed refused the run. Now the chain its restore read by LSN to the moment; a window still adds
+    its own files. Never the certificate (0.37.0)."""
+    moved = set(_copied("sqlserver", SQLSERVER, selection=selection, point_in_time=MOMENT))
 
-    expected = CHAIN_AT_THE_MOMENT[engine] | (_within(layout, WINDOW) if selection == "window" else set())
+    expected = SQL_AT_THE_MOMENT | (_within(SQLSERVER, WINDOW) if selection == "window" else set())
     assert moved == expected
     assert not any(rel.startswith("_cert/") for rel in moved)
 
@@ -366,11 +394,6 @@ def test_an_oracle_point_in_time_still_copies_the_whole_directory(selection):
     moved = _copied("oracle", ORACLE, selection=selection, point_in_time=MOMENT)
 
     assert moved == sorted(ORACLE)
-
-
-def test_a_moment_before_every_full_has_no_chain_to_copy():
-    with pytest.raises(backup_copy.ChainUnknownError, match="at or before the moment"):
-        _copied("postgresql", POSTGRESQL, selection="chain", point_in_time="2026-10-03 02:00:00 +00:00")
 
 
 @pytest.mark.parametrize("engine,layout", [("postgresql", POSTGRESQL), ("sqlserver", SQLSERVER),
@@ -409,17 +432,21 @@ def test_a_script_entry_reads_its_copy_selection_and_refuses_a_misspelling():
         _parsed(copy_selection="windows")
 
 
-@pytest.mark.parametrize("selection,hours,asks_chain,window_hours", [
+@pytest.mark.parametrize("selection,hours,by_position,window_hours", [
     ("chain", 24, True, None),
     ("window", 6, True, 6),
     ("window", 0, False, None),       # a window with no limit is the whole directory
 ])
-def test_the_copy_asks_common_for_the_chain_and_the_window_the_entry_chose(
-        monkeypatch, selection, hours, asks_chain, window_hours):
+def test_the_copy_states_the_chain_read_by_position_and_the_window_the_entry_chose(
+        monkeypatch, selection, hours, by_position, window_hours):
     from dbabrain.backup_restore import restore_script
+    from dbabrain.lib.restore.position_chain import Chosen
 
     job = _parsed(copy_selection=selection, copy_recent_hours=hours)
-    chain = ["base/20261003T050007Z_FULL", "wal/"]
+    chain = ["base/20261003T050007Z_FULL/", "wal/000000010000000000000043"]
+    monkeypatch.setattr(restore_script, "_position_chain", lambda *_a, **_k: Chosen(
+        engine="postgresql", include=tuple(chain), paths=(), members=("20261003T050007Z_FULL",), logs=1,
+        first_log="000000010000000000000043", last_log="000000010000000000000043", reached=False, said="by LSN"))
     sent: list[tuple[str, dict]] = []
 
     def run(command, request, **_kw):
@@ -440,23 +467,8 @@ def test_the_copy_asks_common_for_the_chain_and_the_window_the_entry_chose(
     assert [command for command, _request in sent] == ["prepare-staging", "prepare-staging", "finish-staging"]
     plan, staged = sent[0][1], sent[1][1]
     assert plan["plan_only"] is True and "plan_only" not in staged
-    if asks_chain:
-        assert plan["chain"] == {"db_type": "postgresql", "backup_dir": "/opt/db_ops/backup/PG",
-                                 "container": "", "point_in_time": ""}
-        assert "include" not in plan, "stated beside it, an include would be what the command reads"
-    else:
-        assert "chain" not in plan and plan["include"] == []
-    # The chain is read once, with the plan (RMAN's preview is not cheap), and stated from then on.
-    assert "chain" not in staged
-    assert staged["include"] == out["include"] == (chain if asks_chain else [])
+    # Never asked of common's layout rule: the chain is the catalog's, stated.
+    assert "chain" not in plan and "chain" not in staged
+    assert plan["include"] == staged["include"] == out["include"] == (chain if by_position else [])
     assert plan.get("window_hours") == staged.get("window_hours") == window_hours
     assert out["copy_selection"] == selection
-
-
-def test_a_sql_server_moment_before_every_full_is_refused_with_the_earliest_point():
-    """It copied the whole directory instead (198 files on the first try, 2026-11-13) and the dry run
-    said it would run; the restore then failed on the first database. The answer names where each
-    database's restorable time begins (0.39.0, 1.363)."""
-    with pytest.raises(backup_copy.ChainUnknownError,
-                       match=r"no FULL at or before the moment for LABTEST .* oldest FULL ends 2026-10-03T03:00:12Z"):
-        _copied("sqlserver", SQLSERVER, selection="chain", point_in_time="2026-10-03 02:00:00 +00:00")

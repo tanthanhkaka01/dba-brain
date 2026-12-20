@@ -66,7 +66,7 @@ def _envelope(**over) -> str:
 @pytest.mark.parametrize("step", ALL_STEPS)
 def test_each_step_runs_its_own_cli_command(step: str, monkeypatch) -> None:
     recorder = _Recorder(stdout=_envelope())
-    monkeypatch.setattr(restore_by_id.subprocess, "run", recorder)
+    monkeypatch.setattr(subprocess, "run", recorder)
 
     restore_by_id._execute(step, {"target": "X"})
 
@@ -77,7 +77,7 @@ def test_each_step_runs_its_own_cli_command(step: str, monkeypatch) -> None:
 def test_the_request_goes_in_on_stdin_not_argv(monkeypatch) -> None:
     """A restore request carries resolved passwords; argv is readable by anyone running ``ps``."""
     recorder = _Recorder(stdout=_envelope())
-    monkeypatch.setattr(restore_by_id.subprocess, "run", recorder)
+    monkeypatch.setattr(subprocess, "run", recorder)
     request = {"target": "X", "password": "hunter2"}
 
     restore_by_id._execute("restore-full", request)
@@ -88,14 +88,14 @@ def test_the_request_goes_in_on_stdin_not_argv(monkeypatch) -> None:
 
 def test_the_caller_gets_the_data_the_command_answered_with(monkeypatch) -> None:
     """The CLI wraps what these functions always returned; unwrapping keeps every caller working."""
-    monkeypatch.setattr(restore_by_id.subprocess, "run",
+    monkeypatch.setattr(subprocess, "run",
                         _Recorder(stdout=_envelope(data={"ok": True, "restored": 3})))
 
     assert restore_by_id._execute("restore-full", {}) == {"ok": True, "restored": 3}
 
 
 def test_a_failed_step_raises_with_the_reason(monkeypatch) -> None:
-    monkeypatch.setattr(restore_by_id.subprocess, "run", _Recorder(
+    monkeypatch.setattr(subprocess, "run", _Recorder(
         stdout=_envelope(success=False, error="backup file not found", data={}), returncode=1))
 
     with pytest.raises(restore_by_id.RestoreByIdError, match="backup file not found"):
@@ -105,7 +105,7 @@ def test_a_failed_step_raises_with_the_reason(monkeypatch) -> None:
 def test_output_that_is_not_json_raises_and_quotes_what_was_printed(monkeypatch) -> None:
     """A crashed command must not read as an empty result — that is a restore reporting success
     having done nothing."""
-    monkeypatch.setattr(restore_by_id.subprocess, "run", _Recorder(
+    monkeypatch.setattr(subprocess, "run", _Recorder(
         stdout="Traceback (most recent call last):", returncode=1, stderr="ImportError: boom"))
 
     with pytest.raises(restore_by_id.RestoreByIdError, match="ImportError: boom"):
@@ -116,7 +116,7 @@ def test_a_command_that_cannot_start_raises(monkeypatch) -> None:
     def _explode(*_args, **_kwargs):
         raise OSError("no interpreter")
 
-    monkeypatch.setattr(restore_by_id.subprocess, "run", _explode)
+    monkeypatch.setattr(subprocess, "run", _explode)
 
     with pytest.raises(restore_by_id.RestoreByIdError, match="could not run"):
         restore_by_id._execute("restore-full", {})
@@ -126,7 +126,7 @@ def test_an_unknown_step_is_refused_before_anything_runs(monkeypatch) -> None:
     def _explode(*_args, **_kwargs):  # pragma: no cover - must never be reached
         raise AssertionError("an unknown step must not reach subprocess")
 
-    monkeypatch.setattr(restore_by_id.subprocess, "run", _explode)
+    monkeypatch.setattr(subprocess, "run", _explode)
 
     with pytest.raises(restore_by_id.RestoreByIdError, match="unknown step"):
         restore_by_id._execute("restore-everything", {})
@@ -142,7 +142,7 @@ def test_no_deadline_is_imposed_here(monkeypatch) -> None:
         captured.update(kwargs)
         return recorder(argv, **kwargs)
 
-    monkeypatch.setattr(restore_by_id.subprocess, "run", _capture)
+    monkeypatch.setattr(subprocess, "run", _capture)
     restore_by_id._execute("restore-full", {})
 
     assert captured.get("timeout") is None

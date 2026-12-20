@@ -12,7 +12,10 @@ finishes an upgrade step — so a real statement is run against it.
 
 from __future__ import annotations
 
-from dbabrain.lib import errors
+import json
+
+from dbabrain.lib import errors, oracle_state, pg_recovery
+from dbabrain.lib.declared import declared
 import shlex
 from typing import Any
 
@@ -59,6 +62,7 @@ def _state_timeout(request: dict[str, Any]) -> int:
     return value
 
 
+@declared(answers="output_verify_restore")
 def verify(request: dict[str, Any]) -> dict[str, Any]:
     """Check restored databases. Returns per-database rows; never raises for a bad verdict."""
     db_type = str(request.get("db_type") or "").strip().lower()
@@ -224,10 +228,6 @@ def _sqlserver_checkdb(target: dict[str, Any], name: str, detail: str, *, timeou
     return True, f"{detail}; DBCC CHECKDB clean"
 
 
-_ORACLE_SQL = ("set heading off feedback off pagesize 0\n"
-               "select open_mode from v$database;\nselect count(*) from dual;\nexit\n")
-
-
 def _oracle(request: dict[str, Any]) -> dict[str, Any]:
     host = parse_host(request.get("host"))
     # **Which instance.** `sqlplus / as sysdba` connects to whatever ORACLE_SID the login shell
@@ -237,22 +237,25 @@ def _oracle(request: dict[str, Any]) -> dict[str, Any]:
     # the SID (`restore_by_id` passes `oracle_sid`); this one was not, until 2026-09-19.
     sid = str(request.get("oracle_sid") or "").strip()
     prefix = f"ORACLE_SID={shlex.quote(sid)} " if sid else ""
+    home = str(request.get("oracle_home") or "").strip()
+    if home:
+        # On the host itself (2.2.0): an SSH command's shell reads no profile - the home is stated.
+        prefix = (f"ORACLE_HOME={shlex.quote(home)} PATH={shlex.quote(home.rstrip('/') + '/bin')}:$PATH " + prefix)
+    # The instance's own JSON state (2.2, 1.615), declared in the reference: open_mode used to be found by
+    # searching the text for "READ WRITE", and a line of any other output holding those words answered for it.
     result = run(host,
-                 "printf %s " + shlex.quote(_ORACLE_SQL) + f" | {prefix}sqlplus -s -L / as sysdba",
+                 "printf %s " + shlex.quote(oracle_state.SCRIPT) + f" | {prefix}sqlplus -s -L / as sysdba",
                  timeout=_state_timeout(request))
-    text = " ".join(result["stdout"].split())
-    open_mode = "UNKNOWN"
-    for mode in ("READ WRITE", "READ ONLY", "MOUNTED"):
-        if mode in text.upper():
-            open_mode = mode
-            break
+    state = oracle_state.read(result["stdout"])
+    database = state["database"]
+    open_mode = database["open_mode"] if database is not None else None
     # Mounted is exactly the trap: RMAN finished, the instance is up, and the database is not open.
-    answered = open_mode in {"READ WRITE", "READ ONLY"} and "ORA-" not in text
-    detail = _detail(result, text)
+    answered = result["exit_code"] == 0 and open_mode in {"READ WRITE", "READ ONLY"}
+    detail = _detail(result, json.dumps(state) if database is not None else " ".join(result["stdout"].split()))
     if answered and request.get("consistency"):
         answered, detail = _oracle_validate(host, prefix, detail, timeout=_consistency_limits(request)[0])
     return _verdict([{"database_name": str(request.get("database_name") or request.get("database") or sid or "instance"),
-                      "state": open_mode, "ok": answered, "detail": detail}])
+                      "state": open_mode, "ok": answered, "detail": detail, "oracle_state": state}])
 
 
 _ORACLE_VALIDATE = "VALIDATE CHECK LOGICAL DATABASE;" + chr(10) + "exit" + chr(10)
@@ -289,12 +292,14 @@ def _postgresql(request: dict[str, Any]) -> dict[str, Any]:
     # day and for the same reason.
     port = str(request.get("port") or "").strip()
     port_option = f"-p {shlex.quote(port)} " if port else ""
-    command = (f"psql -U {shlex.quote(user)} {port_option}-tAX "
-               "-c 'select pg_is_in_recovery()' -c 'select count(*) from pg_database' 2>&1")
+    # The state is the query's own JSON object (lib.pg_recovery, 2.2, 1.614): a WARNING on connecting came
+    # before a bare `t`, and a cluster still in recovery would have read ACCEPTING.
+    command = f"psql -U {shlex.quote(user)} {port_option}-tAXq -c {shlex.quote(pg_recovery.SQL)}"
     result = run(host, command, timeout=_state_timeout(request))
-    text = " ".join(result["stdout"].split())
-    reached = result["exit_code"] == 0
-    in_recovery = reached and text.lower().startswith("t")
+    recovery = pg_recovery.answered(result)
+    text = " ".join(((result.get("stderr") or "") + " " + (result["stdout"] or "")).split())
+    reached = result["exit_code"] == 0 and recovery is not None
+    in_recovery = reached and recovery["in_recovery"] is True
     answered = reached and not in_recovery
     # **A state is only claimed when something answered.** This read
     # `"IN RECOVERY" if in_recovery else "ACCEPTING"`, which has no branch for "the question was
@@ -316,7 +321,9 @@ def _postgresql(request: dict[str, Any]) -> dict[str, Any]:
         limit, jobs = _consistency_limits(request)
         answered, detail = _postgresql_amcheck(host, user, port_option, detail, timeout=limit, jobs=jobs)
     return _verdict([{"database_name": str(request.get("database_name") or request.get("database") or "cluster"),
-                      "state": state, "ok": answered, "detail": detail}])
+                      "state": state, "ok": answered, "detail": detail,
+                      # The server's own answer, as it gave it - booleans and a count, not a word.
+                      "recovery": recovery}])
 
 
 def _postgresql_amcheck(host: Any, user: str, port_option: str, detail: str, *, timeout: int,

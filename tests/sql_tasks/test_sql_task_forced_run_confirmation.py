@@ -111,11 +111,12 @@ def task(tmp_path):
         "output": {"format": "plain", "telegram_chat": "sql", "chat_id": ""},
         "notify": {
             "logging_on_run": {"enabled": False, "telegram_chat": "sql"},
-            "alert_on_error": {"enabled": False, "telegram_chat": "sql"},
+            "alert_on_warning": {"enabled": False, "telegram_chat": "sql"}, "alert_on_error": {"enabled": False, "telegram_chat": "sql"},
         },
     }
+    # The delivery is the target's: a command states none (its model refuses the keys since P4).
     (data_dir / "sql_commands.json").write_text(json.dumps({"sql_commands": [{
-        **delivery, "sql_id": 9, "sql_code": "PAYROLL", "sql_name": "recalculate today",
+        "sql_id": 9, "sql_code": "PAYROLL", "display_name": "recalculate today",
         "db_type": "sqlserver", "script_type": "single", "script_path": "sql/tasks/payroll.sql",
         "active": False,
     }]}), encoding="utf-8")

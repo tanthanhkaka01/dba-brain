@@ -14,6 +14,10 @@
 --
 -- pg_ls_archive_statusdir() is granted to pg_monitor; a login without it gets an OK row saying the
 -- backlog was not read, never an error that loses the archiver row. 10 - 11 run 083 instead.
+-- The call is made inside query_to_xml, from its text: PostgreSQL checks EXECUTE on every function
+-- of a plan when the plan starts, a sub-select in a CASE branch that never runs included, so the
+-- CASE alone failed the whole statement with 42501 (ORD 535 FIX-01, 2026-12-14, a login without
+-- pg_monitor on 18.6). A query in a string is planned only when the branch calls it.
 WITH params AS (
     SELECT
         900 AS ready_warning_seconds,
@@ -24,10 +28,12 @@ readable AS (
 ),
 ready AS (
     SELECT rd.ok,
-           CASE WHEN rd.ok THEN (SELECT count(*) FROM pg_ls_archive_statusdir() AS f
-                                 WHERE f.name LIKE '%.ready') END AS files,
-           CASE WHEN rd.ok THEN (SELECT min(f.modification) FROM pg_ls_archive_statusdir() AS f
-                                 WHERE f.name LIKE '%.ready') END AS oldest
+           CASE WHEN rd.ok THEN (xpath('/table/row/n/text()', query_to_xml(
+                'SELECT count(*) AS n FROM pg_ls_archive_statusdir() AS f WHERE f.name LIKE ''%.ready''',
+                false, false, '')))[1]::text::bigint END AS files,
+           CASE WHEN rd.ok THEN (xpath('/table/row/t/text()', query_to_xml(
+                'SELECT min(f.modification) AS t FROM pg_ls_archive_statusdir() AS f WHERE f.name LIKE ''%.ready''',
+                false, false, '')))[1]::text::timestamptz END AS oldest
     FROM readable AS rd
 )
 SELECT 'archiver' AS metric_item, a.failed_count::text AS metric_value, 'count' AS metric_unit,
@@ -50,9 +56,14 @@ SELECT 'archive_backlog' AS metric_item,
             ELSE 'archive_mode=' || current_setting('archive_mode') ||
                  ', ready_files=' || r.files ||
                  ', oldest_ready_age_seconds=' ||
-                 COALESCE(GREATEST(0, EXTRACT(EPOCH FROM clock_timestamp() - r.oldest))::bigint::text, 'none') ||
+                 -- GREATEST ignores a NULL: GREATEST(0, NULL) is 0, which said "0 s" for no file at all.
+                 COALESCE((CASE WHEN r.oldest IS NOT NULL
+                                THEN GREATEST(0, EXTRACT(EPOCH FROM clock_timestamp() - r.oldest)) END)::bigint::text,
+                          'none') ||
                  ', last_archived_age_seconds=' ||
-                 COALESCE((SELECT GREATEST(0, EXTRACT(EPOCH FROM clock_timestamp() - last_archived_time))::bigint
+                 COALESCE((SELECT (CASE WHEN last_archived_time IS NOT NULL
+                                        THEN GREATEST(0, EXTRACT(EPOCH FROM clock_timestamp() - last_archived_time))
+                                   END)::bigint
                            FROM pg_stat_archiver)::text, 'never') ||
                  ', warning_at_seconds=' || p.ready_warning_seconds ||
                  ', critical_at_seconds=' || p.ready_critical_seconds

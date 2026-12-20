@@ -25,7 +25,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import landing_of
+from conftest import landing_of, restore_entry
 from dbabrain.backup_restore import events, restore_by_id, restore_script
 from dbabrain.common import backup_copy, cli_restorestep
 from dbabrain.common import backup_copy as transfer
@@ -166,7 +166,8 @@ def plan(monkeypatch):
 
     def listing_(request):
         calls.append(("list", request))
-        full = [{"path": "/in/DB/FULL/f.bak", "database_name": "DB", "kind": "full"}]
+        full = [{"path": "/in/DB/FULL/f.bak", "database_name": "DB", "kind": "full", "first_lsn": 100,
+                 "last_lsn": 200, "checkpoint_lsn": 150}]
         return {"files": full if "full" in request.get("kinds", []) else [],
                 "newest_finished_at": "2026-09-24T10:00:00"}
 
@@ -252,22 +253,22 @@ def test_env_mssql_port_overrides_the_inventory(plan):
     assert steps[1]["request"]["target"]["port"] == 1533
 
 
-def test_a_step_run_while_planning_is_recorded_not_repeated(monkeypatch):
+def test_a_step_run_while_planning_is_recorded_not_repeated(monkeypatch, restore_targets_are_lab):
     ran = []
-    job = SimpleNamespace(hash_timeout_seconds=3600, checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="R", db_type="sqlserver", env_secrets={}, is_remote=False, label="L",
-                          landing=landing_of())
+    job = restore_entry(restore_id="R", is_remote=False, label="L", landing=landing_of())
     monkeypatch.setattr(restore_script, "load_script_restores", lambda _p=None: [job])
     monkeypatch.setattr(restore_by_id, "_host_block", lambda j, **_: {"host": "h"})
     monkeypatch.setattr(restore_by_id, "assert_target_is_not_source", lambda *a, **k: None)
     monkeypatch.setitem(restore_by_id._PLANNERS, "sqlserver", lambda *a, **k: [
         {"op": "restore-key", "request": {}, "done": True},
-        {"op": "restore-full", "request": {}}])
+        {"op": "restore-full", "request": {"backup_path": "/in/DB/FULL/f.bak"}},
+        {"op": "verify-restore", "request": {}}])
     monkeypatch.setattr(restore_by_id, "_execute", lambda op, request: ran.append(op) or {"ok": True})
 
     outcome = restore_by_id.restore_by_id({"restore_id": "R"})
 
-    assert ran == ["restore-full"]
-    assert [s["step"] for s in outcome["steps"]] == ["restore-key", "restore-full"]
+    assert ran == ["restore-full", "verify-restore"]
+    assert [s["step"] for s in outcome["steps"]] == ["restore-key", "restore-full", "verify-restore"]
 
 
 # --------------------------------------------------------------------------- #

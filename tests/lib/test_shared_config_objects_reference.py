@@ -70,15 +70,11 @@ def test_the_eighteen_shared_objects_are_described_and_nothing_else_is(reference
         # 0.34.0: how a restore proves each staged file - copy_max_retry, mandatory on every entry.
         "integrity",
         # 0.22.0: the records a person edits by hand or through a registrar.
-        "sql_command", "sql_target", "db_instance", "telegram_support_command",
+        "sql_command", "sql_target", "db_instance", "dbabrain_node", "telegram_support_command",
         "telegram_cli_execute", "metric_definition", "metric_variant",
         # 0.22.0, second pass: the logins, the Telegram chats and people, the reports, the console.
         "database_credential_group", "database_credential", "remote_credential_group",
         "remote_credential", "telegram_group", "telegram_user", "report_entry", "webhost_app",
-        # 0.22.0, third pass: every file the data catalogue calls `config`.
-        "restore_source", "restore_target",
-        # 0.24.1: where an SMB restore reads dbabrain's own backup certificate.
-        "restore_backup_certificate",
         # 0.25.0: a restore's space_check, which a restore entry carried and nothing described.
         "restore_space_check",
         "docker_db_connection", "store_config", "store_sqlite",
@@ -106,7 +102,16 @@ def test_the_eighteen_shared_objects_are_described_and_nothing_else_is(reference
         # 0.34.0: the AI assistant in Telegram - its settings, a model's price, a user switched on.
         "ai_assist_settings", "ai_assist_price", "ai_assist_user",
         # 0.38.0: the MCP server for Claude - its terms.
-        "mcp_tools_settings"]
+        "mcp_tools_settings",
+        # 2.6.0.2: the store tables read below the admin level, by group, and the rows of them held back.
+        "store_table_group", "store_held_rows",
+        # 2.3 (2.3.0.1): who may call through the relay - users, roles, grants and the servers a grant reaches.
+        "mcp_users_settings", "mcp_role", "mcp_user", "mcp_grant", "mcp_server_selector",
+        # 2.2 (1.637): the command line a restore over MCP starts - configuration, not code (rules R42).
+        "mcp_restore_entry_command", "mcp_restore_conditional_args",
+        # 2.5.0 (2.2.0.5): the step lists of every backup and restore kind - the seed, a step, a kind, its match,
+        # a step at its number - and one step of one run.
+        "flow_steps_seed", "flow_step", "flow_kind", "flow_kind_match", "flow_kind_step", "run_step"]
 
 
 def test_every_entry_states_its_shape_before_a_reader_has_to_count(reference):
@@ -146,7 +151,7 @@ def test_the_three_intervals_are_the_ones_measured_from_the_previous_start(refer
         assert "START" in measured, f"{field} is documented as measured from {measured!r}"
 
 
-def test_notify_lists_its_two_rules_and_notify_rule_its_three_fields(reference):
+def test_notify_lists_its_three_rules_and_notify_rule_its_three_fields(reference):
     assert _fields(reference, "notify") == list(NOTIFY_RULE_NAMES)
     assert _fields(reference, "notify_rule") == [
         field.name for field in NotifyRule.__dataclass_fields__.values()]
@@ -413,7 +418,10 @@ def test_notify_is_checked_through_to_its_rules():
     assert findings and findings[0]["where"].endswith("logging_on_run")
     assert findings[0]["field"] == "telegram_chat"
     # And the legacy boolean form still parses, so it is not a finding.
-    assert _violations("notify", {"alert_on_error": True}) == []
+    assert _violations("notify", {"alert_on_warning": True, "alert_on_error": True}) == []
+    # A notify object that states no warning rule is named (2026-12-18): upgrade-config writes it.
+    assert [(item["kind"], item["field"]) for item in _violations("notify", {"alert_on_error": True})] == [
+        ("missing", "alert_on_warning")]
 
 
 def test_a_bridge_url_is_required_only_when_the_method_asks_for_one():

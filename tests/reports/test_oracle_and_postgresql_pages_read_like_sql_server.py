@@ -23,14 +23,16 @@ from dbabrain.reports import server_report
 
 def _catalog(tmp_path):
     path = tmp_path / "metric_definitions.json"
+    # Whole records (P4): the catalog's reader leaves out a metric or a variant that breaks its model.
     path.write_text(json.dumps({"metrics": [
         {"metric_code": "QUERY_STORE_QUERY_ISSUES", "db_type": "multi", "collector_type": "sql",
-         "active": True, "variants": [
-             {"db_type": "sqlserver", "file": "x.sql"},
-             {"db_type": "oracle", "supported": False, "unsupported_reason": "no Query Store"},
-             {"db_type": "postgresql", "supported": False}]},
+         "category": "performance", "default_importance": 3, "active": True, "variants": [
+             {"name": "sqlserver", "db_type": "sqlserver", "file": "x.sql"},
+             {"name": "oracle", "db_type": "oracle", "supported": False, "unsupported_reason": "no Query Store"},
+             {"name": "postgresql", "db_type": "postgresql", "supported": False}]},
         {"metric_code": "TABLESPACE_FREE_SPACE", "db_type": "multi", "collector_type": "sql",
-         "active": True, "variants": [{"db_type": "oracle", "file": "y.sql"}]},
+         "category": "storage", "default_importance": 3, "active": True,
+         "variants": [{"name": "oracle", "db_type": "oracle", "file": "y.sql"}]},
     ]}), encoding="utf-8")
     return path
 

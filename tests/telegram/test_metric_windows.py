@@ -13,9 +13,18 @@ from datetime import datetime
 
 import pytest
 
+from conftest import whole
+
 from dbabrain.lib.time_window import TimeWindow
 from dbabrain.metrics.collector import _metric_due, _metric_window_open, _window_label
 from dbabrain.metrics.models import MetricDefinition, MetricTarget
+
+
+def _instance(estate, **fields):
+    """The estate's instance as a whole record: one that breaks its model (the older ``env`` / ``enabled``) is
+    left out of db_instances.json (P4), and the target would not resolve at all."""
+    record = {key: value for key, value in estate.instance(**fields).items() if key not in ("env", "enabled")}
+    return whole("db_instance", {"active": True, **record})
 
 
 def _metric(**kwargs):
@@ -129,7 +138,7 @@ def test_the_telegram_command_adds_the_flag_only_when_the_word_is_typed(estate, 
     Testing the collector alone would pass while the command still never sent the flag."""
     from dbabrain.telegram.command_processor import build_cli_argv, cli_action_values
 
-    estate.db_instances(estate.instance(server_id="ACME-192-0-2-248", ip="192.0.2.248"))
+    estate.db_instances(_instance(estate, server_id="ACME-192-0-2-248", ip="192.0.2.248"))
     command = _hourly_command()
     values = cli_action_values(command=command, args=args, config_path=estate.config())
     argv = build_cli_argv(dict(command.action_config), values)
@@ -142,7 +151,7 @@ def test_the_flag_word_is_not_swallowed_by_the_target(estate):
     "mssql 192.0.2.248 full" to the target resolver as one spec."""
     from dbabrain.telegram.command_processor import cli_action_values
 
-    estate.db_instances(estate.instance(server_id="ACME-192-0-2-248", ip="192.0.2.248"))
+    estate.db_instances(_instance(estate, server_id="ACME-192-0-2-248", ip="192.0.2.248"))
     values = cli_action_values(command=_hourly_command(),
                                args=["mssql", "192.0.2.248", "full"],
                                config_path=estate.config())

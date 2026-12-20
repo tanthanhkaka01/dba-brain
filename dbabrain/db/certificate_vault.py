@@ -118,7 +118,7 @@ class CertificateVault:
             conn.executescript(SCHEMA_SQL)
             G.migrate(conn, self.target.store.backend, table="backup_certificates",
                       old_constraint="uq_backup_certificates", index="uq_backup_certificates_active",
-                      unique_columns=_UNIQUE, schema_sql=SCHEMA_SQL)
+                      unique_columns=_UNIQUE)
             if self.target.is_sqlite or store_keys.hold_foreign_keys(conn, store_keys.CERTIFICATE_TABLES):
                 backend_mod.record_schema_version(conn, "CertificateVault", CERTIFICATE_VAULT_SCHEMA_VERSION)
         backend_mod.mark_schema_ready("CertificateVault", self.target)

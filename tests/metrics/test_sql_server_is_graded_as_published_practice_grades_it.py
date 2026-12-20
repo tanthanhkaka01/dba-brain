@@ -180,10 +180,23 @@ def test_a_low_memory_signal_between_two_samples_is_read_from_the_instances_own_
     code = _code("119_sqlserver_memory_pressure_history.sql")
     assert "N'RING_BUFFER_RESOURCE_MONITOR'" in code
     assert "notification IN ('RESOURCE_MEMPHYSICAL_LOW', 'RESOURCE_MEMVIRTUAL_LOW')" in code
-    assert "CASE WHEN ISNULL(@low, 0) > 0 THEN 'WARNING' ELSE 'OK' END" in code
     assert "raised_by_os=" in code and "raised_by_engine=" in code
     assert "window_seen=partly" in code, "a window older than the ring buffer reaches says so"
     assert "dm_os_memory_health_history" not in code, "2025 only; the ring buffer answers everywhere"
+
+
+def test_a_low_memory_signal_is_graded_by_who_raised_it():
+    """2.2 (1.595): the OS's signal is a shortage; the engine's alone is one only at its target. A 264 GB
+    instance at 54 % of its target logged 76 engine notifications in 4 hours - caches trimmed - and every one
+    was a WARNING of low memory, with 177 GB free on the host."""
+    code = _code("119_sqlserver_memory_pressure_history.sql")
+    grading = code[code.index("SELECT @low_status = CASE"):code.index("@graded_on = CASE")]
+    assert grading.index("WHEN ISNULL(@low, 0) = 0 THEN 'OK'") < grading.index(
+        "WHEN ISNULL(@low_system, 0) > 0 THEN 'WARNING'") < grading.index(
+        "WHEN @total_pct >= @engine_at_target_pct THEN 'WARNING'") < grading.index("ELSE 'LOGGING' END")
+    assert "DECLARE @engine_at_target_pct int = 95;" in code
+    assert code.index("SET @total_pct =") < code.index("SELECT @low_status"), "the target is read before the grade"
+    assert "', graded_on=' + @graded_on" in code
 
 
 def test_total_below_target_is_noted_only_after_warm_up_and_never_pages():

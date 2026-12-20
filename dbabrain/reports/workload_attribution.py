@@ -15,7 +15,7 @@ entity instead of one per counter:
   reads, logical writes, the per-execution extremes since the plan was cached, and a snippet.
 
 Each entity is differenced against **its own** earlier sample, over the same three windows the
-Workload table uses (:data:`workload.WINDOWS`). The rules that keep it honest are the ones
+Workload table uses (``page_rules.windows``). The rules that keep it honest are the ones
 :mod:`dbabrain.lib.interval_rates` applies to the instance counters, plus one that only a per-query
 series needs:
 
@@ -44,7 +44,8 @@ from dbabrain.lib import interval_rates
 from dbabrain.lib.coerce import as_epoch, as_float
 # The windows, the MB constant and the "no reading rather than a number" division are the Workload
 # table's own — one definition each, so these blocks cannot drift from the totals they break down.
-from dbabrain.reports.workload import _MB, WINDOWS, _ratio
+from dbabrain.reports.page_texts import page_rules
+from dbabrain.reports.workload import _MB, _ratio
 
 LOG_BY_DATABASE_CODE = "PERFORMANCE_LOG_BY_DATABASE"
 TOP_QUERIES_CODE = "PERFORMANCE_TOP_QUERIES"
@@ -69,13 +70,9 @@ RANKINGS: list[tuple[str, str]] = [
     ("executions", "Executions"),
 ]
 
-#: Rows per ranking. The collector keeps 25 per ranking so that the next sample finds this one's
-#: rows to subtract from; the page shows 20.
-TOP_N = 20
-
-#: Databases listed per window. Sorted by log volume, so the tail is the databases that wrote
-#: nothing worth reading about, and it is summarised rather than listed.
-MAX_DATABASES = 25
+# Rows per ranking are ``page_rules.table_rows.statements``: the collector keeps 25 per ranking so that the next sample
+# finds this one's rows to subtract from, and the page shows fewer. Databases per window are ``table_rows.databases``:
+# sorted by log volume, so the tail is the databases that wrote nothing worth reading about - summarised, not listed.
 
 #: Where the statement snippet starts. The collector writes it as the last field precisely so it
 #: can be read this way: a statement contains commas, which end a value for ``message_fields``.
@@ -113,10 +110,10 @@ def _series(rows: list[dict], code: str) -> dict[str, list[dict[str, Any]]]:
 
 def _window_delta(samples: list[dict[str, Any]], fields: list[str],
                   window: dict[str, Any]) -> dict[str, Any] | None:
-    if window.get("newest_pair"):
+    if window.get("newest_only"):
         return interval_rates.interval_delta(samples, fields=fields,
-                                             max_pair_hours=window["hours"])
-    return interval_rates.window_delta(samples, fields=fields, window_hours=window["hours"],
+                                             max_pair_hours=window["seconds"] / 3600)
+    return interval_rates.window_delta(samples, fields=fields, window_hours=window["seconds"] / 3600,
                                        min_fraction=window["min_fraction"])
 
 
@@ -137,7 +134,7 @@ def build_log_by_database(rows: list[dict]) -> dict:
     if not series:
         return {}
     windows: list[dict[str, Any]] = []
-    for window in WINDOWS:
+    for window in page_rules()["windows"]:
         databases: list[dict[str, Any]] = []
         seconds = 0.0
         for name, samples in series.items():
@@ -184,7 +181,8 @@ def build_log_by_database(rows: list[dict]) -> dict:
             db["sharePct"] = _round(_ratio((db["logMb"] or 0.0) * 100.0, total_bytes), 1)
             db["stallSharePct"] = _round(_ratio((db["writeStallSec"] or 0.0) * 100.0, total_stall), 1)
         databases.sort(key=lambda db: -(db["logMb"] or 0.0))
-        shown, rest = databases[:MAX_DATABASES], databases[MAX_DATABASES:]
+        most = page_rules()["table_rows"]["databases"]
+        shown, rest = databases[:most], databases[most:]
         windows.append({
             "key": window["key"], "label": window["label"], "seconds": round(seconds, 1),
             "databases": shown,
@@ -221,7 +219,7 @@ def _partner(stamps: list[str], markers: dict[str, str], window: dict[str, Any])
     newest_epoch = as_epoch(newest)
     if newest_epoch is None:
         return None
-    max_seconds = window["hours"] * 3600
+    max_seconds = window["seconds"]
     candidates = []
     for stamp in stamps[:-1]:
         epoch = as_epoch(stamp)
@@ -235,7 +233,7 @@ def _partner(stamps: list[str], markers: dict[str, str], window: dict[str, Any])
         candidates.append((span, stamp))
     if not candidates:
         return None
-    if window.get("newest_pair"):
+    if window.get("newest_only"):
         return min(candidates)[1]
     floor = max_seconds * window["min_fraction"]
     wide = [c for c in candidates if c[0] >= floor]
@@ -263,7 +261,7 @@ def build_top_queries(rows: list[dict], *,
     instance_cpu = instance_cpu_ms_per_sec or {}
 
     windows: list[dict[str, Any]] = []
-    for window in WINDOWS:
+    for window in page_rules()["windows"]:
         partner = _partner(stamps, markers, window)
         if partner is None:
             continue
@@ -306,7 +304,7 @@ def build_top_queries(rows: list[dict], *,
         ranks: dict[str, dict[str, int]] = {}
         for field, _label in RANKINGS:
             ordered = sorted((c for c in candidates if c["delta"][field] > 0),
-                             key=lambda c: -c["delta"][field])[:TOP_N]
+                             key=lambda c: -c["delta"][field])[:page_rules()["table_rows"]["statements"]]
             for position, cand in enumerate(ordered, start=1):
                 ranks.setdefault(cand["hash"], {})[field] = position
 
@@ -356,7 +354,7 @@ def build_top_queries(rows: list[dict], *,
         "available": True,
         "asOf": newest,
         "rankings": [{"key": field, "label": label} for field, label in RANKINGS],
-        "topN": TOP_N,
+        "topN": page_rules()["table_rows"]["statements"],
         "windows": windows,
     }
 

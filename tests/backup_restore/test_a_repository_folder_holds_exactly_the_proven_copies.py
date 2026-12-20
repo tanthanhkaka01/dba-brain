@@ -489,8 +489,9 @@ def one_run(monkeypatch, catalog, repo):
         summary = {"ran": 0, "succeeded": 0, "failed": 0}
         ctx = workflow._Pass(app_config=None, store=None, catalog=catalog, logger=None, data_dir=None, key=None,
                              key_base64=None, sleep=lambda _s: None, locked=False)
-        return workflow._offload(entry, ctx=ctx, run=None, rows=[], releasable=[], expirable=[], last=True,
-                                 summary=summary)
+        # The entry's upkeep alone: no backup run, so no run's rows (2.5.0, item 2.2.0.5).
+        return workflow._offload(entry, ctx=ctx, run=None, steps=None, own=False, rows=[], releasable=[],
+                                 expirable=[], last=True, summary=summary)
     return SimpleNamespace(run=run, events=events, finished=finished)
 
 
@@ -570,6 +571,9 @@ def test_a_pass_beside_another_offload_of_its_server_does_not_judge_the_folder_m
     answer = one_run.run(entry)
 
     assert answer["status"] == "done" and answer["repository_check"]["skipped"] is True
+    # Not checked is not clean (2.2, 1.615): it said clean true; null now, and who was writing is a list.
+    assert answer["repository_check"]["clean"] is None
+    assert answer["repository_check"]["offloads_running"] == ["SRV01_FULL"]
     assert not [c for c, _ in repo.calls if c == "list-files"], "not listed while another offload writes there"
     assert "repository check: next pass" in one_run.events[-1]["message"]
 
@@ -612,6 +616,7 @@ def test_an_offload_of_the_server_that_wrote_while_the_folder_was_listed_holds_t
     answer = one_run.run(entry)
 
     assert answer["status"] == "done" and answer["repository_check"]["skipped"] is True
+    assert answer["repository_check"]["clean"] is None and answer["repository_check"]["offloads_running"] == ["SRV01_LOG"]
     assert "SRV01_LOG" in answer["repository_check"]["message"]
     assert "not in the catalog" in answer["repository_check"]["found"], "what was listed travels with the run"
     assert "repository check: next pass" in one_run.events[-1]["message"]
@@ -667,25 +672,46 @@ def test_anything_else_beside_the_bundle_is_still_stray():
     assert [item["path"] for item in found[RC.NOT_A_FILE]] == [_BUNDLE[0]], "a link at the bundle's name is a finding"
 
 
-def test_the_allowed_files_are_the_bundles_of_the_servers_own_entries(monkeypatch):
+def test_the_allowed_files_are_the_bundles_of_the_servers_own_entries():
     from types import SimpleNamespace
 
-    from dbabrain.backup_restore import backup as B
     from dbabrain.backup_restore import offload as O
 
     def job(server_id, enabled, where):
         return SimpleNamespace(server_id=server_id, server_metadata=SimpleNamespace(enabled=enabled, repository_path=where))
 
-    monkeypatch.setattr(B, "load_backup_jobs", lambda _p: [
-        job("SRV-01", True, "/mnt/nas/SRV-01/_instance/"), job("SRV-01", False, "/mnt/nas/SRV-01/off"),
-        job("SRV-01", True, ""), job("SRV-02", True, "/mnt/nas/SRV-02/_instance")])
-    assert O.instance_bundle_paths("SRV-01") == set(_BUNDLE)
+    jobs = [job("SRV-01", True, "/mnt/nas/SRV-01/_instance/"), job("SRV-01", False, "/mnt/nas/SRV-01/off"),
+            job("SRV-01", True, ""), job("SRV-02", True, "/mnt/nas/SRV-02/_instance")]
+    assert O.bundle_paths_of(jobs, "SRV-01") == set(_BUNDLE)
+    assert O.bundle_paths_of([], "SRV-01") == set(), "a pass with no jobs allows nothing"
+
+
+def test_an_entry_carries_its_servers_bundle_from_the_jobs_the_pass_loaded_never_a_load_mid_check(monkeypatch):
+    """2.2, 1.621 (ACME_MSSQL_0_2_50_SALES_NONPROD_LOG, 2026-12-15 14:40Z): the check loaded the configuration
+    again to find the bundle files it allows; a config the loader refused, pushed then, made that load fail, nothing was
+    allowed, and the server's own bundle failed a clean folder as two strays. The pass's jobs say it - the
+    LOG entry, narrowed to alone, still allows the bundle its FULL entry states."""
+    from types import SimpleNamespace
+
+    from dbabrain.backup_restore import backup as B
+    from dbabrain.backup_restore import offload as O
 
     def broken(_p):
-        raise ValueError("a record that does not load")
+        raise AssertionError("the check loads no configuration")
 
     monkeypatch.setattr(B, "load_backup_jobs", broken)
-    assert O.instance_bundle_paths("SRV-01") == set(), "a configuration that does not load allows nothing"
+    offload = SimpleNamespace(enabled=True)
+
+    def job(backup_id, enabled, where):
+        return SimpleNamespace(backup_id=backup_id, server_id="SRV-01", db_type="sqlserver", backup_dir="/b",
+                               offload=offload, active=True,
+                               server_metadata=SimpleNamespace(enabled=enabled, repository_path=where))
+
+    full = job("SRV01_FULL", True, "/mnt/nas/SRV-01/_instance")
+    log = job("SRV01_LOG", False, None)
+    [entry] = O.entries_from_jobs([log], every=[full, log])
+    assert entry.backup_id == "SRV01_LOG" and set(entry.bundle_paths) == set(_BUNDLE)
+    assert O.entries_from_jobs([log])[0].bundle_paths == frozenset(), "without the pass's jobs, nothing is allowed"
 
 
 def test_a_listing_states_how_long_it_may_take(tmp_path):

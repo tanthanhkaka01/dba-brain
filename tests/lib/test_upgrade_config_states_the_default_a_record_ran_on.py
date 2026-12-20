@@ -23,8 +23,8 @@ import re
 from pathlib import Path
 
 import pytest
+from conftest import example_record, whole
 
-from dbabrain.backup_restore import config as backup_restore_config
 from dbabrain.common import config_upgrade, restorekey
 from dbabrain.lib import earlier_defaults, lab_folders, sqlserver_certificate
 
@@ -176,6 +176,18 @@ def test_an_entry_that_stages_nowhere_or_names_its_marker_is_left_alone() -> Non
     assert earlier_defaults.state_staging_marker(document) == [], "a second run finds nothing"
 
 
+def _chain_read_by_position(monkeypatch, include):
+    """Since 2.2.0 (1.592) a PostgreSQL copy states the chain the catalog's LSNs name - held by
+    tests/lib/test_a_restore_copies_the_chain_its_positions_name.py; here it is given."""
+    from dbabrain.backup_restore import restore_script as _rs
+    from dbabrain.lib.restore.position_chain import Chosen
+
+    chosen = Chosen(engine="postgresql", include=tuple(include), paths=(), members=("F",), logs=0,
+                    first_log="", last_log="", reached=False, said="read by position")
+    monkeypatch.setattr(_rs, "_position_chain", lambda *_a, **_k: chosen)
+    return chosen
+
+
 def test_the_marker_an_entry_states_reaches_the_staging_and_the_prune(monkeypatch, tmp_path) -> None:
     """Both, or the prune looks for a marker the staging never wrote and refuses the folder.
 
@@ -186,14 +198,16 @@ def test_the_marker_an_entry_states_reaches_the_staging_and_the_prune(monkeypatc
     from dbabrain.backup_restore import restore_script
 
     path = tmp_path / "restore_config.json"
-    path.write_text(json.dumps({"backup_restore": {"restores": [{
+    # A whole entry (P4), its integrity the example's with this entry's retry: a partial one is left out.
+    integrity = {**example_record("restore_config.json", "backup_restore.restores")["integrity"], "copy_max_retry": 3}
+    path.write_text(json.dumps({"backup_restore": {"restores": [whole("restore_entry", {
         "restore_id": "ACME_PG_STAGED", "db_type": "postgresql", "server_id": "ACME-PG",
         "target_server_id": "ACME-PG-2", "backup_dir": "/var/lib/postgresql/backup",
         "script": "pg_restore_basebackup.sh", "target_backup_dir": "/opt/acme/staging/pg",
         "source_backup_host_dir": "/opt/acme/backup/pg", "target_container": "pg_lab",
-        "cleanup_retention": 7200, "staging_marker": EARLIER_MARKER, "integrity": {"copy_max_retry": 3},
+        "cleanup_retention": 7200, "staging_marker": EARLIER_MARKER, "integrity": integrity,
         "time_window": {"from_hour": 2, "to_hour": 5, "repeat_interval": 72000,
-                        "retry_interval": 600, "timeout": 7200}}]}}), encoding="utf-8")
+                        "retry_interval": 600, "timeout": 7200}})]}}), encoding="utf-8")
     job = restore_script.load_script_restores(path)[0]
     assert job.staging_marker == EARLIER_MARKER
     sent: list[tuple[str, dict]] = []
@@ -217,6 +231,7 @@ def test_the_marker_an_entry_states_reaches_the_staging_and_the_prune(monkeypatc
     monkeypatch.setattr(restore_script.common_cli, "run", run)
     endpoint = types.SimpleNamespace(container_name="")
 
+    _chain_read_by_position(monkeypatch, ["base/F/"])
     restore_script.transfer_backup_to_target(job, source=endpoint, target=endpoint, prune=True)
 
     prepared = [request for command, request in sent if command == "prepare-staging"]
@@ -254,6 +269,7 @@ def test_an_entry_that_names_no_marker_sends_none_and_takes_the_stagings_default
     monkeypatch.setattr(restore_script.common_cli, "run", run)
     endpoint = types.SimpleNamespace(container_name="")
 
+    _chain_read_by_position(monkeypatch, ["base/F/"])
     restore_script.transfer_backup_to_target(job, source=endpoint, target=endpoint, prune=False)
 
     prepared = [request for command, request in sent if command == "prepare-staging"]
@@ -390,7 +406,6 @@ def test_one_default_name_serves_every_place_that_takes_one() -> None:
     name = sqlserver_certificate.DEFAULT_NAME
     assert name == "dbabrain_backup_cert"
     assert restorekey.DEFAULT_CERT_NAME == name
-    assert backup_restore_config.DEFAULT_BACKUP_CERT_NAME == name
 
     scripts = REPO / "dbabrain" / "common"
     bash = re.compile(r'cert_name="\$\{BACKUP_CERT_NAME:-([A-Za-z0-9_]+)\}"')

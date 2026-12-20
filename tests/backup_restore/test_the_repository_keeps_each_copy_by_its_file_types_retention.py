@@ -10,7 +10,9 @@ and how long*):
 
 * a copy goes by its own type's age;
 * never the newest chain of a database - from the start of its newest full's run;
-* a full never while a copy that depends on it is kept;
+* a full never while a copy that depends on it is kept - for SQL Server read by LSN since 2.2.0 (1.597:
+  ``tests/lib/test_a_sql_server_backup_goes_only_when_no_kept_backup_needs_it_by_lsn.py``), so its copies here
+  carry the LSNs the catalog holds for every SQL Server backup (``chain_of``);
 * a certificate never;
 * an expired copy is deleted one verified file per item - a plain copy by its backup's facts, a base
   backup directory by its offload's proofs, an encrypted copy by its ``.age`` files' facts - and one
@@ -30,16 +32,17 @@ from dbabrain.backup_restore import offload as O
 from dbabrain.lib import integrity as I
 from dbabrain.lib import offload as L
 from tests.tree.test_every_backup_is_copied_off_its_server_before_it_is_released import (
-    HOST_DIR, SRC, _backup, _entry, _hosts, _Net, _offload, _rows, _sha)
+    HOST_DIR, SRC, _backup, _entry, _hosts, _Net, _offload, _rows, _sha, chain_of)
 
 DAY = 86400
 NOW = datetime(2026, 10, 31, 12, 0, 0, tzinfo=timezone.utc)
 
 
-def _copy(file_id, file_type, ended, *, database="APPDB", chain_start=None, name=None):
+def _copy(file_id, file_type, ended, *, database="APPDB", chain_start=None, name=None, base=None, since=None):
+    """A repository copy; a SQL Server one with its LSNs (``chain_of``), a DIFF naming the full ended at ``base``."""
     return {"file_id": file_id, "file_type": file_type, "database_name": database,
             "file_name": name or f"{file_type}_{file_id}", "backup_ended_at": ended,
-            "chain_start": chain_start or ended}
+            "chain_start": chain_start or ended, **chain_of(file_type, ended, base=base, since=since)}
 
 
 def _names(rows):
@@ -77,11 +80,12 @@ def test_a_log_written_while_the_newest_full_ran_belongs_to_it():
 
 
 def test_a_full_past_its_retention_stays_while_a_copy_that_needs_it_is_kept():
-    rows = [_copy(1, "FULL", "2026-09-01T00:00:00Z"), _copy(2, "DIFF", "2026-10-28T00:00:00Z"),
+    rows = [_copy(1, "FULL", "2026-09-01T00:00:00Z"), _copy(2, "DIFF", "2026-10-28T00:00:00Z", base="2026-09-01T00:00:00Z"),
             _copy(3, "FULL", "2026-10-30T00:00:00Z")]
     offload = _offload(retention={"FULL": 7 * DAY, "DIFF": 30 * DAY})
     expire, kept = O.expiry_plan(rows, offload, now=NOW)
-    assert expire == [] and kept == ["FULL_1: past its retention, kept - a copy that depends on it is not"]
+    assert expire == [] and kept == ["FULL_1: past its retention, kept - DIFF_2 restores onto it (differential "
+                                     f"base LSN {chain_of('FULL', '2026-09-01T00:00:00Z')['chain_checkpoint']})"]
 
     expire, _kept = O.expiry_plan(rows, _offload(retention={"FULL": 7 * DAY, "DIFF": DAY}), now=NOW)
     assert _names(expire) == ["DIFF_2", "FULL_1"], "once its diff goes, the full may go too"
@@ -118,8 +122,9 @@ def test_the_links_of_a_chain_go_together_once_its_newest_is_past_its_window(ful
 
 def test_a_cumulative_differential_still_goes_by_its_own_age():
     """SQL Server's DIFF needs only its FULL: an old one leaves while a newer one of the same chain stays."""
-    rows = [_copy(1, "FULL", "2026-08-01T00:00:00Z"), _copy(2, "DIFF", "2026-09-01T00:00:00Z"),
-            _copy(3, "DIFF", "2026-10-20T00:00:00Z"), _copy(99, "FULL", "2026-10-25T00:00:00Z")]
+    full = "2026-08-01T00:00:00Z"
+    rows = [_copy(1, "FULL", full), _copy(2, "DIFF", "2026-09-01T00:00:00Z", base=full),
+            _copy(3, "DIFF", "2026-10-20T00:00:00Z", base=full), _copy(99, "FULL", "2026-10-25T00:00:00Z")]
 
     expire, _kept = O.expiry_plan(rows, _offload(retention={"DIFF": 30 * DAY}), now=NOW)
 
@@ -214,6 +219,20 @@ def test_a_released_file_whose_copy_expires_is_gone_and_the_store_accepts_it(cat
     assert row["state"] == "pruned" and row["source_deleted_at"] and row["offload_state"] == "expired"
 
 
+def test_a_source_whose_catalog_row_does_not_verify_is_never_released(catalog, net):
+    entry = _entry(offload=_offload(delete_source=True, retention={"FULL": 7 * DAY, "LOG": 7 * DAY}))
+    _offloaded(catalog, net, entry)
+    with catalog.connect() as conn:
+        conn.execute("UPDATE backup_files SET row_sig = NULL WHERE file_name = 'APPDB_FULL_1.bak'")
+
+    answer = O.release_sources(entry, catalog=catalog, hosts=_hosts(entry),
+                               rows=catalog.files_to_release(backup_id=entry.backup_id))
+
+    assert f"{HOST_DIR}/APPDB/FULL/APPDB_FULL_1.bak" in net.source, "kept: its row is not this node's (2.4.0.1)"
+    assert any(line.startswith("APPDB_FULL_1.bak: kept - signature: unsigned") for line in answer["refused"])
+    assert _rows(catalog)["APPDB_FULL_1.bak"]["state"] != "pruned"
+
+
 def test_the_store_lets_only_a_verified_copy_expire():
     from dbabrain.db.backup_catalog import BackupCatalogError, BackupCatalogStore
     import tempfile
@@ -296,7 +315,7 @@ def test_the_pass_hands_the_entrys_own_numbers_to_every_call(catalog, net, monke
 def test_a_pass_takes_the_entrys_files_per_pass_unless_told_otherwise(catalog, net, monkeypatch):
     from types import SimpleNamespace
 
-    entry = _entry(offload=_offload(files_per_pass=1), jobs=(SimpleNamespace(notify=None),))
+    entry = _entry(offload=_offload(files_per_pass=1), jobs=(SimpleNamespace(job="log", notify=None),))
     _backup(catalog, net, [("APPDB", "LOG", "A.trn", b"a"), ("APPDB", "LOG", "B.trn", b"b")])
     taken = []
     monkeypatch.setattr(O, "entries_to_offload", lambda _p: [entry])
@@ -324,7 +343,8 @@ def test_the_pieces_of_one_full_are_one_unit_kept_together_while_a_copy_needs_th
     start = "2026-09-01T00:00:00Z"
     rows = [_copy(1, "FULL", "2026-09-01T01:00:00Z", chain_start=start, name="APP_FULL_1_of_2.bak"),
             _copy(2, "FULL", "2026-09-01T01:00:00Z", chain_start=start, name="APP_FULL_2_of_2.bak"),
-            _copy(3, "LOG", "2026-10-28T00:00:00Z"),
+            # The first log after the full: it holds the full's last LSN.
+            _copy(3, "LOG", "2026-10-28T00:00:00Z", since=start),
             _copy(4, "FULL", "2026-10-30T00:00:00Z")]
     expire, _kept = O.expiry_plan(rows, _offload(retention={"FULL": 7 * DAY, "LOG": 30 * DAY}), now=NOW)
     assert expire == [], "no piece of a full goes while the log after it stays"
@@ -374,6 +394,23 @@ def test_the_catalog_answers_the_copies_of_the_folder_asked_not_the_newest_of_an
     assert catalog.repository_locations(server_id=SRC, under="/elsewhere") == []
 
 
+def test_a_chain_older_than_many_newer_copies_is_still_found_on_the_repository(catalog, net):
+    """The catalog answered its newest 50 copies and the chain was looked for among them: a point in time on a level 0
+    with more than 50 copies after it was refused, every file of it verified (2.5.0.13)."""
+    entry = _entry()
+    _backup(catalog, net, [("APPDB", "FULL", "APPDB_FULL_1.bak", b"full")], ended="2026-09-01T01:00:00Z")
+    _backup(catalog, net, [("APPDB", "LOG", f"APPDB_LOG_{n:03d}.trn", b"log%d" % n) for n in range(60)],
+            ended="2026-09-03T01:00:00Z")
+    O.offload_entry(entry, catalog=catalog, hosts=_hosts(entry),
+                    rows=catalog.files_to_offload(backup_id=entry.backup_id), sleep=lambda _s: None)
+
+    copies = catalog.repository_locations(server_id=SRC, under=HOST_DIR)
+
+    assert len(copies) == 61
+    assert O.repository_source(copies, HOST_DIR, names={"APPDB_FULL_1.bak"}) == (
+        copies[0]["offload_server_id"], "/repository/A1A-SRC-01")
+
+
 # --------------------------------------------------------------------------- #
 # An expired copy is deleted one verified file per item (0.37.0) - plain, a base backup directory,
 # or its .age files
@@ -384,6 +421,12 @@ FENCE = "/repository/A1A-SRC-01"
 
 class _Copies:
     """A catalog of an entry's repository copies: what expiry_plan reads and prune_repository writes."""
+
+    def file_verdicts(self, ids, **_kwargs):
+        # Every copy this double holds was signed by this node (2.4.0.1).
+        from dbabrain.lib.data_signature import Verdict
+
+        return {int(i): Verdict("ok", "signed") for i in ids}
 
     def __init__(self, rows, proofs=None):
         self.rows, self.proofs, self.expired = rows, proofs or {}, []
@@ -402,11 +445,12 @@ class _Copies:
         self.expired.append(file_id)
 
 
-def _plain(file_id, name, data, ended, file_type="FULL", folder="APPDB/FULL"):
+def _plain(file_id, name, data, ended, file_type="FULL", folder="APPDB/FULL", since=None):
     return {"file_id": file_id, "backup_id": "SRC01_MSSQL", "file_type": file_type, "database_name": "APPDB",
             "file_name": name,
             "backup_ended_at": ended, "chain_start": ended, "offload_path": f"{FENCE}/{folder}/{name}",
-            "size_bytes": len(data), "checksum_after_backup": _sha(data)}
+            "size_bytes": len(data), "checksum_after_backup": _sha(data),
+            **chain_of(file_type, ended, since=since)}
 
 
 def _prune(net, catalog, *, encrypted=frozenset(), sealed=None, retention=None):
@@ -428,6 +472,29 @@ def test_a_copy_of_other_bytes_is_not_deleted_and_never_stops_the_next(net):
     assert len(answer["refused"]) == 1 and "A_FULL_1.bak" in answer["refused"][0]
     assert first["offload_path"] in net.repo, "a file that is not the one proven is never deleted"
     assert second["offload_path"] not in net.repo and newest["offload_path"] in net.repo
+
+
+class _CopiesOneUnsigned(_Copies):
+    def file_verdicts(self, ids, **_kwargs):
+        from dbabrain.lib.data_signature import Verdict
+
+        return {int(i): Verdict("unsigned", "this backup_file carries no signature") if int(i) == 1
+                else Verdict("ok", "signed") for i in ids}
+
+
+def test_a_copy_whose_catalog_row_does_not_verify_is_kept_past_its_retention_and_says_why(net):
+    first, second = _plain(1, "A_FULL_1.bak", b"one", OLD), _plain(2, "A_FULL_2.bak", b"two", OLD)
+    newest = _plain(3, "A_FULL_3.bak", b"three", NEW)
+    for row, data in ((first, b"one"), (second, b"two"), (newest, b"three")):
+        net.repo[row["offload_path"]] = data
+    catalog = _CopiesOneUnsigned([first, second, newest])
+
+    answer = _prune(net, catalog)
+
+    assert catalog.expired == [2], "only what this node signed is pruned (2.4.0.1)"
+    assert first["offload_path"] in net.repo
+    assert "A_FULL_1.bak: past its retention, kept - signature: unsigned - this backup_file carries no signature" \
+        in answer["kept"]
 
 
 def test_a_copy_already_gone_from_the_repository_expires(net):
@@ -542,7 +609,8 @@ def test_a_copy_encrypted_in_part_is_kept_until_the_encryption_finishes(net):
 
 
 def test_a_type_the_retention_does_not_name_is_kept_for_good(net):
-    old_log = _plain(2, "A_LOG_1.trn", b"log", "2026-09-02T00:00:00Z", file_type="LOG", folder="APPDB/LOG")
+    old_log = _plain(2, "A_LOG_1.trn", b"log", "2026-09-02T00:00:00Z", file_type="LOG", folder="APPDB/LOG",
+                     since="2026-09-01T00:00:00Z")
     rows = [_plain(1, "A_FULL_1.bak", b"one", OLD), old_log, _plain(3, "A_FULL_3.bak", b"three", NEW)]
     expire, _kept = O.expiry_plan(rows, _offload(retention={"FULL": DAY}), now=NOW)
     assert [r["file_name"] for r in expire] == [], "the old full waits for its log, which is kept for good"
@@ -586,7 +654,7 @@ def test_a_log_entry_beside_its_servers_full_entry_expires_its_own_old_logs(net)
 def test_a_full_waits_for_the_logs_another_entry_holds_on_it(net):
     old_full = _of("SRV_FULL", _plain(1, "A_FULL_1.bak", b"one", OLD))
     young_log = _of("SRV_LOG", _plain(2, "A_LOG_2.trn", b"log", "2026-10-20T00:00:00Z", file_type="LOG",
-                                      folder="APPDB/LOG"))
+                                      folder="APPDB/LOG", since="2026-09-01T00:00:00Z"))
     new_full = _of("SRV_FULL", _plain(3, "A_FULL_3.bak", b"three", NEW))
     net.repo.update({old_full["offload_path"]: b"one", young_log["offload_path"]: b"log",
                      new_full["offload_path"]: b"three"})

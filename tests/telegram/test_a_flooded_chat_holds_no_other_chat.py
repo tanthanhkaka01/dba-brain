@@ -198,10 +198,8 @@ def test_a_documents_rate_limit_is_a_pause_not_a_failure(tmp_path, monkeypatch):
     assert caught.value.retry_after == 11
 
 
-@pytest.mark.parametrize(("configured", "expected"), [(None, 5), (3, 3), ("8", 8), (0, 5), ("five", 5)])
-def test_send_per_chat_is_read_from_telegram_config(tmp_path, configured, expected):
+def _telegram_config_with(tmp_path, configured):
     from dbabrain.common import scaffold
-    from dbabrain.lib.config import load_config
 
     scaffold.initialise(tmp_path, app_name="dbabrain", force=False)
     telegram_config = tmp_path / "data" / "telegram_config.json"
@@ -212,7 +210,27 @@ def test_send_per_chat_is_read_from_telegram_config(tmp_path, configured, expect
         document["send_per_chat"] = configured
     telegram_config.write_text(json.dumps(document), encoding="utf-8")
 
+
+@pytest.mark.parametrize(("configured", "expected"), [(None, 5), (3, 3)])
+def test_send_per_chat_is_read_from_telegram_config(tmp_path, configured, expected):
+    from dbabrain.lib.config import load_config
+
+    _telegram_config_with(tmp_path, configured)
+
     assert load_config(tmp_path / "config.json").telegram.send_per_chat == expected
+
+
+@pytest.mark.parametrize("configured", ["8", 0, "five"])
+def test_a_send_per_chat_its_model_refuses_is_said_not_read_as_another_number(tmp_path, configured):
+    """Strict since P4: a number as text, or one below 1, is not turned into some number the operator never
+    wrote - the file is refused, naming the field."""
+    from dbabrain.lib.config import load_config
+    from dbabrain.lib.errors import InvalidConfig
+
+    _telegram_config_with(tmp_path, configured)
+
+    with pytest.raises(InvalidConfig, match="send_per_chat"):
+        load_config(tmp_path / "config.json")
 
 
 def _raises(exc):

@@ -50,13 +50,14 @@ from __future__ import annotations
 
 from dbabrain.lib import errors
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
 from dbabrain.backup_restore import events
 from dbabrain.lib import instance_bundle
 from dbabrain.lib.paths import TOOL_ROOT
+from dbabrain.lib.declared import declared
 
 #: A restore that names no phases runs both, in this order.
 DEFAULT_PHASES = (instance_bundle.PRE_DATABASE, instance_bundle.POST_DATABASE)
@@ -89,6 +90,10 @@ class ServerMetadataConfigError(errors.ConfigError):
     """The ``server_metadata`` block is present but cannot be honoured as written."""
 
 
+#: A plan field the parser derives from the block rather than reads as one of its keys.
+_READ_OFF_THE_BLOCK = "read_off_the_block"
+
+
 @dataclass(frozen=True)
 class ServerMetadataPlan:
     """What one backup or restore entry asked for. ``enabled=False`` means do nothing."""
@@ -98,7 +103,12 @@ class ServerMetadataPlan:
     target: str = ""
     phases: tuple[str, ...] = DEFAULT_PHASES
     on_unsupported: str = "skip"
-    extras: dict[str, Any] = field(default_factory=dict)
+    #: The keys of the block its command's request declares (``credential_name`` ...), carried into it. Read
+    #: off the block, never a key of it - so not one of the block's own fields (:func:`block_fields`).
+    extras: dict[str, Any] = field(default_factory=dict, metadata={_READ_OFF_THE_BLOCK: True})
+    #: Why the block is as it is - the operator's words, read back through Telegram. The block's own: it was
+    #: carried into the export's request as an extra until 2.5.0 and refused there (2.2.0.2).
+    note: str = ""
     #: A restore's bundle (0.40.0, 1.376): ``node`` (where the export writes it), ``server`` (``server_id``
     #: and ``path``) or ``repository`` (``path`` on the source's repository, sealed with age).
     source: str = "node"
@@ -127,6 +137,52 @@ class ServerMetadataPlan:
 _SOURCES = ("node", "server", "repository")
 
 
+def block_fields() -> frozenset[str]:
+    """The keys the block declares itself: the plan's fields, each read off the block by its own name.
+
+    The plan IS the block's declaration - a field added to it is a key the block takes, with nothing else
+    to keep in step. ``extras`` is not one: it is what the parser carries for the request."""
+    return frozenset(item.name for item in fields(ServerMetadataPlan) if not item.metadata.get(_READ_OFF_THE_BLOCK))
+
+
+def request_fields(command: str) -> frozenset[str]:
+    """The fields the request of ``command`` declares, as the reference has them (``lib.models``, rendered from
+    it): what may cross from the block into that request.
+
+    Read from the reference and never listed here (2.2.0.2): 1.635 made ``input_sqlserver_instance`` strict, and
+    the block's ``note``, carried as an extra, then refused every SQL Server FULL's export - the list of what
+    not to carry was the parser's own, and a key it did not name crossed."""
+    from dbabrain.lib import models
+
+    model = models.MODELS[models.COMMAND_REQUESTS[command]]
+    return frozenset(info.alias or name for name, info in model.model_fields.items())
+
+
+def _command_of(for_restore: bool) -> str:
+    """The command the block's request goes to: a restore replays, a backup exports."""
+    from dbabrain.backup_restore import instance_metadata
+
+    return instance_metadata.REPLAY_COMMAND if for_restore else instance_metadata.EXPORT_COMMAND
+
+
+def _refuse_undeclared(raw: dict[str, Any], *, label: str, for_restore: bool) -> None:
+    """A key neither the block nor its request declares is refused by name, never carried and never dropped.
+
+    Carried, the command refuses it at the run (``Extra inputs are not permitted``) - after a good backup, its
+    export lost; dropped, a misspelled field is silently not applied. Either is found only at the restore
+    that needed it, so it is found here, when the entry is read."""
+    command = _command_of(for_restore)
+    own, carried = block_fields(), request_fields(command)
+    undeclared = sorted(str(key) for key in raw if key not in own and key not in carried)
+    if undeclared:
+        from dbabrain.lib import models
+
+        raise ServerMetadataConfigError(
+            f"{label}: server_metadata.{', server_metadata.'.join(undeclared)} - declared neither by the block "
+            f"({', '.join(sorted(own))}) nor by {models.COMMAND_REQUESTS[command]}, the request of {command} it "
+            "is carried into. Remove it, or correct its name.")
+
+
 def parse_server_metadata(
     raw: Any, *, label: str, for_restore: bool = False, db_type: str = "sqlserver"
 ) -> ServerMetadataPlan:
@@ -142,6 +198,8 @@ def parse_server_metadata(
         raise ServerMetadataConfigError(
             f"{label}: server_metadata must be an object, got {type(raw).__name__}."
         )
+    # Before `enabled` is read: a block switched off by a misspelled `enabled` is the silence this refuses.
+    _refuse_undeclared(raw, label=label, for_restore=for_restore)
     if not bool(raw.get("enabled", False)):
         return ServerMetadataPlan()
 
@@ -220,11 +278,10 @@ def parse_server_metadata(
     else:
         repository_path = str(raw.get("repository_path") or "").strip()
 
-    extras = {
-        key: value for key, value in raw.items()
-        if key not in {"enabled", "artifacts", "target", "phases", "on_unsupported", "source", "server_id", "path",
-                       "repository_path", "listing_timeout_seconds"}
-    }
+    # What crosses into the request is what that request declares, and only what the block does not read
+    # itself: a restore block's `server_id` names where its bundle is, not the instance the replay goes to.
+    own, carried = block_fields(), request_fields(_command_of(for_restore))
+    extras = {key: value for key, value in raw.items() if key not in own and key in carried}
     return ServerMetadataPlan(
         enabled=True,
         artifacts=artifacts,
@@ -232,6 +289,7 @@ def parse_server_metadata(
         phases=phases or DEFAULT_PHASES,
         on_unsupported=on_unsupported,
         extras=extras,
+        note=str(raw.get("note") or ""),
         source=source,
         server_id=server_id,
         path=path,
@@ -336,8 +394,8 @@ def _inventory_instances(data_dir: str | Path | None = None) -> list:
     The resolver read the METRIC targets until 0.26.0, and those are the active instances with
     metrics on. A restore target is very often neither: every lab instance is ``active: false``
     with metrics off, so a lab target was never found and the replay refused *No SQL Server instance
-    matches container* - though the entry named it exactly (0.26.0 section 1.78, the 100.250 drill
-    onto the .252 lab; a disabled site did the same to this module's tests on 2026-08-12). Whether
+    matches container* - though the entry named it exactly (0.26.0 section 1.78, a production drill
+    onto a lab; a disabled site did the same to this module's tests on 2026-08-12). Whether
     an instance is monitored has nothing to do with whether logins can be replayed onto it.
 
     A lab's container is in ``container_name``; older inventories put it in ``instance_name``.
@@ -356,6 +414,7 @@ def _inventory_instances(data_dir: str | Path | None = None) -> list:
             for item in instances if str(item.get("server_id") or "").strip()]
 
 
+@declared(answers="output_server_metadata_summary")
 def summarize(result: dict[str, Any] | None) -> dict[str, Any]:
     """The few fields of an export/replay report worth keeping in ``job_runs.metadata_json``.
 
@@ -434,24 +493,19 @@ def _failure_said(gate: dict[str, Any]) -> str:
     return (said + " - " + "; ".join(parts))[:600]
 
 
-def dry_run_steps(plan: Any) -> tuple[list[str], list[str]]:
-    """What a restore's metadata phases would do, for its dry run (1.5.0, 1.489): (before, after).
+def replay_said(plan: Any, phase: str) -> str:
+    """What a restore's metadata ``phase`` replays and from where - the plan of its step, said by a dry run (1.5.0,
+    1.489; a step of the kind's list since 2.5.0, 2.2.0.5).
 
     The drill of 2026-12-01 was run for its metadata, and its dry run listed copy, full, log, check and
     delete - not a word of the logins it was there to replay."""
-    if plan is None or not getattr(plan, "enabled", False):
-        return [], []
-    what = ", ".join(getattr(plan, "artifacts", ()) or ()) or "every artifact of the bundle"
-    source = str(getattr(plan, "source", "node") or "node")
+    what = ", ".join(plan.artifacts) if plan.artifacts else "every artifact of the bundle"
     where = {"repository": f"the repository's sealed bundle {plan.path} (decrypted on this node)",
-             "server": f"{plan.server_id}:{plan.path}"}.get(source, "this node's bundle")
-    phases = tuple(getattr(plan, "phases", ()) or ())
-    before = ([f"metadata-pre-database - {what} replayed from {where}, before the databases "
-               "(logins with their SIDs, so the restored users are not orphaned)"]
-              if instance_bundle.PRE_DATABASE in phases else [])
-    after = ([f"metadata-post-database - {what} replayed from {where}, after the databases"]
-             if instance_bundle.POST_DATABASE in phases else [])
-    return before, after
+             "server": f"{plan.server_id}:{plan.path}"}.get(plan.source, "this node's bundle")
+    if phase == instance_bundle.PRE_DATABASE:
+        return (f"{what} replayed from {where}, before the databases "
+                "(logins with their SIDs, so the restored users are not orphaned)")
+    return f"{what} replayed from {where}, after the databases"
 
 
 # `_announce` is `dbabrain.backup_restore.events.announce` since 2026-08-16 — it was four

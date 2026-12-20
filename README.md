@@ -19,11 +19,14 @@ monitored machine.
 
 **It sends nothing you did not switch on.** No telemetry, no usage reporting, no update check. It
 connects to the databases and hosts you list; with a dbabrain key, once a day to dbabrain.dev to check
-that key (the key alone, nothing about your databases); and only if you turn each on, to a chat
+that key and the node's registration certificate (those alone, nothing about your databases); and only if you turn each on, to a chat
 service and to the AI - through dbabrain.dev, or a model's API on your own key. Nothing else.
-**dbabrain.dev collects none of your data**: the key has two jobs only - to authenticate the node and to
-relay its assistant's AI turns - and dbabrain.dev keeps your email, the key's fingerprint and term, and each
-AI turn's tokens and cost; never a question, an answer, or anything from your databases.
+**What dbabrain.dev keeps** (from 2.3, in its own database): your email, your node's node_id and registration, each
+key's and token's fingerprint (SHA-256) and term - never a key itself - and **every request that passes through it**:
+who, when, which node, which tool, the outcome, and the body of each MCP request a client sends to your node (the
+SQL or command it asks your node to run; fields that carry a secret are kept as their SHA-256). An AI turn is kept as
+its tokens, its cost and the SHA-256 and size of what was asked - never the question or the answer. What your node
+answers - the rows, the command output - is never kept.
 
 **Better with an AI, complete without one.** dbabrain is the harness an AI model works through: get
 a free dbabrain key (`dbabrain key-request`, an email sign-in on dbabrain.dev) and its assistant -
@@ -139,7 +142,7 @@ current priority; see [`docs/first_run.md`](./docs/first_run.md) for where it st
 - **It is not an AI that runs your estate on its own — it is the harness a model works through.**
   The scheduler, the grading, the backups and the alerts are code and reviewed SQL; no model decides
   any of them, and none is needed for them. The optional assistant answers through dbabrain.dev once the
-  node has a dbabrain key (or on your own Anthropic key), reads through read-only tools, and proposes commands for a person to run. Every
+  node is registered (or on your own Anthropic key), reads through read-only tools, and proposes commands for a person to run. Every
   capability takes one JSON object and answers with one, and that shape is what lets a human, a
   shell script, a chat command and a model drive the same operation without a translation layer. The
   distinction is worth keeping: an operation that does not reason is one you can audit, and the
@@ -271,9 +274,14 @@ Python **3.12+**. Every database driver is an extra, so a DBA who runs only Post
 to install an ODBC driver and an Oracle client to start.
 
 ```bash
-python -m venv .venv
+python -m venv .venv                            # Windows: py -m venv .venv
 .venv/bin/pip install 'dbabrain[postgres]'      # Windows: .venv\Scripts\pip
+. .venv/bin/activate                            # Windows PowerShell: .venv\Scripts\Activate.ps1
+dbabrain --version
 ```
+
+Every command on this page runs in that activated venv: without it `dbabrain` is not on the PATH -
+or another install's is, and runs instead.
 
 | Extra | For |
 | --- | --- |
@@ -293,6 +301,7 @@ image: **[`docs/installation.md`](./docs/installation.md)**.
 **Upgrading** an installed root: `pip install --upgrade dbabrain`, then
 
 ```bash
+python -m dbabrain.db.cli --config config.json init                # the store's schema; safe to repeat
 python -m dbabrain.common.cli upgrade-config '{}'                   # the plan: what moves, file by file
 python -m dbabrain.common.cli upgrade-config '{"dry_run": false}'   # apply; each file is copied first
 ```
@@ -352,10 +361,16 @@ afterwards:
 **[`examples/sqlserver-quickstart/`](./examples/sqlserver-quickstart)** — same shape, and it finds
 a real problem with the instance, then clears it once you fix it.
 
+The examples are in the repository, not in the pip package:
+
 ```bash
-cd examples/postgres-quickstart
+git clone --depth 1 https://github.com/tanthanhkaka01/dba-brain.git   # --branch v<dbabrain --version> to match
+cd dba-brain/examples/postgres-quickstart
 docker compose up -d
 python -m dbabrain.db.cli      --config config.json init
+cp secrets/secret_text.example.json secrets/secret_text.json          # the monitor login's password ...
+python -m dbabrain.cli encrypt-secret --key-base64 "cXVpY2tzdGFydA=="  # ... into the encrypted store
+export DBABRAIN_SECRET_KEY=quickstart     # PowerShell: $env:DBABRAIN_SECRET_KEY = "quickstart"
 python -m dbabrain.metrics.cli --config config.json collect --dry-run
 python -m dbabrain.metrics.cli --config config.json collect
 python -m dbabrain.metrics.cli --config config.json report
@@ -400,20 +415,41 @@ export PYTHONIOENCODING=utf-8                  # a Windows console is cp1252 and
 ### 1. Install, and write the starting files
 
 ```bash
-pip install "dbabrain[postgres,mssql,ssh,winrm]"
 mkdir my-estate && cd my-estate
-dbabrain guide          # writes nothing; says what the next steps are
-dbabrain init           # config.json, data/*.json, secrets/secret_text.json
+python -m venv .venv && . .venv/bin/activate     # Windows: py -m venv .venv; .venv\Scripts\Activate.ps1
+pip install "dbabrain[all]"                       # or only the extras you need (Install, above)
+dbabrain                # proves the venv's dbabrain runs: no tool root here yet, so it names init
+dbabrain init           # config.json, data/*.json, secrets/, AGENTS.md, assets/, logs/, runtime/; prints the next steps
 ```
 
 `[winrm]` is not optional if you monitor a Windows host outside a domain: without `pypsrp` the OS
 collectors fall back to a local shell that cannot authenticate, and the run looks fine while proving
 nothing.
 
-`init` then says the first step: **a dbabrain key** for this node (`dbabrain key-request`, free, an
-email sign-in on dbabrain.dev). Reports, backup / restore, the SRE commands, `dbabrain mcp connect`
-and the assistant need one; metrics, alerts, SLA and SQL tasks run without it. The backup, restore
-and report commands in steps 7 to 9 stop at the door, saying so, until it is there.
+`init` then says the first step: **a dbabrain key** for this node (free, an email sign-in on
+dbabrain.dev), which links the node to dbabrain.dev, then **the node's registration certificate**, and with it the
+assistant, which walks you through the rest of this list on this install - it only reads, and proposes each
+command for you to run:
+
+```bash
+export DBABRAIN_SECRET_KEY='<passphrase>'          # yours to choose and keep; PowerShell: $env:DBABRAIN_SECRET_KEY = '...'
+dbabrain key-request '{"server": "https://mcp.dbabrain.dev"}'   # dbabrain.dev's address, stated - no default;
+                                                   # open the link it prints, sign in, approve
+dbabrain mcp connect                               # link this node with that key (stop it once linked, or schedule it)
+dbabrain mcp register @admin.json                  # the node and its admin (the linked email): the certificate, 14 days
+dbabrain telegram ai-ask "What do I set up next?"
+dbabrain db --config config.json timezone --set <Area/City>   # the clock, before anything is scheduled - init writes UTC
+```
+
+**Since 2.3 the premium features run on the node's registration certificate, not on the key:** reports,
+backup / restore, the SRE commands, the MCP tools that change something and the assistant need it, whatever key
+the node holds; the key links the node (`dbabrain mcp connect`), and the node's admin gets the certificate with
+`dbabrain mcp register` - **and again before each one's term ends, 14 days at most** (warned on Telegram a few days
+before, `certificate_warn_days`) - and dbabrain.dev must have confirmed it within the window dbabrain.dev signs into
+the certificate (no window in it, nothing runs). Metrics, SLA and SQL tasks run without either; the metric
+alerts are reports and wait for the certificate (2.3: no exceptions). The backup, restore and
+report commands in steps 7 to 9 stop at the door, saying so, until it is there
+([docs/16](./docs/16_mcp_app.md#the-certificate-opens-the-premium-features-23)).
 
 ### 2. The store
 
@@ -434,7 +470,7 @@ python -m dbabrain.jobs.cli --config config.json --once
 
 **Every shipped command must reach `status=done` on a root where nothing is configured**, reporting
 what is missing rather than failing. The web host is skipped by `--once` on purpose — it is a
-long-running service — and on a node with no dbabrain key yet the reports and backup / restore
+long-running service — and on a node not registered yet the reports and backup / restore
 commands are skipped too, said once. If something errors here, stop: it will not get better once there is data.
 
 ### 4. Add a database — one command, not four hand-edits
@@ -442,7 +478,8 @@ commands are skipped too, said once. If something errors here, stop: it will not
 ```bash
 python -m dbabrain.common.cli instance-add - <<'JSON'
 {"server_id": "ACME-192-0-2-9", "db_type": "sqlserver", "ip": "192.0.2.9",
- "port": 1433, "service_name": "MSSQLSERVER", "major_version": 16,
+ "port": 1433, "service_name": "MSSQLSERVER", "instance_name": "MSSQLSERVER", "major_version": 16,
+ "server_name": "SQL01", "os": "Windows Server 2022", "platform": "windows", "owner": "DBA",
  "site": "ACME", "environment": "prod", "username": "dba_monitor", "password": "<the password>"}
 JSON
 ```
@@ -457,6 +494,9 @@ Three fields fail in ways that do not name themselves:
   Server, always. Naming a database here fails every target with `Cannot open database (4060)`.
 - **`major_version` picks the query variant.** Wrong version, wrong SQL, confusing errors.
 - **`default_credential_name` is a reference**, not a password.
+- **Each engine has its own required fields** (`describe-object db_instance`, `required_by`): every one
+  its `os`, `platform`, `owner`; Oracle on the host its `oracle_home`, PostgreSQL its `pg_data_dir`. A record with
+  a gap is refused with every gap named - a restore reads the machine's facts from it.
 
 Adding it is all there is: `active` (the older spelling `enabled` is still read) defaults on and
 the flags cascade `active → metrics → reports → alerts`, so the instance is collected **and** appears on the fleet
@@ -482,7 +522,7 @@ Start-Process -FilePath ".venv\Scripts\dbabrain.exe" `
               -WorkingDirectory (Get-Location) -WindowStyle Hidden
 ```
 
-Set `timezone` in `config.json` to your own zone **before** this. It decides what a `time_window`'s
+The clock set in step 1 (`timezone --set`) decides what a `time_window`'s
 `from_hour`/`to_hour` mean, and the default is UTC — on a `+07` estate that puts the heavy nightly
 metrics (`DATABASE_CHECKDB`, `MAINTENANCE_INDEX_*`, `OS_REBOOT_PENDING`) in the middle of the
 working day.
@@ -550,8 +590,8 @@ Restores are declared beside the backups under `restores`. A restore is how you 
 backup rather than a file.
 
 ```bash
-python -m dbabrain.backup_restore.cli --config config.json restore-latest    # newest FULL, with recovery
-python -m dbabrain.backup_restore.cli --config config.json restore-workflow  # copy, restore, then clean up
+python -m dbabrain.backup_restore.cli --config config.json restore-workflow --restore-id <id> --dry-run  # the chain, by LSN
+python -m dbabrain.backup_restore.cli --config config.json restore-workflow --restore-id <id>  # copy, restore, check
 python -m dbabrain.backup_restore.cli --config config.json restore-workflow --restore-id <id> --point-in-time "2026-09-25 12:00:00 +07:00"
 ```
 

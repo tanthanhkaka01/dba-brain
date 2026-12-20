@@ -247,19 +247,39 @@ def test_the_run_message_reads_the_same_however_the_hosts_behaved(tmp_path, monk
     [
         {},                                                  # no collection block at all
         {"collection": {}},                                  # block present, setting absent
-        {"collection": {"max_parallel_servers": "many"}},     # unparseable
-        {"collection": {"max_parallel_servers": 0}},          # nonsense value
-        {"collection": []},                                   # wrong type entirely
     ],
 )
-def test_an_unusable_collection_setting_falls_back_to_one_server_at_a_time(tmp_path, payload):
-    """A malformed edit must degrade to the old serial pass, never to a wider fan-out than asked."""
+def test_an_unstated_collection_setting_falls_back_to_one_server_at_a_time(tmp_path, payload):
+    """A catalog that states no setting runs the old serial pass, never a wider fan-out than asked."""
     import json
 
     path = tmp_path / "metric_definitions.json"
     path.write_text(json.dumps({**payload, "metrics": []}), encoding="utf-8")
 
     assert load_max_parallel_servers(path) == 1
+
+
+@pytest.mark.parametrize(
+    "payload, said",
+    [
+        ({"collection": {"max_parallel_servers": "many"}}, "max_parallel_servers: Input should be a valid integer"),
+        ({"collection": {"max_parallel_servers": 0}}, "max_parallel_servers: Input should be greater than or equal to 1"),
+        ({"collection": []}, "Input should be a valid dictionary"),
+    ],
+)
+def test_a_malformed_collection_setting_is_refused_rather_than_read(tmp_path, payload, said):
+    """Since P4 the block is read through its model (metric_collection), strict: a malformed edit no longer
+    degrades to a serial pass - the catalog is refused and says which setting, so it is fixed, not guessed."""
+    import json
+
+    from dbabrain.lib.errors import InvalidConfig
+
+    path = tmp_path / "metric_definitions.json"
+    path.write_text(json.dumps({**payload, "metrics": []}), encoding="utf-8")
+
+    with pytest.raises(InvalidConfig, match="metric_collection") as caught:
+        load_max_parallel_servers(path)
+    assert said in str(caught.value)
 
 
 def test_the_configured_setting_is_what_the_catalog_says(tmp_path):

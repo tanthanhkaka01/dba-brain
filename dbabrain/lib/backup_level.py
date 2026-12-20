@@ -9,7 +9,9 @@ silent: the script runs, and takes the wrong kind of backup.
 
 from __future__ import annotations
 
-from dbabrain.lib import errors
+from typing import Any
+
+from dbabrain.lib import cleanup_retention, errors, integrity
 
 #: What each engine calls the level, keyed by the word a caller uses. One vocabulary across four
 #: engines so a Telegram command or a runbook can say "full" without knowing which engine answers.
@@ -42,3 +44,22 @@ def backup_level_for(db_type: str, backup_type: str) -> str:
             f"For {engine}, log/archive backups are a separate job."
         )
     return levels[wanted]
+
+
+def level_of_job(db_type: str, env: Any, script: Any) -> str | None:
+    """The level a backup job takes - ``full``, ``diff`` or ``log`` - read from what it states today (2.5.0, item
+    2.2.0.5, Q10): its ``env.BACKUP_LEVEL`` in its engine's word (:data:`BACKUP_LEVEL_BY_ENGINE` read backwards - an
+    Oracle ``1`` is ``diff``), else the files its script writes (``integrity.SCRIPT_FILE_TYPES``) when they are of one
+    level (``pg_archive_wal`` writes WAL: ``log``). ``None`` when neither tells - a job ``upgrade-config`` cannot read a
+    level from is named, never given one; never the job's name, which is a label."""
+    engine = str(db_type or "").strip().lower()
+    engine = cleanup_retention.ENGINE_ALIASES.get(engine, engine)
+    word = str((env or {}).get("BACKUP_LEVEL") or "").strip().lower() if isinstance(env, dict) else ""
+    if word:
+        named = [level for level, said in BACKUP_LEVEL_BY_ENGINE.get(engine, {}).items() if said == word]
+        return named[0] if len(named) == 1 else None
+    stem = integrity.script_stem(script)
+    if stem == integrity.SQLSERVER_SCRIPT:
+        return None
+    levels = {integrity.LEVEL_OF_FILE_TYPE.get(kind) for kind in integrity.SCRIPT_FILE_TYPES.get(stem, ())} - {None}
+    return next(iter(levels)) if len(levels) == 1 else None

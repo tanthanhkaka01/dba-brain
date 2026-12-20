@@ -197,10 +197,10 @@ is a property of a machine, not its identity.
 
 | File | Decides |
 | --- | --- |
-| `store_config.json` | **Where the toolkit keeps its own data.** SQLite or PostgreSQL, and the connection for it. |
+| `store_config.json` | **Where the toolkit keeps its own data.** SQLite or PostgreSQL, and the connection for it; `job_runs_archive_after_seconds` (2.3) - how old a `job_runs` row is before the daemon moves it to `job_runs_history` (absent: nothing moves). |
 | `encrypted_secret_text.json` | The encrypted secret store. Generated, never hand-edited — see [`docs/security.md`](./security.md). |
 | `config_catalog.json` | Which of the files above are mirrored into the store for the web console to read and edit, and how a record inside each is identified. A file missing from here is invisible to the console. |
-| `ai_assist.json` | The AI assistant in Telegram (0.34.0): on or off (shipped on since 1.0.0 - it answers nothing until the node has a dbabrain key), `provider` (`dbabrain`, the relay through dbabrain.dev, shipped since 1.0.0; `anthropic` for your own key, which `ai-key` sets), its name (`assistant_name`, 0.38.0 - what it calls itself in its replies, what the console titles its page, and the word a message may address it by), the API key's secret ref, `telegram_chat` (the notify level of its chat - shipped `ai_assist`, a group's `notify_level` as for every app), the model and effort, every limit (system and per user, in USD and tokens, per day, month and question; cooldown, rate window, duplicates), the tools and their switches, the prices per model, and `users[]` - nobody is switched on unless listed with `"active": true`. Every field mandatory; `upgrade-config` (`stated-ai-assist`) writes the shipped values. See [`07_telegram_app.md`](./07_telegram_app.md#the-ai-assistant-0340). |
+| `ai_assist.json` | The AI assistant in Telegram (0.34.0): on or off (shipped on since 1.0.0 - it answers nothing until the node has a dbabrain key and, since 2.3, its registration certificate), `provider` (`dbabrain`, the relay through dbabrain.dev, shipped since 1.0.0; `anthropic` for your own key, which `ai-key` sets), its name (`assistant_name`, 0.38.0 - what it calls itself in its replies, what the console titles its page, and the word a message may address it by), the API key's secret ref, `telegram_chat` (the notify level of its chat - shipped `ai_assist`, a group's `notify_level` as for every app), the model and effort, every limit (system and per user, in USD and tokens, per day, month and question; cooldown, rate window, duplicates), the tools and their switches, the prices per model, and `users[]` - nobody is switched on unless listed with `"active": true`. Every field mandatory; `upgrade-config` (`stated-ai-assist`) writes the shipped values. See [`07_telegram_app.md`](./07_telegram_app.md#the-ai-assistant-0340). |
 | `sre_config.json` | How lab environments are built: hypervisor, templates, network, and per-engine install defaults. |
 | `shared_config_objects.json` | **Reference, not configuration.** Every field of the shared objects in §5 and of the records an operator edits (`sql_command`, `sql_target`, `db_instance`, `telegram_support_command`, `metric_definition` and the rest - from 0.22.0 every config file in `data/`, plus every request and answer of `common.cli`, and from 0.23.0 the reference's own shape: 244 entries in 1.3.0) — required or not, range, default, and what its number is measured against. Identical on every node; read by `common.cli describe-object` and held to the estate by `check-objects`; editing it changes nothing an app does. |
 
@@ -385,12 +385,22 @@ the shape a partial deploy leaves behind, which is why the command takes a data 
 
 ```json
 "notify": {
-  "logging_on_run":  {"enabled": true, "telegram_chat": "backup", "chat_id": ""},
-  "alert_on_error":  {"enabled": true, "telegram_chat": "critical", "chat_id": ""}
+  "logging_on_run":    {"enabled": true, "telegram_chat": "backup", "chat_id": ""},
+  "alert_on_warning":  {"enabled": true, "telegram_chat": "warning", "chat_id": ""},
+  "alert_on_error":    {"enabled": true, "telegram_chat": "critical", "chat_id": ""}
 }
 ```
 
-`logging_on_run` announces that it ran; `alert_on_error` announces that it failed. Each is a
+`logging_on_run` announces that it ran; `alert_on_warning` announces that it warned - a finding to
+look at, not a failure; `alert_on_error` announces that it failed (an error or a critical). Which rule
+a message goes by is read from its severity, once, in `lib/notify.py` (`rule_for_level`). **All three
+are required.** `alert_on_warning` is new on 2026-12-18 - until then a warning went by
+`alert_on_error`, and a scrub that could not reach its server sent its WARNING 46 times into the chat
+that carries the failures. `upgrade-config`'s `notify-warning` step writes into every notify object
+that states none a copy of that object's own `alert_on_error` (what its warnings went by), and says
+each; after it, `check-objects` names one still without it, and a record without it is left out where
+it is loaded. A SQL target's "done with a warning" still goes by `logging_on_run` - its run is done,
+and its stream did not change. Each is a
 `notify_rule` and names a **routing level**, not a chat: the level is looked up in the level → chat
 map built from `telegram_groups.json` and `telegram_config.json`. A level with no chat does not
 send, which is how a stream is muted — there is no second allow-list to keep in sync. Setting

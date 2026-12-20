@@ -160,7 +160,7 @@ def collect_index_rows(store_source, *, days: int = 3,
     Only the newest collection per server is used. The metric runs on a long interval and each run
     replaces the previous picture wholly, so mixing two runs would double-count every index.
     """
-    rows = MetricStore(store_source).fetch_health_metrics(
+    rows = MetricStore(store_source).fetch_newest_collections(
         codes=[INDEX_METRIC_CODE, ORACLE_INDEX_METRIC_CODE, FRAGMENTATION_METRIC_CODE],
         days=int(days), as_of=as_of)
 
@@ -478,13 +478,20 @@ def peer_status(entry: dict[str, Any]) -> str:
     return "ok"
 
 
-def build_peer_links(servers: dict[str, dict[str, Any]]) -> list[dict[str, str]]:
+def build_peer_links(servers: dict[str, dict[str, Any]],
+                     order: list[str] | None = None) -> list[dict[str, str]]:
     """The picker entries for every server that gets a report in this run.
 
     Built from the same dict the reports are rendered from, so the picker can only ever offer
     pages that are being written beside it — the rule the server metrics page follows too, for
     the same reason: a link to a 404 looks like it should work.
+
+    ``order`` is the inventory's display order (``inventory_report.build_models``: ``server_order``, then
+    server_id), the order the server metrics page's picker and the fleet page show: this picker sorted by
+    name, so one estate listed its servers two ways on two pages (the operator, 2026-12-16, ORD 559). A
+    server the order does not name comes after, by name; with none, by name as before.
     """
+    rank = {str(name).lower(): position for position, name in enumerate(order or [])}
     # The usage metric only marks the PostgreSQL rows and the inventory metric the Oracle ones, so
     # an entry with neither is SQL Server. Grouped by the rule every page shares (lib.engine_sections).
     return [
@@ -492,7 +499,7 @@ def build_peer_links(servers: dict[str, dict[str, Any]]) -> list[dict[str, str]]
          "file": html_file_name(name),
          "status": peer_status(servers[name]),
          "engine": engine_sections.section_of(servers[name].get("engine") or "sqlserver")}
-        for name in sorted(servers)
+        for name in sorted(servers, key=lambda name: (rank.get(name.lower(), len(rank)), name))
     ]
 
 
@@ -1056,8 +1063,10 @@ def create_index_reports(*, sqlite_path: str | Path, days: int = 3,
                          config=None,
                          display_name: str | None = None,
                          as_of: str | None = None,
-                         archive_only: bool = False) -> dict[str, Any]:
-    """One report per server that has index data. Returns the created report ids."""
+                         archive_only: bool = False,
+                         order: list[str] | None = None) -> dict[str, Any]:
+    """One report per server that has index data. Returns the created report ids. ``order`` - the
+    inventory's display order, which the picker follows (:func:`build_peer_links`)."""
     store = DbaBrainStore(sqlite_path)
     # Publish by default. A report that exists only as a store row is the state the operator was
     # complaining about: nowhere to click. <runtime>/reports is exactly what the webhost serves.
@@ -1073,7 +1082,7 @@ def create_index_reports(*, sqlite_path: str | Path, days: int = 3,
     # other pages are already on disk from the last full run, and dropping them from the one page
     # an operator happens to open is how a set of reports stops being navigable. Anything not on
     # disk and not being written now is left out — a link to a 404 looks like it should work.
-    peers = [peer for peer in build_peer_links(fleet)
+    peers = [peer for peer in build_peer_links(fleet, order)
              if not server_id or peer["server_id"] == server_id
              or (output_dir and (Path(output_dir) / peer["file"]).exists())]
     rendered = {k: v for k, v in fleet.items() if not server_id or k == server_id}

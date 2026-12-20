@@ -70,13 +70,16 @@ from dbabrain.backup_restore.backup import (
 from dbabrain.backup_restore.events import emit_backup_restore_event
 from dbabrain.db.backup_catalog import MANIFEST_KEPT, BackupCatalogStore
 from dbabrain.db.store import DbaBrainStore, RunAlreadyClaimed, utc_now_text
+from dbabrain.lib import chain_coordinates as C
 from dbabrain.lib import errors
 from dbabrain.lib import cleanup_retention as R
 from dbabrain.lib import integrity as I
 from dbabrain.lib import repository_keys as K
 from dbabrain.lib.restore import stated as record_stated
+from dbabrain.lib.run_clock import RunClock
 from dbabrain.lib.verified_cleanup import last_part as _last_part
 from dbabrain.lib.version import __version__
+from dbabrain.lib.declared import declared
 from dbabrain.transport import common_cli
 
 #: How much longer the transport's own process may live than the request it carries: the request's
@@ -98,6 +101,11 @@ class _Entry:
     backup_dir: str
     offload: Any
     jobs: tuple[BackupJob, ...]
+    #: The instance bundle files its server's repository folder may hold (:func:`bundle_paths_of`), read from
+    #: the jobs this pass loaded - never by loading the configuration again mid-run (2.2, 1.621): a config
+    #: the loader refused, pushed while a check ran, made that load fail, allowed nothing, and failed a clean folder on its
+    #: own server's two bundle files (a LOG entry, 2026-12-15).
+    bundle_paths: frozenset[str] = frozenset()
 
     @property
     def first(self) -> BackupJob:
@@ -122,20 +130,25 @@ def entries_to_offload(config_path: str | Path) -> list[_Entry]:
     return entries_from_jobs(load_backup_jobs(config_path))
 
 
-def entries_from_jobs(jobs: Any) -> list[_Entry]:
-    """The offload entries of jobs already loaded - the workflow's backup pass reads its own (1.374)."""
+def entries_from_jobs(jobs: Any, *, every: Any = None) -> list[_Entry]:
+    """The offload entries of jobs already loaded - the workflow's backup pass reads its own (1.374).
+    ``every``: all the jobs the pass loaded, when ``jobs`` is a narrowed part of them - the instance bundle
+    another entry of the server states is allowed in its folder all the same (2.2, 1.621)."""
+    jobs = list(jobs)
     grouped: dict[str, list[BackupJob]] = defaultdict(list)
     for job in jobs:
         if getattr(job, "offload", None) is None:
             continue
         grouped[job.backup_id].append(job)
+    every = list(every) if every is not None else jobs
     entries = []
     for backup_id, jobs in grouped.items():
         offload = jobs[0].offload
         if offload is None or not offload.enabled or not any(j.active for j in jobs):
             continue
         entries.append(_Entry(backup_id=backup_id, server_id=jobs[0].server_id, db_type=jobs[0].db_type,
-                              backup_dir=jobs[0].backup_dir, offload=offload, jobs=tuple(jobs)))
+                              backup_dir=jobs[0].backup_dir, offload=offload, jobs=tuple(jobs),
+                              bundle_paths=frozenset(bundle_paths_of(every, jobs[0].server_id))))
     return entries
 
 
@@ -417,8 +430,9 @@ def offload_entry(entry: _Entry, *, catalog: BackupCatalogStore, hosts: _Hosts, 
     hosts.copied_encrypted = {}
     run_id = catalog.start_restore_run(
         # To the microsecond: the run's natural key ends in its start, and an entry's passes come a
-        # second apart - two short ones in one second were refused as the same run.
-        started_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+        # second apart - two short ones in one second were refused as the same run. Held as the run's clock,
+        # so it is ended on it (end=True, 2.2.0.13) and never by a second reading of the wall clock.
+        clock=RunClock.start(microseconds=True),
         action=I.ACTION_OFFLOAD, restore_id=entry.backup_id, source_server_id=entry.server_id,
         target_server_id=entry.offload.server_id, target_folder=entry.offload.folder,
         copy_max_retry=entry.offload.copy_max_retry, phase="copying", node_host=socket.gethostname(),
@@ -471,8 +485,7 @@ def offload_entry(entry: _Entry, *, catalog: BackupCatalogStore, hosts: _Hosts, 
             items, integrity=integrity, hash_sources=hash_sources, hash_targets=hash_targets,
             copy=copy, catalog=catalog, restore_run_id=run_id, copy_engine="copy-files", sleep=sleep)
     except Exception as exc:
-        catalog.set_restore_run(run_id, phase="error", ended_at=utc_now_text(),
-                                error_text=f"{type(exc).__name__}: {exc}"[:2000])
+        catalog.set_restore_run(run_id, phase="error", end=True, error_text=f"{type(exc).__name__}: {exc}"[:2000])
         for row in rows:
             catalog.set_backup_file(int(row["file_id"]), offload_state="failed", offload_attempted_at=utc_now_text(),
                                     offload_error=f"{type(exc).__name__}: {exc}"[:1000])
@@ -514,7 +527,7 @@ def offload_entry(entry: _Entry, *, catalog: BackupCatalogStore, hosts: _Hosts, 
             missing += 1
         failed.append(f"{row['file_name']}: {text}")
     catalog.set_restore_run(
-        run_id, phase="copied" if summary["proven"] else "refused", ended_at=utc_now_text(),
+        run_id, phase="copied" if summary["proven"] else "refused", end=True,
         chain_files=summary["files"], files_matched=summary["verdicts"].get("match", 0),
         files_recopied=summary["recopied"], refused_reason="; ".join(summary["unproven"])[:2000])
     answer = {"offload_run_id": run_id, "files": len(rows), "verified": verified, "failed": failed,
@@ -623,6 +636,13 @@ def release_sources(entry: _Entry, *, catalog: BackupCatalogStore, hosts: _Hosts
             refused.append(f"{row['file_name']}: repository copy {result}")
             continue
         to_delete.append(row)
+    # A source is released only when its catalog row and its repository copy's verify against the node's data key
+    # (2.4.0.1): the copy is all that remains after, and a restore would refuse a row that does not verify.
+    verdicts = catalog.file_verdicts([int(row["file_id"]) for row in to_delete], repository=True) if to_delete else {}
+    for row in [r for r in to_delete if not verdicts[int(r["file_id"])].ok]:
+        verdict = verdicts[int(row["file_id"])]
+        refused.append(f"{row['file_name']}: kept - signature: {verdict.state} - {verdict.reason}"[:500])
+    to_delete = [r for r in to_delete if verdicts[int(r["file_id"])].ok]
     deleted = 0
     # Which files went, not only how many: a backup's step 8 tells its own from earlier backups' (1.374).
     deleted_ids: list[int] = []
@@ -672,6 +692,7 @@ def release_sources(entry: _Entry, *, catalog: BackupCatalogStore, hosts: _Hosts
     refused.extend(_remove_emptied_base_folders(entry, catalog, hosts, [
         row for row in to_delete if int(row["file_id"]) in set(deleted_ids) and "/" in str(row.get("file_name") or "")]))
     return {"deleted": deleted, "kept": len(keep), "refused": refused, "deleted_ids": deleted_ids}
+
 
 
 def _remove_emptied_base_folders(entry: _Entry, catalog: BackupCatalogStore, hosts: _Hosts,
@@ -853,6 +874,8 @@ def _at(row: dict[str, Any]) -> str:
 
 #: The file types whose every copy needs the ones before it in its chain (rule 6 of the expiry plan).
 _CHAIN_LINKS = frozenset(R.CHAIN_MEMBERS.values())
+#: SQL Server's file types: a database of these is read by LSN (rule 7 of the expiry plan).
+_SQLSERVER_TYPES = frozenset({"FULL", "DIFF", "LOG"})
 
 
 def expiry_plan(rows: list[dict[str, Any]], offload: Any, *, now: datetime) -> tuple[list[dict[str, Any]], list[str]]:
@@ -880,6 +903,12 @@ def expiry_plan(rows: list[dict[str, Any]], offload: Any, *, now: datetime) -> t
        the oldest link went first, and for as many days as the chain was long the incrementals after
        it - still inside their window, still listed - restored nothing. A SQL Server DIFF is
        cumulative and needs only its full: it still goes by its own age.
+    7. **SQL Server: what depends on what is read by LSN** (2.2.0, 1.597; the operator, 2026-12-14:
+       *SQL Server by LSN too*), not by which full came before it in time (rule 3). A copy past its
+       retention expires unless a copy that stays needs it - the full a staying DIFF names by its
+       differential base LSN, the logs and the base a staying LOG rolls forward from, every stripe of
+       a staying backup (:func:`dbabrain.lib.chain_coordinates.still_needed`). A copy whose LSNs the
+       catalog does not hold is kept and said, never expired on a guess. Rules 1, 2, 4 and 5 stand.
     """
     expire: list[dict[str, Any]] = []
     kept: list[str] = []
@@ -913,6 +942,13 @@ def expiry_plan(rows: list[dict[str, Any]], offload: Any, *, now: datetime) -> t
             continue
         starts = sorted(groups)
         newest = starts[-1]
+        if all(str(row["file_type"]).upper() in _SQLSERVER_TYPES for row in copies if level_of(row)):
+            gone, spared = _sqlserver_expiry(copies, old=old, level_of=level_of, start_of=start_of, newest=newest)
+            expire.extend(gone)
+            kept.extend(spared)
+            kept.extend(f"{row['file_name']}: a certificate - never expired on the repository" for row in copies
+                        if level_of(row) is None and str(row["file_type"]).upper() == "CERT")
+            continue
         dependents: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for row in copies:
             level = level_of(row)
@@ -957,6 +993,31 @@ def expiry_plan(rows: list[dict[str, Any]], offload: Any, *, now: datetime) -> t
     return expire, kept
 
 
+def _sqlserver_expiry(copies: list[dict[str, Any]], *, old: Any, level_of: Any, start_of: Any,
+                      newest: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """Rule 7 of :func:`expiry_plan`: one SQL Server database's copies, by LSN - ``(expire, kept_reasons)``.
+
+    Past its retention (rule 1) and not of the newest chain (rule 2) is what would go; of that,
+    what a staying copy's chain needs stays. Read from the catalog's ``chain_*`` columns, which every
+    SQL Server backup has recorded since 2.1.0."""
+    def newest_chain(row: dict[str, Any]) -> bool:
+        if level_of(row) == "full":
+            return start_of(row) >= newest
+        return _at(row) >= newest
+
+    def entry(row: dict[str, Any]) -> tuple[dict[str, Any], str, Any]:
+        return row, str(row["file_type"]).upper(), C.of(row)
+
+    leveled = [row for row in copies if level_of(row)]
+    going = [row for row in leveled if old(row) and not newest_chain(row)]
+    going_ids = {id(row) for row in going}
+    spared = C.still_needed([entry(row) for row in leveled if id(row) not in going_ids],
+                            [entry(row) for row in going], name=lambda row: str(row["file_name"]))
+    spared_ids = {id(row) for row, _why in spared}
+    return ([row for row in going if id(row) not in spared_ids],
+            [f"{row['file_name']}: past its retention, kept - {why}" for row, why in spared])
+
+
 def prune_repository(entry: _Entry, *, catalog: BackupCatalogStore, hosts: _Hosts,
                      now: datetime | None = None, encrypted: set[int] | frozenset[int] = frozenset(),
                      sealed: dict[int, list[dict[str, Any]]] | None = None) -> dict[str, Any]:
@@ -981,9 +1042,15 @@ def prune_repository(entry: _Entry, *, catalog: BackupCatalogStore, hosts: _Host
     proofs: dict[str, dict[str, Any]] | None = None
     refused: list[str] = []
     expired = 0
+    # A copy whose catalog row does not verify against the node's data key stays (2.4.0.1): kept, and said why.
+    verdicts = catalog.file_verdicts([int(row["file_id"]) for row in expire], repository=True)
     for row in expire:
         file_id, name = int(row["file_id"]), str(row["file_name"])
         directory = I.is_base_directory(row["file_type"], name)
+        if not verdicts[file_id].ok:
+            kept.append(f"{name}: past its retention, kept - signature: {verdicts[file_id].state} - "
+                        f"{verdicts[file_id].reason}")
+            continue
         if file_id in encrypted and file_id not in sealed:
             kept.append(f"{name}: past its retention, kept - its repository copy is encrypted in part; it "
                         "expires once the encryption finishes")
@@ -1052,6 +1119,22 @@ def backup_runs_still_running(store: Any) -> set[int]:
         return {int(row["log_id"]) for row in store.fetch_running_job_runs(schedule.BACKUP_JOB_PREFIX + ".")}
     except Exception:  # noqa: BLE001
         return set()
+
+
+def backup_jobs_running(store: Any) -> set[str]:
+    """The job codes of the backups running now (2.2.0.12): an entry one of whose jobs is backing up has none of its
+    files copied by a pass of its own until that backup's end is said - run 24272's file was said copied a second
+    before run 25772's own end (2026-12-17). Unreadable is none, as :func:`backup_runs_still_running`."""
+    try:
+        return {str(row["job_code"]) for row in store.fetch_running_job_runs(schedule.BACKUP_JOB_PREFIX + ".")}
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def process_codes(entry: _Entry) -> tuple[str, ...]:
+    """The job codes of every process of an entry: each of its backup jobs, and its offload."""
+    return (*(schedule.backup_job_code(entry.backup_id, job.job) for job in entry.jobs),
+            schedule.offload_job_code(entry.backup_id))
 
 
 def by_backup_run(rows: list[dict[str, Any]]) -> list[tuple[int | None, list[dict[str, Any]]]]:
@@ -1128,6 +1211,7 @@ def offloads_running_beside(store: Any, entry: _Entry, *, since: str = "") -> li
     return sorted(busy)
 
 
+@declared(answers="output_repository_check")
 def check_repository(entry: _Entry, *, catalog: BackupCatalogStore, app_config: Any, hosts: _Hosts) -> dict[str, Any]:
     """The server's repository folder against what the catalog proved there (0.37.0,
     ``lib.repository_check``): a stray, missing, resized or non-file entry fails the run, and the run's
@@ -1151,7 +1235,7 @@ def check_repository(entry: _Entry, *, catalog: BackupCatalogStore, app_config: 
         message = (f"{folder}: holds more than {len(listing.get('files') or [])} entries - listed in part, "
                    "so not checked")
         return {"folder": folder, "clean": False, "files": listing.get("listed"), "message": message}
-    found = RC.findings(expected, listing.get("files") or [], allowed=instance_bundle_paths(entry.server_id))
+    found = RC.findings(expected, listing.get("files") or [], allowed=set(entry.bundle_paths))
     clean = RC.is_clean(found)
     return {"folder": folder, "clean": clean, "files": len(listing.get("files") or []),
             "expected": len(expected), "counts": {kind: len(found[kind]) for kind in RC.KINDS},
@@ -1160,21 +1244,16 @@ def check_repository(entry: _Entry, *, catalog: BackupCatalogStore, app_config: 
             "message": RC.describe(folder, found)}
 
 
-def instance_bundle_paths(server_id: str) -> set[str]:
-    """The two files of each sealed instance bundle the configuration carries for ``server_id`` - every
-    backup entry of it with ``server_metadata`` on and a ``repository_path`` (0.40.0, 1.384). A bundle
-    inside the server's repository folder failed every offload of that server as two strays (the 1.376
-    drill, 2026-11-16). A configuration that does not load allows none: the check stays strict."""
-    from dbabrain.backup_restore.backup import load_backup_jobs
+def bundle_paths_of(jobs: Any, server_id: str) -> set[str]:
+    """The two files of each sealed instance bundle ``jobs`` carry for ``server_id`` - every backup entry of
+    it with ``server_metadata`` on and a ``repository_path`` (0.40.0, 1.384). A bundle inside the server's
+    repository folder failed every offload of that server as two strays (the 1.376 drill, 2026-11-16).
+    Read from the jobs the pass already loaded (2.2, 1.621); a pass with no jobs allows none."""
     from dbabrain.backup_restore.instance_bundle_store import MANIFEST_NAME, SEALED_NAME
 
-    try:
-        jobs = load_backup_jobs(None)
-    except Exception:  # noqa: BLE001 - nothing allowed: a stray is then said, never hidden
-        return set()
     paths: set[str] = set()
     for job in jobs:
-        plan = job.server_metadata
+        plan = getattr(job, "server_metadata", None)
         where = str(getattr(plan, "repository_path", "") or "").rstrip("/")
         if job.server_id == server_id and getattr(plan, "enabled", False) and where:
             paths.update({f"{where}/{MANIFEST_NAME}", f"{where}/{SEALED_NAME}"})
@@ -1185,10 +1264,8 @@ def _encryptable(entry: _Entry, catalog: BackupCatalogStore, app_config: Any) ->
     """The entry's proven repository copies not yet wholly encrypted - none when it does not encrypt."""
     if not entry.offload.encrypt:
         return []
-    from dbabrain.db.repository_encryption_store import RepositoryEncryptionStore
-
-    done = RepositoryEncryptionStore.from_config(app_config).done_rows(backup_id=entry.backup_id)
-    return [row for row in catalog.repository_copies(backup_id=entry.backup_id) if int(row["file_id"]) not in done]
+    # The difference is taken in the store (ORD 559): read here, both sides were the entry's whole set every pass.
+    return catalog.repository_copies_to_encrypt(backup_id=entry.backup_id)
 
 
 def _expirable(entry: _Entry, catalog: BackupCatalogStore) -> list[dict[str, Any]]:
@@ -1199,13 +1276,26 @@ def _expirable(entry: _Entry, catalog: BackupCatalogStore) -> list[dict[str, Any
     if shortest is None:
         return []
     now = datetime.now(timezone.utc)
-    # One cheap question a second before the whole plan: is any copy older than the shortest
-    # retention at all? Most passes answer no, and read nothing more.
-    before = (now - timedelta(seconds=shortest)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    if not catalog.has_repository_copy_before(backup_id=entry.backup_id, before=before):
+    # One cheap question a second before the whole plan: is any copy past its own type's window and
+    # older than its database's newest chain? Most passes answer no, and read nothing more. It asked
+    # "older than the shortest window" until ORD 559 (2026-12-16), which the newest chain's full always
+    # was: every pass read the server's whole set of copies to plan nothing.
+    if not catalog.has_expirable_copy(backup_id=entry.backup_id, **_retention_starts(offload, now=now)):
         return []
     expire, _kept = _entry_expiry(entry, catalog, now=now)
     return expire
+
+
+def _retention_starts(offload: Any, *, now: datetime) -> dict[str, Any]:
+    """Per file type, the moment its window on the repository began (``expiry_plan``'s rule 1), for
+    :meth:`BackupCatalogStore.has_expirable_copy`; a type kept for good has none."""
+    def start(seconds: int | None) -> str | None:
+        if seconds is None or int(seconds) <= 0:
+            return None
+        return (now - timedelta(seconds=int(seconds))).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    return {"before_by_type": {kind: start(offload.retention_of(kind)) for kind in I.LEVEL_OF_FILE_TYPE},
+            "before_other": start(offload.retention_of("")), "never": ("CERT",)}
 
 
 def _entry_expiry(entry: _Entry, catalog: BackupCatalogStore, *, now: datetime) -> tuple[list[dict[str, Any]], list[str]]:
@@ -1247,14 +1337,18 @@ class OffloadPlan:
 
 
 def plan_entry(entry: _Entry, *, catalog: BackupCatalogStore, app_config: Any, running: set[int], locked: bool,
-               limit: int | None = None) -> OffloadPlan:
+               limit: int | None = None, backing_up: set[str] | None = None) -> OffloadPlan:
     """An entry's work this pass. A backup still running is not taken (0.40.0, 1.374): the workflow
-    copies a backup's files right after it, and a pass of its own takes only what is left."""
+    copies a backup's files right after it, and a pass of its own takes only what is left. While one of the entry's
+    jobs is backing up (``backing_up``, :func:`backup_jobs_running`) no file of the entry is copied at all (2.2.0.12):
+    an earlier run's copy is never said ahead of that backup's end, and that backup's own process copies after it."""
     retry_before = (datetime.now(timezone.utc) - timedelta(seconds=entry.retry_seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
     per_pass = int(limit or entry.offload.files_per_pass)
-    rows = [row for row in catalog.files_to_offload(backup_id=entry.backup_id, limit=per_pass,
-                                                    retry_before=retry_before, since=entry.offload.files_since)
-            if row.get("job_run_id") is None or int(row["job_run_id"]) not in running]
+    busy = bool(set(process_codes(entry)[:-1]) & set(backing_up or ()))
+    rows = [] if busy else [
+        row for row in catalog.files_to_offload(backup_id=entry.backup_id, limit=per_pass, retry_before=retry_before,
+                                                since=entry.offload.files_since)
+        if row.get("job_run_id") is None or int(row["job_run_id"]) not in running]
     # The delete at the source waits out a lockdown (1.220); the copy off the host goes on.
     releasable = (catalog.files_to_release(backup_id=entry.backup_id, limit=per_pass,
                                            keep_newest_chain=entry.offload.source_keeps_newest_chain)
@@ -1305,7 +1399,7 @@ def open_hosts(entry: _Entry, *, data_dir: Any, key: str | None, key_base64: str
         raise OffloadRefused(f"{entry.backup_id}: {why}")
     source = resolve_backup_target(entry.first, data_dir=data_dir)
     repository = resolve_ssh_target(entry.offload.server_id, label=f"{entry.backup_id} repository",
-                                    data_dir=data_dir, require_container=False)
+                                    data_dir=data_dir)
     if repository.access != "ssh" or repository.platform == "windows":
         raise OffloadRefused(f"{entry.backup_id}: the repository {entry.offload.server_id} is reached over "
                              f"{repository.access} on {repository.platform}; only an SSH (Linux) repository is "
@@ -1367,6 +1461,7 @@ def encryption_state(entry: _Entry, *, app_config: Any) -> tuple[set[int], dict[
     return is_encrypted(enc_store, backup_id=entry.backup_id), sealed_rows(enc_store, backup_id=entry.backup_id)
 
 
+@declared(answers="output_repository_check")
 def check_folder(entry: _Entry, *, store: Any, catalog: BackupCatalogStore, app_config: Any,
                  hosts: _Hosts) -> dict[str, Any]:
     """The repository folder checked once a pass, last - or skipped, said why, while another entry of
@@ -1379,7 +1474,8 @@ def check_folder(entry: _Entry, *, store: Any, catalog: BackupCatalogStore, app_
     began = utc_now_text()
     busy = offloads_running_beside(store, entry)
     if busy:
-        return {"clean": True, "skipped": True,
+        # Not checked is not clean (2.2, 1.615): `clean` stays null, and who was writing is a list, not a sentence.
+        return {"clean": None, "skipped": True, "offloads_running": list(busy),
                 "message": f"repository folder not checked this pass - {', '.join(busy)} "
                            "of this server is offloading into it now"}
     checked = check_repository(entry, catalog=catalog, app_config=app_config, hosts=hosts)
@@ -1387,7 +1483,7 @@ def check_folder(entry: _Entry, *, store: Any, catalog: BackupCatalogStore, app_
         return checked
     during = offloads_running_beside(store, entry, since=began)
     if during:
-        return {"clean": True, "skipped": True, "found": checked.get("message"),
+        return {"clean": None, "skipped": True, "offloads_running": list(during), "found": checked.get("message"),
                 "message": f"repository folder not checked this pass - {', '.join(during)} "
                            "of this server offloaded into it while it was listed"}
     return checked
@@ -1403,7 +1499,7 @@ def finish_offload_run(entry: _Entry, *, store: Any, log_id: int, started: float
     checked = result.get("repository_check") or {}
     problems = (list(copied.get("failed") or []) + list(released.get("refused") or [])
                 + list(expired.get("refused") or []) + list(encrypted_now.get("failed") or [])
-                + ([checked["message"]] if checked and not checked.get("clean") else []))
+                + ([checked["message"]] if checked and checked.get("clean") is False else []))
     status = "done" if not error and not problems else "error"
     message = (f"Offload {entry.backup_id} -> {entry.offload.server_id}: {status}"
                + (f" - {copied.get('verified', 0)}/{copied.get('files', 0)} file(s) copied and verified" if copied else "")
@@ -1411,8 +1507,8 @@ def finish_offload_run(entry: _Entry, *, store: Any, log_id: int, started: float
                   f"repository (key {encrypted_now.get('key_id')})" if encrypted_now.get("rows") else "")
                + (f", {released.get('deleted', 0)} released on {entry.server_id}" if released else "")
                + (f", {expired.get('expired', 0)} expired on the repository" if expired else "")
-               + (f", {checked['message'].split(' - ')[0]} (another offload of this server was writing into it)"
-                  if checked.get("skipped") else
+               + (f", repository folder not checked ({', '.join(checked.get('offloads_running') or [])} of this "
+                  "server was writing into it)" if checked.get("skipped") else
                   f", repository folder checked ({checked.get('files', 0)} file(s))" if checked.get("clean") else "")
                + (f" - {error or '; '.join(problems[:3])}"[:600] if status != "done" else ""))
     finished_at = schedule.finish_run(
@@ -1436,29 +1532,35 @@ def rows_of(answer: dict[str, Any], *, only: set[int] | None = None, exclude: se
             "waiting_ids": waiting, "file_ids": ids, "key_id": answer.get("key_id")}
 
 
-def waiting_backups(store: Any, entry: _Entry) -> dict[int, list[int]]:
-    """The backup runs of this entry whose step 7 a pass said "waiting" and no pass has finished since -
-    read from the offload's own run rows (``encrypt_waiting`` / ``encrypt_finished_runs``), oldest first.
-    Unreadable is none: the files are then sealed as before, said as late encryption in step 9."""
+def waiting_backups(store: Any, entry: _Entry, *, catalog: BackupCatalogStore) -> dict[int, list[int]]:
+    """The backup runs of this entry whose step 7 a pass said "waiting" and no pass has finished since, oldest first,
+    each with the files it waits for - from the offload's own run rows (``encrypt_waiting``).
+
+    The rows read are the window of those backups (the operator, 2026-12-19): every one written since the oldest run
+    whose encryption is still open in its steps - none open, nothing read. It was the newest 500 rows, about two and a
+    half days of a log backup, asked since the time ``""`` - which PostgreSQL's typed store refuses, and the refusal was
+    answered as *none waiting* (2.5.0.14). A read that fails is raised: the pass says it.
+    """
     import json
 
-    try:
-        rows = store.fetch_terminal_job_runs(job_codes=[schedule.offload_job_code(entry.backup_id)],
-                                             since_created_at="", limit=500)
-    except Exception:  # noqa: BLE001
+    from dbabrain.db import flow_steps as FS
+
+    with catalog.connect() as conn:
+        unfinished = FS.runs_waiting_for_encryption(conn, backup_id=entry.backup_id)
+    if not unfinished:
         return {}
+    # A run recorded with no job of its own gives the window no start: every row is read.
+    since = min(int(run["job_run_id"] or 0) for run in unfinished)
+    rows = store.job_runs_after(schedule.offload_job_code(entry.backup_id), after_log_id=since)
+    asked = {run["backup_run_id"] for run in unfinished}
     waiting: dict[int, list[int]] = {}
-    finished: set[int] = set()
-    for row in rows:  # newest first
-        try:
-            meta = json.loads(row["metadata_json"] or "{}")
-        except (TypeError, ValueError):
-            continue
-        finished.update(int(i) for i in meta.get("encrypt_finished_runs") or [])
-        run_id = meta.get("backup_run_id")
-        if meta.get("encrypt_waiting") and run_id is not None and int(run_id) not in finished \
-                and int(run_id) not in waiting:
-            waiting[int(run_id)] = [int(i) for i in meta["encrypt_waiting"]]
+    for row in rows:  # oldest first: a later pass's word replaces an earlier one's
+        meta = json.loads(row["metadata_json"] or "{}")
+        for run_id in meta.get("encrypt_finished_runs") or []:
+            waiting.pop(int(run_id), None)
+        if meta.get("encrypt_waiting") and meta.get("backup_run_id") is not None \
+                and int(meta["backup_run_id"]) in asked:
+            waiting[int(meta["backup_run_id"])] = [int(i) for i in meta["encrypt_waiting"]]
     return dict(sorted(waiting.items()))
 
 

@@ -27,7 +27,7 @@ from dbabrain.db import cli
 #: The JSON-object commands `db.cli` dispatches by bare word, before argparse. Its other commands
 #: (``store-info``, ``migrate-sqlite-to-postgres``, …) are argparse subcommands with flags and are
 #: deliberately not in scope: they provision and migrate a store, they are not the tool's API.
-STORE_COMMANDS = ["queue-telegram-message", "ops-status", "restore-drill-status",
+STORE_COMMANDS = ["queue-telegram-message", "ops-status", "restore-drill-status", "flow-steps",
                   "sql-run-history", "telegram-command-history", "sync-config", "config-items",
                   "export-config", "run-app"]
 

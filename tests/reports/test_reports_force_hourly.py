@@ -1,7 +1,9 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import whole
 
 from dbabrain.reports import cli as reports_cli
 from dbabrain.reports import service
@@ -55,26 +57,18 @@ def test_force_hourly_report_requires_server_id_or_target_ip(tmp_path):
         service.force_hourly_report(config=config(tmp_path))
 
 
+def _write_instances(data_dir, *records):
+    """The inventory, each record whole (P4): the reader leaves out one that breaks its model."""
+    (data_dir / "db_instances.json").write_text(
+        json.dumps({"db_instances": [whole("db_instance", record) for record in records]}), encoding="utf-8")
+
+
 def test_resolve_report_target_uses_config_before_runtime_rows(tmp_path):
     data_dir = tmp_path / "data"
     data_dir.mkdir()
-    (data_dir / "db_instances.json").write_text(
-        """
-        {
-          "db_instances": [
-            {
-              "site": "ACME",
-              "ip": "192.0.2.115",
-              "db_type": "sqlserver",
-              "service_name": "MSSQL",
-              "enabled": true,
-              "metrics": {"enabled": true}
-            }
-          ]
-        }
-        """,
-        encoding="utf-8",
-    )
+    _write_instances(data_dir, {"server_id": "ACME-192-0-2-115", "site": "ACME", "ip": "192.0.2.115",
+                                "db_type": "sqlserver", "service_name": "MSSQL", "active": True,
+                                "metrics": {"enabled": True}})
 
     target = service.resolve_report_target(
         sqlite_path=tmp_path / "runtime.sqlite",
@@ -88,18 +82,12 @@ def test_resolve_report_target_uses_config_before_runtime_rows(tmp_path):
 def test_resolve_report_target_by_server_id(tmp_path):
     data_dir = tmp_path / "data"
     data_dir.mkdir()
-    (data_dir / "db_instances.json").write_text(
-        """
-        {
-          "db_instances": [
-            {"server_id": "ACME-192-0-2-249-MSSQLAG-1533", "site": "ACME", "ip": "192.0.2.249",
-             "port": 1533, "db_type": "sqlserver", "service_name": "AG1", "enabled": true, "metrics": {"enabled": true}},
-            {"server_id": "ACME-192-0-2-249-MSSQLAG-1534", "site": "ACME", "ip": "192.0.2.249",
-             "port": 1534, "db_type": "sqlserver", "service_name": "AG2", "enabled": true, "metrics": {"enabled": true}}
-          ]
-        }
-        """,
-        encoding="utf-8",
+    _write_instances(
+        data_dir,
+        {"server_id": "ACME-192-0-2-249-MSSQLAG-1533", "site": "ACME", "ip": "192.0.2.249",
+         "port": 1533, "db_type": "sqlserver", "service_name": "AG1", "active": True, "metrics": {"enabled": True}},
+        {"server_id": "ACME-192-0-2-249-MSSQLAG-1534", "site": "ACME", "ip": "192.0.2.249",
+         "port": 1534, "db_type": "sqlserver", "service_name": "AG2", "active": True, "metrics": {"enabled": True}},
     )
     # Both share the IP; the server_id disambiguates with no db_type/port needed.
     target = service.resolve_report_target(
@@ -126,24 +114,9 @@ def test_resolve_report_target_unknown_server_id_raises(tmp_path):
 def test_resolve_report_target_fails_when_reports_disabled(tmp_path):
     data_dir = tmp_path / "data"
     data_dir.mkdir()
-    (data_dir / "db_instances.json").write_text(
-        """
-        {
-          "db_instances": [
-            {
-              "site": "ACME",
-              "ip": "192.0.2.115",
-              "db_type": "sqlserver",
-              "service_name": "MSSQL",
-              "enabled": true,
-              "metrics": {"enabled": true},
-              "reports": {"enabled": false}
-            }
-          ]
-        }
-        """,
-        encoding="utf-8",
-    )
+    _write_instances(data_dir, {"server_id": "ACME-192-0-2-115", "site": "ACME", "ip": "192.0.2.115",
+                                "db_type": "sqlserver", "service_name": "MSSQL", "active": True,
+                                "metrics": {"enabled": True}, "reports": {"enabled": False}})
 
     with pytest.raises(service.ReportWorkflowError, match="report disabled for target"):
         service.resolve_report_target(

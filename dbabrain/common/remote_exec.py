@@ -127,6 +127,15 @@ DEFAULT_WMI_PORT = 135
 #: How long to wait for a remote session to open. Not the command's own deadline — see
 #: `command_timeout_seconds`; the two are separate on purpose.
 DEFAULT_SESSION_TIMEOUT_SECONDS = 30
+#: How long an SSH command's output is still read once its exit status has come (2.6.0.1). The status
+#: is the end of the command: a process it started may keep the channel open for hours (an Oracle
+#: instance RMAN restarted inherited RMAN's descriptor on the session's stdout, restore runs 23605 and
+#: 23628). sshd may send the status before the last of the output, so what still comes is read for this
+#: long - and not a moment more once the channel says EOF, which is every ordinary command.
+DEFAULT_OUTPUT_AFTER_EXIT_SECONDS = 5
+#: One read off a channel. The old poll took 4 KiB per 50 ms - 80 KiB/s for a long listing.
+_CHANNEL_CHUNK = 32768
+_CHANNEL_POLL_SECONDS = 0.05
 
 
 # --------------------------------------------------------------------------- #
@@ -278,6 +287,19 @@ def resolve_secret_value(
         raise RemoteExecError(str(exc)) from exc
 
 
+def _output_after_exit(value: Any) -> float:
+    """``output_after_exit_seconds`` as stated on the access object, or its default; a wrong value is refused."""
+    if value is None or str(value).strip() == "":
+        return float(DEFAULT_OUTPUT_AFTER_EXIT_SECONDS)
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        raise RemoteExecError(f"output_after_exit_seconds must be a number of seconds; got {value!r}.") from None
+    if not 0 <= seconds <= 600:
+        raise RemoteExecError(f"output_after_exit_seconds must be 0 - 600; got {value!r}.")
+    return seconds
+
+
 @dataclass(frozen=True)
 class RemoteAccess:
     """A normalized, validated remote-access spec — built from a JSON object.
@@ -302,6 +324,8 @@ class RemoteAccess:
     # Running a command over that session. None = unbounded, like `ssh host cmd`, because a
     # remote command may legitimately run for an hour. Never defaulted to the connect timeout.
     command_timeout_seconds: int | None = None
+    # SSH: how long output is still read after the exit status (DEFAULT_OUTPUT_AFTER_EXIT_SECONDS).
+    output_after_exit_seconds: float = DEFAULT_OUTPUT_AFTER_EXIT_SECONDS
     ssl: bool = False
     winrm_auth: str = "negotiate"
     cert_validation: bool = False
@@ -418,6 +442,7 @@ class RemoteAccess:
                 if str(values.get("command_timeout_seconds") or "").strip()
                 else None
             ),
+            output_after_exit_seconds=_output_after_exit(values.get("output_after_exit_seconds")),
             ssl=ssl,
             winrm_auth=str(values.get("auth") or values.get("winrm_auth") or "negotiate").strip() or "negotiate",
             cert_validation=_as_bool(values.get("cert_validation"), default=False),
@@ -955,9 +980,6 @@ class SshSession(RemoteSession):
                 stdin_ch.channel.shutdown_write()
             except Exception:  # noqa: BLE001 - already closed by the peer; harmless.
                 pass
-            stdout = stdout_ch.read().decode("utf-8", errors="replace")
-            stderr = stderr_ch.read().decode("utf-8", errors="replace")
-            exit_code = stdout_ch.channel.recv_exit_status()
         except (socket.timeout, TimeoutError) as exc:
             raise RemoteCommandTimeoutError(
                 f"SSH command timed out after {timeout} seconds on {self.access.host}:{self.access.port}.",
@@ -974,7 +996,9 @@ class SshSession(RemoteSession):
                 command=text,
                 duration_seconds=round(time.monotonic() - started, 3),
             ) from exc
-        result = self._result(text, exit_code, stdout, stderr, started)
+        # Never stdout_ch.read(): it ends only when every process holding the channel lets go of it,
+        # and an instance RMAN restarted held it for hours after the command was over (2.6.0.1).
+        result = self._collect(stdout_ch.channel, text, timeout=timeout, started=started)
         return result.check() if check else result
 
     def _run_streaming(self, client: Any, text: str, *, timeout: int | None, on_output: Any,
@@ -985,19 +1009,6 @@ class SshSession(RemoteSession):
         ends - and a restore runs for an hour saying ``NN percent processed`` as it goes. The
         deadline is the command's whole run, not a gap between two reads.
         """
-        deadline = started + timeout if timeout else None
-        out, err = bytearray(), bytearray()
-        echoed = 0  # how much of `out` has been handed on, up to its last complete line
-
-        def take(chunk: bytes) -> None:
-            nonlocal echoed
-            out.extend(chunk)
-            end = out.rfind(b"\n") + 1
-            if end > echoed:
-                for line in bytes(out[echoed:end]).decode("utf-8", "replace").splitlines(keepends=True):
-                    on_output(line)
-                echoed = end
-
         try:
             channel = client.get_transport().open_session(timeout=self.access.timeout_seconds or None)
             channel.exec_command(text)
@@ -1006,27 +1017,79 @@ class SshSession(RemoteSession):
                 # `text`, which is the remote shell's argv. It used to be dropped on this path.
                 channel.sendall(stdin if isinstance(stdin, bytes) else str(stdin).encode("utf-8"))
                 channel.shutdown_write()
+        except Exception as exc:  # noqa: BLE001 - channel/transport failures mid-command.
+            raise RemoteExecError(
+                f"SSH command execution error on {self.access.host}:{self.access.port}: {exc}",
+                method=self.access.method, host=self.access.host, command=text,
+                duration_seconds=round(time.monotonic() - started, 3)) from exc
+        return self._collect(channel, text, timeout=timeout, started=started, on_output=on_output)
+
+    def _collect(self, channel: Any, text: str, *, timeout: int | None, started: float,
+                 on_output: Any = None) -> RemoteResult:
+        """Read a started command's stdout and stderr until its exit status, and its result.
+
+        **The exit status is the end of the command** (2.6.0.1), for ``run`` and the streaming run alike.
+        Reading to the end of the output instead waits for every process the command started: restore
+        run 23605 sat 27 minutes on a database already open, because the instance RMAN restarted had
+        inherited RMAN's own descriptor on the session's stdout, and the step then read an exit code
+        that had been there all along. After the status, what still comes is read for
+        ``output_after_exit_seconds`` - sshd may send the status before the last of the output - and no
+        longer than the channel's EOF, which an ordinary command sends at once. The deadline is the
+        command's whole run, not a gap between two reads.
+        """
+        deadline = started + timeout if timeout else None
+        out, err = bytearray(), bytearray()
+        echoed = 0  # how much of `out` has been handed on, up to its last complete line
+
+        def take() -> bool:
+            nonlocal echoed
+            moved = False
+            while channel.recv_ready():
+                chunk = channel.recv(_CHANNEL_CHUNK)
+                if not chunk:
+                    break
+                out.extend(chunk)
+                moved = True
+            while channel.recv_stderr_ready():
+                chunk = channel.recv_stderr(_CHANNEL_CHUNK)
+                if not chunk:
+                    break
+                err.extend(chunk)
+                moved = True
+            end = out.rfind(b"\n") + 1
+            if on_output is not None and end > echoed:
+                for line in bytes(out[echoed:end]).decode("utf-8", "replace").splitlines(keepends=True):
+                    on_output(line)
+                echoed = end
+            return moved
+
+        def drained() -> bool:
+            return bool(channel.eof_received) and not channel.recv_ready() and not channel.recv_stderr_ready()
+
+        try:
             timed_out = False
             while not channel.exit_status_ready():
-                if channel.recv_ready():
-                    take(channel.recv(4096))
-                if channel.recv_stderr_ready():
-                    err.extend(channel.recv_stderr(4096))
+                moved = take()
                 if deadline is not None and time.monotonic() >= deadline:
                     timed_out = True
-                    channel.close()
                     break
-                time.sleep(0.05)
+                if not moved:
+                    time.sleep(_CHANNEL_POLL_SECONDS)
             if not timed_out:
                 # A command that ends before the first poll leaves everything here - handed on too,
                 # or a quick run shows nothing at all (a 0.04 s RESTORE on the labs).
-                while channel.recv_ready():
-                    take(channel.recv(4096))
-                while channel.recv_stderr_ready():
-                    err.extend(channel.recv_stderr(4096))
-            if echoed < len(out):
+                settle = time.monotonic() + self.access.output_after_exit_seconds
+                while True:
+                    moved = take()
+                    if drained() or time.monotonic() >= settle:
+                        break
+                    if not moved:
+                        time.sleep(_CHANNEL_POLL_SECONDS)
+            if on_output is not None and echoed < len(out):
                 on_output(bytes(out[echoed:]).decode("utf-8", "replace"))
             exit_code = None if timed_out else channel.recv_exit_status()
+            # Closed here, held or not: a borrowed session must not keep a channel some process still holds.
+            channel.close()
         except Exception as exc:  # noqa: BLE001 - channel/transport failures mid-command.
             raise RemoteExecError(
                 f"SSH command execution error on {self.access.host}:{self.access.port}: {exc}",

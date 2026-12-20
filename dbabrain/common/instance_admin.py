@@ -30,6 +30,7 @@ from typing import Any
 
 from dbabrain.lib import data_sources
 from dbabrain.lib import field_names
+from dbabrain.lib import instance_fields
 from dbabrain.lib import secret_text as _secret_text
 from dbabrain.lib import sql_access as _sql_access
 from dbabrain.lib import stated_facts
@@ -90,6 +91,53 @@ with one call, and the password never reaches the disk in the clear.
                  onto a target whose record states none is refused, and nothing guesses it:
                  only the machine's owner knows whether it is production
   port           optional. Defaults per engine (1433 / 1521 / 5432 / 3306); none for host
+  database_name  REQUIRED for postgresql and mysql - the database to connect to. Use
+                 "postgres" / "information_schema" to monitor the instance itself. Absent,
+                 this command refuses the record, and one written by hand without it is
+                 refused at every connection (rules R50) - nothing is taken in its place.
+                 SQL Server does not take one (collection connects to master); Oracle
+                 connects BY service
+  major_version  state it: it selects which SQL a metric runs. SQL Server 10 = 2008 /
+                 2008 R2, 11 = 2012, 12 = 2014, 13 = 2016, 14 = 2017, 15 = 2019, 16 = 2022,
+                 17 = 2025; PostgreSQL its major (18 for 18.6). A metric whose SQL differs
+                 by version does not run on a target that states none - it is not
+                 guessed, and the answer warns
+
+Each engine's own fields (2.2, rules R59) - describe-object db_instance gives every field's
+required_by, and an active record with a gap is refused with every gap named:
+
+  os, platform, owner   every record: what the machine runs, windows | linux, who answers for it
+  server_name    SQL Server and host: the machine's own name as it answers
+  instance_name  SQL Server (MSSQLSERVER for the default) and Oracle (its SID; sid when they differ)
+  service_name   Oracle: the service a connection asks for
+  oracle_home    Oracle on the host itself (no container_name): the home whose sqlplus, rman and
+                 imp a restore runs - an SSH login reads no profile
+  pg_data_dir    PostgreSQL: the data directory a restore rebuilds
+  pg_bin_dir     PostgreSQL on the host itself: the binaries that run its cluster
+  a login        every engine: username (+ password or password_ref), its default credential
+
+The login - this command never asks for a password, so a record with none has no login:
+
+  username       the login. With it, give exactly one of:
+    password       stored straight into the ENCRYPTED store; never written in clear
+    password_ref   the name of a secret that already exists
+  credential_name  optional; derived from server_id + db_type when absent. It is written to the
+                 record as default_credential_name - a reference, never the login itself
+
+Changing what is there:
+
+  replace        overwrite an existing server_id instead of refusing
+  keep_default   add this login BESIDE a registered server's default, which stays its
+                 default: users.json and the secret are written, db_instances.json is not.
+                 Needs the server already registered (db_type and ip as on its record), a
+                 username, and a credential_name other than the default's; no inventory
+                 field - so no site and no environment. With replace, a login of that name
+                 is overwritten
+
+Anything else in the object is passed through to the inventory record, so service_name,
+platform, cmd_access and note all reach it unchanged. service_name is a LABEL on SQL Server,
+not a database. An older spelling (enabled, env, ord, database, db_name) is accepted and
+written under the standard name.
 
 db_type "host" is a machine with NO database - an application server, a hypervisor, a VM that
 only needs OS metrics. It takes no port, no username and no database credential; give it a
@@ -99,31 +147,6 @@ platform (windows | linux) and a cmd_access block, and give it an OS login with
 
 which is the command that writes users.json remote_credentials. Registering a host here and
 stopping is a target that collects nothing - the record exists and nothing can log in to it.
-  username       the login. With it, give exactly one of:
-  password         stored straight into the ENCRYPTED store; never written in clear
-  password_ref     the name of a secret that already exists
-  credential_name  optional; derived from server_id + db_type when absent
-  replace        overwrite an existing server_id instead of refusing
-  keep_default   add this login BESIDE a registered server's default, which stays its
-                 default: users.json and the secret are written, db_instances.json is not.
-                 Needs the server already registered (db_type and ip as on its record), a
-                 username, and a credential_name other than the default's; no inventory
-                 field - so no site and no environment. With replace, a login of that name
-                 is overwritten
-
-Anything else in the object is passed through to the inventory record, so major_version,
-service_name, platform, cmd_access and note all reach it unchanged. An older spelling
-(enabled, env, ord, database, db_name) is accepted and written under the standard name.
-
-Three fields fail in ways that do not name themselves, and the same warnings apply here as in the
-  database_name  REQUIRED for postgresql and mysql - the database to connect to. Use
-                 "postgres" / "information_schema" to monitor the instance itself. Absent,
-                 the connection falls back to service_name, or to the server_id, and the
-                 server answers `database "<that>" does not exist`. SQL Server does not
-                 take one (collection connects to master); Oracle connects BY service
-
-guide: service_name is a LABEL and not a database, major_version selects the query variant, and
-default_credential_name is a reference rather than a password.
 """
 
 
@@ -238,21 +261,22 @@ def add_instance(request: dict[str, Any] | None = None, *,
             payload, root, server_id=server_id, db_type=db_type, username=username,
             password=password, password_ref=password_ref, key=key)
 
-    # Every engine but SQL Server connects to a NAMED database, and when the record does not name
-    # one the target builder falls back to `service_name or instance_name or server_name or
-    # server_id` - so a label, or the record's own name, is handed to the server as a database.
-    # Measured 2026-09-15: a store registered with service_name "DBOPS-STORE" and no database
-    # failed every collection with `database "DBOPS-STORE" does not exist`, which names the label
-    # and not the mistake. Oracle is exempt: it connects BY service and ignores the database.
+    # Every engine but SQL Server connects to a NAMED database. Until 2.2 the target builder took
+    # `service_name or instance_name or server_name or server_id` in its place - so a label, or the
+    # record's own name, was handed to the server as a database (2026-09-15: `database "DBOPS-STORE"
+    # does not exist`, which names the label and not the mistake). Since F02 (ORD 535) nothing is
+    # taken in its place: a record without it is refused here and at every connection (rules R50),
+    # and this sentence says so - it said "falls back to the server_id" after that was no longer true
+    # (ORD 535 P14). Oracle is exempt: it connects BY service and ignores the database.
     if db_type in _DATABASE_IS_NAMED and not str(payload.get("database_name") or "").strip():
         label = str(payload.get("service_name") or "").strip()
+        # The values that are NOT used are quoted, so a reader who expected one of them sees it named.
+        not_used = (f"not service_name {label!r}, " if label else "") + f"not the server_id {server_id!r}"
         raise InstanceAdminError(
-            f"a {db_type} target needs the database to connect to - give database_name. "
-            f"Without it the connection falls back to " + (f"service_name ({label!r}), which is a LABEL"
-                                            if label else f"the server_id ({server_id!r})")
-            + f", and the server answers `database \"{label or server_id}\" does not exist`. "
-            f"Use database_name \"{_NEUTRAL_DATABASE[db_type]}\" to monitor the instance itself, or "
-            "name the database this target is actually about.")
+            f"a {db_type} target needs the database to connect to - give database_name; nothing is "
+            f"taken in its place ({not_used}). Use database_name "
+            f"\"{_NEUTRAL_DATABASE[db_type]}\" to monitor the instance itself, or name the database this "
+            "target is actually about. Nothing was written.")
 
     instances_path = data_sources.db_instances_path(root)
     instances = _read(instances_path, "db_instances")
@@ -275,12 +299,19 @@ def add_instance(request: dict[str, Any] | None = None, *,
     # A record that would leave a fact to a default is refused before anything is written (rules
     # R50): the loaders refuse it where it is used, so writing it would register a target that
     # never runs. An inactive one runs nothing, and is held to it when switched on.
+    if username:
+        record["default_credential_name"] = credential_name
     if record.get("active") is not False:
         gaps = stated_facts.instance_gaps(record)
         if gaps:
             raise InstanceAdminError(f"{stated_facts.sentence(gaps)} Nothing was written.")
-    if username:
-        record["default_credential_name"] = credential_name
+        # Each engine's own fields (2.2, item 1.604; rules R59): every one its engine requires, named together - the
+        # reference's db_instance.required_by is the same table. cmd_access is remote-credential-add's, which writes
+        # it with the OS login it names, so it is said in the answer instead.
+        unstated = instance_fields.gaps(record, leave_out=("cmd_access",))
+        if unstated:
+            raise InstanceAdminError(f"{instance_fields.sentence(server_id, unstated)} Give each in the request - "
+                                     "describe-object db_instance says what each engine needs. Nothing was written.")
 
     instances["db_instances"] = [item for item in instances["db_instances"]
                                  if not (isinstance(item, dict)
@@ -325,11 +356,33 @@ def add_instance(request: dict[str, Any] | None = None, *,
             # and run-sql takes a connection, never a server_id (R09): the first step a new install was
             # told to take after adding a server failed twice. check-secret signs in with the login just
             # stored, by its ref, on the host the inventory names.
-            (f"dbabrain common check-secret '{{\"refs\": [\"{password_ref or credential_name}\"]}}'"
-             if username else "dbabrain common check-secret '{}'"),
+            # ORD 535 P15: it named the ref in single-quoted JSON with double quotes inside, which PowerShell 5.1
+            # hands over without them - the first command after adding a server failed on the shell the guide uses.
+            # '{}' signs in with every stored login, this one among them, and reads the same on every shell.
+            "dbabrain common check-secret '{}'",
             "dbabrain metrics collect --dry-run",
         ],
+        "warnings": _unstated_version(db_type, record) + _unstated_access(record),
     }
+
+
+def _unstated_access(record: dict[str, Any]) -> list[str]:
+    """A record whose engine requires cmd_access and states none (1.604): instance-add leaves it to
+    remote-credential-add, which writes it with the login it names - said now, not found by check-objects later."""
+    if record.get("active") is False or instance_fields.term("cmd_access", record) != instance_fields.REQUIRED \
+            or instance_fields.stated(record.get("cmd_access")):
+        return []
+    return [f"cmd_access is required on a {instance_fields.engine(record)} record and is not stated yet: give the "
+            "host its OS login with remote-credential-add, which writes the cmd_access that names it."]
+
+
+def _unstated_version(db_type: str, record: dict[str, Any]) -> list[str]:
+    """What a record without ``major_version`` will not collect (ORD 535 P17): a metric whose SQL differs by version
+    is not guessed for it, so it is said here, at the moment the record is written, not found later in a scan."""
+    if db_type in ("", "host") or record.get("major_version") or record.get(f"{db_type}_major_version"):
+        return []
+    return [f"major_version is not stated: the metrics whose SQL differs by {db_type} version will not run on this "
+            f"target until it is (e.g. major_version 18 for PostgreSQL 18.6) - add it with replace."]
 
 
 def _with_credential(root: Path, server_id: str, db_type: str,

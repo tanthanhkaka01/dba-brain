@@ -34,7 +34,7 @@ from pathlib import Path
 
 from typing import Any
 
-from dbabrain.lib import node_role as node_role_rule
+from dbabrain.lib import coerce, node_role as node_role_rule
 from dbabrain.lib.node_environment import operating_system, runtime  # noqa: F401 - re-exported
 from dbabrain.lib import run_mode as run_mode_lib
 from dbabrain.lib import timezone as display_timezone
@@ -292,8 +292,22 @@ def dbabrain_uptime(runtime_dir: str | Path | None) -> dict[str, Any]:
     return daemon_state.uptime(runtime_dir)
 
 
+def store_line(store: dict[str, Any]) -> str:
+    """The store object as the report's one line: ``postgresql user@host:port/database schema=s`` or ``sqlite path``.
+
+    The schema is part of the answer: on PostgreSQL one database routinely holds several stores (this estate kept
+    the production store and every soak node in one), told apart only by schema - asked 2026-09-15 by an operator
+    who could not tell from the line which one was live. ``schema=`` with nothing after it reads as a missing value,
+    so an empty schema is left off."""
+    if store.get("backend") == "postgresql":
+        schema = str(store.get("schema") or "")
+        return (f"postgresql {store.get('username') or '?'}@{store.get('host') or '?'}:{store.get('port') or '?'}"
+                f"/{store.get('database') or '?'}" + (f" schema={schema}" if schema else ""))
+    return f"{store.get('backend')} {store.get('path') or ''}".rstrip()
+
+
 def collect(*, tool_root: Path, version: str, public_version: str | None = None,
-            store: str | None = None, node_role: str | None = None,
+            store: dict[str, Any] | None = None, node_role: str | None = None,
             runtime_dir: str | Path | None = None,
             web: dict[str, Any] | None = None,
             apps: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -401,7 +415,7 @@ def render(facts: dict[str, Any]) -> str:
         _timezone_line(facts),
     ]
     if facts.get("store"):
-        lines.append(f"store     : {facts['store']}")
+        lines.append(f"store     : {store_line(facts['store'])}")
 
     load = cpu_facts.get("load_avg")
     cpu_line = f"cpu       : {cpu_facts.get('cores') or '?'} core(s)"
@@ -548,7 +562,7 @@ def summarize_apps(commands: list[dict[str, Any]] | None, *, node_role: str,
         started = _parse_moment(last.get("started_at"))
         items.append({
             "app": code,
-            "active": bool(command.get("active", True)),
+            "active": coerce.as_bool(command.get("active"), default=True),
             "runs_here": node_role_rule.runs_on(command.get("node_role"), role, default="all"),
             "node_role": str(command.get("node_role") or "all"),
             "run_mode": mode_text,

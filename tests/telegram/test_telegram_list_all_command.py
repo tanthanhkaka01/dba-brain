@@ -13,6 +13,7 @@ this is the command someone types precisely because they do not yet know what th
 
 from __future__ import annotations
 
+import itertools
 import json
 
 import pytest
@@ -61,10 +62,15 @@ def _write_config(tmp_path, entries, *, users=None, groups=None):
     return data_dir
 
 
+_COMMAND_IDS = itertools.count(1)
+
+
 def _entry(text, **overrides):
+    # A whole record with a declared action_type: one that breaks its model is left out of the file (P4), and
+    # the listing would never see it. "" is the declared "no action" - this listing reads no action at all.
     entry = {
-        "command_text": text, "command_type": 0, "is_private": 1, "is_group": 1,
-        "action_type": "noop", "action_config": {},
+        "command_id": next(_COMMAND_IDS), "command_text": text, "command_type": 0, "is_private": 1, "is_group": 1,
+        "action_type": "", "action_config": {},
     }
     entry.update(overrides)
     return entry

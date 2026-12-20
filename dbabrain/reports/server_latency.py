@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from dbabrain.lib import page_rules as rule_table
 from dbabrain.lib.interval_rates import message_fields
 from dbabrain.lib.latency_percentiles import (
     histogram_interval,
@@ -29,14 +30,13 @@ from dbabrain.lib.latency_percentiles import (
     statement_interval,
     weighted_percentiles,
 )
+from dbabrain.reports.page_texts import page_rules
 
 QUERY_LATENCY_PERCENTILES_CODE = "QUERY_LATENCY_PERCENTILES"
 ORACLE_WAIT_HISTOGRAM_CODE = "ORACLE_WAIT_LATENCY_HISTOGRAM"
 POSTGRES_STATEMENT_TOTALS_CODE = "POSTGRES_STATEMENT_TOTALS"
 #: The connection probe: INSTANCE_STATUS, taken every 30 s since 0.30.0, timed by metric-batch.
 PROBE_CODE = "INSTANCE_STATUS"
-#: A day of probes - the window the availability SLO is read over.
-PROBE_DAYS = 1
 
 LATENCY_CODES = [
     QUERY_LATENCY_PERCENTILES_CODE,
@@ -54,11 +54,6 @@ POSTGRESQL_NATURE = (
     "(the spread inside one statement is not seen), over the statements in both collections' "
     "top lists - calls covered says how much of the interval that is; the mean is all of it."
 )
-
-#: Days of rows fetched for the section, whatever the page's window: an interval is the newest two
-#: collections, and Query Store keeps 12 intervals a database - a seven-day fetch of a 15-minute
-#: metric would load rows nothing renders (the workload section's cap, for the same reason).
-LATENCY_DAYS = 2
 
 PROBE_NATURE = (
     "INSTANCE_STATUS timed from the collector: the connect, a one-row status query and the close, "
@@ -99,13 +94,13 @@ def _build_sqlserver_latency(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
     databases: list[dict[str, Any]] = []
     for db in sorted(by_db.keys()):
-        # Cap at the newest 12 intervals per database, newest first so latest readings lead.
+        # The newest intervals per database, newest first so latest readings lead.
         db_items = sorted(
             by_db[db],
             key=lambda x: str(x.get("interval_start_utc") or x.get("interval_start") or ""),
             reverse=True,
         )
-        capped = db_items[:12]
+        capped = db_items[:page_rules()["table_rows"]["latency_intervals"]]
         databases.append({
             "database": db,
             "name": db,
@@ -322,6 +317,7 @@ def build_probe_latency(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "collected": bool(targets),
         "available": available,
         "nature": PROBE_NATURE,
+        "window": rule_table.span_text(page_rules()["read_back_seconds"]["probe"]),
         "targets": targets,
         # Rows collected before 0.30.0 hold no time: a page built over them says so.
         "reason": "" if available else "No timed probe yet - INSTANCE_STATUS rows hold a time from 0.30.0 on.",

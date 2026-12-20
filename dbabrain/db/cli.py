@@ -101,6 +101,44 @@ def build_parser() -> argparse.ArgumentParser:
                              help="Build it (an INVALID one is dropped and rebuilt). Without it this only reads.")
     build_index.set_defaults(handler=_handle_build_index)
 
+    retire_index = subparsers.add_parser(
+        "retire-index",
+        help="Drop one index the code retired (index_check.RETIRED), on a live store, without holding its "
+             "table's writes (CONCURRENTLY on PostgreSQL). Reports first; --apply drops it.")
+    _add_secret_args(retire_index)
+    retire_index.add_argument("--name", required=True, help="The index, as `check` names it under RETIRED.")
+    retire_index.add_argument("--apply", action="store_true", help="Drop it. Without it this only reads.")
+    retire_index.set_defaults(handler=_handle_retire_index)
+
+    statuses = subparsers.add_parser(
+        "metric-statuses",
+        help="Rewrite metric_results status words this version does not store (WARN -> WARNING, none -> NO_DATA, "
+             "any other word -> ERROR) - what the start refuses before it adds the status CHECK. Reports first "
+             "(each word, its rows, what it becomes); --apply rewrites them.")
+    _add_secret_args(statuses)
+    statuses.add_argument("--apply", action="store_true",
+                          help="Rewrite them, one UPDATE per word. Without it this only reads.")
+    statuses.set_defaults(handler=_handle_metric_statuses)
+
+    widen = subparsers.add_parser(
+        "widen-catalog-check",
+        help="Replace one backup catalog CHECK the start refused (a list that grew, or a column CHECK of catalog "
+             "version 1) with this version's, or drop a NOT NULL it no longer holds (<table>_<column>_not_null), "
+             "on PostgreSQL. Reports first (both texts); --apply drops and adds it in one transaction.")
+    _add_secret_args(widen)
+    widen.add_argument("--name", required=True, help="The constraint, as the start named it.")
+    widen.add_argument("--apply", action="store_true",
+                       help="Drop it and add this version's, in one transaction. Without it this only reads.")
+    widen.set_defaults(handler=_handle_widen_catalog_check)
+
+    steps = subparsers.add_parser(
+        "store-steps",
+        help="What this version's start would refuse in the store, each with the command that takes it - read only, for "
+             "before a switch. Exit 3 when there is any. --apply takes those a command takes, unless one is for a hand.")
+    _add_secret_args(steps)
+    steps.add_argument("--apply", action="store_true", help="Take them. Without it this only reads.")
+    steps.set_defaults(handler=_handle_store_steps)
+
     keys = subparsers.add_parser(
         "archive-keys",
         help="Give job_runs_history and metric_results_archive their primary keys on a store made "
@@ -476,6 +514,168 @@ def _handle_build_index(args) -> int:
     return 0 if after == "present" else 1
 
 
+def _handle_retire_index(args) -> int:
+    """``retire-index`` - one index the code no longer declares, dropped on a live store (2.2, ORD 559).
+
+    The counterpart of ``build-index``: only a name in ``index_check.RETIRED`` - never a declared index, never one
+    a hand made - and on PostgreSQL ``DROP INDEX CONCURRENTLY``, so the writes to its table go on: a plain DROP
+    waits for every query on the table and holds every write behind it (``metric_results`` is written every
+    minute). A store that never had it, or dropped it already, is told so.
+    """
+    from dbabrain.db import index_check
+
+    name = str(args.name or "").strip().lower()
+    if name not in index_check.RETIRED:
+        print(f"ERROR: {name} is not retired by the code - retire-index drops only "
+              f"{', '.join(sorted(index_check.RETIRED))}")
+        return 2
+    table, why = index_check.RETIRED[name]
+    _config, target = _active_target(args)
+    with target.connect() as conn:
+        state = index_check.index_state(conn, name, sqlite=target.is_sqlite)
+        conn.rollback()
+    print(f"index {name} on {table}: {'not there' if state == 'missing' else state} - retired: {why}")
+    if state == "missing":
+        return 0
+    if not args.apply:
+        print("Run again with --apply to drop it" + ("" if target.is_sqlite else " (CONCURRENTLY: writes go on)."))
+        return 0
+    with target.connect() as conn:
+        if target.is_sqlite:
+            conn.execute(f"DROP INDEX IF EXISTS {name}")
+            conn.commit()
+        else:
+            # CONCURRENTLY cannot run inside a transaction block.
+            conn.raw.autocommit = True
+            conn.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
+        after = index_check.index_state(conn, name, sqlite=target.is_sqlite)
+    print(f"index {name}: {'dropped' if after == 'missing' else after + ' - not dropped, see the store log'}")
+    return 0 if after == "missing" else 1
+
+
+def _handle_metric_statuses(args) -> int:
+    """``metric-statuses`` - the old status words of ``metric_results`` rewritten, by the operator (2.3, audit F5).
+
+    Until 2.3 the start rewrote them itself before it added ``ck_metric_results_status``; now it refuses and names
+    this command. The plan reads each word outside this version's vocabulary, how many rows hold it and the word
+    it becomes (``metric_store.status_rewrites``); ``--apply`` rewrites them in one transaction and answers how
+    many rows each changed. The next start adds the CHECK. The archive is not touched (nothing writes its rows).
+    A SQLite store has no status CHECK to make room for, so there is nothing to do there."""
+    from dbabrain.db import metric_store
+    from dbabrain.lib import response
+
+    _config, target = _active_target(args)
+    if target.is_sqlite:
+        response.emit(response.ok("metric-statuses", message="sqlite: no status CHECK is added, nothing to rewrite",
+                                  data={"backend": "sqlite", "applied": False, "rewrites": []}))
+        return 0
+    with target.connect() as conn:
+        rewrites = metric_store.status_rewrites(conn)
+        conn.rollback()
+        if args.apply and rewrites:
+            try:
+                rewrites = metric_store.rewrite_statuses(conn, rewrites)
+                conn.commit()
+            except Exception as exc:  # noqa: BLE001 - rolled back whole and named; nothing was changed.
+                conn.rollback()
+                response.emit(response.fail("metric-statuses", f"rolled back, nothing changed: {exc}"))
+                return 1
+    said = "; ".join(f"{item['from'] if item['from'] is not None else '(no status)'} -> {item['to']}: "
+                     f"{item.get('changed', item['rows'])} row(s)" for item in rewrites)
+    if not rewrites:
+        message = "every metric_results status is one this version stores - nothing to rewrite"
+    elif args.apply:
+        message = f"rewrote {said}; start again: the start adds {metric_store.STATUS_CHECK}"
+    else:
+        message = f"would rewrite {said}; run again with --apply to rewrite them"
+    response.emit(response.ok("metric-statuses", message=message, data={
+        "backend": target.store.backend, "applied": bool(args.apply and rewrites), "rewrites": rewrites}))
+    return 0
+
+
+def _handle_widen_catalog_check(args) -> int:
+    """``widen-catalog-check`` - one backup catalog CHECK replaced by this version's, by the operator (2.3, F6).
+
+    Built as ``retire-index`` is: the name the start gave, only a CHECK the catalog declares (or its catalog version
+    1 column CHECK) - never another constraint - and a plan first. Since 2.3 the start no longer drops a CHECK whose
+    list grew (a new file type, a new run action): it refuses, naming it. This shows the text the store holds and
+    this version's; ``--apply`` drops the one and adds the other in ONE transaction, so the table is never without
+    its rule, and a row the new CHECK refuses rolls the whole change back. PostgreSQL only: a SQLite table cannot
+    change a constraint in place. Catalog schema 21 (2.5.0.3) adds ``catalog_corrections_old_value_not_null``: a NOT
+    NULL the version no longer holds, dropped on its column and nothing added (``backup_catalog.RELAXED_COLUMNS``)."""
+    from dbabrain.db import backup_catalog
+    from dbabrain.lib import response
+
+    name = str(args.name or "").strip().lower()
+    _config, target = _active_target(args)
+    if target.is_sqlite:
+        response.emit(response.fail("widen-catalog-check", "sqlite: a table constraint cannot be changed in place - "
+                                    "this command is for a PostgreSQL store"))
+        return 2
+    with target.connect() as conn:
+        try:
+            change = backup_catalog.check_change_plan(conn, name)
+        except ValueError as exc:
+            conn.rollback()
+            response.emit(response.fail("widen-catalog-check", str(exc)))
+            return 2
+        conn.rollback()
+        nothing = not change["drops"] and change["add"] is None
+        if args.apply and not nothing:
+            try:
+                change = backup_catalog.change_check(conn, change)
+            except Exception as exc:  # noqa: BLE001 - rolled back whole and named; the table keeps its CHECK.
+                response.emit(response.fail("widen-catalog-check",
+                                            f"rolled back, {change['table']} keeps what it had: {exc}"))
+                return 1
+    dropped = ", ".join(f"{drop['constraint']} ({drop['definition']})" for drop in change["drops"]) or "nothing"
+    added = (f"{change['add']['constraint']} ({change['add']['definition']}"
+             f"{' NOT VALID' if change['add']['not_valid'] else ''})") if change["add"] else "nothing"
+    if nothing:
+        message = f"{change['table']}.{change['catalog_constraint']} is {change['state']} - nothing to change"
+    elif args.apply:
+        message = f"{change['table']}: dropped {dropped}; added {added} - in one transaction"
+    else:
+        message = f"{change['table']}: would drop {dropped}; would add {added}. Run again with --apply"
+    response.emit(response.ok("widen-catalog-check", message=message,
+                              data={"backend": "postgresql", "applied": bool(args.apply and not nothing), **change}))
+    return 0
+
+
+def _handle_store_steps(args) -> int:
+    """``store-steps`` - the operator's steps this version's start would stop for, read before anything is stopped
+    (2.5.0.8). Exit 0 when there is none left, 3 when there is, 1 when a step failed (that step rolled back)."""
+    from dbabrain.db import store_steps
+    from dbabrain.lib import response
+
+    _config, target = _active_target(args)
+    backend = target.store.backend
+    taken: list[dict] = []
+    with target.connect() as conn:
+        steps = store_steps.pending(conn, backend=backend)
+        conn.rollback()
+        if args.apply and steps:
+            try:
+                taken = store_steps.apply(conn, steps)
+            except ValueError as exc:
+                response.emit(response.fail("store-steps", str(exc)))
+                return 3
+            except Exception as exc:  # noqa: BLE001 - the step that failed is rolled back; what is left is read again.
+                conn.rollback()
+                left = [step["command"] for step in store_steps.pending(conn, backend=backend)]
+                conn.rollback()
+                response.emit(response.fail("store-steps", f"{exc} - still to take: {'; '.join(left)}"))
+                return 1
+            steps = store_steps.pending(conn, backend=backend)
+            conn.rollback()
+    said = [{key: step[key] for key in ("table", "found", "command", "by")} for step in steps]
+    message = ("; ".join(f"{step['found']}: {step['command']}" for step in said) if said
+               else f"{len(taken)} step(s) taken, none left" if taken else "nothing to do before this version starts")
+    response.emit(response.ok("store-steps", message=message, data={
+        "backend": backend, "applied": bool(taken), "taken": [step["command"] for step in taken], "steps": said}))
+    return 3 if said else 0
+
+
 def validated_later() -> set[str]:
     """The constraints the upgrade adds NOT VALID to be proven later: every key of ``store_keys`` and the metric
     status CHECK. A rule added NOT VALID on purpose - held for new rows, never over the rows before it (the
@@ -757,7 +957,7 @@ def _code_schema_versions() -> dict[str, int]:
     """``{owner: version}`` this code writes to ``schema_meta`` - every ``record_schema_version`` owner
     (held to the source by tests/db/test_db_check_says_a_schema_marker_ahead_of_the_code.py)."""
     from dbabrain.db import (ai_assist_store, backup_catalog, backup_restore_history, certificate_vault,
-                             config_store, lockdown_store, metric_store, repository_encryption_store,
+                             config_store, flow_steps, lockdown_store, metric_store, repository_encryption_store,
                              run_requests, sla_store, store, web_auth_store)
 
     return {
@@ -774,6 +974,8 @@ def _code_schema_versions() -> dict[str, int]:
         "WebAuthStore": web_auth_store.WEB_AUTH_SCHEMA_VERSION,
         store.SCHEMA_OWNER: store.SCHEMA_VERSION,
         store.SCHEMA_ROW: store.SCHEMA_VERSION,
+        # The revision of the step lists' seed the start last wrote (2.2.0.5): a marker of its own beside the catalog's.
+        flow_steps.SEED_OWNER: int(flow_steps.read_seed()["revision"]),
     }
 
 
@@ -865,6 +1067,10 @@ def _handle_check(args) -> int:
         print(f"  MISSING  {entry['index']} on {entry['table']}")
     for entry in report["invalid"]:
         print(f"  INVALID  {entry['index']} on {entry['table']} (a stopped CONCURRENTLY build: never used)")
+    # Not a fault - the store works with it - but each costs every write to its table.
+    for entry in report["retired"]:
+        print(f"  RETIRED  {entry['index']} on {entry['table']} still there ({entry['why']}) - "
+              f"drop it with retire-index --name {entry['index']} --apply")
     return 1 if report["missing"] or report["invalid"] else 0
 
 
@@ -874,6 +1080,9 @@ def _handle_archive_keys(args) -> int:
     Never run by an app starting: on the estate's store the archive is 14 million rows, and adding
     a key reads all of it and holds the table while the index builds (``dbabrain/db/archive_keys.py``).
     A table with a missing or duplicated id is left alone and named, and the exit code says so.
+    Nothing is deleted (2.3, audit 2026-12-17 F3): the extra copies of an id held twice by the same row are
+    moved into a kept table, and on SQLite the table as it was stays under a dated name - each ``ready`` table
+    names them under ``keeps`` in the plan, and ``--apply`` answers ``kept``; the operator removes them by hand.
     """
     from dbabrain.db import archive_keys
     from dbabrain.db.metric_store import SCHEMA_SQL as METRIC_SCHEMA_SQL
@@ -883,17 +1092,25 @@ def _handle_archive_keys(args) -> int:
 
     _config, target = _active_target(args)
     backend = target.store.backend
+    stamp = archive_keys.stamp_now()
     with target.connect() as conn:
-        report = (archive_keys.apply(conn, backend=backend, schema_sql={
+        report = (archive_keys.apply(conn, backend=backend, stamp=stamp, schema_sql={
             "job_runs_history": STORE_SCHEMA_SQL, "metric_results_archive": METRIC_SCHEMA_SQL,
             "app_command_requests_history": APP_COMMAND_REQUESTS_HISTORY_SQL})
-            if args.apply else archive_keys.plan(conn, backend=backend))
+            if args.apply else archive_keys.plan(conn, backend=backend, stamp=stamp))
     if args.apply and target.is_sqlite and any(entry["state"] == "keyed-now" for entry in report):
         # A SQLite table is rebuilt to take its key, and its indexes went with the old one.
         for store_class in _store_classes():
             store_class(target).initialize(force=True)
     blocked = [entry["table"] for entry in report if entry["state"] == "blocked"]
     summary = ", ".join(f"{entry['table']}: {entry['state']}" for entry in report)
+    kept = [name for entry in report for name in (entry.get("kept") or {}).values()
+            if isinstance(name, str) and name.startswith(entry["table"] + "_")]
+    would_keep = [name for entry in report if not args.apply for name in (entry.get("keeps") or {}).values() if name]
+    if kept:
+        summary += f"; kept (remove by hand when no longer wanted): {', '.join(kept)}"
+    elif would_keep:
+        summary += f"; --apply would keep what it takes out in: {', '.join(would_keep)} (named by the moment it runs)"
     response.emit(response.ok("archive-keys", message=summary, data={
         "backend": backend, "applied": bool(args.apply), "tables": report}))
     return 1 if blocked else 0
@@ -1609,8 +1826,10 @@ def _ops_status_command(argv: list[str]) -> int:
                 # summary in Telegram is a correct one: the status is answered, nothing is sent,
                 # and the answer names the level and the command that routes it.
                 if not active_levels:
-                    nowhere = ("no Telegram group is configured, so nothing was sent - add one to "
-                               "data/telegram_groups.json with a notify_level")
+                    # The command, not the file (ORD 535 F12, 2026-12-14): every guide adds a group with
+                    # `group-add`, which checks the id with Telegram - a hand-edited record is checked by nothing.
+                    nowhere = (f"no Telegram group is configured, so nothing was sent - add one with "
+                               f"`dbabrain telegram group-add --group-id <chat id> --level {level}`")
                 else:
                     nowhere = (f"no Telegram group carries notify_level '{level}', so nothing was sent - "
                                f"route it with `dbabrain telegram group-level --group \"<group title>\" "
@@ -1691,18 +1910,22 @@ def _ops_status_command(argv: list[str]) -> int:
     failing = [item["app"] for item in status["failing"]]
     overdue = [item["app"] for item in status["overdue"]]
     waiting = [item["app"] for item in status.get("waiting_for_key") or []]
-    waiting_said = [f"{item['app']} - its metric alerts run" if item.get("alerts_run") else item["app"]
-                    for item in status.get("waiting_for_key") or []]
+    waiting_said = [item["app"] for item in status.get("waiting_for_key") or []]
     # `success` is *the watcher ran*. An app that is failing is exactly what this command exists
     # to report, and answering `success: false` for it would make "dbabrain noticed a problem" and
     # "dbabrain could not look" the same answer — for the one command whose whole job is the
     # difference.
+    not_started = ("the scheduler has not run on this root yet - no app command has a run; start it with "
+                   "`dbabrain daemon`" if status.get("scheduler_not_started") else "")
     trouble = ", ".join(filter(None, [
+        not_started,
         f"LOCKDOWN ON since {status['lockdown']['started_at']}" if status.get("lockdown") else "",
         (f"NO METRIC since {status['metrics_silent']['newest']}" if status.get("metrics_silent") else ""),
         f"{len(failing)} failing" if failing else "",
         f"{len(overdue)} overdue" if overdue else "",
-        f"{len(waiting)} waiting for a dbabrain key ({', '.join(waiting_said)})" if waiting else "",
+        # 2.3: a premium app waits for the node's registration certificate; the link (mcp connect) for a dbabrain key.
+        f"{len(waiting)} waiting for the node's registration certificate or dbabrain key ({', '.join(waiting_said)})"
+        if waiting else "",
     ]))
     return response.emit(response.ok(
         "ops-status",
@@ -1714,6 +1937,7 @@ def _ops_status_command(argv: list[str]) -> int:
                  if nowhere and "carries notify_level" in nowhere else {}),
               "summary_skipped": summary_skipped,
               "failing": failing, "overdue": overdue, "waiting_for_key": waiting,
+              "scheduler_not_started": bool(status.get("scheduler_not_started")),
               "lockdown": status.get("lockdown"),
               "generated_at": status["generated_at"],
               "apps": status["apps"] if mode == "report" else len(status["apps"])},
@@ -1891,6 +2115,45 @@ def _sync_config_command(argv: list[str]) -> int:
             message=headline, data=summary, metrics=totals))
     return response.emit(response.ok(
         "sync-config", message=headline, data=summary, metrics=totals))
+
+
+FLOW_STEPS_USAGE = (
+    "usage: python -m dbabrain.db.cli flow-steps <json>|@<file>|- [--config ...] [--key ... | --key-base64 ...]\n"
+    "\n"
+    "The step lists every backup and restore runs, one per kind, as rows of the backup catalog (2.2.0.5).\n"
+    "\n"
+    '  {"operation": "list"}\n'
+    '  {"operation": "show", "kind": "restore.oracle.rman_duplicate"}\n'
+    '  {"operation": "set", "new": false, "flow_step": {...}, "reason": "...", "by": "...", "apply": true}\n'
+    '  {"operation": "retire", "step": "...", "reason": "...", "by": "...", "apply": true}\n'
+    "\n"
+    "set writes one step or one kind (its match and its whole list) as a new revision, the live row soft-deleted;\n"
+    "retire soft-deletes one step - never while a kind holds it - or one kind. Without apply nothing is written:\n"
+    "the answer says what would be. The request is input_flow_steps, the answer output_flow_steps.\n")
+
+
+def _flow_steps_command(argv: list[str]) -> int:
+    """``flow-steps`` - list, show, set or retire the step lists in the store (2.2.0.5); never by hand in SQL."""
+    from dbabrain.db.backup_catalog import BackupCatalogStore
+    from dbabrain.db import flow_steps
+
+    source, config_path, key, key_base64, code = _config_command_args(argv, FLOW_STEPS_USAGE)
+    if code:
+        return 0 if code < 0 else code
+    try:
+        secret_text.set_key_env(key, key_base64)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    request, code = read_json_request_answered(source)
+    if request is None:
+        return code
+    try:
+        catalog = BackupCatalogStore.from_config(load_config(config_path))
+        catalog.initialize()
+    except Exception as exc:  # noqa: BLE001 - CLI boundary: the store is named in the refusal
+        return response.emit(response.fail("flow-steps", f"the backup catalog cannot be opened: {exc}"))
+    return response.emit(flow_steps.run_command(request, catalog.connect, command="flow-steps"))
 
 
 def _config_items_command(argv: list[str]) -> int:
@@ -2103,6 +2366,7 @@ _JSON_COMMANDS = {
     "config-items": lambda rest: _config_items_command(rest),
     "export-config": lambda rest: _export_config_command(rest),
     "run-app": lambda rest: _run_app_command(rest),
+    "flow-steps": lambda rest: _flow_steps_command(rest),
 }
 
 #: Options that carry a separate value, so the token after them is not a command name.
@@ -2155,7 +2419,7 @@ def _write_config_timezone(config_path: Path, zone: str) -> None:
             f"{zone!r} is not an IANA time zone name, so nothing would read it as one: {exc}. "
             'Use "UTC", or a name like "Europe/Berlin".') from exc
 
-    document = json_io.load_json_file(config_path)
+    document = json_io.load_json_file(config_path, raw=True)
     document["timezone"] = zone
     json_io.atomic_write_text(
         config_path, json.dumps(document, ensure_ascii=False, indent=2) + chr(10))

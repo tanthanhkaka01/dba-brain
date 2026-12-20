@@ -186,7 +186,7 @@ __BANNER_CSS__
         <thead><tr>
           <th>Server</th><th>Platform</th><th>DBs online</th><th>Backup</th>
           <th>HA / DR</th><th class="num-cell">PLE</th><th class="num-cell">Sessions</th>
-          <th>Lowest disk</th><th class="center">Cfg ⚠</th><th>Status</th>
+          <th>Lowest disk</th><th class="center">Cfg ⚠</th><th class="center">Damaged backups</th><th class="center">OS</th><th>Status</th>
         </tr></thead>
         <tbody></tbody>
       </table>
@@ -282,6 +282,12 @@ __BANNER_CSS__
    ============================================================ */
 const SCOPE = __SCOPE__;
 const SERVERS = __SERVERS__;
+/* The colour of a percentage, by the limits of reports_config.json page_rules.meters. */
+const METERS = __METERS__;
+const meterClass = (name, v) => {
+  const m = METERS[name], past = limit => limit != null && (m.lowest_is_worst ? v < limit : v >= limit);
+  return v == null ? "" : past(m.critical) ? "crit" : past(m.warning) ? "warn" : "";
+};
 
 /* ---------- helpers ---------- */
 const esc = s => String(s ?? "").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -309,9 +315,9 @@ const diskText = d => {
                  : d.freeGB!=null ? `${fmt(d.freeGB)} GB free (capacity unknown)` : "";
   const percent = d.free!=null ? `${fmt(d.free)}%` : "";
   const value = capacity && percent ? `${capacity} (${percent})` : capacity || percent || d.flag || "unknown";
-  return `${d.m} ${value}`;
+  return `${d.m} ${value}${d.failing ? " — " + d.failing : ""}`;
 };
-/* The shared PLE rule, graded on the server (pleSev): CRITICAL < 300 s, WARNING < 2000 s (A10). */
+/* The shared PLE rule, graded where the page is built (pleSev, page_rules.judged_metrics; A10). */
 const pleClass = s => s.ple==null?"b-idle" : s.pleSev==="CRITICAL"?"b-crit" : s.pleSev==="WARNING"?"b-warn" : "b-ok";
 
 /* ---------- Scope KPIs ---------- */
@@ -326,7 +332,9 @@ document.getElementById("kpiStrip").innerHTML = `
   <div class="kpi good"><div class="num">${onlineDBs}</div><div class="lbl">Databases online</div></div>
   <div class="kpi alert"><div class="num">${critCount}</div><div class="lbl">Critical</div></div>
   <div class="kpi warnum"><div class="num">${warnCount}</div><div class="lbl">Warnings</div></div>
-  <div class="kpi"><div class="num">${idleCount}</div><div class="lbl">Unreachable / no data</div></div>`;
+  <div class="kpi"><div class="num">${idleCount}</div><div class="lbl">Unreachable / no data</div></div>
+  <div class="kpi ${SCOPE.damaged_files ? "alert" : ""}"><div class="num">${SCOPE.damaged_files || 0}</div><div class="lbl">Damaged backup files (${SCOPE.damaged_servers || 0} server(s))</div></div>
+  <div class="kpi ${SCOPE.os_unwatched ? "warnum" : ""}"><div class="num">${SCOPE.os_unwatched || 0}</div><div class="lbl">OS not watched</div></div>`;
 
 /* ---------- Priority Attention (curated triage) ---------- */
 const TRIAGE = __TRIAGE__;
@@ -364,12 +372,15 @@ const sorted = [...SERVERS].sort((a,b)=>(a.server_order-b.server_order)||String(
 const statusBadge = s => ({crit:'<span class="badge b-crit">Critical</span>',
   warn:'<span class="badge b-warn">Warning</span>', ok:'<span class="badge b-ok">Healthy</span>',
   idle:'<span class="badge b-idle">No data</span>'}[s]);
+/* A disk its host's own log reports errors of comes first in the cell: how full it is says nothing of it (2.5.0.6). */
+const failingDisk = s => !s.failingDisk ? "" : `<span class="badge ${s.failingDisk.status==='CRITICAL'?'b-crit':'b-warn'}" title="${esc(s.failingDisk.said)}">${
+  esc(Object.keys(s.failingDisk.volumes).join(", ") || "a disk")} ${s.failingDisk.status==='CRITICAL'?'disk failing':'disk errors'}</span> `;
 const lowestDisk = s => {
   const d = (s.disks||[]).filter(x=>x.free!=null);
   if(!d.length){ const flagged=(s.disks||[]).find(x=>x.flag); return flagged?`<span class="badge b-warn">${esc(diskText(flagged))}</span>`:'<span style="color:var(--faint)">—</span>'; }
   const min = d.reduce((m,x)=>x.free<m.free?x:m);
   const width = Math.min(100,Math.max(min.free,4));
-  return `<span class="fill-cell"><span class="bar"><i style="width:${width}%;background:${diskColor(min)}"></i></span>${esc(diskText(min))}</span>`;
+  return `<span class="fill-cell"><span class="bar"><i style="width:${width}%;background:${diskColor({...min, sev:min.room||min.sev})}"></i></span>${esc(diskText(min))}</span>`;
 };
 /* An OS-only host has no DB/backup/HA/PLE/session columns to fill. Rather than five empty
    cells, its row carries the OS signals that exist: running services, CPU and memory. */
@@ -380,12 +391,20 @@ const osMatrixCells = s => {
   const svcCell = !svc.length ? '<span style="color:var(--faint)">—</span>'
     : bad ? `<span class="badge b-crit">${bad}/${svc.length} service down</span>`
           : `<span class="badge b-ok">${svc.length}/${svc.length} services up</span>`;
-  const num = (v, unit) => v==null ? '—' : `<span style="color:${v>=90?'var(--crit)':v>=80?'var(--warn)':'inherit'}">${v}${unit}</span>`;
+  const num = (v, unit) => v==null ? '—' : `<span style="color:${{crit:'var(--crit)',warn:'var(--warn)'}[meterClass('host_used',v)]||'inherit'}">${v}${unit}</span>`;
   return `<td class="center"><span class="badge b-idle">no DB</span></td>
     <td colspan="2" style="font-size:11.5px">${svcCell}</td>
     <td class="num-cell">${num(o.cpuPct,'% CPU')}</td>
     <td class="num-cell">${num(o.memPct,'% mem')}</td>`;
 };
+/* 2.4.0.2: backup files its server can no longer read, inside their restore window - each named on hover with its
+   sentence; and an OS nobody watches, with what is off, since when and why. */
+const damagedCell = s => (s.damaged||[]).length
+  ? `<span class="badge b-crit" title="${esc(s.damaged.map(d=>d.said).join('\n'))}">${s.damaged.length} damaged</span>`
+  : '<span style="color:var(--faint)">0</span>';
+const unwatchedCell = s => s.unwatched && s.unwatched.said
+  ? `<span class="badge b-warn" title="${esc(s.unwatched.said)}">not watched</span>`
+  : '<span style="color:var(--faint)">—</span>';
 /* Each server row links to its own page of metric charts for the same window. */
 const srvCell = s => s.reportUrl
   ? `<a class="srv-link" href="${esc(s.reportUrl)}"><span class="role">${esc(s.role)}</span><span class="ip">${esc(s.ip)} · charts →</span></a>`
@@ -403,9 +422,12 @@ document.querySelector("#matrix tbody").innerHTML = sorted.map(s=>`
     <td style="font-size:11.5px">${/FCI/.test(s.ha)?'<span class="badge b-info">'+esc(s.ha.split(' · ')[0])+'</span>':'<span style="color:var(--muted)">'+esc(s.ha.split(' · ')[1]||s.ha)+'</span>'}${staticTag(s,'ha')}</td>
     <td class="num-cell"><span class="badge ${pleClass(s)}">${fmt(s.ple)}</span></td>
     <td class="num-cell">${s.sessions==null?'—':(s.sessions>600?'<b style="color:var(--warn)">'+fmt(s.sessions)+'</b>':fmt(s.sessions))}</td>`}
-    <td>${lowestDisk(s)}</td>
+    <td>${failingDisk(s)}${lowestDisk(s)}</td>
     <td class="center">${s.cfg.warns?`<span class="badge ${s.cfg.warns>=5?'b-warn':'b-idle'}">${s.cfg.warns}</span>`:'<span style="color:var(--faint)">0</span>'}</td>
-    <td>${statusBadge(s.status)}${freshBadge(s) ? '<div>'+freshBadge(s)+'</div>' : ''}</td>
+    <td class="center">${damagedCell(s)}</td>
+    <td class="center">${unwatchedCell(s)}</td>
+    <td>${statusBadge(s.status)}${freshBadge(s) ? '<div>'+freshBadge(s)+'</div>' : ''}${s.silenced
+      ? `<div><span class="badge b-idle" title="current findings whose alert a severity_map in db_instances.json lowers - graded as shown, told lower">${s.silenced} silenced</span></div>` : ''}</td>
   </tr>`).join("");
 
 /* ---------- Backup table ---------- */
@@ -718,7 +740,7 @@ const workloadBlock = s => {
      hour after every deployment and after every gap in collection, which is a worse trade for a
      page whose job is "which of these instances is doing the work". */
   const wins = w.windows || [];
-  const win = wins.find(x => x.key === "hour") || wins.find(x => x.key === "now");
+  const win = w.shownWindows.map(key => wins.find(x => x.key === key)).find(Boolean);
   if (!win) return '';
   const byKey = {};
   (w.groups||[]).forEach(g => g.rows.forEach(r => { byKey[r.key] = r; }));
@@ -771,7 +793,11 @@ const osBlocks = s => {
   const procLine = p => `${esc(p.process)}${p.cpu_percent!=null?' · CPU '+p.cpu_percent+'%':''}${p.memory_mb!=null?' · RAM '+(p.memory_mb>=1024?(p.memory_mb/1024).toFixed(1)+' GB':p.memory_mb+' MB'):''}`;
   const cpuProcs = (o.topCpu||[]).map(p=>`<span class="dbchip">${procLine(p)}</span>`).join("");
   const memProcs = (o.topMemory||[]).map(p=>`<span class="dbchip">${procLine(p)}</span>`).join("");
-  const evt = (o.events||[]).map(e=>`<span class="dbchip" style="color:var(--warn);border-color:var(--warn-line)">${esc(e.log)}: ${e.count} error events</span>`).join("");
+  // By the row's own status, and a signal row says what it found (2.5.0.2): a bad block is not one more amber count.
+  const evtTone = e => { const st = String(e.status||'').toUpperCase();
+    return st==='CRITICAL' ? 'crit' : (st==='WARNING' || (!e.signal && e.count)) ? 'warn' : ''; };
+  const evt = (o.events||[]).map(e=>{ const t = evtTone(e);
+    return `<span class="dbchip"${t?` style="color:var(--${t});border-color:var(--${t}-line)"`:''}${e.signal&&e.detail?` title="${esc(e.detail)}"`:''}>${esc(e.log)}: ${e.count} ${e.signal ? 'event(s) ' + esc(e.status||'') : 'error events'}</span>`; }).join("");
   const block = (label, body) => body ? `<div class="f" style="margin-top:12px"><div class="k" style="color:var(--muted);font-size:11px;text-transform:uppercase">${label}</div><div class="dblist" style="margin-top:5px">${body}</div></div>` : '';
   return block('Services', svc) + block('Top process by CPU', cpuProcs) + block('Top process by memory', memProcs) + block('Event log', evt);
 };
@@ -814,7 +840,7 @@ document.getElementById("details").innerHTML = sorted.map(s=>`
         (s.cfg.blockedThr===0?'<li class="cfg">blocked process threshold = 0 → set 30–60s to capture blocking</li>':'')+
         (s.cfg.optAdhoc===0?'<li class="cfg">optimize for ad hoc workloads = 0 → enable to reduce plan-cache bloat</li>':'')+
         (s.cfg.remoteDac===0?'<li class="cfg">remote admin connections = 0 → enable remote DAC for prod</li>':'')+
-        (s.cfg.cost<30?'<li class="cfg">cost threshold for parallelism = '+s.cfg.cost+' → raise to 30–50</li>':'')+
+        (s.cfg.costAdvice?'<li class="cfg">'+esc(s.cfg.costAdvice)+'</li>':'')+
         (s.cfg.xpcmd===1?'<li>xp_cmdshell = 1 (enabled) → confirm intentional / scope it</li>':'')
       }</ul>`:''}
       ${s.findings&&s.findings.length?`<ul class="warns">${s.findings.map(f=>`<li>${esc(f)}</li>`).join("")}</ul>`:''}

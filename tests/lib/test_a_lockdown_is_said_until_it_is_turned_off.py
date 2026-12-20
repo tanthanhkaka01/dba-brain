@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import step_row
 from dbabrain.backup_restore import backup_messages as BM
 from dbabrain.db import lockdown_store, ops_status
 from dbabrain.lib import page_banner
@@ -77,7 +78,7 @@ def test_the_watcher_reads_the_open_lockdown_and_only_that(tmp_path):
 def _step3(lockdown):
     item = SimpleNamespace(db_type="postgresql", server_id="STORE-PG", backup_dir="/b", label="STORE_WAL.wal",
                            backup_id="STORE_WAL", record_chain=False)
-    return BM.backup_done(item, result=SimpleNamespace(status="done", error_text=""),
+    return BM.backup_done(item, step_row("backup_done", 3, "Backup on STORE-PG done"), result=SimpleNamespace(status="done", error_text=""),
                           started_at="2026-12-03T17:29:07Z", finished_at="2026-12-03T17:29:29Z",
                           catalog_summary={"files": 200, "verified": 200},
                           scrub={"mismatch": [], "missing": [{"file": "A"}, {"file": "B"}, {"file": "C"}]},

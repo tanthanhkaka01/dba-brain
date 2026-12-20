@@ -8,9 +8,13 @@ production.*
 databases were stated already. Four more decided a run from a default nobody could read in the
 entry: whether production may be its target (``allow_production_target``), whether the consistency
 check runs (``checkdb``), what its copy takes (``copy_selection``) and whether the copy must fit the
-target first (``space_check``). Now an entry that leaves one out still loads - so it cannot stop the
-other restores of its file - and is refused inside its own run, by name; ``upgrade-config`` writes
+target first (``space_check``). An entry that leaves one out was then loaded - so it could not stop
+the other restores of its file - and refused inside its own run, by name; ``upgrade-config`` writes
 the value each entry had been running on, and ``restore-add`` writes them into a new entry.
+
+Since P4 (2.2) the file is read through the entry's strict model: such an entry is left out of what
+the loader gives - still alone, in its ``unusable`` with the field named, the others load - and the
+run's own refusal stays as the line behind it, for a record that reaches a run without that reader.
 
 These four were the first. On 2026-11-14 the operator made nearly every other field of a backup or
 restore record required too - the window, the switch, the notify rules, the check's limits, the
@@ -19,6 +23,7 @@ drill's tier: ``tests/backup_restore/test_every_backup_and_restore_field_is_stat
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from types import SimpleNamespace
 
@@ -28,7 +33,7 @@ from dbabrain.backup_restore import restore_by_id, workflow
 from dbabrain.backup_restore.restore_script import load_script_restores
 from dbabrain.lib.restore import stated as S
 
-from conftest import stated
+from conftest import stated, whole
 
 FOUR = ("allow_production_target", "checkdb", "copy_selection", "space_check")
 STATED = {"allow_production_target": False, "checkdb": True, "copy_selection": "chain",
@@ -130,28 +135,41 @@ def _entry(**over) -> dict:
              "overwrite_existing": False, "action": "restore", "restore_from": "server"}
     entry.update(over)
     # Every other field it must state, stated: this file is about the four.
-    stated(entry)
+    entry = whole("restore_entry", stated(entry))
     for name in FOUR:
         if name not in over:
             entry.pop(name)
     return entry
 
 
-def _load(tmp_path, entry: dict):
+def _jobs(tmp_path, entry: dict):
     path = tmp_path / "restore_config.json"
     path.write_text(json.dumps({"backup_restore": {"restores": [entry]}}), encoding="utf-8")
-    return load_script_restores(path)[0]
+    return load_script_restores(path)
 
 
-def test_an_entry_that_leaves_them_out_loads_and_says_which(tmp_path):
-    assert _load(tmp_path, _entry()).unstated == NAMES
+def _load(tmp_path, entry: dict):
+    return _jobs(tmp_path, entry)[0]
+
+
+def _leaving_out(tmp_path, *names: str):
+    """A whole entry, loaded, then read as one that leaves ``names`` out: since P4 the file's reader keeps
+    no such entry, so the run's own refusal is reached by a record that came another way."""
+    return dataclasses.replace(_load(tmp_path, _entry(**STATED)), unstated=names)
+
+
+def test_an_entry_that_leaves_them_out_is_left_out_and_said_by_name(tmp_path):
+    jobs = _jobs(tmp_path, _entry())
+    assert list(jobs) == []
+    said = jobs.unusable["LAB_TO_LAB"]
+    assert "it breaks restore_entry" in said and all(f"{name}: Field required" in said for name in FOUR)
     assert _load(tmp_path, _entry(**STATED)).unstated == ()
-    assert _load(tmp_path, _entry(checkdb=False)).unstated == (
-        "allow_production_target", "copy_selection", "space_check.enabled", "space_check.factor", "space_check.on_unknown")
+    switched_off = _jobs(tmp_path, _entry(checkdb=False)).unusable["LAB_TO_LAB"]
+    assert "checkdb:" not in switched_off and "allow_production_target: Field required" in switched_off
 
 
 def test_the_workflow_refuses_it_inside_that_entrys_run(tmp_path):
-    action, refused = workflow._entry_action(_load(tmp_path, _entry()), copy_only=False)
+    action, refused = workflow._entry_action(_leaving_out(tmp_path, *NAMES), copy_only=False)
 
     assert action is None and "states no allow_production_target, checkdb, copy_selection, space_check" in str(refused)
     assert workflow._entry_action(_load(tmp_path, _entry(**STATED)), copy_only=False) == ("restore", None)
@@ -160,7 +178,7 @@ def test_the_workflow_refuses_it_inside_that_entrys_run(tmp_path):
 def test_restore_by_id_refuses_it_before_anything_is_copied(monkeypatch, tmp_path):
     from dbabrain.backup_restore import restore_script
 
-    job = _load(tmp_path, _entry())
+    job = _leaving_out(tmp_path, *NAMES)
     monkeypatch.setattr(restore_script, "load_script_restores", lambda _path=None: [job])
     monkeypatch.setattr(restore_script, "transfer_backup_to_target",
                         lambda *a, **k: pytest.fail("copied for an entry that leaves its run to defaults"))
@@ -184,10 +202,15 @@ def test_what_only_tuned_a_run_is_asked_for_too_since_the_operator_s_second_word
     entry = _entry(**STATED)
     for name in ("checkdb_timeout_seconds", "checkdb_jobs", "tier", "copy_mode"):
         entry.pop(name)
-    job = _load(tmp_path, entry)
+    said = _jobs(tmp_path, entry).unusable["LAB_TO_LAB"]
 
-    assert job.unstated == ("checkdb_timeout_seconds", "checkdb_jobs", "tier", "copy_mode")
-    assert job.tier is None and job.copy_mode == "auto", "it loads on what it had been running on"
+    # Since P4 the model calls the first three required, so the entry is left out by name; copy_mode the
+    # model leaves optional, and the run asks for it.
+    assert all(f"{name}: Field required" in said for name in ("checkdb_timeout_seconds", "checkdb_jobs", "tier"))
+    without_mode = {key: value for key, value in _entry(**STATED).items() if key != "copy_mode"}
+    job = _load(tmp_path, without_mode)
+    assert job.unstated == ("copy_mode",) and job.copy_mode == "auto", "it loads on what it had been running on"
+    job = dataclasses.replace(job, unstated=("checkdb_timeout_seconds", "checkdb_jobs", "tier", "copy_mode"))
     action, refused = workflow._entry_action(job, copy_only=False)
     assert action is None and "states no checkdb_timeout_seconds, checkdb_jobs, tier, copy_mode" in str(refused)
 
@@ -241,9 +264,7 @@ def test_a_newly_registered_entry_states_every_one_and_never_assumes_it_may_repl
     written = _registered(tmp_path, _restore())
 
     assert written["overwrite_existing"] is False, "it carried no word at all, and its first run refused it"
-    # A share-driven entry also states whether each database is measured first (1.518).
-    assert {name: written[name] for name in FOUR} == {
-        **STATED, "space_check": {**STATED["space_check"], "measure_restore": False}}
+    assert {name: written[name] for name in FOUR} == STATED
     assert S.unstated(written) == ()
 
 
@@ -259,15 +280,12 @@ def test_a_registration_that_states_another_value_keeps_it(tmp_path):
 def test_a_script_driven_entry_is_read_back_by_its_own_loader_and_told_its_own_rehearsal(tmp_path):
     """It answered ``loaded: false`` and suggested ``restore-latest``, the one command that refuses it."""
     from dbabrain.backup_restore import registration
-    from tests.backup_restore.test_registering_a_backup_a_restore_and_an_os_login import KEY, _restore, _script_restore
+    from tests.backup_restore.test_registering_a_backup_a_restore_and_an_os_login import KEY, _script_restore
 
     scripted = registration.add_restore(_script_restore(), data_dir=tmp_path, key=KEY)
     assert scripted["loaded"] is True
     assert scripted["next"][-1] == ("dbabrain backup_restore restore-workflow --restore-id "
                                     "ACME_PG_RESTORE_DRILL --dry-run")
-
-    shared = registration.add_restore(_restore(), data_dir=tmp_path, key=KEY)
-    assert shared["loaded"] is True and " restore-latest --restore-id " in shared["next"][-1]
 
 
 def test_a_script_driven_sql_server_registration_names_its_databases(tmp_path):

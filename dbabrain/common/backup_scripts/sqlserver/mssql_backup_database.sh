@@ -36,10 +36,10 @@
 #      RETENTION_SECONDS (optional; a window under a day, which wins over RETENTION_DAYS).
 #      RETENTION_FULL_SECONDS, RETENTION_DIFF_SECONDS, RETENTION_LOG_SECONDS (optional, all three or
 #      none; seconds or keep): each folder by its own window, instead of the one above (0.35.0).
-# Exit: 0 on success, non-zero on failure. Prints RESULT=ok only on a completed run.
-# Receipt: one `FILE` line per backup file written (0.34.0) - its sha256 taken where it lies, its
-# size, and RESTORE VERIFYONLY's verdict - which dbabrain records in its backup catalog:
-#   FILE<TAB>db=<DB><TAB>type=FULL|DIFF|LOG<TAB>size=<n><TAB>sha256=<hex><TAB>verify=passed|failed<TAB>encrypted=yes|no<TAB>path=<file>
+# Exit: 0 on success, non-zero on failure. Prints {"result":{"status":"ok",...}} only on a completed run.
+# Receipt (0.34.0; JSON lines since 2.2, 1.620 - output_script_line): one {"backup_file": ...} line per
+# backup file written - its sha256 taken where it lies, its size, and RESTORE VERIFYONLY's verdict - which
+# dbabrain records in its backup catalog; then {"result": ...} as the last line.
 set -u
 
 container="${DOCKER_CONTAINER:-}"
@@ -54,7 +54,17 @@ cert_name="${BACKUP_CERT_NAME:-dbabrain_backup_cert}"
 retention_days="${RETENTION_DAYS:-14}"
 retention_seconds="${RETENTION_SECONDS:-}"
 
-die() { printf 'RESULT=error reason=%s\n' "$1" >&2; exit 1; }
+# The receipt is JSON, one compact object per line (2.2, 1.620; dbabrain.lib.script_receipt): bash builds no
+# JSON, so these print its pieces - a text quoted and escaped, a whole number or null, true / false / null.
+json_text() {
+    local s="$1"
+    s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/}"; s="${s//$'\n'/\\n}"
+    printf '"%s"' "$s"
+}
+json_int() { case "$1" in ''|*[!0-9]*) printf 'null' ;; *) printf '%s' "$1" | sed 's/^0*\([0-9]\)/\1/' ;; esac; }
+json_bool() { case "$1" in yes|true) printf 'true' ;; no|false) printf 'false' ;; *) printf 'null' ;; esac; }
+
+die() { printf '{"result":{"status":"error","reason":%s}}\n' "$(json_text "$1")" >&2; exit 1; }
 
 # Where a stop finds this run (0.34.0, 1.238): this shell's pid, under the run's tag, removed on exit.
 # backup-stop ends the tree under it - killing the engine session alone left the script to start the
@@ -278,7 +288,11 @@ SELECT name FROM sys.databases
    ${recovery_filter}
  ORDER BY name;")"
 fi
-[ -n "$databases" ] || { printf 'no database to back up at level=%s\n' "$level"; printf 'RESULT=ok\n'; exit 0; }
+[ -n "$databases" ] || {
+    printf '{"result":{"status":"ok","level":%s,"databases":[],"note":%s}}\n' "$(json_text "$level")" \
+        "$(json_text "no database to back up at level ${level}")"
+    exit 0
+}
 
 # A DIFF with no FULL behind it cannot be restored; SQL Server would silently promote it to a
 # full ("base backup not found" only appears at restore time on some paths). Refuse instead.
@@ -330,8 +344,10 @@ emit_file() {
     # Encrypted exactly when this script wrote it WITH ENCRYPTION - when a passphrase was given.
     f_encrypted=no
     [ -n "$encrypt_clause" ] && f_encrypted=yes
-    printf 'FILE\tdb=%s\ttype=%s\tsize=%s\tsha256=%s\tverify=%s\tencrypted=%s\tstart=%s\thost_path=%s\tcontainer=%s\tpath=%s\n' \
-        "$1" "$2" "${f_size:-}" "$f_sha" "$4" "$f_encrypted" "${5:-}" "$(host_path_of "$3")" "$container" "$3"
+    printf '{"backup_file":{"db":%s,"type":%s,"size":%s,"sha256":%s,"verify":%s,"encrypted":%s,"start":%s,"host_path":%s,"container":%s,"path":%s}}\n' \
+        "$(json_text "$1")" "$(json_text "$2")" "$(json_int "${f_size:-}")" "$(json_text "$f_sha")" "$(json_text "$4")" \
+        "$(json_bool "$f_encrypted")" "$(json_text "${5:-}")" "$(json_text "$(host_path_of "$3")")" "$(json_text "$container")" \
+        "$(json_text "$3")"
 }
 
 # --------------------------------------------------------------------------- #
@@ -447,6 +463,7 @@ exec_here chmod -R a+rX "$backup_dir" \
     || printf 'warning: could not relax permissions on %s\n' "$backup_dir" >&2
 
 [ "$failed" -eq 0 ] || die "one or more ${level} backups failed."
-printf 'RESULT=ok level=%s databases=%s encrypted=%s\n' \
-    "$level" "$(printf '%s' "$databases" | tr '\n' ',' | sed 's/,$//')" \
-    "$([ -n "$enc_password" ] && echo yes || echo no)"
+# The databases as a JSON list: names from sys.databases, each quoted and escaped.
+databases_json="$(printf '%s\n' "$databases" | while IFS= read -r db; do [ -n "$db" ] && json_text "$db" && printf ','; done)"
+printf '{"result":{"status":"ok","level":%s,"databases":[%s],"encrypted":%s}}\n' \
+    "$(json_text "$level")" "${databases_json%,}" "$([ -n "$enc_password" ] && echo true || echo false)"

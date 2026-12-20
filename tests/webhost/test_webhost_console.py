@@ -1200,11 +1200,14 @@ def test_a_failing_webhost_command_says_why_instead_of_raising_from_its_own_logg
     """
     import inspect
 
+    from dbabrain.logging_ops import log_command_failure
     from dbabrain.webhost import cli as webhost_cli
 
     source = inspect.getsource(webhost_cli.main)
 
-    assert "error_text=" in source, "the keyword the logger actually takes"
+    # Since 2026-12-14 (ORD 535 F13) the catch-all logs through log_command_failure, which takes the exception.
+    assert 'log_command_failure(logger, function_name="webhost.main", exc=exc)' in source
+    assert set(inspect.signature(log_command_failure).parameters) == {"logger", "function_name", "exc"}
     assert "error=exc" not in source
 
 

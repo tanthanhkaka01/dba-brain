@@ -436,13 +436,22 @@ class ReportsMixin:
         metric_codes: set[str],
         target_ids: set[str],
         collected_at_lte: str,
+        collected_at_gte: str | None = None,
     ) -> int:
+        """Mark the unreported rows of ``metric_codes`` x ``target_ids`` collected up to ``collected_at_lte``.
+
+        ``collected_at_gte`` bounds it below. Unbounded, it read every unmarked row the store holds - 8.9 million
+        over 30 days on the worker (ORD 559, 2026-12-16), most of them of codes no report takes, so never marked
+        and read again - and the warning and critical reports ran it every three minutes, ~50 s each.
+        """
         self.initialize()
         clean_metric_codes = sorted({str(metric_code).strip() for metric_code in metric_codes if str(metric_code).strip()})
         clean_target_ids = sorted({str(target_id).strip() for target_id in target_ids if str(target_id).strip()})
         cutoff = str(collected_at_lte or "").strip()
         if not clean_metric_codes or not clean_target_ids or not cutoff:
             return 0
+        lower = str(collected_at_gte or "").strip()
+        lower_sql = "\n                  AND collected_at >= ?" if lower else ""
 
         metric_placeholders = ", ".join("?" for _ in clean_metric_codes)
         target_placeholders = ", ".join("?" for _ in clean_target_ids)
@@ -454,9 +463,9 @@ class ReportsMixin:
                 WHERE daily_report_created = FALSE
                   AND metric_code IN ({metric_placeholders})
                   AND target_id IN ({target_placeholders})
-                  AND collected_at <= ?;
+                  AND collected_at <= ?{lower_sql};
                 """,
-                [*clean_metric_codes, *clean_target_ids, cutoff],
+                [*clean_metric_codes, *clean_target_ids, cutoff, *([lower] if lower else [])],
             )
             return int(cursor.rowcount)
 

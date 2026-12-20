@@ -129,6 +129,12 @@ def _evaluate_policy(*, store: SlaStore, policy: SlaPolicy, window_end: datetime
 def _evaluate_policy_results(*, store: SlaStore, policy: SlaPolicy, window_end: datetime,
                              data_dir: str | Path | None = None,
                              tiers: sla_tiers.TierConfig | None = None) -> list[SlaPolicyResult]:
+    if policy.sli_source == "sql_runs":
+        # 2.2: graded from the runs of SQL tasks, not from metric samples (dbabrain.sla.sql_run_sli).
+        from dbabrain.sla import sql_run_sli
+
+        return sql_run_sli.evaluate(store=store, policy=policy, window_end=window_end, data_dir=data_dir,
+                                    tiers=tiers)
     if policy.policy_model == "restore_drill":
         return _evaluate_restore_drill_policy(store=store, policy=policy, window_end=window_end, data_dir=data_dir,
                                               tiers=tiers)
@@ -693,7 +699,9 @@ def count_unit(policy: SlaPolicy) -> str:
         return "databases"
     if policy.policy_model in sla_scope.COUNTING_MODELS:
         return "databases" if policy.database_scope == "user" else "items"
-    return "minutes" if policy.aggregation == "minutes" else "samples"
+    if policy.aggregation == "minutes":
+        return "minutes"
+    return "runs" if policy.sli_source == "sql_runs" else "samples"
 
 
 def _judge_verdict(
@@ -894,6 +902,9 @@ def _resolve_status(
 
 
 def _scope_text(policy: SlaPolicy) -> str:
+    if policy.sli_source == "sql_runs":
+        return "sql_tasks:" + ",".join(policy.sql_codes) + (
+            " on " + ",".join(policy.server_ids) if policy.server_ids else "")
     if policy.target_ids:
         return "targets:" + ",".join(policy.target_ids)
     if policy.db_types:

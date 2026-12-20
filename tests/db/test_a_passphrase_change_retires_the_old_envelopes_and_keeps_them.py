@@ -11,7 +11,9 @@ one inactive, then make the new one active*. These tests hold:
   certificate found by its name is the active row;
 - both tables move in one transaction, or neither does: a row that does not open with the old
   passphrase stops it before anything is written;
-- a store made by schema 1 (the UNIQUE that allowed one row per key) is migrated, and rotates twice;
+- a store made by schema 1 (the UNIQUE that allowed one row per key) stops the start, its rows untouched - the
+  constraint is never dropped, nor the table rebuilt, by dbabrain itself (2.3);
+- the node's registration with dbabrain.dev (2.3, `mcp_node_registration`) moves with them, the same way;
 - the secret store file is sealed again whole, and only the new passphrase opens it.
 """
 
@@ -25,6 +27,7 @@ import pytest
 from dbabrain.db import certificate_vault as V
 from dbabrain.db import passphrase_rotation as P
 from dbabrain.db.repository_encryption_store import RepositoryEncryptionStore
+from dbabrain.db.store_schema import StoreTableNotAsBuilt
 from dbabrain.lib import errors, secret_text
 from dbabrain.lib import vault_file
 
@@ -121,7 +124,7 @@ def test_a_second_rotation_retires_the_first_generation_too(store):
     assert keys.identity(int(key["key_id"]), passphrase=NEWER) == identity
 
 
-def test_a_schema_one_store_is_migrated_and_keeps_its_rows(tmp_path):
+def test_a_schema_one_store_is_refused_at_start_and_keeps_its_rows(tmp_path):
     path = tmp_path / "v1.sqlite"
     conn = sqlite3.connect(path)
     conn.executescript("""
@@ -139,10 +142,14 @@ def test_a_schema_one_store_is_migrated_and_keeps_its_rows(tmp_path):
     conn.close()
 
     keys = RepositoryEncryptionStore(path)
-    assert keys.identity(1, passphrase=OLD) == identity
-    P.reseal_all(keys.target, old_passphrase=OLD, new_passphrase=NEW, reason="r")
-    assert keys.identity(1, passphrase=NEW) == identity
-    assert len(_rows(path, "repository_keys")) == 2
+    # 2.3: schema 1's UNIQUE is never dropped, nor the table rebuilt, by the start (the operator, 2026-12-17:
+    # never drop anything) - the start stops and names it; the row is as it was.
+    with pytest.raises(StoreTableNotAsBuilt, match="uq_repository_keys_recipient"):
+        keys.identity(1, passphrase=OLD)
+    rows = _rows(path, "repository_keys")
+    assert [row["recipient"] for row in rows] == [recipient]
+    with sqlite3.connect(path) as raw:
+        assert raw.execute("SELECT name FROM sqlite_master WHERE name LIKE '%before%'").fetchall() == []
 
 
 def test_the_secret_store_file_is_sealed_again_whole_and_opens_only_with_the_new_passphrase(tmp_path):
@@ -158,3 +165,45 @@ def test_the_secret_store_file_is_sealed_again_whole_and_opens_only_with_the_new
     with pytest.raises(errors.InvalidConfig):
         secret_text.rekey_secret_text_file(path, old_key=OLD, new_key=NEWER)   # the old one opens it no more
     assert secret_text.load_secret_text(tmp_path, key=NEW) == {"A": "1", "B": "2"}
+
+
+# --------------------------------------------------------------------------- the node's registration (2.3)
+def test_the_nodes_registration_is_sealed_again_and_its_old_row_kept_retired(store):
+    """The operator, 2026-12-17: the node's registration with dbabrain.dev (token, certificate, signed status)
+    left the secret file for the store, sealed with the same passphrase - so a rotation must carry it, the way it
+    carries the keys and the certificates, or the node would come up after a rotation unable to read its own link."""
+    from dbabrain.db import node_certificate as N
+    from dbabrain.db.store import DbaBrainStore
+
+    path, keys, _vault, _key, _cert, _identity = store
+    runtime = DbaBrainStore(path)
+    N.hold(runtime, key=OLD, node_token="tok-1", account="a@example.com", server_record="dbbu1.rec",
+           certificate="dbbr1.cert")
+    before = _rows(path, N.TABLE)
+
+    assert P.plan(keys.target, old_passphrase=OLD)[N.TABLE] == {"active": 1, "retired": 0, "not_opening": []}
+    done = P.reseal_all(keys.target, old_passphrase=OLD, new_passphrase=NEW, reason="test rotation")
+
+    old, new = _rows(path, N.TABLE)
+    assert done[N.TABLE] == [{"old_id": old[N.ID_COLUMN], "new_id": new[N.ID_COLUMN]}]
+    assert old[N.ENVELOPE_COLUMN] == before[0][N.ENVELOPE_COLUMN] and old["replaced_by"] == new[N.ID_COLUMN]
+    assert old["retired_reason"] == "test rotation" and new["retired_at"] is None
+    held = N.held(runtime, key=NEW)
+    assert (held.node_token, held.account, held.server_record, held.certificate) == (
+        "tok-1", "a@example.com", "dbbu1.rec", "dbbr1.cert")
+    with pytest.raises(N.RegistrationNotKept, match="does not open with this passphrase"):
+        N.held(runtime, key=OLD)
+
+
+def test_a_registration_row_that_does_not_open_stops_the_rotation_before_anything_is_written(store):
+    from dbabrain.db import node_certificate as N
+    from dbabrain.db.store import DbaBrainStore
+
+    path, keys, _vault, _key, _cert, _identity = store
+    N.hold(DbaBrainStore(path), key="stranger", node_token="tok-1")
+    before = {t: _rows(path, t) for t in ("repository_keys", "backup_certificates", N.TABLE)}
+
+    assert P.plan(keys.target, old_passphrase=OLD)[N.TABLE]["not_opening"]
+    with pytest.raises(ValueError, match="does not open with the old passphrase"):
+        P.reseal_all(keys.target, old_passphrase=OLD, new_passphrase=NEW, reason="r")
+    assert {t: _rows(path, t) for t in before} == before, "no table moved"

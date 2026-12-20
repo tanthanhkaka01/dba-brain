@@ -34,6 +34,7 @@ def test_an_oracle_restore_without_its_limit_is_refused_before_rman_is_reached(m
     monkeypatch.setattr(oracle, "run", lambda *_a, **_k: pytest.fail("reached the host"))
     with pytest.raises(RestoreStepError, match="timeout_seconds"):
         restore_step("full", {"db_type": "oracle", "mode": "duplicate", "oracle_sid": "FREE", "host": {},
+                              "oracle_home": "/u01/app/oracle/product/home",
                               "backup_path": "/b/acme", "backup_location": "/b/acme"})
 
 

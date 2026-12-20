@@ -45,6 +45,7 @@ from typing import Any
 from dbabrain.common.hostcmd import DOCKER, parse_host, run
 from dbabrain.common.restorestep import FULL, RestoreStepError
 from dbabrain.common.restorestep.oracle import IMPORT  # one definition: the mode is the restore step's
+from dbabrain.common.restorestep.oracle import environment
 from dbabrain.lib.shell import docker_cli
 
 _WORK = "/tmp/dbabrain_import"
@@ -358,15 +359,20 @@ def apply_import(level: str, request: dict[str, Any], paths: list[str]) -> dict[
     prepare = prepare_sql(p)
     if request.get("dry_run"):
         return {"db_type": "oracle", "level": level, "mode": IMPORT, "dry_run": True,
-                "steps": ["check", "prepare", "import", "verify"],
+                "steps": [{"step": name} for name in ("check", "prepare", "import", "verify")],
                 "scripts": {"prepare": prepare, "parfile": parfile(p)}}
     host = parse_host(request.get("host"))
     timeout = request.get("timeout_seconds")
     if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 60:
         # Stated by the request (1.518): the entry's IMP_TIMEOUT_SECONDS - two hours was the code's.
         raise RestoreStepError(f"timeout_seconds states how long the import may run, 60 or more; got {timeout!r}.")
-    sid = str(request.get("oracle_sid") or "").strip()
-    sid_prefix = f"export ORACLE_SID={shlex.quote(sid)} && " if sid else ""
+    if host.runtime != DOCKER and not str(request.get("oracle_home") or "").strip():
+        # On the host itself an SSH command reads no profile (rac01, 2026-12-15: sqlplus and imp were on no PATH), so
+        # whose sqlplus and imp run is the target instance's oracle_home (1.604), as for a DUPLICATE - none is looked for.
+        raise RestoreStepError("oracle_home is required for an import into Oracle on the host itself - the home "
+                               "whose sqlplus and imp run; none is looked for.")
+    # The home's bin first on PATH and the SID: the same words a DUPLICATE's commands start with.
+    sid_prefix = environment(request)
 
     checked = run(host, sid_prefix + _sql_in_pdb(holds_sql(p), p.pdb), timeout=600)
     out = checked["stdout"] or ""

@@ -82,7 +82,7 @@ class Chat:
         self.commands_path = tmp_path / "telegram_support_commands.json"
         _write(self.commands_path, "telegram_support_commands", [COMMAND])
         _write(tmp_path / "telegram_users.json", "telegram_users",
-               [{"user_id": USER, "user_type": 2, "status": "active"}])
+               [{"user_id": USER, "user_type": 2, "active": True}])
         _write(tmp_path / "telegram_groups.json", "telegram_groups", [])
         self.store = DbaBrainStore(self.sqlite_path)
         self.next_id = 10

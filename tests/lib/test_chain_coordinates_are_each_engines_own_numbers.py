@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+from conftest import receipt_file
+
 from dbabrain.common.backupfiles.sqlserver import lsn
 from dbabrain.lib import chain_coordinates as coords
 from dbabrain.lib import integrity
@@ -50,19 +52,20 @@ def test_a_base_backups_coordinates_are_its_manifests_wal_ranges():
 
 def test_a_backup_scripts_receipt_carries_its_coordinates_into_the_catalogs_words():
     out = "\n".join([
-        "FILE\tdb=APP\ttype=LOG\tsize=9\tsha256=" + "a" * 64 + "\tverify=passed\tchain=4100000001,4100000099,,4100000000,,"
-        "\tpath=/b/APP/LOG/x.trn",
-        "FILE\tdb=cluster\ttype=FULL_BASE\tsize=9\tsha256=" + "b" * 64 + "\tverify=passed\t"
-        'wal_ranges=[{"Timeline":1,"Start-LSN":"0/5000028","End-LSN":"0/5000100"}]\tparent_wal_ranges=\tpath=/b/x/base.tar.zst',
-        "FILE\tdb=cluster\ttype=WAL\tsize=16777216\tsha256=" + "c" * 64 + "\tverify=not_run\tpath=/w/000000010000000000000005",
-        "FILE\tdb=APP\ttype=FULL\tsize=9\tsha256=" + "d" * 64 + "\tverify=passed\tpath=/b/APP/FULL/old.bak",
+        receipt_file("APP", "LOG", "/b/APP/LOG/x.trn", size=9, chain={
+            "chain_first": "4100000001", "chain_last": "4100000099", "chain_checkpoint": None,
+            "chain_base": "4100000000", "chain_diff_base": None, "chain_timeline": None}),
+        receipt_file("cluster", "FULL_BASE", "/b/x/base.tar.zst", sha="b" * 64, size=9,
+                     wal_ranges='[{"Timeline":1,"Start-LSN":"0/5000028","End-LSN":"0/5000100"}]', parent_wal_ranges=""),
+        receipt_file("cluster", "WAL", "/w/000000010000000000000005", sha="c" * 64, size=16777216, verify="not_run"),
+        receipt_file("APP", "FULL", "/b/APP/FULL/old.bak", sha="d" * 64, size=9),
     ])
     log, base, wal, old = integrity.parse_file_lines(out)
     assert (log["chain_first"], log["chain_last"], log["chain_base"]) == ("4100000001", "4100000099", "4100000000")
-    assert "chain_checkpoint" not in log, "an empty slot is unknown"
+    assert "chain_checkpoint" not in log, "a null slot is unknown"
     assert base["chain_first"] == str(0x5000028) and "chain_diff_base" not in base
     assert wal["chain_first"] == str(5 * 16 * 1024 * 1024)
-    assert not any(key.startswith("chain_") for key in old), "an older script's line has none"
+    assert not any(key.startswith("chain_") for key in old), "a line with no chain has none"
 
 
 def test_the_source_is_asked_by_path_and_answers_in_text_never_through_a_float():

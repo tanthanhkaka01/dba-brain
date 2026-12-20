@@ -21,7 +21,7 @@ import subprocess
 
 import pytest
 
-from conftest import restore_run
+from conftest import restore_run, script_json_helpers
 
 from dbabrain.backup_restore import offload as O
 from dbabrain.db.backup_catalog import BackupCatalogStore
@@ -64,7 +64,7 @@ def test_a_directory_row_is_only_one_named_as_a_base_directory():
 
 
 # --------------------------------------------------------------------------- #
-# The receipt: one FILE line per file, each its own size and sha256
+# The receipt: one backup_file line per file, each its own size and sha256
 # --------------------------------------------------------------------------- #
 @pytest.mark.skipif(BASH is None, reason="needs bash")
 def test_the_receipt_says_every_file_of_the_backup_each_with_its_own_facts(tmp_path):
@@ -72,10 +72,11 @@ def test_the_receipt_says_every_file_of_the_backup_each_with_its_own_facts(tmp_p
     target.mkdir(parents=True)
     for name, data in MEMBERS.items():
         (target / name).write_bytes(data)
-    block = _bash_block("postgresql/pg_basebackup_database.sh", "# One FILE line per file of the backup",
+    block = _bash_block("postgresql/pg_basebackup_database.sh", "# One backup_file line per file of the backup",
                         '[ "$verify" = "failed" ]')
     harness = "\n".join([
         'die() { echo "DIE $1"; exit 1; }', 'run_db() { bash -c "$1" </dev/null; }',
+        script_json_helpers("dbabrain/common/backup_scripts/postgresql/pg_basebackup_database.sh"),
         'host_path_of() { printf "/host%s" "$1"; }',
         f"target='{target.as_posix()}'", "file_type=FULL_BASE", "verify=passed", "verify_note='checked'",
         "started=2026-11-01T00:00:00Z", "container=''", block])
@@ -165,6 +166,12 @@ def net(monkeypatch):
 
 
 class _Catalog:
+    def file_verdicts(self, ids, **_kwargs):
+        # Every row this double holds was signed by this node (2.4.0.1).
+        from dbabrain.lib.data_signature import Verdict
+
+        return {int(i): Verdict("ok", "signed") for i in ids}
+
     def __init__(self, rows, *, newest_manifest=None):
         self.rows, self.newest_manifest, self.set = rows, newest_manifest, []
 

@@ -23,7 +23,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from dbabrain.lib.config import DEFAULT_CONFIG_PATH, load_config
+from dbabrain.lib.config import DEFAULT_CONFIG_PATH, NodePortInvalid, load_config
 from dbabrain.lib.node_role import NodeRoleNotDeclared
 from dbabrain.lib.paths import TOOL_ROOT
 from dbabrain.lib.remote_host import RemoteError, RemoteHost
@@ -99,7 +99,7 @@ def _optional_config(config_path: str | Path | None):
     """
     try:
         return load_config(config_path or DEFAULT_CONFIG_PATH)
-    except NodeRoleNotDeclared as exc:
+    except (NodeRoleNotDeclared, NodePortInvalid) as exc:
         raise SystemExit(f"ERROR: {exc}") from exc
     except Exception:  # noqa: BLE001 - config is optional for the deploy commands.
         return None
@@ -125,6 +125,16 @@ def default_worker_user(config_path: str | Path | None = None) -> str | None:
         if node.user:
             return node.user
     return None
+
+
+def worker_port(host: str | None, config_path: str | Path | None = None) -> int:
+    """The SSH port of the worker node at ``host`` in config.json (``worker[].port``, 2.2.0); 22 when
+    the node states none or the host is not a configured worker."""
+    config = _optional_config(config_path)
+    if config is None or not host:
+        return 22
+    node = next((n for n in config.worker if n.host == host), None)
+    return node.port if node is not None else 22
 
 
 def default_worker_password_ref(config_path: str | Path | None = None) -> str | None:

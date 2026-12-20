@@ -116,7 +116,13 @@ def _is_withheld_component(token: str) -> bool:
 
 
 def _is_operator_owned(token: str) -> bool:
-    """True for an asset kind the package ships nothing of, where a documented path is an example."""
+    """True for an asset kind the package ships nothing of, where a documented path is an example.
+
+    A bare ``assets/`` is the folder itself - the one ``dbabrain init`` writes into a tool root (README: "config.json,
+    data/*.json, secrets/, AGENTS.md, assets/ ..."). It names no file, and a public checkout has no ``assets/`` at
+    its root: read as a path, it failed 2.6.0's public suite while the private one, which has the folder, passed."""
+    if token.rstrip("/") == "assets":
+        return True
     parts = token.split("/")
     return len(parts) > 1 and parts[0] == "assets" and parts[1] in OPERATOR_ASSET_KINDS
 

@@ -7,6 +7,29 @@ Each version's evidence is in its notes beside this file, `vX.Y.Z.md`.
 From 0.40.0 a version is written short: what to do on upgrade first, then a line or two per
 change. Versions up to 0.39.0 keep the longer form they were released with.
 
+## [1.4.0] - 2026-11-30
+
+### Upgrading
+
+- A restore entry stating `integrity.engine_verify_before_restore: true` is refused: state `false`.
+
+### Changed
+
+- Restore: an entry stating `integrity.engine_verify_before_restore: true` is refused - no restore ran that check.
+  State `false`; each staged file is already held to its backup-time SHA-256 and restored `WITH CHECKSUM`.
+- Restore: a SQL Server backup onto an older major version is refused before the copy, by the inventory's
+  `major_version` of the source and the target.
+
+### Fixed
+
+- MCP: a call by a tool's former name (`store_query`, `list-databases` ...) answers which tool to call over the
+  protocol too, as 1.3.0 said; a client opened before the upgrade was answered `Unknown tool`.
+- Restore: SQL Server's `DBCC CHECKDB` keeps to `checkdb_timeout_seconds`; it ran with no limit.
+- Restore: `restore-by-id` started by hand takes its run claim - it could run beside the scheduled restore of
+  the same entry, and the entry's `time_window.timeout` did not apply to it.
+- `dbabrain --help` lists `key-request`, `key-renew` and `key-status`; `key-request --help` says which MCP
+  tools need a key.
+
 ## [1.3.0] - 2026-11-27
 
 ### Upgrading
@@ -4385,6 +4408,7 @@ the documentation names one, it says so.
   metric definitions, the Telegram support commands, the runtime log, the schema export directory
   and the working directory of two subprocess calls. All of them now share the one resolution.
 
+[1.4.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/tanthanhkaka01/dba-brain/compare/v1.0.0...v1.1.0

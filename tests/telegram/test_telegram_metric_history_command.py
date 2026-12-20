@@ -74,7 +74,7 @@ def _prepare(tmp_path, *, text, user_type=2):
     _write_json(
         tmp_path / "telegram_users.json",
         "telegram_users",
-        [{"user_id": "100", "user_type": user_type, "status": "active"}],
+        [{"user_id": "100", "user_type": user_type, "active": True}],
     )
     _write_json(tmp_path / "telegram_groups.json", "telegram_groups", [])
     command_message_id = _insert_command_message(sqlite_path, text)

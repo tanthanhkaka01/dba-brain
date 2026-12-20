@@ -9,9 +9,11 @@ database under the folder. Two things followed, both found reading the restore f
 * a point in time refused the whole copy when a database nobody had asked for had no full before the
   moment, though the one asked for did.
 
-So the entry's statement (``database_mappings``) reaches the copy as ``chain.databases``, and
-``prepare-staging`` chooses only those databases' files. A named database the folder does not hold
-is said there, by name. ``restore_all_databases`` narrows nothing: every database is the restore's.
+So the entry's statement (``database_mappings``) narrows the chain to those databases. Since 2.2.0 (1.592) the chain
+is read by LSN from the backup catalog (``lib.restore.position_chain.choose_sqlserver``), never from the folder's
+names, and the databases are the catalog's ``database_name`` - the name the BACKUP carries. A named database the
+catalog holds no backup of is said by name. ``restore_all_databases`` narrows nothing: every database is the
+restore's, and one with no full by the moment is said and left out, never a refusal of the others.
 """
 
 from __future__ import annotations
@@ -24,36 +26,37 @@ from dbabrain.backup_restore import restore_script
 from dbabrain.common import backup_copy, cli_backup_copy
 from dbabrain.lib.restore.landing import Landing
 
-#: `find -printf '%P|%T@'` on a folder holding two databases; the name carries each backup's time.
-FOLDER = "\n".join(f"{path}|1.0" for path in (
-    "APP/FULL/APP_FULL_20261112_043500Z.bak",
-    "APP/LOG/APP_LOG_20261112_050000Z.trn",
-    "APP/LOG/APP_LOG_20261112_060000Z.trn",
-    "HR/FULL/HR_FULL_20261112_053000Z.bak",
-    "HR/LOG/HR_LOG_20261112_060000Z.trn",
-    "_cert/db_ops_backup_cert.cer",
-)) + "\n"
+ROOT = "/mnt/nas/SRV"
 
 
-class _Out:
-    def __init__(self, text):
-        self._text = text
-
-    def read(self):
-        return self._text.encode("utf-8")
+def _row(database, kind, name, ended, first, last, **more):
+    return {"file_name": name, "file_type": kind, "database_name": database, "state": "present", "verdict": "ok",
+            "host_path": f"{ROOT}/{database}/{kind}/{name}", "backup_ended_at": ended, "chain_first": str(first),
+            "chain_last": str(last), **{key: str(value) for key, value in more.items()}}
 
 
-class _Source:
-    def __init__(self, listing=FOLDER):
-        self.listing = listing
+#: A folder holding two databases, as the catalog holds it: each backup's LSNs and end.
+CATALOG = [
+    _row("APP", "FULL", "APP_FULL_20261112_043500Z.bak", "2026-11-12T04:35:50Z", 100, 200, chain_checkpoint=150),
+    _row("APP", "LOG", "APP_LOG_20261112_050000Z.trn", "2026-11-12T05:00:05Z", 190, 300),
+    _row("APP", "LOG", "APP_LOG_20261112_060000Z.trn", "2026-11-12T06:00:05Z", 300, 400),
+    _row("HR", "FULL", "HR_FULL_20261112_053000Z.bak", "2026-11-12T05:30:40Z", 500, 600, chain_checkpoint=550),
+    _row("HR", "LOG", "HR_LOG_20261112_060000Z.trn", "2026-11-12T06:00:07Z", 590, 700),
+]
 
-    def open_stream(self, command, timeout_seconds=None):
-        return None, _Out(self.listing), None
+
+def _job(landing):
+    return SimpleNamespace(label="R", restore_id="R", db_type="sqlserver", server_id="SRV",
+                           source_backup_host_dir=ROOT, landing=landing)
 
 
-def _chain(databases=(), moment="", source=None):
-    return set(backup_copy.chain_include("sqlserver", source or _Source(), source_dir="/mnt/nas/SRV",
-                                         point_in_time=moment, databases=tuple(databases)))
+def _chain(databases=(), moment=""):
+    landing = (Landing(names=tuple((name, name) for name in databases), all_databases=False) if databases
+               else Landing(names=(), all_databases=True))
+    catalog = SimpleNamespace(position_rows=lambda server_id, engine: (CATALOG, []))
+    chosen = restore_script._position_chain(_job(landing), catalog=catalog, point_in_time=moment,
+                                            from_repository=False)
+    return set(chosen.include)
 
 
 # --------------------------------------------------------------------------- #
@@ -65,11 +68,8 @@ def test_a_named_database_brings_its_own_chain_and_no_other():
     assert all(path.startswith("HR/") for path in _chain(["HR"]))
 
 
-def test_with_no_database_named_every_database_travels_as_before():
-    paths = _chain()
-
-    assert {path.split("/")[0] for path in paths} == {"APP", "HR"}
-    assert not any(path.startswith("_cert") for path in paths), "a certificate never travels"
+def test_with_no_database_named_every_database_travels():
+    assert {path.split("/")[0] for path in _chain()} == {"APP", "HR"}
 
 
 def test_a_database_is_found_whatever_the_case_it_is_named_in():
@@ -77,33 +77,26 @@ def test_a_database_is_found_whatever_the_case_it_is_named_in():
 
 
 def test_a_point_in_time_is_not_refused_for_a_database_nobody_asked_for():
-    """05:10Z is after APP's full and before HR's: HR has no chain at that moment."""
+    """05:10Z is after APP's full and before HR's: HR has no chain at that moment - said, not a refusal."""
     moment = "2026-11-12 05:10:00 +00:00"
 
-    with pytest.raises(backup_copy.ChainUnknownError, match="no FULL at or before the moment for HR"):
-        _chain(moment=moment)
-    assert _chain(["APP"], moment=moment) == {"APP/FULL/APP_FULL_20261112_043500Z.bak",
-                                              "APP/LOG/APP_LOG_20261112_050000Z.trn",
-                                              "APP/LOG/APP_LOG_20261112_060000Z.trn"}
+    assert _chain(moment=moment) == {"APP/FULL/APP_FULL_20261112_043500Z.bak",
+                                     "APP/LOG/APP_LOG_20261112_050000Z.trn", "APP/LOG/APP_LOG_20261112_060000Z.trn"}
+    # Named, it is refused saying the moments HR restores to (1.605).
+    with pytest.raises(restore_script.CopyNotProvenError, match="HR: 2026-11-12 05:10:00 UTC is outside what the "
+                                                                "valid backups restore to - from 2026-11-12 05:30:40"):
+        _chain(["HR"], moment=moment)
 
 
-def test_a_named_database_the_folder_does_not_hold_is_said_by_name():
-    with pytest.raises(backup_copy.ChainUnknownError, match="no backup of SALES under /mnt/nas/SRV - the folder holds APP, HR"):
+def test_a_named_database_the_catalog_does_not_hold_is_said_by_name():
+    with pytest.raises(restore_script.CopyNotProvenError, match="no backup of SALES at the server"):
         _chain(["APP", "SALES"])
-
-
-def test_a_folder_whose_layout_cannot_tell_databases_apart_is_not_copied_whole_for_a_named_one():
-    flat = _Source("APP_FULL.bak|1.0\nHR_FULL.bak|1.0\n")
-
-    assert _chain(source=flat) == set(), "nothing named: the whole directory, as before"
-    with pytest.raises(backup_copy.ChainUnknownError, match="cannot be told from the others"):
-        _chain(["APP"], source=flat)
 
 
 @pytest.mark.parametrize("engine", ["postgresql", "oracle"])
 def test_a_whole_instance_backup_has_no_chain_of_one_database(engine):
-    with pytest.raises(backup_copy.ChainUnknownError, match="holds a whole cluster / instance"):
-        backup_copy.chain_include(engine, _Source(), source_dir="/b", databases=("HR",))
+    with pytest.raises(backup_copy.ChainUnknownError, match="whole instance|read by LSN"):
+        backup_copy.chain_include(engine, object(), source_dir="/b", databases=("HR",))
 
 
 # --------------------------------------------------------------------------- #
@@ -114,7 +107,7 @@ def test_prepare_staging_reads_the_names_from_its_chain_object(monkeypatch):
     monkeypatch.setattr(backup_copy, "chain_include",
                         lambda db_type, source, **kw: seen.update(kw) or ("APP/FULL/a.bak",))
 
-    cli_backup_copy._chain({"chain": {"db_type": "sqlserver", "databases": [" APP ", "HR"]}}, object(), "/b")
+    cli_backup_copy._chain({"chain": {"db_type": "oracle", "databases": [" APP ", "HR"]}}, object(), "/b")
 
     assert seen["databases"] == ("APP", "HR")
 
@@ -146,21 +139,21 @@ def test_the_copy_is_told_the_databases_the_entry_names(landing, expected):
     assert restore_script._chain_databases(SimpleNamespace(landing=landing)) == expected
 
 
-def test_the_dry_runs_plan_asks_for_the_same_chain(monkeypatch):
+def test_the_dry_runs_plan_copies_the_same_chain(monkeypatch):
     asked = []
 
     def run(op, request, **_kw):
         asked.append(request)
-        return {"files": [], "include": []}
+        return {"files": [], "include": request.get("include") or []}
 
     monkeypatch.setattr(restore_script.common_cli, "run", run)
     monkeypatch.setattr(restore_script, "_ssh_login", lambda target, **_k: {"host": "h"})
-    job = SimpleNamespace(restore_id="R", db_type="sqlserver", backup_dir="C:\\SQLBK", restore_from="server",
-                          source_backup_host_dir="/b", target_backup_dir="/s/R", target_server_id="TGT",
-                          copy_selection="chain", copy_recent_hours=24, staging_marker="",
-                          landing=Landing(names=(("APP", "APP_COPY"),), all_databases=False))
+    job = SimpleNamespace(**vars(_job(Landing(names=(("APP", "APP_COPY"),), all_databases=False))),
+                          backup_dir="C:\\SQLBK", restore_from="server", target_backup_dir="/s/R",
+                          target_server_id="TGT", copy_selection="chain", copy_recent_hours=24, staging_marker="")
 
-    restore_script.plan_transfer(job, source=SimpleNamespace(container_name="", server_id="SRC"),
-                                 target=SimpleNamespace())
+    restore_script.plan_transfer(job, source=SimpleNamespace(container_name="", server_id="SRV"),
+                                 target=SimpleNamespace(), catalog=SimpleNamespace(
+                                     position_rows=lambda server_id, engine: (CATALOG, [])))
 
-    assert asked[0]["chain"]["databases"] == ["APP"]
+    assert "chain" not in asked[0] and all(path.startswith("APP/") for path in asked[0]["include"])

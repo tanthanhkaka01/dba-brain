@@ -79,12 +79,27 @@ def _memory(at_ticks, pages_in, pages_out, committed_gb, limit_gb, available_mb=
 def test_paging_is_a_rate_over_the_samples_own_clock_and_the_commit_charge_is_graded(tmp_path):
     # 2 s apart by the counters' clock: 1500 pages in and 900 out is 1200 pages a second.
     rows = _run(tmp_path, "021_os_memory_pressure.ps1", _memory(0, 10_000, 500, 30, 48),
-                _memory(2 * FREQ, 11_500, 1_400, 46, 48))
+                _memory(2 * FREQ, 11_500, 1_400, 46, 48), OS_PAGEFILE_PERCENT=20)
     assert (rows["swapping"]["metric_value"], rows["swapping"]["status"]) == ("1200", "WARNING")
+    assert "pagefile_used_pct=20 (yes), pagefile_warn_at=5" in rows["swapping"]["message"]
     assert (rows["commit_charge"]["metric_value"], rows["commit_charge"]["status"]) == ("95.83", "WARNING")
     assert rows["low_memory_events"]["status"] == "OK" and rows["available_mb"]["metric_value"] == "4096"
     calm = _run(tmp_path, "021_os_memory_pressure.ps1", _memory(0, 0, 0, 20, 48), _memory(2 * FREQ, 10, 0, 20, 48))
     assert calm["swapping"]["status"] == "OK" and calm["commit_charge"]["status"] == "OK"
+
+
+@needs_powershell
+def test_fast_file_reads_with_an_empty_page_file_are_not_swapping(tmp_path):
+    """2.2 (1.595): Pages/sec counts mapped-file reads too. A 330 GB SQL Server node read 4045 pages/s, all
+    in, with 177 GB free and a page file never used since boot - and was warned of swapping."""
+    rows = _run(tmp_path, "021_os_memory_pressure.ps1", _memory(0, 0, 0, 20, 48), _memory(2 * FREQ, 8_090, 0, 20, 48),
+                OS_PAGEFILE_PERCENT=0)
+    assert (rows["swapping"]["metric_value"], rows["swapping"]["status"]) == ("4045", "OK")
+    assert "the rate is file reads, not swapping" in rows["swapping"]["message"]
+    # Its own limit is a setting, as every other one: at 0 the page file no longer has to hold anything.
+    strict = _run(tmp_path, "021_os_memory_pressure.ps1", _memory(0, 0, 0, 20, 48), _memory(2 * FREQ, 8_090, 0, 20, 48),
+                  OS_PAGEFILE_PERCENT=0, OS_PAGEFILE_WARN_PERCENT=0)
+    assert strict["swapping"]["status"] == "WARNING"
 
 
 @needs_powershell

@@ -170,13 +170,14 @@ def test_the_transfer_reads_the_repository_host_and_folder_not_the_servers(monke
     _offloaded(catalog, {"/b/A/wal/0001": b"wal one"})
     seen = {}
     monkeypatch.setattr(restore_script, "_ssh_login", lambda target, **_k: {"host": target.host})
-    monkeypatch.setattr(restore_script, "prune_staged_backups", lambda *a, **k: {"pruned": 0})
+    monkeypatch.setattr(restore_script, "prune_staged_backups",
+                        lambda *a, **k: {"ran": True, "pruned": 0, "retention_seconds": 0})
     monkeypatch.setattr("dbabrain.backup_restore.backup.resolve_ssh_target",
                         lambda server_id, **_k: SimpleNamespace(server_id=server_id, host="repo-host", container_name=""))
     monkeypatch.setattr(catalog, "repository_locations",
                         lambda **_k: [_location("/srv/pg/backup/wal/0001", "/b/A/wal/0001")])
 
-    def gated(job, request, *, source, target, catalog, proofs, plan):
+    def gated(job, request, *, source, target, catalog, proofs, plan, chain=None, restore_run_id=None):
         seen.update(source=source.server_id, source_dir=request["source_dir"], login=request["source"],
                     proofs=sorted(proofs), include=request["include"], plan=plan)
         return {"copied": 1, "skipped": 0, "bytes_copied": 7}
@@ -184,10 +185,18 @@ def test_the_transfer_reads_the_repository_host_and_folder_not_the_servers(monke
     def run(command, request, **_k):
         # The one command the transfer sends itself: the plan, which reads the chain with it.
         seen.setdefault("asked", []).append((command, request))
-        return {"include": ["wal/"], "files": [{"path": "wal/0001", "size_bytes": 7}]}
+        return {"include": list(request["include"]), "files": [{"path": "wal/0001", "size_bytes": 7}]}
 
     monkeypatch.setattr(restore_script, "_copy_gated_between_hosts", gated)
     monkeypatch.setattr(restore_script.common_cli, "run", run)
+    # The chain the catalog's LSNs name (2.2.0, 1.592 - held by tests/lib/test_a_restore_copies_the_chain_its_
+    # positions_name.py), read from the repository's proven copies.
+    from dbabrain.lib.restore.position_chain import Chosen
+
+    chosen = Chosen(engine="postgresql", include=("wal/0001",), paths=("wal/0001",), members=("F",), logs=1,
+                    first_log="0001", last_log="0001", reached=False, said="read by position")
+    monkeypatch.setattr(restore_script, "_position_chain",
+                        lambda job, *, from_repository, **_k: chosen if from_repository else pytest.fail("server"))
     job = SimpleNamespace(**{**vars(_script_job()), "source_backup_host_dir": "/srv/pg/backup",
                              "restore_from": "repository", "copy_selection": "chain",
                              "copy_recent_hours": 24, "backup_dir": "/backup", "copy_mode": "auto",
@@ -202,8 +211,8 @@ def test_the_transfer_reads_the_repository_host_and_folder_not_the_servers(monke
     assert command == "prepare-staging" and plan["plan_only"] is True
     assert plan["source_dir"] == "/b/A" and plan["source"] == {"host": "repo-host"}, \
         "the chain is read on the repository too"
-    assert plan["chain"]["db_type"] == "postgresql"
-    assert seen["include"] == ["wal/"], "and stated from then on"
+    assert "chain" not in plan and plan["include"] == ["wal/0001"]
+    assert seen["include"] == ["wal/0001"], "and stated from then on"
     assert seen["plan"]["files"] == [{"path": "wal/0001", "size_bytes": 7}], \
         "the plan is handed on - the repository is not walked a second time for it"
     assert seen["proofs"] == ["/b/A/wal/0001"]

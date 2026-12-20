@@ -5,7 +5,7 @@ from dbabrain.metrics.storage import MetricStore
 from dbabrain.sla.compliance import validate_sla_policies
 from dbabrain.sla.models import SlaPolicy
 from dbabrain.sla.policies import parse_sla_policy
-from conftest import metric_run
+from conftest import metric_run, whole
 
 
 def test_validate_sla_policy_passes_when_actual_meets_objective(tmp_path):
@@ -81,8 +81,8 @@ def _configured_data_dir(tmp_path):
     data_dir = tmp_path / "data"
     data_dir.mkdir(exist_ok=True)
     (data_dir / "db_instances.json").write_text(json.dumps({"db_instances": [
-        {"server_id": "ACME-192-0-2-9", "db_type": "sqlserver", "ip": "192.0.2.9",
-         "port": 1433, "service_name": "MSSQLSERVER", "enabled": True},
+        whole("db_instance", {"server_id": "ACME-192-0-2-9", "db_type": "sqlserver", "ip": "192.0.2.9",
+                              "port": 1433, "service_name": "MSSQLSERVER", "active": True}),
     ]}), encoding="utf-8")
     return data_dir
 

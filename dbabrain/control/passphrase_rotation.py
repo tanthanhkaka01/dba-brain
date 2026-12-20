@@ -7,10 +7,10 @@ moves:
 
 1. **Plan** (always, and all a run without ``--apply`` does): the master's store and the worker's store
    open with the old passphrase; every active envelope in the runtime store (age keys, backup
-   certificates) opens with it. A thing that does not open stops the run before anything is touched.
+   certificates, the node's registration with dbabrain.dev - 2.3) opens with it. A thing that does not open stops the run before anything is touched.
 2. **Stop the worker's container** - a daemon holding the old passphrase must not run a job while its
    stores change under it (a backup in flight gets ``docker compose stop``'s 120 s, as a deploy does).
-3. **The runtime store**: both tables re-sealed in one transaction, old rows retired
+3. **The runtime store**: every envelope table re-sealed in one transaction, old rows retired
    (:mod:`dbabrain.db.passphrase_rotation`).
 4. **The master's secret store** sealed with the new passphrase, read back.
 5. **The worker's secret store** fetched again (the container is stopped, so it is final), sealed with the

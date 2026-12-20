@@ -316,7 +316,9 @@ def _adopt_orphan(entry: Any, row: dict[str, Any], *, path: str, size: int, sha:
         encrypted_sha256=str(found["sha256"]).lower(), key_id=int(key["key_id"]), age_version="",
         encrypted_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     store.mark_proven(int(adopted["encrypted_file_id"]))
-    return {**adopted, "proven_at": "adopted"}
+    # The row as the store now holds it - proven_at the moment it was proven - and adopted said as its own fact
+    # (2.2, 1.617): proven_at carried the word "adopted" where a time belongs.
+    return {**(store.encrypted_file_by_id(int(adopted["encrypted_file_id"])) or adopted), "adopted": True}
 
 
 def _encrypt_row(entry: Any, row: dict[str, Any], *, store: RepositoryEncryptionStore, hosts: Any,

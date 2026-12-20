@@ -21,7 +21,7 @@ to call from the Telegram worker without side effects beyond the three files.
 
 from __future__ import annotations
 
-from dbabrain.lib import errors
+from dbabrain.lib import errors, metric_status, severity_map
 from dbabrain.lib.target_flags import is_target_enabled
 import argparse
 import json
@@ -42,8 +42,7 @@ from dbabrain.lib.json_io import (  # noqa: F401 - one definition, see that modu
     looks_like_json_request,
 )
 
-from dbabrain.lib.notify import (DEFAULT_ERROR_LEVEL, DEFAULT_RUN_LEVEL, NOTIFY_CHAT_LEVELS,
-                               NotifyConfigError, known_chat_levels, notify_rule_dict)
+from dbabrain.lib.notify import NOTIFY_CHAT_LEVELS, NotifyConfigError, notify_rule_dict
 from dbabrain.lib import task_output
 from dbabrain.lib.sql_access import (  # noqa: F401 - one definition, see that module
     KNOWN_DB_TYPES,
@@ -93,27 +92,36 @@ _DEFAULT_TIME_WINDOW = {
 # `dbabrain.lib.result_format`, so a task export and an ad-hoc `run-sql --format` are the same
 # artifact rather than two renderings that drift.
 
-# Where a SQL task reports, on run and on failure. Every target in `sql_targets.json` routes to
-# the dedicated "Ops - SQL tasks" group, and a test asserts it — a task added through the bot
-# has to follow the same convention, or its runs (and its xlsx export) land in "Ops - Logging"
-# where nobody is looking for them. Not in NOTIFY_CHAT_LEVELS: that tuple is the generic set,
-# while `telegram_groups.json` also defines app-specific levels (sql, sla, backup, restore).
+# The level a SQL task's messages usually go to - offered first among the choices, never written
+# for a request that names none. Not in NOTIFY_CHAT_LEVELS: that tuple is the generic set, while
+# `telegram_groups.json` also defines app-specific levels (sql, sla, backup, restore).
 SQL_TASK_NOTIFY_CHAT = "sql"
 _SQL_TASK_CHAT_CHOICES = tuple(dict.fromkeys((SQL_TASK_NOTIFY_CHAT, *NOTIFY_CHAT_LEVELS)))
 
 
-def default_sql_task_chats() -> tuple[str, str]:
-    """The (run, failure) levels a SQL task reports at when its request names none.
+def unrouted_sql_task_streams(notify: dict[str, Any], output: dict[str, Any]) -> list[str]:
+    """One warning per stream a SQL target switches on but sends nowhere.
 
-    The dedicated `sql` group where this node has one, else `logging` / `error`, which every
-    install has. A level exists only while a group defines it (``lib.notify.known_chat_levels``),
-    and a fresh install defines none: defaulting to `sql` regardless made both registrars refuse
-    their own default, so neither `add-sql` nor `sql-target-add` could register a task on a new
-    install (0.25.0, 1.67).
+    A registrar writes the chats its request names and no other (the operator, 2026-12-14: no
+    fallback, no example value). Until then a request naming none got `sql` where a group had that
+    level and `logging` / `error` everywhere else - levels a new install has no group for, so the
+    node that followed the guide failed `check-references`. A stream left without a chat is not
+    sent, which is a state to say aloud, not a reason to refuse the task.
     """
-    if SQL_TASK_NOTIFY_CHAT in known_chat_levels():
-        return SQL_TASK_NOTIFY_CHAT, SQL_TASK_NOTIFY_CHAT
-    return DEFAULT_RUN_LEVEL, DEFAULT_ERROR_LEVEL
+    warnings: list[str] = []
+    for stream, field in (("logging_on_run", "logging_chat"), ("alert_on_error", "error_chat")):
+        rule = notify.get(stream) or {}
+        if rule.get("enabled") and not rule.get("telegram_chat") and not rule.get("chat_id"):
+            warnings.append(
+                f"{stream} is on but names no chat, so it is not sent: give {field} (or "
+                f"notify.{stream}.telegram_chat) a level a Telegram group has - "
+                f"`dbabrain telegram group-add ... --level {SQL_TASK_NOTIFY_CHAT}` makes one.")
+    if (output.get("format") not in (None, "", "none")
+            and not output.get("telegram_chat") and not output.get("chat_id")):
+        warnings.append(
+            f"output {output.get('format')} names no chat: it goes where logging_on_run's chat is, "
+            "and nowhere when that names none - set output.telegram_chat.")
+    return warnings
 
 # The schedule answer that means "never run this on a timer". It is expressed in the target's
 # own `time_window` as `repeat_interval = -1` (dbabrain.lib.time_window.MANUAL_ONLY) rather
@@ -242,11 +250,11 @@ def add_sql_task(
     dict with the assigned ``sql_id``, ``sql_code``, and written ``script_path``.
     Raises :class:`ConfigAdminError` for any invalid input; on success the three
     writes (``.sql`` file, ``sql_commands.json``, ``sql_targets.json``) are applied
-    in order, each atomically. A chat left out is :func:`default_sql_task_chats`'.
+    in order, each atomically. A chat left out is written blank and said in ``warnings``
+    (:func:`unrouted_sql_task_streams`) - never chosen here.
     """
-    default_run, default_error = default_sql_task_chats()
-    logging_chat = logging_chat or default_run
-    error_chat = error_chat or default_error
+    logging_chat = logging_chat or ""
+    error_chat = error_chat or ""
     db_type = str(db_type or "").strip().lower()
     if db_type not in SQL_TASK_DB_TYPES:
         raise ConfigAdminError(
@@ -325,7 +333,7 @@ def add_sql_task(
         "time_window": window,
         "output": {
             "format": output_format,
-            "telegram_chat": str(output_chat or logging_chat),
+            "telegram_chat": str(output_chat or ""),
             "chat_id": output_chat_id or "",
         },
         "active": bool(active),
@@ -335,6 +343,10 @@ def add_sql_task(
         "notify": {
             "logging_on_run": _notify_rule_dict(
                 enabled=logging_on_run, telegram_chat=logging_chat, chat_id=logging_chat_id
+            ),
+            # Warnings go where the failures go, as they did until 2026-12-18 - stated, so the target says so.
+            "alert_on_warning": _notify_rule_dict(
+                enabled=alert_on_error, telegram_chat=error_chat, chat_id=error_chat_id
             ),
             "alert_on_error": _notify_rule_dict(
                 enabled=alert_on_error, telegram_chat=error_chat, chat_id=error_chat_id
@@ -368,7 +380,9 @@ def add_sql_task(
         "active": bool(active),
         "manual_only": written.repeat_interval == MANUAL_ONLY,
         "repeat_interval": written.repeat_interval,
-        "output": output_format,
+        # The block written, the declared `output` object - it was its format word alone (2.2, 1.626).
+        "output": dict(target_entry["output"]),
+        "warnings": unrouted_sql_task_streams(target_entry["notify"], target_entry["output"]),
     }
 
 
@@ -601,10 +615,10 @@ def set_metric_toggle(
     }
 
 
-#: Statuses a severity remap may name. Mirrors `metrics.collector._OVERRIDE_STATUSES`; a value the
-#: collector would silently drop must be refused here instead, because a severity map that looks
-#: applied and is not reads as "the downgrade did not work" and sends someone to the wrong file.
-SEVERITY_STATUSES = ("OK", "LOGGING", "WARNING", "CRITICAL", "ERROR", "NO_DATA")
+#: Statuses a severity remap may name - ``lib.severity_map.STATUSES``, in the result vocabulary's order. A value the
+#: map's reader would silently drop must be refused here instead, because a severity map that looks applied and is
+#: not reads as "the downgrade did not work" and sends someone to the wrong file.
+SEVERITY_STATUSES = tuple(status for status in metric_status.RESULT_STATUSES if status in severity_map.STATUSES)
 
 
 def set_metric_severity_map(
@@ -817,8 +831,8 @@ def _apply_target_severity_map(
     """The target-level ``metrics.severity_map``: under every metric's own map, which still wins.
 
     For a server whose every alert is expected - a lab VM the operator has switched off answers
-    each metric with a connect failure (2026-10-22, the .251 and .252 labs). The collector has
-    read this map since 2026-07 (``metrics.collector._resolve_severity_map``) and no command
+    each metric with a connect failure (2026-10-22, two lab VMs). The collector has
+    read this map since 2026-07 (``lib.severity_map.resolve`` since 2.4.0.3, for alerts only) and no command
     wrote it, so the choice was a hand-edit or one remap per metric code - and a remap per code
     leaves every metric added later alerting again. The note gets its own key rather than
     ``_note``: beside ``enabled`` and ``collector_env`` a bare ``_note`` would say nothing about
@@ -1043,16 +1057,17 @@ def _build_parser() -> argparse.ArgumentParser:
                      help="What to do with the result set: xlsx (send a workbook), plain (rows "
                           "as text in the message), none (status only). Default: none.")
     add.add_argument("--output-chat", choices=_SQL_TASK_CHAT_CHOICES, default=None,
-                     help="Notify level the result is delivered to (default: --logging-chat).")
+                     help="Notify level the result is delivered to (default: none - it then goes "
+                          "where --logging-chat does).")
     # Telegram routing for the run/error notifications (object-form logging_on_run/alert_on_error).
     add.add_argument("--notify-chat", choices=_SQL_TASK_CHAT_CHOICES,
                      help="Shortcut: route BOTH the run log and the error alert to this notify level.")
     add.add_argument("--logging-chat", choices=_SQL_TASK_CHAT_CHOICES, default=None,
-                     help=f"Notify level for the run start/finish log (default: {SQL_TASK_NOTIFY_CHAT} "
-                          f"where a group defines it, else {DEFAULT_RUN_LEVEL}).")
+                     help="Notify level for the run start/finish log (default: none - not sent "
+                          "until one is named).")
     add.add_argument("--error-chat", choices=_SQL_TASK_CHAT_CHOICES, default=None,
-                     help=f"Notify level for the failure alert (default: {SQL_TASK_NOTIFY_CHAT} "
-                          f"where a group defines it, else {DEFAULT_ERROR_LEVEL}).")
+                     help="Notify level for the failure alert (default: none - not sent until one "
+                          "is named).")
     add.add_argument("--logging-chat-id", default=None,
                      help="Explicit chat_id override for the run log (wins over --logging-chat).")
     add.add_argument("--error-chat-id", default=None,
@@ -1238,7 +1253,8 @@ def main(argv: list[str] | None = None) -> int:
         return response.emit(response.ok(
             "add-sql",
             message=(f"Registered {result['sql_code']} (sql_id {result['sql_id']}) "
-                     f"on {result['server_id']}, script {result['script_path']}."),
+                     f"on {result['server_id']}, script {result['script_path']}."
+                     + "".join(f" WARNING: {w}" for w in result["warnings"])),
             data=result,
         ))
     if args.command == "metric-toggle":

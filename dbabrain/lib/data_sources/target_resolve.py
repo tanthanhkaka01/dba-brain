@@ -204,10 +204,25 @@ def list_target_instances(data_dir: str | Path | None = None) -> list[dict[str, 
                 "ip": str(instance.get("ip") or ""),
                 "port": _port_of(instance),
                 "instance_name": str(instance.get("instance_name") or ""),
-                "enabled": bool(instance.get("enabled", True)),
+                # `active`, the record's own name for it (lib.field_names, one name per concept); this answered `enabled`
+                # until ORD 535 P16 - the loader reads either spelling into `enabled`, the listing said the old one.
+                "active": bool(instance.get("enabled", True)),
             }
         )
     return result
+
+
+def target_count_message(total: int, active: int) -> str:
+    """``list-targets``' sentence: how many are listed first, then how many of them are active and switched off -
+    the numbers of its ``metrics`` (``target_count``, ``active_count``), in the same order.
+
+    Until 2026-12-17 it led with the active ones ("29 target(s) you can address; 12 switched off") above a list of
+    41, and the ttkk02 run read it as 29 listed."""
+    off = total - active
+    if not off:
+        return f"{total} target(s) you can address, all active."
+    return (f"{total} target(s) you can address: {active} active, {off} switched off (active: false) - listed, and "
+            "nothing scheduled runs on those.")
 
 
 def format_target_list(data_dir: str | Path | None = None) -> str:
@@ -215,7 +230,7 @@ def format_target_list(data_dir: str | Path | None = None) -> str:
     # Only the enabled ones: this listing exists to be copied from into another command, and a
     # disabled target is one the resolver will refuse. list_target_instances keeps returning
     # everything - resolution has to be able to say "that id exists but is disabled".
-    targets, hidden = active_only(list_target_instances(data_dir), key=lambda t: bool(t["enabled"]))
+    targets, hidden = active_only(list_target_instances(data_dir), key=lambda t: bool(t["active"]))
     if not targets:
         note = hidden_note(hidden, noun="target")
         return "No enabled database targets are configured." + (f"\n{note}" if note else "")

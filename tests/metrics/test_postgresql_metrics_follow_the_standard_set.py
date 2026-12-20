@@ -136,7 +136,7 @@ def test_primary_conninfo_is_read_for_its_presence_only_and_never_carried():
 
 def test_a_hung_archive_command_shows_as_an_old_ready_file():
     code = _code("053_postgresql_wal_archive.sql")
-    assert "SELECT count(*) FROM pg_ls_archive_statusdir() AS f WHERE f.name LIKE '%.ready'" in code
+    assert "'SELECT count(*) AS n FROM pg_ls_archive_statusdir() AS f WHERE f.name LIKE ''%.ready'''" in code
     assert ("WHEN r.oldest <= clock_timestamp() - make_interval(secs => p.ready_critical_seconds) THEN 'CRITICAL'"
             in code)
     assert ("WHEN r.oldest <= clock_timestamp() - make_interval(secs => p.ready_warning_seconds) THEN 'WARNING'"
@@ -147,7 +147,7 @@ def test_a_hung_archive_command_shows_as_an_old_ready_file():
 def test_a_login_without_the_archive_status_right_gets_a_row_saying_so():
     code = _code("053_postgresql_wal_archive.sql")
     assert "has_function_privilege('pg_ls_archive_statusdir()', 'EXECUTE') AS ok" in code
-    assert "CASE WHEN rd.ok THEN (SELECT count(*) FROM pg_ls_archive_statusdir()" in code
+    assert "CASE WHEN rd.ok THEN (xpath('/table/row/n/text()', query_to_xml(" in code
     assert "'archive_backlog=unread: the login may not run pg_ls_archive_statusdir() (grant pg_monitor)'" in code
 
 

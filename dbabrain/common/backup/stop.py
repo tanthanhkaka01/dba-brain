@@ -25,8 +25,9 @@ from pathlib import Path
 from typing import Any
 
 from dbabrain.common.hostcmd import WINDOWS, parse_host, run_script
-from dbabrain.lib import errors
+from dbabrain.lib import errors, script_receipt
 from dbabrain.lib.backup_run import RUN_TAG_ENV, RUN_TAG_RE
+from dbabrain.lib.declared import declared
 
 #: The stop scripts, shipped beside the backup scripts; the host's platform picks one.
 STOP_SCRIPTS = {"linux": "backup_stop.sh", WINDOWS: "backup_stop.ps1"}
@@ -40,28 +41,28 @@ class BackupStopError(errors.InvalidConfig):
 
 
 def parse_stop_lines(text: str) -> dict[str, Any]:
-    """The script's ``STOP`` lines as one answer."""
+    """The script's ``{"stop_step": ...}`` lines (``output_receipt_stop_step``) as one answer. They were
+    ``STOP<TAB>key=value`` text split back here until 2.2 (1.624); each is now a declared JSON line, checked
+    by ``lib.script_receipt`` - a line that breaks it is a ``problem`` and the stop is not ``stopped``."""
+    found = script_receipt.read(text, where="backup stop")
     answer: dict[str, Any] = {"pid": None, "pid_file": "found", "process_alive": False, "killed": [],
-                              "sessions_killed": [], "sessions_left": []}
-    for raw in str(text or "").splitlines():
-        line = raw.rstrip("\r")
-        if not line.startswith("STOP\t"):
-            continue
-        fields = dict(part.partition("=")[::2] for part in line.split("\t")[1:])
-        if "pid" in fields:
-            answer["pid"] = int(fields["pid"]) if fields["pid"].isdigit() else None
-        if fields.get("pid_file") == "missing":
-            answer["pid_file"] = "missing"
-        if "alive" in fields:
-            answer["process_alive"] = fields["alive"] == "1"
-        if fields.get("killed", "").isdigit():
-            answer["killed"].append(int(fields["killed"]))
-        for key, target in (("session_killed", "sessions_killed"), ("session_left", "sessions_left")):
-            if fields.get(key, "").isdigit():
-                answer[target].append({"session_id": int(fields[key]), "database": fields.get("db", "")})
+                              "sessions_killed": [], "sessions_left": [], "problems": found["problems"]}
+    for step in found["stop_steps"]:
+        kind = step.get("step")
+        if kind == "pid_file":
+            answer["pid"] = step.get("pid")
+            answer["pid_file"] = "found" if step.get("found") else "missing"
+        elif kind == "process_killed" and step.get("pid") is not None:
+            answer["killed"].append(step["pid"])
+        elif kind == "process_checked":
+            answer["process_alive"] = step.get("alive") is True
+        elif kind in ("session_killed", "session_left") and step.get("session_id") is not None:
+            target = "sessions_killed" if kind == "session_killed" else "sessions_left"
+            answer[target].append({"session_id": step["session_id"], "database": step.get("database") or ""})
     return answer
 
 
+@declared(answers="output_backup_stop")
 def stop_backup(request: dict[str, Any]) -> dict[str, Any]:
     """Run the stop on the run's host and answer what it ended and what is left."""
     if not isinstance(request, dict):
@@ -93,13 +94,17 @@ def stop_backup(request: dict[str, Any]) -> dict[str, Any]:
     result = run_script(host, script, env=env, timeout=timeout_seconds)
     stdout = str(result.get("stdout") or "")
     answer = parse_stop_lines(stdout)
-    finished = "RESULT=ok" in stdout
+    # The script's last {"result": ...} line, and every line its declared object (2.2, 1.624) - it was
+    # "RESULT=ok" anywhere in stdout.
+    finished = script_receipt.ended_ok(stdout, where="backup stop")
+    stderr = str(result.get("stderr") or "")
     answer.update({
         "run_tag": tag, "db_type": db_type, "host": host.host or "this machine", "platform": platform,
         "exit_code": result.get("exit_code"), "duration_ms": int((time.monotonic() - started) * 1000),
         # Stopped means nothing of the run is left: its process gone, and no session of it.
         "stopped": finished and not answer["process_alive"] and not answer["sessions_left"],
-        "error": "" if finished else (str(result.get("stderr") or "").strip()[-2000:]
-                                      or "the stop script did not finish"),
+        "error": "" if finished else (script_receipt.error_reason(stdout, stderr)
+                                      or "; ".join(answer["problems"])[:2000]
+                                      or stderr.strip()[-2000:] or "the stop script did not finish"),
     })
     return answer

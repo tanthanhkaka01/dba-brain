@@ -7,8 +7,9 @@ from pathlib import Path
 from typing import Any
 
 from dbabrain.lib import data_sources
-from dbabrain.lib import metric_status
+from dbabrain.lib import integrity, metric_status
 from dbabrain.lib.json_io import load_json_file
+from dbabrain.lib.target_flags import OS_COLLECTOR_TYPE
 from dbabrain.lib.time_window import parse_time_window_config
 from dbabrain.metrics.models import MetricDefinition, MetricGrader, MetricVariant
 from dbabrain.lib.paths import TOOL_ROOT  # noqa: F401 - one definition, see that module
@@ -27,7 +28,7 @@ REQUIRED_FIELDS = ("metric_code", "category", "default_importance", "active")
 #   k8s    — reserved for Kubernetes (scaffolded; collector not implemented yet)
 #   store  — a Python file run on the node against earlier results of dbabrain's own store only
 #            (``store_reads``): no host, no database (2.1.0)
-SUPPORTED_COLLECTOR_TYPES = {"sql", "cmd", "docker", "k8s", "store"}
+SUPPORTED_COLLECTOR_TYPES = {"sql", OS_COLLECTOR_TYPE, "docker", "k8s", "store"}
 # Collector types whose metrics are built into Python and carry no per-engine/platform script
 # file or variant (the collector reads the target's own config, e.g. container_name).
 BUILTIN_COLLECTOR_TYPES = {"docker", "k8s"}
@@ -59,12 +60,26 @@ SUPPORTED_EXTENSIONS = {
 
 #: Every key a ``store_reads`` declaration states - all of them, no code default (the operator's rule for
 #: a field that decides what runs).
-STORE_READS_KEYS = ("metric_code", "target", "items", "fields", "reads", "max_age_seconds", "statuses")
+STORE_READS_KEYS = ("source", "metric_code", "target", "items", "fields", "reads", "max_age_seconds", "statuses")
+#: What a declaration reads. ``metric_results``: earlier results of a metric (2.1.0). ``backup_catalog``: the
+#: backups dbabrain itself took and still holds - its run ended DONE and its file is on the server or its copy
+#: verified on the repository (2.2.0, ORD 559: a collector reading the server's disk lost a FULL the offload had
+#: moved to the repository and deleted at its source, and the page read "no FULL backup on record").
+STORE_READS_SOURCES = ("metric_results", "backup_catalog")
 #: ``same``: this target_id. ``same_server``: any target of this server_id - one machine, several entries
-#: (an OS metric read under HOST, an instance metric under the instance).
+#: (an OS metric read under HOST, an instance metric under the instance). The catalog is kept by server_id:
+#: a ``backup_catalog`` read is ``same_server``.
 STORE_READS_TARGETS = ("same", "same_server")
 #: A stored row's own columns a declaration may ask for; any other name is a ``key=value`` field of message.
 STORE_READS_COLUMNS = ("metric_value", "metric_unit", "status")
+#: What of a catalog backup a ``backup_catalog`` read may hand over (``db.backup_catalog.held_backup_reads``).
+#: ``backup_run_id`` always travels: it is the id a row names in its ``source_ids``. A level groups what the
+#: policy judges, not what was written: an Oracle ``full`` is an RMAN level 0 or an ``exp`` dump, and only the
+#: first is a FULL a chain restores from - ``file_types`` is what the collector tells them apart by.
+STORE_READS_CATALOG_FIELDS = ("database_name", "level", "file_types", "backup_id", "started_at", "ended_at")
+#: A ``backup_catalog`` read's ``items`` are backup levels, and its ``statuses`` a run's.
+STORE_READS_CATALOG_LEVELS = integrity.BACKUP_LEVELS
+STORE_READS_CATALOG_STATUSES = integrity.BACKUP_RUN_STATUSES
 _FIELD_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_")
 #: Every key a ``grader`` declaration states (2.1.0, R58) - all of them, no code default.
 GRADER_KEYS = ("file", "node_reads", "reference_timeout_seconds")
@@ -74,9 +89,11 @@ GRADER_KEYS = ("file", "node_reads", "reference_timeout_seconds")
 #: - the zone dbabrain shows. A fixed list, like TARGET_ENV_NAMES: a catalog names what it reads, the engine
 #: supplies only these.
 GRADER_NODE_READS = ("window", "reference", "display_zone")
-#: The collectors whose answer a grader may follow: a SQL statement and a script. A store metric is already a
-#: file on this node, and a docker metric's script grades its own rows.
-GRADED_COLLECTOR_TYPES = ("sql", "cmd")
+#: The collectors whose answer a grader may follow: a SQL statement, a script, and a docker metric's script -
+#: which reads the container and cannot see what this node knows (2.2.0: POSTGRES_BACKUP_LAST_RESULT's base
+#: backups that the offload moved to the repository, handed to its grader from the backup catalog). A store
+#: metric is already a file on this node.
+GRADED_COLLECTOR_TYPES = ("sql", "cmd", "docker")
 
 
 def _parse_grader(raw: Any, metric_code: str, collector_type: str, sql_root: Path,
@@ -103,7 +120,8 @@ def _parse_grader(raw: Any, metric_code: str, collector_type: str, sql_root: Pat
         return None
     before = len(errors)
     if collector_type not in GRADED_COLLECTOR_TYPES:
-        errors.append(f"{where} follows a {' or '.join(GRADED_COLLECTOR_TYPES)} collector; this one is "
+        errors.append(f"{where} follows a {', '.join(GRADED_COLLECTOR_TYPES[:-1])} or {GRADED_COLLECTOR_TYPES[-1]} "
+                      "collector; this one is "
                       f"{collector_type or '<missing>'}.")
     file = str(raw["file"] or "").strip().replace("\\", "/")
     path = _resolve_metric_file(sql_root, file) if file else None
@@ -163,18 +181,32 @@ def _parse_store_reads(raw: Any, metric_code: str, errors: list[str]) -> dict[st
     if unknown or missing:
         return None
     before = len(errors)
+    kind = raw["source"]
+    if kind not in STORE_READS_SOURCES:
+        errors.append(f"{where}.source must be one of {', '.join(STORE_READS_SOURCES)}, got {kind!r}.")
+        return None
+    catalog = kind == "backup_catalog"
     source = str(raw["metric_code"] or "").strip()
-    if not source:
+    if catalog and raw["metric_code"] is not None:
+        errors.append(f"{where}.metric_code is null for a backup_catalog read: the catalog is no metric's results.")
+    elif not catalog and not source:
         errors.append(f"{where}.metric_code must name a metric of this catalog.")
     if raw["target"] not in STORE_READS_TARGETS:
         errors.append(f"{where}.target must be one of {', '.join(STORE_READS_TARGETS)}, got {raw['target']!r}.")
+    elif catalog and raw["target"] != "same_server":
+        errors.append(f"{where}.target is same_server for a backup_catalog read: the catalog is kept by server_id.")
     items = raw["items"]
     if items is not None and (not isinstance(items, list) or not items
                               or any(not isinstance(item, str) or not item.strip() for item in items)):
-        errors.append(f"{where}.items must be null (every item) or a list of metric_item names.")
+        errors.append(f"{where}.items must be null (every item) or a list of "
+                      f"{'backup levels' if catalog else 'metric_item names'}.")
+    elif catalog and items is not None and any(item.strip() not in STORE_READS_CATALOG_LEVELS for item in items):
+        errors.append(f"{where}.items: backup levels ({', '.join(STORE_READS_CATALOG_LEVELS)}) or null; got {items!r}.")
     fields = raw["fields"]
     if not isinstance(fields, list) or not fields:
         errors.append(f"{where}.fields must not be empty: name what of each row is handed over.")
+    elif catalog and any(name not in STORE_READS_CATALOG_FIELDS for name in fields):
+        errors.append(f"{where}.fields: of a catalog backup, {', '.join(STORE_READS_CATALOG_FIELDS)}; got {fields!r}.")
     elif any(not isinstance(name, str) or not name or set(name) - _FIELD_NAME_CHARS for name in fields):
         errors.append(f"{where}.fields: {', '.join(STORE_READS_COLUMNS)} or a message field's name "
                       "(lower case, digits, underscore).")
@@ -183,13 +215,16 @@ def _parse_store_reads(raw: Any, metric_code: str, errors: list[str]) -> dict[st
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             errors.append(f"{where}.{key} must be a whole number, 1 or more; got {value!r}.")
     statuses = raw["statuses"]
+    allowed = STORE_READS_CATALOG_STATUSES if catalog else tuple(sorted(metric_status.RESULT_STATUSES))
     if (not isinstance(statuses, list) or not statuses
-            or any(str(status).strip().upper() not in metric_status.RESULT_STATUSES for status in statuses)):
-        errors.append(f"{where}.statuses must list stored statuses ({', '.join(sorted(metric_status.RESULT_STATUSES))}).")
+            or any(str(status).strip().upper() not in allowed for status in statuses)):
+        errors.append(f"{where}.statuses must list {'a backup run' if catalog else 'stored'} statuses "
+                      f"({', '.join(allowed)}).")
     if len(errors) > before:
         return None
     return {
-        "metric_code": source,
+        "source": kind,
+        "metric_code": source or None,
         "target": raw["target"],
         "items": None if items is None else [item.strip() for item in items],
         "fields": list(fields),
@@ -204,9 +239,9 @@ def load_max_parallel_servers(path: str | Path = DEFAULT_DEFINITIONS_PATH) -> in
 
     Lives in the catalog rather than in code because it is a property of the estate being
     watched, not of the collector: the number that is safe here is the number of concurrent
-    batches the worker may execute at once. Missing or unreadable settings mean 1 — a fully
-    serial pass — so a malformed edit degrades to serial execution instead of fanning out
-    further than the operator intended.
+    batches the worker may execute at once. No ``collection`` block means 1 — a fully serial
+    pass. A malformed one ("many", 0, a list) is refused with the file since 2.2 (P4: the
+    reader holds it to ``metric_collection``), never read as another number.
     """
     data = load_json_file(Path(path))
     settings = data.get("collection")
@@ -464,13 +499,15 @@ def _check_store_reads_across(definitions: list[MetricDefinition], *, definition
                       "declaration may ask for (a whole number, 1 or more).")
     for metric in declared:
         reads = metric.store_reads or {}
-        source = by_code.get(reads["metric_code"])
         where = f"{metric.metric_code}.store_reads"
+        if max_reads is not None and reads["reads"] > max_reads:
+            errors.append(f"{where}.reads {reads['reads']} is above collection.store_reads_max_reads ({max_reads}).")
+        if reads["source"] == "backup_catalog":
+            continue
+        source = by_code.get(reads["metric_code"])
         if source is None:
             errors.append(f"{where}.metric_code {reads['metric_code']!r} is not a metric of this catalog.")
             continue
-        if max_reads is not None and reads["reads"] > max_reads:
-            errors.append(f"{where}.reads {reads['reads']} is above collection.store_reads_max_reads ({max_reads}).")
         if metric.collector_type == "store" and reads["target"] == "same" and source is not metric:
             if source.category != metric.category or position[source.metric_code] > position[metric.metric_code]:
                 errors.append(f"{metric.metric_code}: a store metric reading its own target comes after its source "

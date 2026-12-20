@@ -22,6 +22,7 @@ import copy
 import json
 
 import pytest
+from conftest import whole
 
 from dbabrain.backup_restore.backup import load_backup_jobs
 from dbabrain.lib import shared_objects
@@ -35,16 +36,16 @@ RULE = {"enabled": True, "telegram_chat": "backup", "chat_id": ""}
 def _job(name="full", **over):
     job = {"job": name, "script": "assets/backup/sqlserver/mssql_backup_database.sh", "databases": ["APPDB"],
            "all_databases": False, "time_window": dict(WINDOW),
-           "notify": {"logging_on_run": dict(RULE), "alert_on_error": dict(RULE)}}
+           "notify": {"logging_on_run": dict(RULE), "alert_on_warning": dict(RULE), "alert_on_error": dict(RULE)}}
     job.update(over)
-    return job
+    return whole("backup_job", job)
 
 
 def _entry(jobs, **over):
     entry = {"backup_id": "ACME_APPDB", "server_id": "ACME-192-0-2-10", "db_type": "sqlserver",
              "backup_dir": "/b", "cleanup_retention": 8 * DAY, "jobs": jobs}
     entry.update(over)
-    return entry
+    return whole("backup_entry", entry)
 
 
 def _document(*entries):
@@ -87,10 +88,12 @@ def test_an_entrys_notify_is_not_a_base_its_jobs_read(tmp_path):
 
 
 def test_a_retention_stated_on_a_job_alone_is_refused_by_name(tmp_path):
+    # Since P4 the entry is read through its model first: an entry that states no retention of its own is left
+    # out for that field, before the loader could say the job's copy belongs on it.
     entry = _entry([_job(cleanup_retention=8 * DAY)])
     del entry["cleanup_retention"]
-    with pytest.raises(ValueError, match="on the job; it is the entry's"):
-        load_backup_jobs(_write(tmp_path, _document(entry)))
+    with pytest.raises(ValueError, match="it breaks cleanup_retention: cleanup_retention: Field required"):
+        load_backup_jobs(_write(tmp_path, _document(entry)), strict=True)
 
 
 # ------------------------------------------------------------------------------- the upgrade step

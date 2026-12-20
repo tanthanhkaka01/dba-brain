@@ -147,6 +147,53 @@ An empty pull is `<rows />`. A key that cannot be an attribute name, or a charac
 carry, fails the task naming the row: changing either to fit would load a value that is not the
 source's. `json` stays the default and is not written into the command.
 
+**A program that works on the database's host, and reports what it did: `input.host_connection`
+and `input.rows_as_result`** (2.2.0). The Oracle 8i idle-session task (SQL task 42) KILLs a session
+over SQL and then `orakill`s its thread on the Windows host over WMI, one session at a time - on 8i a
+session's server process is a thread inside oracle.exe, and `KILL SESSION` alone leaves it holding a
+`processes` slot. Such a program needed two things it could not have:
+
+- **The host's login.** `"host_connection": true` writes `{"host_connection": {...}}` to its stdin -
+  the target's `cmd_access` with the password resolved and the machine's facts, the `access` block
+  `common.cli run-cmd` takes (`request_fill.host_access`). The program states whole `run-cmd`
+  requests with it (rules R09); it still opens no store. With `target_connection` on a bridge target
+  the runner also writes `sql_secrets` - only the secrets that target's `sql_access` names - so it can
+  state whole `run-sql` requests too. A target with no `cmd_access` fails the task before the program
+  starts.
+- **A place for its rows.** `"rows_as_result": true` makes the program's rows the run's **first
+  result set** (columns are the rows' keys, in the order first seen) and binds them to nothing: the
+  SQL runs once, as written, and needs no `parameter`. It reads what the work left - task 42's reads
+  `processes`, `KILLED` and orphan processes after the kills. The output file (`txt` writes each
+  table as its own section) holds both.
+
+```json
+"input": {"script": "assets/tasks/python/sql_and_host_steps.py",
+          "args": ["--spec", "assets/tasks/oracle/oracle8i_lbr_idle_ltr/042_kill_idle_sessions.steps.json",
+                   "--set", "username={username}", "--set", "min_idle_seconds={min_idle_seconds}"],
+          "timeout_seconds": 2700, "target_connection": true, "host_connection": true,
+          "rows_as_result": true},
+"parameters": [{"name": "username", "type": "varchar(30)", "default": "LTR"},
+               {"name": "min_idle_seconds", "type": "int", "default": "86400"}]
+```
+
+**Such a task is a spec, not a program** (the operator, 2026-12-12: *no hard-coding; a similar task
+that runs WMI and SQL must need no code change*). `assets/tasks/python/sql_and_host_steps.py` is
+generic: its spec names a list query and the steps each listed row goes through - a SQL file or a
+host command, with the regex its output must (`expect`) and must not (`refuse`) match, how often to
+try (`attempts`), what to keep (`record`), and whether a dry run runs it. `{name}` in a SQL file, a
+command or a regex is a value the spec declares with its kind (`name`, `number`, `path`, `flag`),
+set by `--set`, or a column of the listed row - which goes into SQL or a command only as a plain
+token. A new task of the kind is a new spec and SQL files; dbabrain and the program stay as they are.
+
+**A declared parameter's `default` fills its `{name}` in `input.args`** when the run gives none
+(2.2.0) - a scheduled run gives none, a manual one may give `--param`. Before, an argument naming a
+parameter failed every scheduled run, so a value the program needed was written into its args or its
+code. On a bridge target the same parameters reach the task's SQL as `&NAME`.
+
+A program that exits outside `accept_exit_codes` still fails the run, its rows unwritten:
+`sql_and_host_steps.py` exits 2 when a step does not come out as expected, and writes the list and
+each finished row to stderr first, so the failed run's error holds them.
+
 **Batching is not optional.** Each batch of `batch_rows` rows is one execution of the SQL, with the
 JSON array bound to the parameter named in `input.parameter` — which must also appear in
 `parameters` (type `nvarchar(max)`), because that entry is what writes the `DECLARE` the script
@@ -188,7 +235,7 @@ with nothing to look at is the one thing a scheduled task must not produce.
 
 Three refusals worth knowing, each of them a config error caught at load rather than at 01:00: an
 `input` block with `input_type: none` (nothing would read it), a `parameter` the command does not
-declare (no `DECLARE`, and the SQL fails on an undeclared variable), and an `input.script` that
+declare (no `DECLARE`, and the SQL fails on an undeclared variable - unless `rows_as_result` binds nothing), and an `input.script` that
 resolves outside the tool root (configuration that can name any file on the machine is
 configuration that can run any file on the machine).
 
@@ -244,6 +291,10 @@ others.
 So `active: false` keeps the scheduler away and is **not** a guard against a forced run —
 `/spbot_run_sql_task <id>` reaches every target the task is registered for. Remove the target from
 the configuration if it must not be written to at all.
+
+**`--server-id` runs one server's target alone** (2.2.0): `run-sql-id --sql-id 42 --force --server-id
+ACME-198-51-100-236` touches .236 and not the task's other servers; the confirmation names only that
+target. A server the task has no target on is refused with the servers it has - nothing runs.
 
 ### A forced run costs one typed `yes`
 
@@ -492,6 +543,8 @@ on 2026-09-25 ([03](03_app_command_daemon.md), *A claim covers the work in fligh
 
 ### Stale running rows
 
+Each run's `metadata_json` says how it started (2.2): `trigger` `scheduled` (the scan) or `forced` (`run-sql-id --force`, `/spbot_run_sql_task`). An SLA graded from the task's runs counts the schedule only (`docs/09_sla_slo_compliance_app.md`, *A policy graded from SQL task runs*).
+
 Every scan begins with `mark_stale_running_sql_runs`. A run row still `running` past its target's
 `timeout` is closed as `error` with `metadata_json` = `{"stale_running": true}`, so the run_key is
 free and the task can be scheduled again — `due_sql_tasks` refuses to start a target whose latest
@@ -664,10 +717,15 @@ registration from the Telegram bot, failed (1.66). `"inactive": true` registers 
 enabling, `"manual_only": true` is a shortcut for `"repeat_interval": -1`, and
 `"output": "none|plain|xlsx|csv|txt|xml|json"` sets the delivery format.
 
-A task reports its runs and its failures at the `sql` level where a Telegram group defines one,
-else at `logging` / `error`, which every install has; `logging_chat` / `error_chat` name another.
-`sql-target-add` defaults the same way (`config_admin.default_sql_task_chats`). Until 0.25.0 both
-asked for `sql` regardless, and a new install - no such group - refused its own default (1.67).
+A task reports its runs and its failures at the levels its request names - `logging_chat` /
+`error_chat` (or a `notify` block), `output.telegram_chat` for the result - and **at no other**:
+a stream switched on with no chat named is written blank, is not sent, and the answer says so under
+`warnings` (and in `message`). `sql-target-add` does the same. Until 0.25.0 both wrote `sql`
+regardless, and a new install - no such group - refused its own default (1.67); from then until
+2026-12-14 they wrote `logging` / `error`, levels a new install has no group for either, so a node
+that followed the guide failed `check-references` with two DANGLING pointers (ORD 535 F14). Give the
+level once a group carries it: `dbabrain telegram group-add --group-id <id> --level sql`, then
+`"logging_chat": "sql", "error_chat": "sql"`.
 
 **Both forms answer in the standard response envelope** (`success` / `operation` / `message` /
 `error` / `data` / `metrics`), and invalid input — unknown `db_type`, empty name, bad time window,
@@ -845,7 +903,7 @@ Two things change shape on that transport, and nothing else does:
   application's unqualified script instead of failing with ORA-00942;
 - **parameters are substituted textually**, as described under [Parameters](#parameters).
 
-`ORACLE-019-GET_JOB_DETAILS` is the worked example: an archived SQL*Plus script an operator
+The pattern it was built for: an archived SQL*Plus script an operator
 already had, one `job_no` parameter, schema `LTR`, xlsx out.
 
 ### Schedule: manual runs (`repeat_interval: -1`)

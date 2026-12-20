@@ -1,13 +1,12 @@
 # Running this toolkit for the first time
 
-**For AI agents (Codex, Claude, ...) and for people.** This file is written into the tool root by
-`dbabrain init` and **replaced by every later `init`**, so it always matches the installed version.
-A copy somebody edited is saved to `runtime/agents_guide/` first - keep your own notes in another
-file. Before a root exists, `dbabrain guide` prints it. Read it before running anything: this
-toolkit reaches real databases and sends to real chats.
+**For AI agents (Codex, Claude, ...) and for people.** This file is written into the tool root by `dbabrain init` and
+**replaced by every later `init`**, so it always matches the installed version. A copy somebody edited is saved to
+`runtime/agents_guide/` first - keep your own notes in another file. Before a root exists, `dbabrain guide` prints it.
+Read it before running anything: this toolkit reaches real databases and sends to real chats.
 
-**Get this node a free key from dbabrain.dev first** (section 2, after the passphrase): reports, backups
-and the AI assistant need it, and the assistant then walks you through every later step, reading only.
+**Get this node a free key from dbabrain.dev first** (section 2, after the passphrase): it links the node, which then
+registers for the certificate reports, backups and the assistant need; the assistant walks you through, reading only.
 
 ## 0. The ten rules
 
@@ -15,17 +14,16 @@ and the AI assistant need it, and the assistant then walks you through every lat
    `runtime/` and this file. `dbabrain` finds its configuration by where you stand.
 2. **Configuration is data.** Everything the toolkit monitors, runs and sends is in `data/*.json`.
    There is no hidden config in code. Change the JSON, never the installed package.
-3. **Prefer a registrar to a hand edit.** `instance-add`, `sql-command-add`, `backup-add`, ... check
-   what they write against the reference and refuse by name. A hand edit is checked by nothing
-   until it fails on a schedule - so after any hand edit, run `check-objects` and `check-references`.
-4. **Never put a secret in a file, an argument or a log.** Passwords and tokens go into the
-   encrypted store: `secret-set` on stdin, or `password` inside `instance-add`. Config files hold a
-   *reference* (`password_ref`, `credential_name`), never a value.
+3. **Prefer a registrar to a hand edit.** `instance-add`, `sql-command-add`, `backup-add`, ... check what they write
+   against the reference and refuse by name. A hand edit is checked by nothing until it fails on a schedule - so
+   after any hand edit, run `check-objects` and `check-references`.
+4. **Never put a secret in a file, an argument or a log.** Passwords and tokens go into the encrypted store:
+   `secret-set` on stdin, or `password` inside `instance-add`. Config files hold a *reference*, never a value.
 5. **Every `dbabrain common` command takes ONE JSON object** - inline, `@file.json`, or `-` for stdin.
    On Windows, **single-quoted JSON breaks**: write the request to a file and pass `@file.json`.
-6. **Ask before anything that changes a database or a host.** Listing, `describe-*`, `check-*`,
-   `--dry-run`, `due-check`, `self-status`, `ops-status` are safe. Restores, `run-sql`, `run-cmd`,
-   the EMERGENCY commands, `host-restart` and password rotation are not - see section 9.
+6. **Ask before anything that changes a database or a host.** Listing, `describe-*`, `check-*`, `--dry-run`,
+   `due-check`, `self-status`, `ops-status` are safe. Restores, `run-sql`, `run-cmd`, the EMERGENCY commands,
+   `host-restart` and password rotation are not - see section 9.
 7. **Exactly one scheduler per estate.** Two daemons on one estate double every collection, backup
    and alert, and the second is invisible in the first's store.
 8. **"Not configured" is a state, not a failure.** No Telegram token, no groups, no inventory: the
@@ -36,15 +34,14 @@ and the AI assistant need it, and the assistant then walks you through every lat
 ## 1. Install and create the root
 
 ```bash
-python -m venv .venv
-.venv/bin/pip install "dbabrain[postgres,mssql,ssh,winrm,ai]"   # Windows: .venv\Scripts\pip
+python -m venv .venv && . .venv/bin/activate   # Windows: py -m venv .venv; .venv\Scripts\Activate.ps1
+pip install "dbabrain[all]"   # every command below runs in this venv
 dbabrain init          # writes config.json, data/, runtime/, secrets/ and this AGENTS.md
 dbabrain guide         # prints this file; writes nothing
 ```
 
-Extras: `mssql` (also Microsoft ODBC Driver 18), `postgres`, `ssh`, `winrm` (Windows hosts), `ai`. After an
-upgrade: re-run `init` (it adds new files, never overwrites yours), then move the files to the new
-names - read the plan, apply it **before starting the daemon**:
+`[all]`: every extra but `wmi` (`mssql` needs Microsoft ODBC Driver 18 too). After an upgrade: re-run `init`
+(adds new files, never overwrites yours), then the new names - read the plan, apply **before the daemon**:
 
 ```bash
 dbabrain common upgrade-config '{}'                     # plan; writes nothing
@@ -55,28 +52,31 @@ dbabrain common upgrade-config '{"dry_run": false}'     # apply; copies each fil
 
 ## 2. The secret key
 
-Every secret lives in `data/encrypted_secret_text.json`, encrypted with a passphrase **you choose
-and keep**. Nothing can recover it.
+Every secret is encrypted in `data/encrypted_secret_text.json` by a passphrase **you choose and keep** - unrecoverable.
 
 ```bash
 export DBABRAIN_SECRET_KEY='<passphrase>'     # PowerShell: $env:DBABRAIN_SECRET_KEY = '<passphrase>'
 ```
 
-Commands also take `--key` or `--key-base64` (base64 is safer in shells where `$`, `#` or `^` mean
-something). Without the key, anything that needs a password fails - each app says so in its run, and a store
-on PostgreSQL cannot be opened at all.
+Commands also take `--key` or `--key-base64` (base64 is safer where `$`, `#` or `^` mean something). Without the key,
+anything that needs a password fails - each app says so in its run, and a store on PostgreSQL cannot be opened at all.
 
 ### The key from dbabrain.dev - get it first
 
-A **free key from dbabrain.dev** (an email sign-in a person approves) only authenticates the node and relays
-its AI turns - dbabrain.dev collects none of your data. Reports, backup / restore, SRE, MCP and the assistant need
-it; metrics, alerts, SLA and SQL tasks do not. It lasts **14 days** unless the account was given longer (`read-node`
-`key` says; warnings 7, 3, 1 day(s) before), then 3 days of grace, then new reports and backups stop - a restore a
-person asks for still runs. **One key per email** - another node asking replaces it: copy `DBABRAIN_KEY` (`secret-set`).
-The assistant answers through dbabrain.dev; with your own Anthropic key, `dbabrain ai-key`. Commands:
+A **free key from dbabrain.dev** (an email sign-in a person approves) links the node (`mcp connect`) and relays its AI
+turns - dbabrain.dev collects none of your data. 14 days unless the account was given longer, no grace; **one key per
+email** (another node asking replaces it). **Reports and their alerts, backup / restore, SRE, the MCP tools that change
+something and the assistant run on the node's registration certificate**: the admin runs `dbabrain mcp register` (again
+before each ends, 14 days at most); dbabrain.dev must have confirmed it within the window it signs into the
+certificate - none confirmed within it, and they stop, a restore a person asks for too. Metrics, SLA and SQL tasks
+need neither. A local MCP call runs as `local_user_id` of `mcp_tools.json` (null: refused). The assistant answers
+through dbabrain.dev; with your own Anthropic key, `dbabrain ai-key` (the certificate is still needed). Commands:
 ```bash
-dbabrain key-request                                # prints a link; a person approves; later key-renew
-dbabrain key-status                                 # days left, and what it unlocks now
+dbabrain key-request '{"server": "https://mcp.dbabrain.dev"}'   # dbabrain.dev's address, stated (no default);
+                                                    # prints a link; a person approves; later key-renew
+dbabrain key-status                                 # the key's days left, asked at the address the key names
+dbabrain mcp connect                                # link the node with the key
+dbabrain mcp register @admin.json                   # the node and its admin: the certificate (again every 14 days)
 dbabrain telegram ai-ask "What do I set up next?"   # ask here; in Telegram: section 12
 ```
 
@@ -107,17 +107,18 @@ dbabrain common instance-add --help             # every field, per engine
 
 Mistakes that do not name themselves:
 
+- **The login is `username` + `password`** (or `password_ref`, a stored secret). `instance-add` never asks for a
+  password and writes `default_credential_name` itself: the login put there instead is a target with no login.
 - **`server_id` is the only key a machine has.** Every other file joins on it - never on an ip.
 - **`service_name` is a label on SQL Server, not a database.** Collection connects to `master`.
   Putting a database name there fails every SQL Server target with `Cannot open database (4060)`.
 - **PostgreSQL and MySQL need `database_name`** - the database to connect to (`postgres` for the
   instance itself). Oracle connects by service.
-- **`major_version` selects which SQL runs**: 13=2016, 14=2017, 15=2019, 16=2022 on SQL Server.
+- **State `major_version`** (SQL Server 10 = 2008 / 2008 R2, 11 = 2012, 12 = 2014, 13 = 2016, 14 = 2017, 15 = 2019, 16 = 2022, 17 = 2025; PostgreSQL 18 for 18.6): SQL that differs by version is not guessed.
 - **`db_type: "host"`** is a machine with no database (OS metrics only). Give it `platform`
   (`windows`/`linux`) and a `cmd_access` block, then its OS login with `remote-credential-add`.
-- **`cmd_access.method: "local"` runs on THIS machine** - on a remote host it reports this
-  machine's CPU under that host's name. Use `ssh` or `winrm`, and set `auth_type` explicitly
-  (it defaults to `key`).
+- **`cmd_access.method: "local"` runs on THIS machine** - on a remote host it reports this machine's CPU under that
+  host's name. Use `ssh` or `winrm`, and set `auth_type` explicitly (it defaults to `key`).
 
 Least privilege for monitoring SQL Server:
 
@@ -128,13 +129,13 @@ GRANT VIEW ANY DEFINITION TO monitor_user;
 USE msdb; CREATE USER monitor_user FOR LOGIN monitor_user;
 ALTER ROLE db_datareader ADD MEMBER monitor_user;     -- backup age reads msdb.dbo.backupset
 ```
-
 The older path (by hand, then `dbabrain encrypt-secret`) **replaces** the whole store - never use it after `secret-set`.
 
 Then prove it before trusting it:
 
 ```bash
 dbabrain check-credentials                      # every target resolves to a real login
+dbabrain common check-secret '{}'               # each stored login signs in on its server
 dbabrain metrics collect --dry-run              # resolves targets and queries; connects to nothing
 dbabrain metrics collect                        # collects once
 dbabrain metrics summary-latest                 # reads the result back
@@ -350,16 +351,15 @@ dbabrain telegram route critical                            # which chat a level
 
 **One bot token, one poller.** Two nodes polling one token get HTTP 409 and send twice. A test
 node gets its own bot. Message bodies cap at 4096 characters. The AI assistant answers in a group
-given the `ai_assist` level, to each person `ai_assist.json` `users[]` lists with `"active": true`.
+given a level that `ai_assist.json` `telegram_chat` names (shipped empty, so no group: `group-level --level
+ai_assist`, then `"telegram_chat": "ai_assist"`), to each person `users[]` lists with `"active": true`.
 
 ## 13. Web console and reports
 
 ```bash
 dbabrain webhost --config config.json user-add --username admin --level 100 --password-stdin
-dbabrain reports --config config.json use-base-url --this-node
+dbabrain reports --config config.json use-base-url --this-node   # the daemon serves both (APP-WEBHOST); self-status prints the URLs
 ```
-
-The daemon serves the console and the reports (`APP-WEBHOST`); `self-status` prints the URLs.
 
 ## 14. Results store
 
@@ -392,7 +392,7 @@ Each takes one JSON object (the old `--plan` / `--force` / `--root` flags are re
 | Password errors after a restore drill | the target now answers to the SOURCE's logins |
 | Telegram 409 | a second poller on the same token |
 | Every app that needs a password fails in its run | `DBABRAIN_SECRET_KEY` not set in the daemon's environment (the daemon itself keeps running) |
-| Reports / backups stopped (the metric alerts go on); the log says `skip_key` | `dbabrain key-status`: none, ended or replaced - `key-request` / `key-renew` (section 2) |
+| Reports, alerts, backups stopped; the log says `skip_key` | the node's registration certificate: absent, expired, revoked, superseded, its admin not active, or not confirmed by dbabrain.dev within the window the certificate carries - the sentence says which (section 2) |
 
 ## Where the full documentation is
 

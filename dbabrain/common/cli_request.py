@@ -20,8 +20,8 @@ from dbabrain.lib.json_io import looks_like_json_request
 #: beside the call rather than through it. Empty outside ``main``.
 COMMAND: ContextVar[str] = ContextVar("common_cli_command", default="")
 
-#: Where a measured finding (an unknown key, a deprecated spelling) is appended, one JSON line
-#: each, when set - see :mod:`dbabrain.lib.request_check`.
+#: Where each refused finding is also appended, one JSON line each, when set: a run of the suite lists every
+#: request that breaks its model at once (2.2, plan P2).
 MEASURE_ENV = "DBABRAIN_REQUEST_CHECK_LOG"
 
 
@@ -83,9 +83,8 @@ def _checked(request: dict) -> tuple[dict | None, int]:
     from dbabrain.lib import errors, request_check, response
 
     findings = request_check.check(command, request)
-    message = request_check.refusal(findings) if request_check.REFUSING else ""
-    # Until the check refuses, every finding is measured - the would-be refusals above all.
-    _measure(command, request_check.measured(findings) if request_check.REFUSING else findings)
+    message = request_check.refusal(findings)
+    _measure(command, findings)
     if message:
         # The same envelope and exit code as a payload that is not an object: both are the
         # request's own mistake, and `error_kind` says so.

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dbabrain.lib.json_io import load_json_file
 import argparse
 import json
 import sys
@@ -7,7 +8,7 @@ from pathlib import Path
 
 from dbabrain.lib.config import load_config, resolve_config_path
 from dbabrain.lib import secret_text
-from dbabrain.logging_ops import log_function_call, log_function_error, setup_app_logger
+from dbabrain.logging_ops import log_command_failure, log_function_call, setup_app_logger
 from dbabrain.logging_ops.runtime_stdout import patch_stdout
 from dbabrain.webhost.server import serve
 
@@ -196,7 +197,7 @@ def _web_settings():
     path = Path(DEFAULT_DATA_DIR) / "webhost_config.json"
     if not path.is_file():
         return WebSettings()
-    return WebSettings.from_payload(json.loads(path.read_text(encoding="utf-8-sig")))
+    return WebSettings.from_payload(load_json_file(path))
 
 
 def _handle_serve(args, config, logger) -> int:
@@ -393,7 +394,7 @@ def main(argv: list[str]) -> int:
             # logging and never the reason. Found 2026-09-15 when `user-add` reported
             # "unexpected keyword argument 'error'" instead of "password must be at least 8
             # characters."
-            log_function_error(logger, function_name="webhost.main", error_text=str(exc))
+            log_command_failure(logger, function_name="webhost.main", exc=exc)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

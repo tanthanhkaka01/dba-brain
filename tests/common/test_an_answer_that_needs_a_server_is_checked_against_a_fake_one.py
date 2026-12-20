@@ -26,7 +26,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import receipt_result, stop_step, whole
+
 from dbabrain.common import cli, db_connect, remote_exec, sql_run
+from tests.lib.test_dbabrain_key import SERVER
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -393,7 +396,7 @@ _INSTANCE_SERVER = (["build", "edition", "engine_edition", "collation", "machine
 # --------------------------------------------------------------------------- #
 def test_run_sql(server, monkeypatch, capsys):
     server.answers["select 1 as n"] = (["n"], [(1,)])
-    _holds(_answer(monkeypatch, capsys, "run-sql", {"connection": _SQL, "sql": "select 1 as n"}), "run-sql")
+    _holds(_answer(monkeypatch, capsys, "run-sql", {"connection": _SQL, "sql_text": "select 1 as n"}), "run-sql")
 
 
 def test_list_databases(server, monkeypatch, capsys):
@@ -678,8 +681,10 @@ def test_copy_files(host, monkeypatch, capsys):
 
 
 def test_backup_stop(host, monkeypatch, capsys):
-    host.answers["dbabrain_runs"] = (0, "STOP\tpid=4242\nSTOP\tkilled=4243\nSTOP\tkilled=4242\n"
-                                        "STOP\talive=0\nSTOP\tsession_killed=508\tdb=APPDB\nRESULT=ok\n")
+    host.answers["dbabrain_runs"] = (0, "\n".join([
+        stop_step("pid_file", pid=4242, found=True), stop_step("process_killed", pid=4243),
+        stop_step("process_killed", pid=4242), stop_step("process_checked", pid=4242, alive=False),
+        stop_step("session_killed", session_id=508, database="APPDB"), receipt_result()]) + "\n")
     body = _answer(monkeypatch, capsys, "backup-stop", {
         "run_tag": "ACME_250_APPDB_FULL_7", "db_type": "sqlserver", "host": _LOGIN,
         "env": {"MSSQL_USER": "u", "MSSQL_PASSWORD": "p"}, "timeout_seconds": 120})
@@ -712,10 +717,15 @@ def _a_backup_directory(host: _Host) -> None:
 
 def test_prepare_staging(host, monkeypatch, capsys):
     """0.38.0: what `backup-chain` and `copy-backup-dir` answered between them, with no byte moved -
-    the chain read from the source, the staging made ready, and which files still have to travel."""
+    the files the restore states (a PostgreSQL chain is read by LSN from the catalog since 2.2.0, never asked
+    here), the staging made ready, and which files still have to travel."""
     _a_backup_directory(host)
-    planned = _answer(monkeypatch, capsys, "prepare-staging", {
+    refused = _answer(monkeypatch, capsys, "prepare-staging", {
         "source": _LOGIN, "source_dir": _STAGED, "chain": {"db_type": "postgresql"}, "plan_only": True})
+    assert refused["success"] is False and "read by LSN from the backup catalog" in refused["message"]
+    planned = _answer(monkeypatch, capsys, "prepare-staging", {
+        "source": _LOGIN, "source_dir": _STAGED, "plan_only": True,
+        "include": ["base/20260925T004710Z_FULL/", "wal/000000010000000000000001"]})
     _holds(planned, "prepare-staging")
     assert planned["data"]["include"] and planned["data"]["narrowed"] is True
     body = _answer(monkeypatch, capsys, "prepare-staging", {
@@ -734,13 +744,15 @@ def test_finish_staging(host, monkeypatch, capsys):
     assert set(body["data"]) == {"timed", "not_timed", "opened_for_engine"}
 
 
-@pytest.mark.parametrize("command, replacement", [("backup-chain", "prepare-staging"),
-                                                  ("copy-backup-dir", "copy-files")])
-def test_the_old_copy_commands_are_refused_and_reach_no_host(host, monkeypatch, capsys, command, replacement):
+# Each its own request (2.2: a request is held to its command's model before the refusal - one request for both
+# carried a key each of them never had).
+@pytest.mark.parametrize("command, replacement, request_", [
+    ("backup-chain", "prepare-staging", {"db_type": "postgresql", "source": _LOGIN, "source_dir": _STAGED}),
+    ("copy-backup-dir", "copy-files", {"source": _LOGIN, "source_dir": _STAGED, "target": _LOGIN,
+                                       "target_dir": "/opt/db_ops/backup/pg_restore_from_a"})])
+def test_the_old_copy_commands_are_refused_and_reach_no_host(host, monkeypatch, capsys, command, replacement, request_):
     _a_backup_directory(host)
-    body = _answer(monkeypatch, capsys, command, {
-        "db_type": "postgresql", "source": _LOGIN, "source_dir": _STAGED, "target": _LOGIN,
-        "target_dir": "/opt/db_ops/backup/pg_restore_from_a"})
+    body = _answer(monkeypatch, capsys, command, request_)
     assert body["success"] is False and "refused" in body["error"] and replacement in body["error"]
     assert not body.get("data")
 
@@ -899,9 +911,9 @@ def test_rotate_password(monkeypatch, capsys, server, tmp_path):
     # The module-level default is the checkout's own data/; it must never be the one read here.
     monkeypatch.setattr(data_sources, "DEFAULT_DATA_DIR", data)
     monkeypatch.setenv("DBABRAIN_SECRET_KEY", "a key for this test only")
-    (data / "db_instances.json").write_text(json.dumps({"db_instances": [{
+    (data / "db_instances.json").write_text(json.dumps({"db_instances": [whole("db_instance", {
         "server_id": "LAB", "db_type": "sqlserver", "ip": "192.0.2.10", "port": 1433,
-        "instance_name": "MSSQLSERVER", "default_credential_name": "lab_dba", "active": True}]}),
+        "instance_name": "MSSQLSERVER", "default_credential_name": "lab_dba", "active": True})]}),
         encoding="utf-8")
     (data / "users.json").write_text(json.dumps({"database_credentials": [{
         "server_id": "LAB", "db_type": "sqlserver", "instance_name": "MSSQLSERVER",
@@ -995,7 +1007,7 @@ def _dbabrain_dev(monkeypatch):
     from dbabrain.lib import dbabrain_key
     from tests.lib.test_dbabrain_key import Signer
 
-    signer = Signer()
+    signer = Signer()  # its keys name SERVER as their srv
     token = signer.token(issued=datetime.now(timezone.utc))
     monkeypatch.setattr(dbabrain_key, "SIGNING_PUBLIC_KEYS", signer.keys)
     monkeypatch.setenv("DBABRAIN_SECRET_KEY", "a-throwaway-passphrase-for-this-test-only")
@@ -1018,13 +1030,15 @@ def _dbabrain_dev(monkeypatch):
 
 def test_key_request(monkeypatch, capsys):
     _dbabrain_dev(monkeypatch)
-    _holds(_answer(monkeypatch, capsys, "key-request", {"node": "lab", "wait": True}), "key-request")
+    # 2.3: the request states dbabrain.dev's address, and the key names that very address (srv).
+    _holds(_answer(monkeypatch, capsys, "key-request", {"server": SERVER, "node": "lab", "wait": True}),
+           "key-request")
 
 
 def test_key_renew(monkeypatch, capsys):
     _dbabrain_dev(monkeypatch)
-    _answer(monkeypatch, capsys, "key-request", {"wait": True})
-    body = _answer(monkeypatch, capsys, "key-renew", {"wait": True})
+    _answer(monkeypatch, capsys, "key-request", {"server": SERVER, "wait": True})
+    body = _answer(monkeypatch, capsys, "key-renew", {"server": SERVER, "wait": True})
     _holds(body, "key-renew")
     assert body["data"]["replaced"] is True
 

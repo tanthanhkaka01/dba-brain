@@ -13,6 +13,7 @@ from dbabrain.sla.policies import parse_sla_policy
 from dbabrain.lib.paths import resolve_tool_path
 from conftest import metric_run
 from conftest import shipped_config
+from conftest import whole
 
 
 def _target(expected: int | None) -> MetricTarget:
@@ -191,8 +192,8 @@ def _configured_data_dir(tmp_path):
     data_dir = tmp_path / "data"
     data_dir.mkdir(exist_ok=True)
     (data_dir / "db_instances.json").write_text(json.dumps({"db_instances": [
-        {"server_id": "LAB-192-0-2-9", "db_type": "postgresql", "ip": "192.0.2.9",
-         "port": 5432, "service_name": "pg1", "enabled": True},
+        whole("db_instance", {"server_id": "LAB-192-0-2-9", "db_type": "postgresql", "ip": "192.0.2.9",
+                              "port": 5432, "service_name": "pg1", "active": True}),
     ]}), encoding="utf-8")
     return data_dir
 

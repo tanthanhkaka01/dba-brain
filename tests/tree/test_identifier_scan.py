@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from conftest import whole
 
 from dbabrain.common import identifier_scan
 from dbabrain.common.identifier_scan import CERTAIN, LIKELY, REVIEW
@@ -192,16 +193,16 @@ def test_the_terms_come_from_the_inventory_rather_than_a_maintained_map(tmp_path
     """
     data = tmp_path / "data"
     data.mkdir()
-    (data / "db_instances.json").write_text(json.dumps({"db_instances": [{
+    (data / "db_instances.json").write_text(json.dumps({"db_instances": [whole("db_instance", {
         "server_id": "ACME-192-0-2-77",
         "ip": "192.0.2.77",
         "site": "ACME",
         "service_name": "SALESDB-PROD",
         "database_names": ["SALESDB", "Export"],
-        "env": "prod",
+        "environment": "prod",
         "db_type": "sqlserver",
-        "cmd_access": {"host": "192.0.2.77", "credential_name": "WIN_192_0_2_77_SVC"},
-    }]}), encoding="utf-8")
+        "cmd_access": {"method": "winrm", "host": "192.0.2.77", "credential_name": "WIN_192_0_2_77_SVC"},
+    })]}), encoding="utf-8")
 
     terms = identifier_scan.collect_identifiers(data)
 
@@ -228,8 +229,9 @@ def test_an_oracle_free_labs_sid_is_not_searched_for(tmp_path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     (data / "db_instances.json").write_text(json.dumps({"db_instances": [
-        {"server_id": "LAB-192-0-2-49-ORA-1521", "db_type": "oracle", "ip": "192.0.2.49",
-         "sid": "FREE", "instance_name": "FREE", "service_name": "FREEPDB1"}]}), encoding="utf-8")
+        whole("db_instance", {"server_id": "LAB-192-0-2-49-ORA-1521", "db_type": "oracle", "ip": "192.0.2.49",
+                              "sid": "FREE", "instance_name": "FREE", "service_name": "FREEPDB1"})]}),
+        encoding="utf-8")
 
     terms = identifier_scan.collect_identifiers(data)
 
@@ -244,9 +246,10 @@ def test_the_toolkits_own_store_container_is_not_searched_for(tmp_path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     (data / "db_instances.json").write_text(json.dumps({"db_instances": [
-        {"server_id": "ACME-192-0-2-15-PG-5433", "db_type": "postgresql", "ip": "192.0.2.15",
-         "db_instance_name": "db_ops_store", "instance_name": "db_ops_store",
-         "default_credential_name": "postgresql_db_ops_store_postgres"}]}), encoding="utf-8")
+        whole("db_instance", {"server_id": "ACME-192-0-2-15-PG-5433", "db_type": "postgresql", "ip": "192.0.2.15",
+                              "db_instance_name": "db_ops_store", "instance_name": "db_ops_store",
+                              "default_credential_name": "postgresql_db_ops_store_postgres"})]}),
+        encoding="utf-8")
 
     terms = identifier_scan.collect_identifiers(data)
 
@@ -261,12 +264,12 @@ def test_a_telegram_id_and_username_are_searched_for(tmp_path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     (data / "db_instances.json").write_text(json.dumps({"db_instances": [
-        {"server_id": "ACME-192-0-2-77", "db_type": "sqlserver", "ip": "192.0.2.77"}]}),
+        whole("db_instance", {"server_id": "ACME-192-0-2-77", "db_type": "sqlserver", "ip": "192.0.2.77"})]}),
         encoding="utf-8")
     (data / "telegram_users.json").write_text(json.dumps({"telegram_users": [
         {"user_id": "700000123", "username": "someone_real_42", "user_type": 0}]}), encoding="utf-8")
     (data / "telegram_groups.json").write_text(json.dumps({"telegram_groups": [
-        {"group_id": "-100700000456", "group_name": "x"}]}), encoding="utf-8")
+        {"group_id": "-100700000456", "title": "x"}]}), encoding="utf-8")
 
     terms = identifier_scan.collect_identifiers(data)
 
@@ -279,7 +282,7 @@ def test_a_persons_id_in_a_shipped_file_is_a_hit_not_a_review(tmp_path) -> None:
     data = tmp_path / "data"
     data.mkdir()
     (data / "db_instances.json").write_text(json.dumps({"db_instances": [
-        {"server_id": "ACME-192-0-2-77", "db_type": "sqlserver", "ip": "192.0.2.77"}]}),
+        whole("db_instance", {"server_id": "ACME-192-0-2-77", "db_type": "sqlserver", "ip": "192.0.2.77"})]}),
         encoding="utf-8")
     (data / "telegram_users.json").write_text(json.dumps({"telegram_users": [
         {"user_id": "700000123", "username": "someonereal", "user_type": 0}]}), encoding="utf-8")

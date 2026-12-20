@@ -276,13 +276,13 @@ def _query(parsed: dict[str, Any], sql: str, *, database: str = "") -> list[dict
     request: dict[str, Any] = {
         "target": parsed["target"],
         "connection": parsed["connection"],
-        "sql": sql,
+        "sql_text": sql,
         "sql_access": parsed["sql_access"],
     }
     if parsed.get("secrets"):
         request["secrets"] = parsed["secrets"]
     if database:
-        request["database"] = database
+        request["database_name"] = database
     if parsed["timeout_seconds"]:
         request["timeout_seconds"] = parsed["timeout_seconds"]
     try:

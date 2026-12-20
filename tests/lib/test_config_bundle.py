@@ -36,7 +36,7 @@ from dbabrain.lib.config_bundle import (
     BundleError,
 )
 
-from conftest import write_catalogued_data
+from conftest import whole, write_catalogued_data
 
 
 @pytest.fixture
@@ -789,8 +789,9 @@ def test_an_estate_whose_commands_are_all_worker_says_so_after_importing(
     from dbabrain import cli
 
     (source_root / "data" / "app_commands.json").write_text(dump_json_text({"app_commands": [
-        {"app_command_id": "APP-METRICS", "node_role": "worker", "active": True},
-        {"app_command_id": "APP-TELEGRAM", "node_role": "worker", "active": True},
+        # Whole (P4): a partial command is left out by the reader, and a schedule of none says nothing.
+        whole("app_command", {"app_command_id": "APP-METRICS", "node_role": "worker", "active": True}),
+        whole("app_command", {"app_command_id": "APP-TELEGRAM", "node_role": "worker", "active": True}),
     ]}), encoding="utf-8")
     bundle = _bundle_file(source_root, tmp_path / "estate-bundle.json")
 
@@ -810,7 +811,7 @@ def test_an_estate_that_would_run_here_says_nothing_about_roles(
     from dbabrain import cli
 
     (source_root / "data" / "app_commands.json").write_text(dump_json_text({"app_commands": [
-        {"app_command_id": "APP-METRICS", "node_role": "all", "active": True},
+        whole("app_command", {"app_command_id": "APP-METRICS", "node_role": "all", "active": True}),
     ]}), encoding="utf-8")
     bundle = _bundle_file(source_root, tmp_path / "estate-bundle.json")
 

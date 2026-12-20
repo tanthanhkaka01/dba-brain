@@ -21,8 +21,15 @@ PAGES = {
     "/report_dba/": ('<a href="sla.html">SLA</a><a href="../console/">Console</a><a href="https://elsewhere.example/x">x</a>'
                      '<a href="/report_dba/backup.html">B</a>'),
     "/report_dba/sla.html": "<script>load('sla_data.json')</script><a href=\"../secret/up.html\">up</a>",
-    "/report_dba/backup.html": '<p>backups</p><a href="${esc(s.reportUrl)}">drawn by its script</a>',
+    "/report_dba/backup.html": ('<p>backups</p><a href="${esc(s.reportUrl)}">drawn by its script</a>'
+                                '<a href="kit.html">kit</a>'),
     "/report_dba/sla_data.json": '{"ok": true}',
+    # What kit 1.19's scripts carry, as the 2.1.0 capture met it: links a script builds by joining strings, and a
+    # comment showing markup. None is an address; the script's own src is.
+    "/report_dba/kit.html": ("<script src=\"kit.js\">const icon = name => '<use href=\"' + SPRITE + '#' + name + '\">';\n"
+                             "// <a href=\"big.jpg\" data-lightbox><img></a>\n"
+                             "const a = '<a href=\"' + esc(c.href) + '\">';</script><!-- <img src=\"old.png\"> -->"),
+    "/report_dba/kit.js": "",
 }
 
 
@@ -66,10 +73,19 @@ def _capture(node, tmp_path, password="right"):
 
 def test_the_report_root_is_copied_with_the_data_its_pages_fetch(tmp_path):
     answer = _capture(_Node("right"), tmp_path)
-    assert answer["written"] == ["backup.html", "index.html", "sla.html", "sla_data.json"]
+    assert answer["written"] == ["backup.html", "index.html", "kit.html", "kit.js", "sla.html", "sla_data.json"]
     assert (tmp_path / "capture" / "sla_data.json").read_text(encoding="utf-8") == '{"ok": true}'
     assert answer["failed"] == [], "a link a script builds is not fetched as an address"
     assert "right" not in str(answer), "the password is never in the answer"
+
+
+def test_a_link_inside_a_script_or_a_comment_is_not_an_address(tmp_path):
+    """2.1.0's capture asked the node for `' + SPRITE + '`, `' + esc(c.href) + '` and `big.jpg` and exited 1."""
+    node = _Node("right")
+    answer = _capture(node, tmp_path)
+    assert answer["failed"] == []
+    assert "/report_dba/kit.js" in node.fetched, "the script's own src is fetched"
+    assert not [path for path in node.fetched if "SPRITE" in path or "esc(" in path or path.endswith(("big.jpg", "old.png"))]
 
 
 def test_a_link_outside_the_root_is_named_and_never_fetched(tmp_path):

@@ -79,6 +79,8 @@
       "os": "Ubuntu 24.04",
       "platform": "linux",
       "owner": "DBA",
+      "pg_bin_dir": "/usr/lib/postgresql/16/bin",
+      "pg_data_dir": "/var/lib/postgresql/16/main",
       "active": true,
       "status_os": "unknown",
       "status_db": "unknown",
@@ -111,7 +113,9 @@
       "service_name": "FINDB",
       "default_credential_name": "oracle_192.0.2.30_FINDB_monitor_user",
       "os": "Oracle Linux 9",
+      "platform": "linux",
       "owner": "DBA",
+      "oracle_home": "/u01/app/oracle/product/19.0.0/dbhome_1",
       "active": true,
       "status_os": "unknown",
       "status_db": "unknown",
@@ -141,7 +145,9 @@
       "db_type": "host",
       "instance_name": "",
       "server_name": "db01.example.com",
+      "os": "Ubuntu 24.04",
       "platform": "linux",
+      "owner": "DBA",
       "active": true,
       "cmd_access": {
         "enabled": true,
@@ -155,5 +161,11 @@
       "metrics": {"enabled": true, "disabled_collector_types": [], "metric_overrides": {}},
       "note": "A machine, not a database. OS metrics (CPU, memory, disk, uptime, listening ports) are collected once here; the database containers on it collect only their SQL metrics, which is what keeps one machine from being measured four times."
     }
-  ]
+  ],
+  "dbabrain_node": {
+    "server_id": "0",
+    "store_server_id": "ACME-192-0-2-20-PG-5432",
+    "host_server_id": "ACME-192-0-2-40-HOST",
+    "note": "This dbabrain node - only so an MCP grant can name server_id 0 for the tools that reach no server (read-store, list-targets); never collected. store_server_id is the record of the store's database, host_server_id the machine the node runs on."
+  }
 }

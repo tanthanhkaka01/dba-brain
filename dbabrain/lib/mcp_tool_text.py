@@ -87,7 +87,9 @@ TOOL_TEXT: dict[str, str] = {
     "read-store": "Read dbabrain's own runtime store (job runs, metrics, the backup catalog, SLA). `view`:\n"
                   "- schema: its tables and their columns, or one table's columns with types (`table`);\n"
                   "- query: one read-only SELECT (`sql`), rows capped at `max_rows`, always rolled back.\n"
-                  "A live server is read by read-instance or run-select.",
+                  "Below the admin level only the open tables are read - schema lists them - and the MCP calls' rows "
+                  "of job_runs are the admin's.\n"
+                  "A live server is read by the tools that read a server, where you have them.",
     "read-config-reference": "Read what a config object's fields mean, from the reference this version ships - a "
                              "shared block (time_window, notify, cmd_access ...) or a whole record (backup_entry, "
                              "sql_command, db_instance ...). To check this node's files against it: check-config.",
@@ -103,8 +105,8 @@ TOOL_TEXT: dict[str, str] = {
                     "- identifiers: a folder tree scanned for this estate's real identifiers (addresses, server_ids, "
                     "credentials, people) before files are shared.",
     "check-instance": "Check one instance against what it should be, read-only; a verdict and what differs. `check`:\n"
-                      "- restore: restored databases are really usable - not left RESTORING, MOUNTED or in recovery - "
-                      "by asking the engine;\n"
+                      "- restore: a restore entry's plan, read only - the backup chain it would restore, where it "
+                      "lands, the room on the target, the steps (restore_id; its host and names are the entry's);\n"
                       "- metadata: the instance compared with an exported metadata bundle (copy-instance-metadata) - every "
                       "login of the bundle there, no orphaned user (SQL Server) or orphaned definer (MySQL);\n"
                       "- patch-precheck: whether it is safe to apply a SQL Server cumulative update now (host, "
@@ -128,17 +130,12 @@ TOOL_TEXT: dict[str, str] = {
                   "- stop: stops a running backup - its process tree first, then its database sessions;\n"
                   "- start: runs one backup (full, diff or log) and reports whether it really completed.\n"
                   "The files a backup wrote: list-files view backup-sets.",
-    "run-restore": "Run one restore step on one engine. `operation`, in this order:\n"
-                   "- key: before full - SQL Server: imports the backup-encryption certificate an encrypted "
-                   "backup can only be restored with; Oracle: places the source's TDE keystore in the target's "
-                   "WALLET_ROOT/tde and opens it (never over the target's own); PostgreSQL and MySQL have no "
-                   "engine key;\n"
-                   "- full: the full backup (on PostgreSQL the base backup chain);\n"
-                   "- diff: a differential or incremental on top of the full;\n"
-                   "- log: logs, WAL or archived logs, to the latest or a point in time;\n"
-                   "- metadata: applies named .sql files (logins, roles, permissions, jobs) to a restored SQL Server, "
-                   "in the order given.\n"
-                   "Staging first: manage-staging. Then check-instance check restore.",
+    "run-restore": "Restore one configured entry, as the schedule runs it - a restore replaces what it lands on. "
+                   "`operation`:\n"
+                   "- entry: restore_id and dry_run (and point_in_time): the key, the backup chain, the metadata "
+                   "and the check, each from the entry in restore_config.json; true answers the plan, false starts "
+                   "the restore on the node and answers how to follow it in read-store.\n"
+                   "Its plan alone: check-instance check restore; a staging folder by hand: manage-staging.",
     "run-metric-batch": "Run one target's metric items one after another and return each raw answer - the metrics "
                         "app's own execution step. Metric settings: manage-metric.",
 
@@ -237,8 +234,8 @@ TOOL_TEXT: dict[str, str] = {
                               "- replay: applies an exported bundle to a target instance, in dependency order; a "
                               "login already there is left as it is;\n"
                               "- export: reads the instance and writes its metadata as SQL files and a manifest.\n"
-                              "To compare an instance with a bundle: check-instance check metadata. Named .sql files "
-                              "onto a restored instance: run-restore metadata.",
+                              "To compare an instance with a bundle: check-instance check metadata. A restore applies "
+                              "its entry's metadata itself: run-restore entry.",
     "copy-files": "Copy files from one host to another, nothing removed. `operation`:\n"
                   "- direct: named files host to host directly - the backup repository copy, optionally encrypted on "
                   "the way;\n"
@@ -272,8 +269,9 @@ TOOL_TEXT: dict[str, str] = {
                     "size and sha256 must match the request first.",
     "load-table": "Load a spreadsheet or CSV into a new table on one server - the table created from its header, "
                   "every row loaded.",
-    "request-key": "Get or renew this node's dbabrain key: an email sign-in on dbabrain.dev approved in a browser; "
-                   "the new key is kept in the encrypted store, replacing any old one. To read it: read-node view key.",
+    "request-key": "Get or renew this node's dbabrain key: an email sign-in on dbabrain.dev, at the https address "
+                   "the request states (server - no default), approved in a browser; the new key is kept in the "
+                   "encrypted store, replacing any old one. To read it: read-node view key.",
     "create-tool-root": "Create a new dbabrain tool root in a directory: config, a SQLite store, an empty inventory "
                         "and the files to edit next; nothing is overwritten without force.",
     "export-config": "Write this node's whole configuration (optionally its secrets and assets) to one bundle file, "
@@ -358,7 +356,9 @@ GROUPED_TEXT: dict[str, str] = {
     "read-store": "Read dbabrain's own runtime store (job runs, metrics, the backup catalog, SLA). `view`:\n"
                   "- schema: its tables and their columns, or one table's columns with types (`table`);\n"
                   "- query: one read-only SELECT (`sql`), rows capped at `max_rows`, always rolled back.\n"
-                  "A live server is read by read-instance or run-select.",
+                  "Below the admin level only the open tables are read - schema lists them - and the MCP calls' rows "
+                  "of job_runs are the admin's.\n"
+                  "A live server is read by the tools that read a server, where you have them.",
 
     # --- write ----------------------------------------------------------------------------------------------------
     "run-select": TOOL_TEXT["run-select"].replace("run-sql-script", "run-sql-write script"),
@@ -397,19 +397,16 @@ GROUPED_TEXT: dict[str, str] = {
                      "- stop: stops a running backup - its process tree first, then its database sessions;\n"
                      "- pack: a backup folder (or a list of its files) into one tar or zip, so it travels as one file.\n"
                      "To restore one: run-restore. The files there: read-files backup-sets.",
-    "run-restore": "Restore a backup onto a target instance, one step at a time - a restore replaces what it lands on. "
-                   "`operation`, in this order:\n"
+    "run-restore": "Restore one configured entry, as the schedule runs it - a restore replaces what it lands on. "
+                   "`operation`:\n"
                    "- prepare-staging: makes the restore target's folder ready and says which files still have to "
                    "travel there; copies and removes nothing;\n"
-                   "- key: before full - SQL Server's backup certificate, or Oracle's TDE keystore, placed on the "
-                   "target;\n"
-                   "- full: the full backup (on PostgreSQL the base backup chain);\n"
-                   "- diff: a differential or incremental on top of the full;\n"
-                   "- log: logs, WAL or archived logs, to the latest or a point in time;\n"
-                   "- metadata: SQL Server only - named .sql files (logins, roles, jobs) applied in order;\n"
+                   "- entry: restore_id and dry_run (and point_in_time): the key, the backup chain, the metadata "
+                   "and the check, each from the entry in restore_config.json; true answers the plan, false starts "
+                   "the restore on the node and answers how to follow it in read-store;\n"
                    "- finish-staging: gives each file that travelled its source's times and opens the folder to "
                    "the engine.\n"
-                   "The files travel by copy-files; after a restore: read-instance check-restore.",
+                   "Its plan alone: read-instance check-restore.",
     "manage-host": "Act on one host over its OS login (SSH, or WinRM on Windows). `operation`:\n"
                    "- restart-host: restarts the whole machine and proves it came back with its named services "
                    "running - an emergency action;\n"

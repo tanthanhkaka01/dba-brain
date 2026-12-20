@@ -120,13 +120,23 @@ def test_the_memory_tile_states_used_of_total_and_what_the_engine_holds():
     assert memory["capacity"] == "254 / 400 GB used / total · 146 GB available · SQL Server holds 240 GB"
 
 
+def _container_memory(basis: str = "") -> str:
+    message = "mem_usage=464.2MiB / 31.25GiB mem_pct=1.45%" + (f" mem_basis={basis}" if basis else "")
+    return _areas([_series("DOCKER_CONTAINER_STATS", "pg-store:memory", 1.45, message=message)])["memory"]["capacity"]
+
+
 def test_a_container_states_its_memory_against_its_limit():
-    container = _series("DOCKER_CONTAINER_STATS", "pg-store:memory", 1.45,
-                        message="mem_usage=464.2MiB / 31.25GiB mem_pct=1.45%")
+    assert _container_memory("limit") == "464.2MiB / 31.25GiB used / container limit"
 
-    memory = _areas([container])["memory"]
 
-    assert memory["capacity"] == "464.2MiB / 31.25GiB used / container limit"
+def test_a_container_with_no_limit_states_it_against_the_hosts_ram():
+    """ORD 559 (2026-12-16): the store's container has no --memory, so docker's second figure is the host's RAM -
+    the page read it as the container's limit."""
+    assert _container_memory("host_no_limit") == "464.2MiB / 31.25GiB used / host RAM (no container limit)"
+
+
+def test_a_row_that_does_not_say_its_basis_is_not_given_one():
+    assert _container_memory() == "464.2MiB / 31.25GiB used / docker's limit (not read whether the container has one)"
 
 
 def test_the_disk_tile_states_the_worst_volume_and_every_volume_together():

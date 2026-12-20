@@ -221,7 +221,7 @@ def test_a_chain_of_encrypted_files_is_fetched_decrypted_into_the_same_layout(st
     fetched = [r for c, r in staging.calls if c == "fetch-decrypted-file"]
     assert [r["target_path"] for r in fetched] == ["/stage/base/X_FULL/base.tar.zst", "/stage/base/X_FULL/backup_manifest"]
     assert all(r["identity"] == staging.identity and r["transfer"] == "cat" and r["overwrite"] is True for r in fetched)
-    assert answer["files_decrypted"] == 2 and answer["encrypted"] is True
+    assert answer["copied"] == 2 and answer["encrypted"] is True
     # What every copy answers with - the restore's COPY_DONE phase reads these three.
     assert answer["copied"] == 2 and answer["bytes_copied"] == 20 and answer["skipped"] == 0
 
@@ -245,7 +245,7 @@ def test_a_plan_the_restore_already_read_is_not_read_from_the_repository_again(s
 
     answer = _stage(staging, monkeypatch, plan=plan)
 
-    assert answer["files_decrypted"] == 2
+    assert answer["copied"] == 2
     assert not [r for c, r in staging.calls if c == "prepare-staging" and r.get("plan_only")]
 
 

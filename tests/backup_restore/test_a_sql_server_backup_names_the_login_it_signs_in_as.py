@@ -20,6 +20,8 @@ import json
 import re
 from pathlib import Path
 
+from conftest import whole
+
 from dbabrain.backup_restore.backup import load_backup_jobs
 from dbabrain.lib.restore import stated as S
 
@@ -31,7 +33,7 @@ RULE = {"enabled": True, "telegram_chat": "backup", "chat_id": ""}
 def _job(**over):
     job = {"job": "full", "script": "assets/backup/sqlserver/mssql_backup_database.sh", "databases": ["APPDB"],
            "all_databases": False, "time_window": dict(WINDOW),
-           "notify": {"logging_on_run": dict(RULE), "alert_on_error": dict(RULE)}, "env": {}}
+           "notify": {"logging_on_run": dict(RULE), "alert_on_warning": dict(RULE), "alert_on_error": dict(RULE)}, "env": {}}
     job.update(over)
     return job
 
@@ -72,7 +74,8 @@ def test_upgrade_config_writes_the_sa_the_job_ran_as_where_a_reader_sees_it():
 
 def test_the_loader_carries_the_unstated_login_into_the_jobs_own_refusal(tmp_path):
     path = tmp_path / "restore_config.json"
-    path.write_text(json.dumps({"backup_restore": {"backups": [_entry(_job())]}}), encoding="utf-8")
+    entry = whole("backup_entry", _entry(whole("backup_job", _job())))
+    path.write_text(json.dumps({"backup_restore": {"backups": [entry]}}), encoding="utf-8")
     (job,) = load_backup_jobs(path)
     assert "env.MSSQL_USER" in job.unstated
 

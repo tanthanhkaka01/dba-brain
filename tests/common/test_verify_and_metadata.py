@@ -17,6 +17,7 @@ import pytest
 
 from dbabrain.common import verifyrestore
 from dbabrain.common.restoremetadata import MetadataReplayError, replay, split_batches
+from tests.conftest import ORACLE_MOUNTED, ORACLE_OPEN
 
 
 # --------------------------------------------------------------------------- #
@@ -45,7 +46,7 @@ def test_an_empty_check_is_not_a_pass():
 def test_oracle_mounted_is_not_usable(monkeypatch):
     """The trap: RMAN finished, the instance is up, and the database was never opened."""
     monkeypatch.setattr(verifyrestore, "run",
-                        lambda *a, **k: {"exit_code": 0, "stdout": "MOUNTED", "stderr": ""})
+                        lambda *a, **k: {"exit_code": 0, "stdout": ORACLE_MOUNTED, "stderr": ""})
 
     result = verifyrestore.verify({"timeout_seconds": 300, "db_type": "oracle",
                                    "host": {"runtime": "linux", "host": "h", "username": "u"}})
@@ -56,7 +57,7 @@ def test_oracle_mounted_is_not_usable(monkeypatch):
 
 def test_oracle_read_write_is_usable(monkeypatch):
     monkeypatch.setattr(verifyrestore, "run",
-                        lambda *a, **k: {"exit_code": 0, "stdout": "READ WRITE 1", "stderr": ""})
+                        lambda *a, **k: {"exit_code": 0, "stdout": ORACLE_OPEN, "stderr": ""})
 
     assert verifyrestore.verify({"timeout_seconds": 300, "db_type": "oracle",
                                  "host": {"runtime": "linux", "host": "h",
@@ -66,7 +67,7 @@ def test_oracle_read_write_is_usable(monkeypatch):
 def test_postgresql_still_in_recovery_is_not_usable(monkeypatch):
     """The server is up and refuses writes, and nothing else says so."""
     monkeypatch.setattr(verifyrestore, "run",
-                        lambda *a, **k: {"exit_code": 0, "stdout": "t\n5\n", "stderr": ""})
+                        lambda *a, **k: {"exit_code": 0, "stdout": "{\"in_recovery\" : true, \"replay_paused\" : false, \"databases\" : 4}\n5\n", "stderr": ""})
 
     result = verifyrestore.verify({"timeout_seconds": 300, "db_type": "postgresql",
                                    "host": {"runtime": "linux", "host": "h", "username": "u"}})
@@ -77,7 +78,7 @@ def test_postgresql_still_in_recovery_is_not_usable(monkeypatch):
 
 def test_postgresql_promoted_is_usable(monkeypatch):
     monkeypatch.setattr(verifyrestore, "run",
-                        lambda *a, **k: {"exit_code": 0, "stdout": "f\n5\n", "stderr": ""})
+                        lambda *a, **k: {"exit_code": 0, "stdout": "{\"in_recovery\" : false, \"replay_paused\" : false, \"databases\" : 4}\n5\n", "stderr": ""})
 
     assert verifyrestore.verify({"timeout_seconds": 300, "db_type": "postgresql",
                                  "host": {"runtime": "linux", "host": "h",
@@ -150,7 +151,7 @@ def test_postgresql_verify_names_the_login_it_connects_as(monkeypatch):
 
     def _run(host, command, **kwargs):
         seen["cmd"] = command
-        return {"exit_code": 0, "stdout": "f\n5\n", "stderr": ""}
+        return {"exit_code": 0, "stdout": "{\"in_recovery\" : false, \"replay_paused\" : false, \"databases\" : 4}\n5\n", "stderr": ""}
 
     monkeypatch.setattr(verifyrestore, "run", _run)
 

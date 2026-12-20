@@ -51,6 +51,18 @@ def lsn(value: Any) -> int:
         return 0
 
 
+def lsn_text(value: Any) -> str | None:
+    """A header's LSN as the listing answers it: every digit, as text, or ``None`` when the header gave none (0).
+
+    ``output_backup_file_listing`` declares the LSNs digits as text (2.2, 1.616): an LSN is ``numeric(25,0)``, longer
+    than a 64-bit integer, and the catalog keeps it as text too. :func:`lsn` answered an integer, and restore run 23677
+    (2026-12-19) was refused at the answer's check after three hours of copying (2.6.0.6). Every reader of the listing
+    turns it back into a number (``chain_coordinates.as_int``, ``integrity.sqlserver_chain_break``); ``None`` is the
+    "not known" each of them already read a 0 as."""
+    number = lsn(value)
+    return str(number) if number else None
+
+
 def list_files(request: dict[str, Any], skipped: list[str] | None = None) -> list[dict[str, Any]]:
     target = request.get("target") or {}
     directory = str(request.get("path") or "").strip()
@@ -109,12 +121,12 @@ def list_files(request: dict[str, Any], skipped: list[str] | None = None) -> lis
                     database=str(head.get("DatabaseName") or "") or None,
                     size=int(item.get("size") or 0) or None,
                     finished_at=finished.isoformat() if hasattr(finished, "isoformat") else None,
-                    first_lsn=lsn(head.get("FirstLSN")),
-                    last_lsn=lsn(head.get("LastLSN")),
+                    first_lsn=lsn_text(head.get("FirstLSN")),
+                    last_lsn=lsn_text(head.get("LastLSN")),
                     # What a chain is checked by before anything is restored (0.35.0, 1.250): a
                     # DIFF belongs to the FULL whose checkpoint it names.
-                    checkpoint_lsn=lsn(head.get("CheckpointLSN")),
-                    differential_base_lsn=lsn(head.get("DifferentialBaseLSN")),
+                    checkpoint_lsn=lsn_text(head.get("CheckpointLSN")),
+                    differential_base_lsn=lsn_text(head.get("DifferentialBaseLSN")),
                     age=age_seconds(finished, server_now),
                 ))
         return rows

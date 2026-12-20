@@ -22,6 +22,7 @@ import json
 from decimal import Decimal
 
 import pytest
+from conftest import whole
 
 from dbabrain.common import sql_on_host as H
 from dbabrain.common import sql_run
@@ -288,13 +289,15 @@ def test_capture_all_keeps_every_set_up_to_max_result_sets(monkeypatch):
 def data_dir(tmp_path):
     """An Oracle reachable over SSH with no database login stored, and one with a login."""
     (tmp_path / "db_instances.json").write_text(json.dumps({"db_instances": [
-        {"server_id": "LAB-ORA-OS", "ip": "10.0.0.5", "port": 1521, "db_type": "oracle", "platform": "linux",
-         "service_name": "ORCLPDB", "database": "ORCLPDB",
-         "sql_access": {"method": "host", "login": "os", "run_as": "oracle"},
-         "cmd_access": {"method": "ssh", "auth_type": "password", "credential_name": "lab_os"}},
-        {"server_id": "LAB-ORA-DIRECT", "ip": "10.0.0.6", "port": 1521, "db_type": "oracle", "platform": "linux",
-         "service_name": "ORCLPDB", "database": "ORCLPDB", "default_credential_name": "ora_dba",
-         "cmd_access": {"method": "ssh", "auth_type": "password", "credential_name": "lab_os2"}},
+        whole("db_instance", {
+            "server_id": "LAB-ORA-OS", "ip": "10.0.0.5", "port": 1521, "db_type": "oracle", "platform": "linux",
+            "service_name": "ORCLPDB", "database_name": "ORCLPDB", "active": True,
+            "sql_access": {"method": "host", "login": "os", "run_as": "oracle"},
+            "cmd_access": {"method": "ssh", "auth_type": "password", "credential_name": "lab_os"}}),
+        whole("db_instance", {
+            "server_id": "LAB-ORA-DIRECT", "ip": "10.0.0.6", "port": 1521, "db_type": "oracle", "platform": "linux",
+            "service_name": "ORCLPDB", "database_name": "ORCLPDB", "default_credential_name": "ora_dba", "active": True,
+            "cmd_access": {"method": "ssh", "auth_type": "password", "credential_name": "lab_os2"}}),
     ]}), encoding="utf-8")
     (tmp_path / "users.json").write_text(json.dumps({
         "database_credentials": [{"server_id": "LAB-ORA-DIRECT", "db_type": "oracle", "credentials": [

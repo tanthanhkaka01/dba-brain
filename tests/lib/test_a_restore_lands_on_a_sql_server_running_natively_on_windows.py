@@ -165,7 +165,8 @@ def test_the_engine_reads_the_staging_and_the_vault_pair_by_windows_paths():
 def test_the_plan_lists_and_restores_the_windows_staging_by_sql_servers_own_path(monkeypatch):
     asked: list[dict] = []
     full = {"path": "C:\\dbabrain_restore\\ACME_MSSQL_TO_WIN\\APP\\FULL\\APP_FULL_20261114_010000Z.bak",
-            "database_name": "APP", "finished_at": "2026-11-14T08:00:05", "checkpoint_lsn": 0, "last_lsn": 0}
+            "database_name": "APP", "finished_at": "2026-11-14T08:00:05", "first_lsn": 100, "checkpoint_lsn": 150,
+            "last_lsn": 200}
 
     def listing(request):
         asked.append(request)
@@ -190,16 +191,17 @@ def test_the_plan_lists_and_restores_the_windows_staging_by_sql_servers_own_path
 def test_a_windows_staging_written_with_backslashes_loads_with_forward_ones(tmp_path):
     import json
 
-    from conftest import stated
+    from conftest import stated, whole
 
-    entry = stated({
+    # Whole (P4): what stated() does not write - the integrity check - is the example's, or the entry is left out.
+    entry = whole("restore_entry", stated({
         "restore_id": "ACME_MSSQL_TO_WIN", "db_type": "sqlserver", "server_id": "SRC",
         "target_server_id": "WIN-MSSQL2025", "backup_dir": "C:\\SQLBK", "script": "sqlserver",
         "source_backup_host_dir": "C:\\SQLBK", "target_backup_dir": "C:\\dbabrain_restore\\ACME_MSSQL_TO_WIN",
         "cleanup_retention": 86400, "time_window": {"from_hour": 0, "to_hour": 23},
         "overwrite_existing": False, "action": "restore", "restore_from": "repository",
         "env": {"MSSQL_USER": "sa"},
-        "database_mappings": [{"source_database": "APP", "target_database": "APP"}]})
+        "database_mappings": [{"source_database": "APP", "target_database": "APP"}]}))
     path = tmp_path / "restore_config.json"
     path.write_text(json.dumps({"backup_restore": {"restores": [entry]}}), encoding="utf-8")
 

@@ -22,6 +22,7 @@ import json
 from pathlib import Path
 
 import pytest
+from conftest import whole
 
 from dbabrain.lib import data_sources
 from dbabrain.common.oracle_bridge import LegacyOracleError, resolve_secret
@@ -33,7 +34,8 @@ from dbabrain.common.oracle_bridge import LegacyOracleError, resolve_secret
 def _reports_config(tmp_path: Path, payload: dict) -> Path:
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    (data_dir / "reports_config.json").write_text(json.dumps(payload), encoding="utf-8")
+    # Whole (P4): a reports_config without its required `reports` cannot be read at all.
+    (data_dir / "reports_config.json").write_text(json.dumps(whole("reports_config", payload)), encoding="utf-8")
     return data_dir
 
 

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import socket
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from dbabrain.lib.coerce import as_utc_datetime
@@ -246,6 +246,27 @@ def reap_stale_runs(
     return reaped
 
 
+#: How far around an open run's start its node's claims are looked for. The container that ran it
+#: claimed under its host name while it ran; a day either side covers a run started just after the
+#: container's first claim or a clock stepped back (the worker's steps a minute a day).
+CLAIM_LOOKUP_MARGIN_SECONDS = 86_400
+
+
+def claim_lookup_window(rows: list[dict[str, Any]]) -> tuple[str, str] | None:
+    """(since, until) in the store's text form: the open runs' starts, a margin either side - or None.
+
+    The window the sweep reads ``job_runs`` / ``job_runs_history`` in, so its cost is the claims of
+    those days and not the whole history (ORD 559). None when no row states a start it can read: then
+    nothing is looked up and the run is left, which is what an unproven run gets anyway.
+    """
+    starts = [moment for moment in (as_utc_datetime(r.get("started_at")) for r in rows) if moment is not None]
+    if not starts:
+        return None
+    margin = timedelta(seconds=CLAIM_LOOKUP_MARGIN_SECONDS)
+    text = "%Y-%m-%dT%H:%M:%SZ"
+    return (min(starts) - margin).strftime(text), (max(starts) + margin).strftime(text)
+
+
 def close_ended_restore_runs(
     *,
     catalog: Any,
@@ -273,11 +294,15 @@ def close_ended_restore_runs(
         rows = catalog.open_restore_runs()
     except Exception:  # noqa: BLE001 - a catalog that cannot be read closes nothing
         return []
-    # Rows from before runs recorded a claim: which of their hosts were this node's, read once.
-    legacy = {str(r.get("node_host") or "") for r in rows
-              if not r.get("claim_node") and r.get("node_host") and r.get("node_host") != this_host}
+    # Rows from before runs recorded a claim: which of their hosts were this node's, read once - and
+    # only in the claims written while those runs were alive (claim_lookup_window).
+    legacy_rows = [r for r in rows
+                   if not r.get("claim_node") and r.get("node_host") and r.get("node_host") != this_host]
+    legacy = {str(r.get("node_host") or "") for r in legacy_rows}
+    window = claim_lookup_window(legacy_rows)
     try:
-        this_nodes_hosts = store.hosts_claimed_by_node(this_node, legacy) if legacy and this_node else set()
+        this_nodes_hosts = (store.hosts_claimed_by_node(this_node, legacy, since=window[0], until=window[1])
+                            if legacy and this_node and window else set())
     except Exception:  # noqa: BLE001 - unproven is left, never closed
         this_nodes_hosts = set()
     closed: list[dict[str, Any]] = []

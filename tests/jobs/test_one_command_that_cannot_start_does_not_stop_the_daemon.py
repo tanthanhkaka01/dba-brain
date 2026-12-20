@@ -15,16 +15,23 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import whole
 from dbabrain.jobs import daemon
 from dbabrain.lib import app_timeout
 from tests.lib.test_jobs_daemon import (
     FakeConfig,
     FakeProcess,
     FakeStore,
-    app_command,
     commands_running,
     write_app_commands,
 )
+from tests.lib.test_jobs_daemon import app_command as _app_command
+
+
+def app_command(app_command_id, **overrides):
+    # A record that breaks its model is left out of app_commands.json (P4), so each command is a whole one -
+    # one copy at a time, as the daemon ran a command that stated no run_mode.
+    return whole("app_command", {"run_mode": "sync", "max_parallel": 1, **_app_command(app_command_id, **overrides)})
 
 
 def _scan(tmp_path, data_dir, store=None):

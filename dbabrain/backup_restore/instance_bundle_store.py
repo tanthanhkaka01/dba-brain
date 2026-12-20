@@ -174,8 +174,7 @@ def _host_of(server_id: str, *, secrets: dict[str, str], data_dir: Any) -> dict[
     from dbabrain.backup_restore.backup import resolve_ssh_target
     from dbabrain.backup_restore.spec_builder import host_block
 
-    target = resolve_ssh_target(server_id, label=f"instance bundle on {server_id}", data_dir=data_dir,
-                                require_container=False)
+    target = resolve_ssh_target(server_id, label=f"instance bundle on {server_id}", data_dir=data_dir)
     return host_block(target, secrets=secrets, data_dir=data_dir)
 
 

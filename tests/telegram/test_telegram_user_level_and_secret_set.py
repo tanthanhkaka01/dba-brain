@@ -42,8 +42,8 @@ def _users(tmp_path, *records):
     return path
 
 
-OPERATOR = {"user_id": "700000005", "username": "operator_one", "user_type": 0, "status": "active"}
-OTHER = {"user_id": "700000001", "username": "operator_two", "user_type": 0, "status": "active"}
+OPERATOR = {"user_id": "700000005", "username": "operator_one", "user_type": 0, "active": True}
+OTHER = {"user_id": "700000001", "username": "operator_two", "user_type": 0, "active": True}
 
 
 # ----------------------------------------------------------------------------------- user-level --

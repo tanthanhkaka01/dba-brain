@@ -206,7 +206,7 @@ def _user_names(*, request: dict[str, Any], user_ids: list[str]) -> dict[str, st
         return {}
     quoted = ", ".join("'" + uid.replace("'", "''") + "'" for uid in sorted(set(user_ids)))
     lookup = dict(request)
-    lookup["sql"] = f"SELECT ID, NAME FROM USERINFO WHERE ID IN ({quoted});"
+    lookup["sql_text"] = f"SELECT ID, NAME FROM USERINFO WHERE ID IN ({quoted});"
     try:
         result = sql_run.run_sql(lookup)
     except Exception:  # noqa: BLE001 - not an AX database, no such table, or no rights to it.
@@ -269,10 +269,10 @@ def trace_sessions(request: Any) -> dict[str, Any]:
 
     run_request = {
         key: value for key, value in request.items()
-        if key in {"target", "connection", "database", "timeout_seconds"}
+        if key in {"target", "connection", "database_name", "timeout_seconds"}
     }
     statement = _OTHER_ENGINES.get(engine, _TRACE_SQL)
-    run_request["sql"] = statement.format(filters="\n  ".join(filters))
+    run_request["sql_text"] = statement.format(filters="\n  ".join(filters))
     result = sql_run.run_sql(run_request)
 
     columns = [str(name) for name in (result.get("columns") or [])]

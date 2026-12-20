@@ -98,6 +98,13 @@ def planned(monkeypatch, tmp_path):
         raise AssertionError(command)
 
     monkeypatch.setattr(R.common_cli, "run", run)
+    # The chain is read by LSN from the backup catalog (2.2.0, 1.592) - stated to the copy, never asked of it.
+    from dbabrain.lib.restore.position_chain import Chosen
+
+    chain = ("APP/FULL/APP_FULL_1.bak", "APP/LOG/APP_LOG_2.trn")
+    monkeypatch.setattr(R, "_position_chain", lambda job, **_k: Chosen(
+        engine="sqlserver", include=chain, paths=chain, members=chain, logs=1, first_log="", last_log="",
+        reached=False, said="read by LSN - APP: full APP_FULL_1.bak + 1 log(s)"))
     monkeypatch.setattr(R, "_ssh_login", lambda target, **_k: {"host": target.server_id})
     monkeypatch.setattr(R, "_repository_source", lambda job, **_k: (
         SimpleNamespace(server_id="REPO", container_name=""), "/mnt/nas/SRC", {}))
@@ -130,7 +137,8 @@ def test_the_chain_is_read_on_the_repository_without_touching_it(planned):
     plan = _plan(planned)
     read = planned.calls[0][1]
     assert read["plan_only"] is True and read["make_readable"] is False, "no chmod at the source in a dry run"
-    assert read["source_dir"] == "/mnt/nas/SRC" and read["chain"]["db_type"] == "sqlserver"
+    assert read["source_dir"] == "/mnt/nas/SRC" and "chain" not in read
+    assert read["include"] == ["APP/FULL/APP_FULL_1.bak", "APP/LOG/APP_LOG_2.trn"], "the chain read by LSN"
     assert plan["reads_from"] == "the repository" and plan["source_server_id"] == "REPO"
 
 
@@ -219,9 +227,37 @@ def test_the_dry_run_command_is_never_the_one_a_restore_is_held_to():
 
 
 @pytest.mark.parametrize("engine", sorted(restore_by_id._PLANNERS))
-def test_every_engine_a_restore_plans_has_the_steps_its_dry_run_names(engine):
-    # A lab drill, 2026-11-16: an Oracle dry run answered `steps: []`, as if it would run nothing.
-    steps = restore_by_id.DRY_RUN_STEPS.get(engine) or []
+def test_every_engine_a_restore_plans_has_the_steps_its_dry_run_names(engine, tmp_path):
+    # A lab drill, 2026-11-16: an Oracle dry run answered `steps: []`, as if it would run nothing. Since 2.5.0
+    # (2.2.0.5) its steps are the rows of its kind's list in the store, each named from its plan.
+    from conftest import restore_entry
+
+    from dbabrain.backup_restore import restore_flow
+    from dbabrain.db.backup_catalog import BackupCatalogStore
+
+    catalog = BackupCatalogStore(tmp_path / "catalog.sqlite")
+    catalog.initialize()
+    prep = restore_by_id.Prepared(
+        restore_id="APP_TO_LAB", job=restore_entry(engine, is_remote=False), engine=engine, planner=None, secrets={},
+        host={}, point_in_time="", copy_only=False, dry_run=True, skip_transfer=False, data_dir=tmp_path, key=None,
+        key_base64=None)
+    base = {"sqlserver": "FULL", "oracle": "RMAN_L0"}.get(engine, "FULL_BASE")
+    steps = restore_flow.steps_said(restore_flow.dry_rows(prep, catalog=catalog, chain=[
+        {"op": "restore-full", "database": "APP", "files": [{"name": "base", "file_type": base}]}]))
+
     assert steps, f"{engine}: a dry run that names no step"
-    assert any(step.startswith("restore-full") for step in steps)
-    assert any(step.startswith("verify-restore") for step in steps)
+    assert any(step.endswith(f" Restore {base}") for step in steps), steps
+    assert any(step.endswith(" Check") for step in steps), steps
+
+
+@pytest.mark.parametrize("free", [None, 20000, 6000], ids=["no room asked", "fits", "will not fit"])
+def test_a_dry_runs_answer_is_the_one_prepare_staging_declares(free, monkeypatch):
+    """2.2, 1.640: 2.89.86 held every answer to its strict model, and a PostgreSQL drill's dry run on the worker
+    stopped at `prepare-staging's answer does not match output_prepare_staging` - its read-only answer (staging,
+    refused, pending_bytes, dry_run) had never been declared."""
+    from dbabrain.lib import response
+
+    answer = {**_measure(_Sftp({}, {"/"}), monkeypatch, free=free), "dry_run": True}
+    held = response.held_to_its_answer(response.ok("prepare-staging", data=answer))
+
+    assert held["success"], held.get("message")

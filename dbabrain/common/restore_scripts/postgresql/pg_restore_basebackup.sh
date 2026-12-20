@@ -17,7 +17,7 @@
 # Env: SOURCE_CONTAINER, TARGET_CONTAINER, BACKUP_DIR (source backups as seen inside the target),
 #      RESTORE_ID, PGDATA (default /var/lib/postgresql/18/docker), PG_USER (default postgres),
 #      PG_OS_USER (default postgres), PG_BIN (default /usr/lib/postgresql/18/bin).
-# Exit: 0 on success. Prints RESULT=ok only after the restored cluster answers a query.
+# Exit: 0 on success. Prints its {"result": {"status": "ok"}} line only after the restored cluster answers a query.
 set -u
 
 source_container="${SOURCE_CONTAINER:-}"
@@ -29,8 +29,25 @@ pg_user="${PG_USER:-postgres}"
 pg_os_user="${PG_OS_USER:-postgres}"
 pg_bin="${PG_BIN:-/usr/lib/postgresql/18/bin}"
 
-die() { printf 'RESULT=error phase=%s reason=%s\n' "${PHASE:-init}" "$1" >&2; exit 1; }
-phase() { PHASE="$1"; printf '\nPHASE=%s %s\n' "$1" "${2:-}"; }
+# Compact JSON, one object per line (2.2, 1.625; dbabrain.lib.script_receipt): a text quoted and escaped,
+# a whole number or null, true / false / null. Each phase is a {"restore_phase": ...} line, the end one
+# {"result": ...} line - RESULT= / PHASE= text until 1.625.
+json_text() {
+    local s="$1"
+    s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/}"; s="${s//$'\n'/\\n}"
+    printf '"%s"' "$s"
+}
+json_int() { case "$1" in ''|*[!0-9]*) printf 'null' ;; *) printf '%s' "$1" | sed 's/^0*\([0-9]\)/\1/' ;; esac; }
+json_bool() { case "$1" in yes|true) printf 'true' ;; no|false) printf 'false' ;; *) printf 'null' ;; esac; }
+
+die() {
+    printf '{"result":{"status":"error","phase":%s,"reason":%s}}\n' "$(json_text "${PHASE:-init}")" "$(json_text "$1")" >&2
+    exit 1
+}
+phase() {
+    PHASE="$1"
+    printf '{"restore_phase":{"phase":%s,"note":%s}}\n' "$(json_text "$1")" "$(json_text "${2:-}")"
+}
 
 [ -n "$backup_dir" ] || die "BACKUP_DIR is not set."
 
@@ -363,5 +380,6 @@ checkpoint='${checkpoint_text:-unreadable}'); freshness is unproven, so this run
 backup ${chain_newest}); the data directory in use was NOT produced by this restore."
 printf 'freshness=FRESH identity_matches_and_checkpoint_is_at_or_after_backup\n'
 
-printf '\nRESULT=ok restore_id=%s target=%s version=%s databases=%s relations=%s system_identifier=%s checkpoint=%s\n' \
-    "$restore_id" "$target_container" "$version" "$databases" "$relations" "$target_sysid" "$checkpoint_text"
+printf '{"result":{"status":"ok","phase":"verify","restore_id":%s,"target":%s,"restored":{"server_version":%s,"database_count":%s,"relation_count":%s,"system_identifier":%s,"checkpoint":%s,"fresh":true}}}\n' \
+    "$(json_text "$restore_id")" "$(json_text "$target_container")" "$(json_text "$version")" \
+    "$(json_int "$databases")" "$(json_int "$relations")" "$(json_text "$target_sysid")" "$(json_text "$checkpoint_text")"

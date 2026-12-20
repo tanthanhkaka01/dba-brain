@@ -22,15 +22,17 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from dbabrain.lib import verified_cleanup as rules
+from dbabrain.lib.declared import declared
 from dbabrain.transport import common_cli
 
 #: Seconds on top of a command's own timeout before its process is given up on.
 _PROCESS_MARGIN_SECONDS = 120
 
 
+@declared(answers="output_verified_cleanup")
 def delete_files(*, host: dict[str, Any], paths: list[str], facts: Mapping[str, Mapping[str, Any]],
                  must_be_under: str, timeout_seconds: int, windows: bool = False, force: bool = False,
-                 dry_run: bool = False) -> dict[str, Any]:
+                 dry_run: bool = False, withheld: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Delete ``paths`` on ``host``: the ones ``facts`` knows by their facts, the rest kept and named.
 
     Answers ``{"deleted", "already_gone", "would_delete", "not_deleted": [{"path", "status",
@@ -39,9 +41,15 @@ def delete_files(*, host: dict[str, Any], paths: list[str], facts: Mapping[str, 
 
     ``timeout_seconds`` is each file's limit on the host, the caller's entry's ``hash_timeout_seconds``
     (1.518 phase 4: the command states no default of its own).
+
+    ``withheld`` (2.4.0.1): ``{path: reason}`` never deleted, not even by ``force`` - kept and named with its reason
+    (a file whose catalog row does not verify against the node's data key: ``signature: ...``).
     """
     limit = {"timeout_seconds": int(timeout_seconds)}
-    items, kept = rules.items_with_facts(paths, facts, must_be_under=must_be_under, windows=windows)
+    held_back = dict(withheld or {})
+    items, kept = rules.items_with_facts([p for p in paths if p not in held_back],
+                                         {p: f for p, f in facts.items() if p not in held_back},
+                                         must_be_under=must_be_under, windows=windows)
     out: dict[str, Any] = {"deleted": [], "already_gone": [], "would_delete": [], "not_deleted": [],
                            "kept": kept, "forced": []}
     if items:
@@ -74,6 +82,7 @@ def delete_files(*, host: dict[str, Any], paths: list[str], facts: Mapping[str, 
             else:
                 out["not_deleted"].append({"path": one["path"], "status": status or "not answered",
                                            "reason": str(row.get("reason") or error or "")})
+    out["kept"].extend({"path": path, "reason": reason} for path, reason in held_back.items())
     return out
 
 

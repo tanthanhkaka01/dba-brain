@@ -27,6 +27,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import target_instance
+
 from dbabrain.backup_restore import restore_by_id
 from dbabrain.lib.shell import docker_cli
 
@@ -52,7 +54,7 @@ def container_run(monkeypatch):
         if "inspect -f" in command:
             return {"exit_code": 0, "stdout": "postgres:18\n", "stderr": ""}
         if "pg_is_in_recovery" in command:
-            return {"exit_code": 0, "stdout": "f\n", "stderr": ""}
+            return {"exit_code": 0, "stdout": "{\"in_recovery\" : false, \"replay_paused\" : false, \"databases\" : 4}\n", "stderr": ""}
         if "DBABRAIN_HOLDS_DONE" in command:
             # What the data directory holds, asked before it is replaced (0.39.0, 1.362): nothing
             # here - the guard itself is held by test_a_whole_instance_restore_asks_what_its_target_holds.py.
@@ -82,7 +84,7 @@ def test_the_recovery_configuration_is_written_before_the_first_start(container_
     assert "/var/lib/postgresql/dbabrain_staging/recovery.signal" in combine
     assert "restore_command" in combine and "cp /var/lib/postgresql/dbabrain_wal/%f %p" in combine
     assert calls.index(combine) < start
-    assert result["recovery"] == "recovered"
+    assert result["recovery"] == {"in_recovery": False, "replay_paused": False, "databases": 4, "server_warning": None}
 
 
 def test_the_wal_is_copied_into_the_data_volume_with_the_chain(container_run):
@@ -131,11 +133,13 @@ def test_the_step_waits_until_recovery_has_ended(container_run):
 
 
 def test_a_planned_restore_into_a_container_has_no_separate_log_step(monkeypatch):
+    monkeypatch.setattr(restore_by_id, "_position_members", lambda job, **kw: ["a_FULL"])
     monkeypatch.setattr(restore_by_id, "_list_backup_files", lambda request: {
         "files": [{"path": "/in/base/a_FULL"}] if "full" in request["kinds"] else [],
         "newest_finished_at": "2026-09-24T10:00:00Z"})
+    target_instance(monkeypatch, "postgresql", container_name="c", pg_data_dir="/var/lib/postgresql/18/docker")
     job = SimpleNamespace(restore_timeout_seconds=7200, listing_timeout_seconds=300, recovery_timeout_seconds=1800, verify_timeout_seconds=300, checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="R", server_id="SRC", target_server_id="TGT", target_backup_dir="/in",
-                          target_visible_dir="", backup_dir="/o", env={"PGDATA": "/var/lib/postgresql/18/docker", "PG_STAGING": "/var/lib/postgresql/dbabrain_staging"})
+                          target_visible_dir="", backup_dir="/o", env={"PG_STAGING": "/var/lib/postgresql/dbabrain_staging"})
 
     steps = restore_by_id._plan_postgresql(job, {}, point_in_time="", data_dir=None,
                                            host={"runtime": "docker", "host": "h", "container": "c"})
@@ -268,11 +272,14 @@ def test_an_oracle_duplicate_stages_its_backup_location_into_the_container(monke
     import dbabrain.common.restorestep.oracle as ora
     import dbabrain.common.restorestep.postgresql as pg
 
+    from tests.conftest import OracleInstance
+
     calls: list[str] = []
+    instance = OracleInstance("FREE")
 
     def fake_run(host, command, **kw):
         calls.append(command)
-        return {"exit_code": 0, "stdout": "Finished Duplicate Db", "stderr": ""}
+        return instance.reply(command) or {"exit_code": 0, "stdout": "", "stderr": ""}
 
     monkeypatch.setattr(pg, "run", fake_run)
     monkeypatch.setattr(ora, "run", fake_run)

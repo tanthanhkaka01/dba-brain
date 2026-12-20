@@ -12,6 +12,7 @@ Copying the thresholds into the page would have made a second rule to keep in st
 """
 
 from dbabrain.lib import report_windows
+from dbabrain.reports.page_texts import page_rules
 from dbabrain.reports import inventory_health
 from dbabrain.reports.server_health import build_areas, build_problems
 from dbabrain.reports.server_series import _apply_report_window
@@ -67,7 +68,9 @@ def test_a_remap_that_silenced_the_samples_silences_the_hour():
 
 
 def test_the_held_severity_is_the_highest_at_least_half_reached():
-    held = report_windows.held_severity
+    def held(statuses):
+        return report_windows.held_severity(statuses, page_rules()["held"])
+
 
     assert held(["CRITICAL", "WARNING", "OK", "OK"]) == "WARNING"
     assert held(["CRITICAL", "CRITICAL", "OK", "OK"]) == "CRITICAL"
@@ -80,7 +83,9 @@ def test_the_held_severity_is_the_highest_at_least_half_reached():
 def test_one_hourly_reading_of_two_does_not_hold_the_hour():
     """CPU is read once an hour, so its hour holds two readings: 90 % an hour ago and 74 % now was
     a CRITICAL host on the fleet page (2026-11-06). One of several samples is a moment."""
-    held = report_windows.held_severity
+    def held(statuses):
+        return report_windows.held_severity(statuses, page_rules()["held"])
+
 
     assert held(["CRITICAL", "OK"]) == "OK"
     assert held(["OK", "CRITICAL"]) == "OK"
@@ -106,14 +111,14 @@ def test_a_wait_finding_the_hour_did_not_sustain_is_lowered_and_never_raised():
 
     sustained = [wait(m, "PAGEIOLATCH_SH", "WARNING") for m in range(0, 60, 10)]
     calm = {**sustained[-1], "status": "OK"}
-    judged = report_windows.rejudge("PERFORMANCE_WAIT_STATS", sustained[:-1] + [calm])
+    judged = report_windows.rejudge("PERFORMANCE_WAIT_STATS", sustained[:-1] + [calm], rules=page_rules())
     assert report_windows.judged_status("OK", judged) == "OK"
 
 
 def test_the_inventory_lists_a_cpu_the_hour_held_though_its_newest_sample_was_fine():
     rows = [_cpu_row(m, 92, "CRITICAL") for m in range(0, 40, 10)] + [_cpu_row(m, 30, "OK")
                                                                        for m in (40, 50)]
-    history = report_windows.history_by_item(rows)
+    history = report_windows.history_by_item(rows, page_rules())
     windowed = inventory_health._windowed("SRV-1", rows[-1], history)
 
     assert windowed["status"] == "CRITICAL"
@@ -123,6 +128,6 @@ def test_the_inventory_lists_a_cpu_the_hour_held_though_its_newest_sample_was_fi
 
 
 def test_the_disk_queue_is_judged_and_the_volumes_beside_it_are_not():
-    assert report_windows.is_judged("OS_DISK_USAGE", "disk_queue_length")
-    assert not report_windows.is_judged("OS_DISK_USAGE", "C:")
-    assert not report_windows.is_judged("OS_CPU_USAGE", "load_average")
+    assert report_windows.is_judged("OS_DISK_USAGE", "disk_queue_length", page_rules())
+    assert not report_windows.is_judged("OS_DISK_USAGE", "C:", page_rules())
+    assert not report_windows.is_judged("OS_CPU_USAGE", "load_average", page_rules())

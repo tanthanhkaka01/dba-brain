@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib import errors
 import json
 import warnings
@@ -22,8 +23,7 @@ def load_metric_importance_overrides(
     overrides_path = Path(path)
     if not overrides_path.exists():
         return {"scale": _default_scale(), "instance_overrides": []}
-    with overrides_path.open("r", encoding="utf-8-sig") as file:
-        data = json.load(file)
+    data = load_json_file(overrides_path)
     if not isinstance(data, dict):
         raise errors.InvalidConfig(f"metric_importance_overrides.json root must be an object: {overrides_path}")
 

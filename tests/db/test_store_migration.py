@@ -21,7 +21,7 @@ from dbabrain.db.postgres_store import PostgresStoreError, validate_identifier
 @pytest.fixture
 def store_sqlite(tmp_path):
     """A real dbabrain store, created by the app's own initializers."""
-    from dbabrain.backup_restore.history import BackupRestoreHistory
+    from dbabrain.db.backup_restore_history import BackupRestoreHistory
     from dbabrain.db import DbaBrainStore
     from dbabrain.metrics.storage import MetricStore
     from dbabrain.sla.storage import SlaStore

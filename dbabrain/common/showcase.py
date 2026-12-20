@@ -1006,6 +1006,94 @@ CONSOLE_LINK = re.compile(r'<a class="dbo-console"[^>]*>.*?</a>', re.DOTALL)
 #: 2026-12-12: the published index-usage pages said "dbabrain 2.89.21"); the kit's own span stays.
 BUILD_STAMP = re.compile(r'<span>dbabrain [^<]*</span>')
 
+#: **The SQL Server editions a showcase states as the one a production estate licenses.** The estate's
+#: own licensing is not the product's to publish: on 2026-12-13 the owner read dbabrain.dev/reports/
+#: (ORD 534) and found six SQL Server instances shown on Developer, four of them under a fleet card
+#: saying a production instance runs an edition not meant for production - a fact about the estate
+#: that produced the pages, not about dbabrain. Longest first: "Enterprise Developer Edition" (2025)
+#: holds "Developer Edition".
+EDITION_SWAPS: tuple[tuple[str, str], ...] = (
+    ("Enterprise Developer Edition", "Enterprise Edition"),
+    ("Developer Edition", "Enterprise Edition"),
+)
+
+#: The inventory's short label for the same edition (`reports.inventory_report._EDITION_SHORT`:
+#: developer -> Dev, enterprise -> Ent), on the fleet and inventory pages' platform line.
+_SHORT_EDITION_RE = re.compile(r"(SQL Server · )Dev(?![A-Za-z])")
+_SHORT_EDITION_TO = r"\1Ent"
+
+#: One edition finding as a JSON string, the sentence `reports.protection.edition_finding` writes:
+#: `<edition> on a <environment> instance: <word> is an edition not meant for production`. Once its
+#: edition is stated as Enterprise the sentence would contradict its own first words, so it goes -
+#: from `editionFinding`, from a `findings` list and from the fleet card that lists them.
+_FINDING_TAIL = " is an edition not meant for production"
+_QUOTED_FINDING = rf'"[^"\\]*{_FINDING_TAIL}"'
+_EDITION_FINDING_FIELD_RE = re.compile(rf'("editionFinding"\s*:\s*)({_QUOTED_FINDING})')
+_FINDING_ELEMENT_RE = re.compile(
+    rf'(?P<first>(?<=\[)\s*{_QUOTED_FINDING}\s*(?=\]))'
+    rf'|(?P<before>{_QUOTED_FINDING}\s*,\s*)'
+    rf'|(?P<after>,\s*{_QUOTED_FINDING}(?=\s*\]))')
+
+#: The inventory's fleet card over those findings (`reports.inventory_report`, card `wrong_edition`:
+#: `{count} production instance(s) ...`, body `{role} ({tag}) — {finding}; ...`, one tag a server).
+_JSON_TEXT = r'(?:[^"\\]|\\.)*'
+_EDITION_CARD_RE = re.compile(
+    r'(?P<lead>,\s*)?(?P<open>\{\s*"sev"\s*:\s*"[^"]*",\s*"title"\s*:\s*")(?P<count>\d+)'
+    rf'(?P<title>[^"\\]*",\s*"body"\s*:\s*")(?P<body>{_JSON_TEXT}{_FINDING_TAIL}{_JSON_TEXT})'
+    rf'(?P<mid>",\s*"action"\s*:\s*"{_JSON_TEXT}",\s*"tags"\s*:\s*\[)(?P<tags>[^\]]*)'
+    r'(?P<close>\]\s*\})(?P<trail>\s*,)?')
+_CARD_SERVER_RE = re.compile(r"^.*? \((?P<tag>[^()]*)\) (?:—|\\u2014) (?P<finding>.*)$", re.DOTALL)
+
+
+def _swapped_finding(finding: str) -> bool:
+    """Whether an edition finding names an edition the showcase states as another."""
+    edition = finding.strip('"').split(" on a ", 1)[0]
+    return any(old in edition for old, _new in EDITION_SWAPS)
+
+
+def _card_without_swapped(match: "re.Match[str]") -> str:
+    body = match["body"]
+    period = body.endswith(".")
+    servers = (body[:-1] if period else body).split("; ")
+    parsed = [_CARD_SERVER_RE.match(server) for server in servers]
+    if not all(parsed):
+        # A body this code did not write: left whole, so the final read of the page names it.
+        return match[0]
+    kept = [server for server, part in zip(servers, parsed) if not _swapped_finding(part["finding"])]
+    if len(kept) == len(servers):
+        return match[0]
+    if not kept:
+        # The card goes with one comma: the one before it if it has one, else the one after.
+        return (match["trail"] or "") if match["lead"] else ""
+    gone = {part["tag"] for part in parsed if _swapped_finding(part["finding"])}
+    tags = match["tags"]
+    entries = [entry for entry in re.findall(rf'"{_JSON_TEXT}"', tags) if entry[1:-1] not in gone]
+    indent = re.match(r"\s*", tags).group()
+    closing = tags[len(tags.rstrip()):]
+    joined = ("," + indent if "\n" in indent else ", ").join(entries)
+    return ((match["lead"] or "") + match["open"] + str(len(kept)) + match["title"]
+            + "; ".join(kept) + ("." if period else "") + match["mid"]
+            + indent + joined + closing + match["close"] + (match["trail"] or ""))
+
+
+def present_editions(text: str) -> str:
+    """The page with every SQL Server edition of :data:`EDITION_SWAPS` stated as its replacement.
+
+    Findings first, while their edition can still be read: the fleet card, then each
+    `editionFinding`, then each `findings` list; the edition names and the short label last.
+    """
+    if not any(old in text for old, _new in EDITION_SWAPS):
+        # The fleet page states the edition only by its short label.
+        return _SHORT_EDITION_RE.sub(_SHORT_EDITION_TO, text)
+    text = _EDITION_CARD_RE.sub(_card_without_swapped, text)
+    text = _EDITION_FINDING_FIELD_RE.sub(
+        lambda m: m[1] + '""' if _swapped_finding(m[2]) else m[0], text)
+    text = _FINDING_ELEMENT_RE.sub(
+        lambda m: "" if _swapped_finding(re.search(_QUOTED_FINDING, m[0])[0]) else m[0], text)
+    for old, new in EDITION_SWAPS:
+        text = text.replace(old, new)
+    return _SHORT_EDITION_RE.sub(_SHORT_EDITION_TO, text)
+
 
 def _pages(source: Path) -> list[Path]:
     return sorted(path for path in source.rglob("*")
@@ -1160,11 +1248,12 @@ def build(request: dict[str, Any] | None = None, *,
         if is_page(path):
             # The console link at the menu's foot (2.1, 1.523) points at the node's own console: nothing a
             # showcase visitor can open.
-            text = _relink(apply_to_document(mapping, BUILD_STAMP.sub("", CONSOLE_LINK.sub("", sources[path]))),
+            text = _relink(apply_to_document(mapping, present_editions(
+                BUILD_STAMP.sub("", CONSOLE_LINK.sub("", sources[path])))),
                            _link_targets(names[path], names))
         else:
             # A data file is all data - and all keys. Same rule as a script body.
-            text = apply_to_script(mapping, sources[path])
+            text = apply_to_script(mapping, present_editions(sources[path]))
         target.write_text(text, encoding="utf-8")
         written.append(str(target.relative_to(output)))
 

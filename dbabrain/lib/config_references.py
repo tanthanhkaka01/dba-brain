@@ -7,7 +7,7 @@ the config loads, the schedule runs, and the run dies at the moment it needs the
 there. Observed that morning, on a backup that had been active for a day::
 
     backup_restore.backup ERROR: backup_id=... /wal: server_id not found in db_instances.json:
-    A1A-...-PG-5433
+    <server_id>
 
 Nothing in the estate could have said that in advance, which is the gap this module closes. The
 rules are data — ``data/config_references.json`` — so a new pointer is declared where the others are

@@ -123,7 +123,7 @@ def prepare(tmp_path, *, user_type=2, text="/spbot_report_hourly_metrics 192.0.2
     sqlite_path = tmp_path / "runtime.sqlite"
     commands_path = tmp_path / "telegram_support_commands.json"
     write_report_command(commands_path)
-    write_json(tmp_path / "telegram_users.json", "telegram_users", [{"user_id": "100", "user_type": user_type, "status": "active"}])
+    write_json(tmp_path / "telegram_users.json", "telegram_users", [{"user_id": "100", "user_type": user_type, "active": True}])
     write_json(tmp_path / "telegram_groups.json", "telegram_groups", [])
     command_message_id = insert_command_message(sqlite_path, text)
     return sqlite_path, commands_path, command_message_id
@@ -600,7 +600,7 @@ def test_spbot_restore_uses_generic_background_cli_checker(tmp_path, monkeypatch
     sqlite_path = tmp_path / "runtime.sqlite"
     commands_path = tmp_path / "telegram_support_commands.json"
     write_json(commands_path, "telegram_support_commands", [_restore_command_config()])
-    write_json(tmp_path / "telegram_users.json", "telegram_users", [{"user_id": "100", "user_type": _restore_command_config()["command_type"], "status": "active"}])
+    write_json(tmp_path / "telegram_users.json", "telegram_users", [{"user_id": "100", "user_type": _restore_command_config()["command_type"], "active": True}])
     write_json(tmp_path / "telegram_groups.json", "telegram_groups", [])
     command_message_id = insert_command_message(
         sqlite_path,
@@ -665,7 +665,7 @@ def test_spbot_restore_fails_loudly_when_secret_key_missing(tmp_path, monkeypatc
     sqlite_path = tmp_path / "runtime.sqlite"
     commands_path = tmp_path / "telegram_support_commands.json"
     write_json(commands_path, "telegram_support_commands", [_restore_command_config()])
-    write_json(tmp_path / "telegram_users.json", "telegram_users", [{"user_id": "100", "user_type": _restore_command_config()["command_type"], "status": "active"}])
+    write_json(tmp_path / "telegram_users.json", "telegram_users", [{"user_id": "100", "user_type": _restore_command_config()["command_type"], "active": True}])
     write_json(tmp_path / "telegram_groups.json", "telegram_groups", [])
     command_message_id = insert_command_message(
         sqlite_path,
@@ -700,7 +700,7 @@ def test_spbot_restore_reports_immediate_crash(tmp_path, monkeypatch):
     sqlite_path = tmp_path / "runtime.sqlite"
     commands_path = tmp_path / "telegram_support_commands.json"
     write_json(commands_path, "telegram_support_commands", [_restore_command_config()])
-    write_json(tmp_path / "telegram_users.json", "telegram_users", [{"user_id": "100", "user_type": _restore_command_config()["command_type"], "status": "active"}])
+    write_json(tmp_path / "telegram_users.json", "telegram_users", [{"user_id": "100", "user_type": _restore_command_config()["command_type"], "active": True}])
     write_json(tmp_path / "telegram_groups.json", "telegram_groups", [])
     command_message_id = insert_command_message(
         sqlite_path,

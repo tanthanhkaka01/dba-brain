@@ -49,7 +49,7 @@ def test_a_question_in_the_box_is_answered_on_its_row_and_every_step_is_kept(tmp
     assert request["question"] == "Which backups failed last night?" and request["status"] == "done"
     assert request["cost_usd"] > 0 and request["total_tokens"] > 0
     assert len(_rows(root, "SELECT * FROM ai_api_calls")) == 2
-    assert _rows(root, "SELECT tool_name FROM ai_tool_runs") == [{"tool_name": "store_query"}]
+    assert _rows(root, "SELECT tool_name FROM ai_tool_runs") == [{"tool_name": "read-store"}]
     # The reader is in no chat: nothing for the bot to send.
     assert _rows(root, "SELECT COUNT(*) AS n FROM telegram_send_messages")[0]["n"] == 0
     # The model is told where the question was asked, and by whose console level.

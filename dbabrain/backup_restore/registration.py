@@ -244,19 +244,17 @@ def _validate(path: Path, document: dict[str, Any], loader) -> None:
 
 
 def _load_every_restore(path: Path, *, registering: str = "") -> None:
-    """Load ``restores[]`` the way each consumer does: the SQL Server engine path, then the
-    script-driven one the scheduler and ``restore-workflow`` run.
+    """Load ``restores[]`` the way the scheduler and ``restore-workflow`` do (one route since 2.2, 1.596).
 
-    ``registering`` is the entry being written. Both loaders keep an inactive entry they cannot
-    read out of their answer rather than refusing the file (``RestoreConfigs``, ``ScriptRestores``),
-    so an old retired entry no longer blocks a new one - but the entry being registered is held to
-    the rule whether it is active or not: one that could never run is not written.
+    ``registering`` is the entry being written. The loader keeps an inactive entry it cannot read out
+    of its answer rather than refusing the file (``ScriptRestores``), so an old retired entry does not
+    block a new one - but the entry being registered is held to the rule whether it is active or not:
+    one that could never run is not written. It reads strictly (1.623): the scheduled pass keeps an
+    active entry it cannot read out and runs the others, but no file holding one is written.
     """
-    from dbabrain.backup_restore.config import load_restore_configs
     from dbabrain.backup_restore.restore_script import load_script_restores, unusable_reason
 
-    why_not = (unusable_reason(load_restore_configs(path), registering)
-               or unusable_reason(load_script_restores(path), registering))
+    why_not = unusable_reason(load_script_restores(path, strict=True), registering)
     if why_not:
         raise ValueError(why_not)
 
@@ -447,7 +445,17 @@ def add_backup(request: dict[str, Any] | None = None, *,
     restore_stated.state_record(entry, kind=restore_stated.BACKUP_ENTRY)
 
     section["backups"] = _put_entry(section["backups"], "backup_id", backup_id, entry)
-    _validate(path, document, load_backup_jobs)
+    # Strict (1.622): a document with any entry the loader would keep out is not written.
+    _validate(path, document, lambda candidate: load_backup_jobs(candidate, strict=True))
+    # A job's level decides its list of steps (2.5.0, Q10) and has no value it ran on unless its BACKUP_LEVEL or its
+    # script tells one: written without it, the file's reader would keep the job out, and the entry would back up
+    # nothing while its registration said it was added.
+    levelless = [str(job.get("job") or f"#{index}") for index, job in enumerate(entry.get("jobs") or [])
+                 if isinstance(job, dict) and not job.get("level")]
+    if levelless:
+        raise RegistrationError(
+            f"{backup_id}: job(s) {', '.join(levelless)} state no level, and neither their env.BACKUP_LEVEL nor their "
+            "script tells one - state level full, diff or log on each job (never read from its name).")
     # After the loader, so its own refusals (a job without cleanup_retention, ...) are said first;
     # the loader reads an unstated job as unstated, and a registrar does not write one.
     for job in entry.get("jobs") or []:
@@ -498,8 +506,7 @@ def add_restore(request: dict[str, Any] | None = None, *,
                 data_dir: str | Path | None = None,
                 key: str | None = None) -> dict[str, Any]:
     """Register one ``backup_restore.restores[]`` entry and the secrets it logs in with."""
-    from dbabrain.backup_restore.config import (
-        SCRIPT_RESTORE_DB_TYPES, is_script_restore, load_restore_configs)
+    from dbabrain.backup_restore.config import SCRIPT_RESTORE_DB_TYPES, is_script_restore
 
     # `databases` is accepted and written as `database_mappings` (0.22.0 section 1.4): one name, one
     # meaning, and a new entry is never written under the old one.
@@ -570,14 +577,12 @@ def add_restore(request: dict[str, Any] | None = None, *,
                 "directory the script reads the backup from. A script-driven entry takes no "
                 "source/target object; those belong to the SQL Server engine path.")
     else:
-        for name in ("source", "target"):
-            block = payload.get(name)
-            if not isinstance(block, dict) or not block:
-                raise RegistrationError(
-                    f"{restore_id} needs a {name} object - `dbabrain backup-restore restore-add` "
-                    "prints the fields it takes. (An entry that declares a script, or an "
-                    "oracle/postgresql/mysql db_type - taken from server_id's record when absent - "
-                    "is script-driven and needs backup_dir instead.)")
+        # One restore route since 2.2 (1.596): an SMB entry (source.backup_share) is not run, so it is not
+        # written either - a SQL Server entry names its `script` (taken from the engine when db_type is stated).
+        from dbabrain.lib.restore.kind import SMB_RETIRED
+
+        raise RegistrationError(SMB_RETIRED.format(restore_id=restore_id).replace("Nothing was run.",
+                                                                                 "Nothing was written."))
     # Checked here rather than left to the loader, because the loader accepts the two legacy
     # spellings and this command must not let a new entry be written in them.
     if "cleanup_retention" not in payload:
@@ -665,39 +670,11 @@ def add_restore(request: dict[str, Any] | None = None, *,
     entry["restore_id"] = restore_id
     entry.setdefault("active", True)
 
-    #: The password fields each block may carry inline, and the ref field each becomes.
-    inline = (("source", "password", "password_ref"),
-              ("target", "password", "password_ref"),
-              ("target", "sql_password", "sql_password_ref"))
-    # A ref given under the old spelling (`password_env`, `sql_password_env`) is written under the
-    # new one, so a new entry never carries a name this version has retired.
-    for block_name, object_name in (("source", "restore_source"), ("target", "restore_target")):
-        if isinstance(entry.get(block_name), dict):
-            entry[block_name], _renamed, clash = field_names.standardize(entry[block_name], object_name)
-            if clash:
-                raise RegistrationError(
-                    f"{block_name} names one secret ref twice with different values: {clash}")
-    stored: list[tuple[str, str]] = []
-    for block_name, value_field, ref_field in inline:
-        block = dict(entry.get(block_name) or {})
-        if value_field not in block:
-            continue
-        if block.get(ref_field):
-            raise RegistrationError(
-                f"{block_name}.{value_field} and {block_name}.{ref_field} were both given. Pass "
-                "the value to have it encrypted here, or the ref to point at a secret that "
-                "already exists - not both.")
-        ref = _ref_for("RESTORE", restore_id, f"{block_name}_{value_field}")
-        # Popped from the block now: the value must never reach the document, not even the
-        # candidate one that only exists for as long as the loader takes to read it.
-        stored.append((ref, str(block.pop(value_field))))
-        block[ref_field] = ref
-        entry[block_name] = block
 
     # Every field that decides its run (0.39.0, 1.366), written into the entry at the value an entry
     # that says nothing had run on - so the file shows the decision, and the registration may state
-    # another. A share-driven entry reads the block above it first, as its loader does.
-    if is_script_restore(entry) and str(entry.get("target_backup_dir") or "").strip():
+    # another.
+    if str(entry.get("target_backup_dir") or "").strip():
         from dbabrain.backup_restore.restore_script import DEFAULT_STAGING_MARKER
 
         # A new staging folder is marked with this version's own name. What an older entry ran on
@@ -705,48 +682,35 @@ def add_restore(request: dict[str, Any] | None = None, *,
         entry.setdefault("staging_marker", DEFAULT_STAGING_MARKER)
     restore_stated.state_record(entry, above=restore_stated.section_above(section))
     section["restores"] = _put_entry(section["restores"], "restore_id", restore_id, entry)
-    # Both loaders, because each reads only its own shape: `load_restore_configs` steps over a
-    # script-driven entry, so an entry of that shape was checked by nothing. A PostgreSQL restore
+    # Through the loader that runs it, inactive or not. A PostgreSQL restore
     # routed to a notify level no Telegram group defines was written, and from then on
     # `list-restores` and every `restore-workflow` on the node failed on it - for every entry, not
     # only that one (found writing the lab walkthrough, 2026-09-25).
     _validate(path, document, lambda candidate: _load_every_restore(candidate, registering=restore_id))
 
     written: list[str] = []
-    for ref, value in stored:
-        _store(root, ref, value, key, overwrite=replace)
-    if stored:
-        written.append(data_sources.secret_text_path(root).name)
     _write_document(path, document)
     written.append(path.name)
 
-    # Read back by the loader of ITS shape (0.39.0): `load_restore_configs` steps over a script-driven
-    # entry, so one registered a moment ago answered "loaded": false, and was told to rehearse with
-    # restore-latest - the one command that refuses it.
-    scripted = bool(str(entry.get("script") or "").strip())
-    if scripted:
-        from dbabrain.backup_restore.restore_script import load_script_restores
+    # Read back by the loader that runs it (0.39.0): one registered a moment ago is said "loaded".
+    from dbabrain.backup_restore.restore_script import load_script_restores
 
-        loaded = [item for item in load_script_restores(path)
-                  if str(getattr(item, "restore_id", "")) == restore_id]
-    else:
-        loaded = [item for item in load_restore_configs(path)
-                  if str(getattr(item, "restore_id", "")) == restore_id]
+    loaded = [item for item in load_script_restores(path)
+              if str(getattr(item, "restore_id", "")) == restore_id]
     return {
         "restore_id": restore_id,
         "database_mappings": len(payload.get("database_mappings") or []),
         # What came from the inventory rather than the request (1.480), so the reader sees it was set.
         "taken_from_inventory": filled,
-        "secrets_stored": [ref for ref, _value in stored],
+        "secrets_stored": [],  # a script entry names its secrets by ref (env_secrets); it carries no password
         "loaded": bool(loaded),
         "replaced": bool(existing),
         "files_written": written,
         "next": [
             "dbabrain backup_restore list-restores",
-            # A script-driven entry's rehearsal is restore-workflow's dry run: the chain it would copy,
-            # the room on the target, where each database lands. restore-latest runs the share-driven kind.
-            (f"dbabrain backup_restore restore-workflow --restore-id {restore_id} --dry-run" if scripted else
-             f"dbabrain backup_restore restore-latest --restore-id {restore_id} --dry-run"),
+            # The rehearsal is restore-workflow's dry run: the chain it would copy by LSN, the room on the
+            # target, where each database lands.
+            f"dbabrain backup_restore restore-workflow --restore-id {restore_id} --dry-run",
         ],
     }
 
@@ -784,9 +748,9 @@ def set_entries_active(request: dict[str, Any] | None = None, *,
                        data_dir: str | Path | None = None) -> dict[str, Any]:
     """Switch named ``backups[]`` / ``restores[]`` entries on or off, in one write.
 
-    Asked for on 2026-10-22, when the operator switched off the two lab VMs .251 and .252: seven
-    backups ran against the first and four restores into the second - one of them the nightly
-    100.250 drill - and each of the eleven would have failed every cycle against a machine that
+    Asked for on 2026-10-22, when the operator switched off two lab VMs: seven
+    backups ran against the first and four restores into the second - one of them a nightly
+    drill - and each of the eleven would have failed every cycle against a machine that
     was not there. The only way to stop them was ``backup-add`` / ``restore-add`` with ``replace``,
     which restates the whole entry, or a hand-edit. The flag is the one field changed; the entry's
     jobs, windows and notes stay as written, so switching it back on is the same call with true.
@@ -843,7 +807,7 @@ def set_entries_active(request: dict[str, Any] | None = None, *,
 
         def load_switched_on(candidate: Path) -> None:
             if named["backup_ids"]:
-                load_backup_jobs(candidate)
+                load_backup_jobs(candidate, strict=True)
             for restore_id in named["restore_ids"]:
                 _load_every_restore(candidate, registering=restore_id)
 

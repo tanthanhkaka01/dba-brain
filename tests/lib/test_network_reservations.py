@@ -20,6 +20,7 @@ import json
 from pathlib import Path
 
 import pytest
+from conftest import whole
 
 from dbabrain.control import worker_status
 from dbabrain.lib import network_policy
@@ -329,7 +330,9 @@ def _data_dir(tmp_path: Path, *, inventory) -> Path:
         "routed_ranges": [{"cidr": "172.20.99.0/24", "owner": "estate LAN", "note": ""}],
         "container_ranges": [{"cidr": "172.30.0.0/16", "owner": "dbabrain", "note": ""}],
     }), encoding="utf-8")
-    (tmp_path / "db_instances.json").write_text(json.dumps({"db_instances": inventory}), encoding="utf-8")
+    # Whole instances (P4): the reader leaves out one that states only its address and id.
+    (tmp_path / "db_instances.json").write_text(
+        json.dumps({"db_instances": [whole("db_instance", item) for item in inventory]}), encoding="utf-8")
     return tmp_path
 
 

@@ -69,8 +69,9 @@ def _at(text: str) -> datetime:
 
 
 def runs_from_rows(runs: Iterable[dict[str, Any]], files: Iterable[dict[str, Any]]) -> list[ChainRun]:
-    """``ChainRun`` s from the catalog's rows: a run's ``rman_chain_json`` (``{"pieces": [...]}`` or
-    ``{"error": "..."}``, NULL when none was recorded), and its files' ``backup_run_id`` and name."""
+    """``ChainRun`` s from the catalog's rows: a run's ``rman_chain_json`` (``output_rman_chain_record`` since 2.2,
+    1.633 - before it ``{"pieces": [...]}`` or ``{"error": "..."}``; NULL when none was recorded), and its files'
+    ``backup_run_id`` and name."""
     import json
 
     by_run: dict[int, list[str]] = {}
@@ -84,7 +85,8 @@ def runs_from_rows(runs: Iterable[dict[str, Any]], files: Iterable[dict[str, Any
                 recorded = json.loads(str(row["rman_chain_json"]))
             except ValueError:
                 recorded = {"error": "its recorded chain does not read as JSON"}
-        pieces = recorded.get("pieces")
+        # A chain that could not be asked has no pieces, whatever list it carries (an empty one since 1.633).
+        pieces = None if recorded.get("error") else recorded.get("pieces")
         run_id = int(row["backup_run_id"])
         chosen.append(ChainRun(
             backup_run_id=run_id, level=str(row.get("level") or ""), ended_at=str(row.get("ended_at") or ""),

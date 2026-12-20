@@ -25,7 +25,7 @@ from dbabrain.metrics.storage import MetricStore
 from dbabrain.sla.compliance import validate_sla_policies
 from dbabrain.sla.models import SlaPolicy
 from dbabrain.sla.storage import SlaStore
-from conftest import metric_run
+from conftest import metric_run, whole
 
 BRIDGE = {"method": "api", "bridge_url": "http://192.0.2.99:8765/query"}
 WINDOW_END = "2026-12-07T07:00:00Z"
@@ -36,15 +36,17 @@ def _data_dir(tmp_path: Path) -> Path:
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     records = [
-        {"server_id": "SALES", "db_type": "sqlserver", "service_name": "app", "ip": "192.0.2.1", "enabled": True,
+        {"server_id": "SALES", "db_type": "sqlserver", "service_name": "app", "ip": "192.0.2.1", "active": True,
          "metrics": {"enabled": True}},
-        {"server_id": "ERP", "db_type": "sqlserver", "service_name": "app", "ip": "192.0.2.2", "enabled": True,
+        {"server_id": "ERP", "db_type": "sqlserver", "service_name": "app", "ip": "192.0.2.2", "active": True,
          "metrics": {"enabled": True}},
-        {"server_id": "LBR1", "db_type": "oracle", "service_name": "LBR", "ip": "192.0.2.3", "enabled": True,
+        {"server_id": "LBR1", "db_type": "oracle", "service_name": "LBR", "ip": "192.0.2.3", "active": True,
          "metrics": {"enabled": True}, "sql_access": dict(BRIDGE)},
-        {"server_id": "LBR2", "db_type": "oracle", "service_name": "LBR", "ip": "192.0.2.4", "enabled": True,
+        {"server_id": "LBR2", "db_type": "oracle", "service_name": "LBR", "ip": "192.0.2.4", "active": True,
          "metrics": {"enabled": True}, "sql_access": dict(BRIDGE)},
     ]
+    # Whole records (P4): the reader leaves out an instance that breaks its model.
+    records = [whole("db_instance", record) for record in records]
     (data_dir / "db_instances.json").write_text(json.dumps({"db_instances": records}), encoding="utf-8")
     return data_dir
 

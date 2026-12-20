@@ -62,7 +62,7 @@ def prepare(tmp_path):
     commands_path = tmp_path / "telegram_support_commands.json"
     write_echo_command(commands_path)
     write_json(tmp_path / "telegram_users.json", "telegram_users",
-               [{"user_id": "100", "user_type": 2, "status": "active"}])
+               [{"user_id": "100", "user_type": 2, "active": True}])
     write_json(tmp_path / "telegram_groups.json", "telegram_groups", [])
     message_id = insert_command_message(sqlite_path, "/spbot_report_hourly_metrics 192.0.2.116")
     return sqlite_path, commands_path, message_id

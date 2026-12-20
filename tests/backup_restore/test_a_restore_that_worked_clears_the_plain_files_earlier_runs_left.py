@@ -28,6 +28,7 @@ from conftest import run_restore_said
 from dbabrain.backup_restore import restore_by_id, restore_script, verified_cleanup
 from dbabrain.db import repository_encryption_store
 from dbabrain.db.backup_catalog import BackupCatalogStore
+from dbabrain.lib.integrity import RestoreIntegrity
 
 # Its restore targets are lab machines the tests do not list in an inventory; a target whose
 # environment nothing states is refused since 0.39.0 (D-39.6) - see tests/conftest.py.
@@ -210,8 +211,10 @@ def run(monkeypatch):
         job = SimpleNamespace(
             hash_timeout_seconds=3600, restore_id="R", db_type="sqlserver", server_id="SRC", target_server_id="TGT", env_secrets={},
             is_remote=True, label="R (sqlserver)", landing=landing_of("APP"), overwrite_existing=False,
-            integrity=None, tier=None, target_backup_dir=STAGE, cleanup_retention=86400,
-            restore_from="server", server_metadata=SimpleNamespace(enabled=False))
+            integrity=RestoreIntegrity(), tier=None, target_backup_dir=STAGE, cleanup_retention=86400,
+            restore_from="server", server_metadata=SimpleNamespace(enabled=False),
+            # Its action and its kind's match choose its list of steps (2.5.0, 2.2.0.5).
+            action="restore", oracle_restore_method="")
         said, deleted, asked = [], [], []
         monkeypatch.setattr(restore_script, "load_script_restores", lambda _p=None: [job])
         monkeypatch.setattr(restore_by_id, "_host_block", lambda j, **_: {"host": "h"})
@@ -225,7 +228,8 @@ def run(monkeypatch):
         monkeypatch.setattr(restore_script, "transfer_backup_to_target",
                             lambda *a, **k: dict(transferred or {"copied": 1, "bytes_copied": 100, "skipped": 0,
                                                                  **DECRYPTED}))
-        monkeypatch.setattr(restore_script, "prune_staged_backups", lambda *a, **k: {"pruned": 0})
+        monkeypatch.setattr(restore_script, "prune_staged_backups",
+                        lambda *a, **k: {"ran": True, "pruned": 0, "retention_seconds": 0})
 
         def find(job_, catalog, **kwargs):
             asked.append(kwargs)
@@ -263,7 +267,7 @@ def test_a_restore_that_worked_deletes_an_earlier_runs_plain_files_with_its_own_
     outcome, said, deleted, _asked, _messages = run(earlier=EARLIER)
 
     assert deleted == [[OWN, *EARLIER]]
-    lines = next(extra["flow_lines"] for phase, _m, extra in said if phase == "PLAIN_DONE")
+    lines = next(extra["flow_lines"] for phase, _m, extra in said if phase == "RESTORE_PLAIN_FILES_CLEARED_DONE")
     assert any("2 of 2 plain file(s) deleted on TGT" in line and "1 of them left by an earlier run" in line
                for line in lines)
     assert outcome["plain_deleted"]["earlier_runs"] == 1
@@ -273,7 +277,7 @@ def test_a_restore_that_failed_looks_for_nothing_and_deletes_nothing(run):
     outcome, said, deleted, asked, _messages = run(fail=True, earlier=EARLIER)
 
     assert outcome is None and deleted == [] and asked == []
-    assert not [phase for phase, *_ in said if phase.startswith("PLAIN")]
+    assert not [phase for phase, *_ in said if phase.startswith("RESTORE_PLAIN")]
 
 
 def test_a_catalog_that_cannot_be_read_leaves_the_restore_done_and_its_own_files_deleted(run):
@@ -291,9 +295,9 @@ def test_a_plain_copy_from_a_source_never_encrypted_is_deleted_too(run):
                  "restore_run_id": None}]
     outcome, said, deleted, asked, _messages = run(
         earlier=this_run, transferred={"copied": 1, "bytes_copied": 900, "skipped": 0, "encrypted": False,
-                                       "files": [{"path": "APP/FULL/F.bak", "size_bytes": 900}]})
+                                       "files": [{"path": "APP/FULL/F.bak", "size_bytes": 900, "sha256": B}]})
 
     assert deleted == [this_run]
     assert asked == [{"exclude_paths": set()}]
-    done = next(message for phase, message, _e in said if phase == "PLAIN_DONE")
+    done = next(message for phase, message, _e in said if phase == "RESTORE_PLAIN_FILES_CLEARED_DONE")
     assert "1 of 1 plain file(s) deleted on TGT" in done

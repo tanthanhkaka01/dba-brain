@@ -8,7 +8,7 @@ param(
   [string]$GuestPassword = $null,
   [switch]$SkipReboot,
 
-  # JSON object mapping VM name to its current DHCP IP, e.g. '{"rac01":"192.168.18.141","rac02":"192.168.18.135"}'
+  # JSON object mapping VM name to its current DHCP IP, e.g. '{"rac01":"192.0.2.141","rac02":"192.0.2.135"}'
   # When provided, identity fix runs over SSH (plink) instead of VMware Tools.
   [string]$CurrentIpMapJson = $null,
 

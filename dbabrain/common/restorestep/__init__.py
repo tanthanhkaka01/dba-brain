@@ -1,8 +1,8 @@
 """Restoring one named backup file: full, then diff, then log — the caller drives the chain.
 
-The caller decides the chain; these apply it one file at a time - the drills through
-`restore-by-id`, having chosen each file with `list-backup-files`, and the nightly SMB restore
-(`restore-latest`), having chosen them off its staged share. Each asks for exactly that file. That is the API a recovery actually needs — an operator recovering to a moment wants
+The caller decides the chain; these apply it one file at a time - `restore-by-id`, having chosen
+each file by LSN from the backup catalog and read it with `list-backup-files` (the share-driven
+`restore-latest`, which chose by names on its staged share, went in 2.2.0). Each asks for exactly that file. That is the API a recovery actually needs — an operator recovering to a moment wants
 to see each step land before deciding the next, not hand over a directory and hope.
 
 **The three engines do not mean the same thing by "restore one file", and the difference is not
@@ -28,6 +28,7 @@ from dbabrain.lib import errors
 from typing import Any
 # Re-exported: the vocabulary itself lives in dbabrain/lib/backup_kinds.py, once.
 from dbabrain.lib.backup_kinds import DIFF, FULL, LOG  # noqa: F401
+from dbabrain.lib.declared import declared
 
 LEVELS = (FULL, DIFF, LOG)
 
@@ -57,6 +58,7 @@ def stated_seconds(request: dict[str, Any], field: str, *, what: str) -> int:
     return value
 
 
+@declared(answers="output_restore_step")
 def restore_step(level: str, request: dict[str, Any]) -> dict[str, Any]:
     """Apply one backup at ``level``. Dispatches on ``db_type``."""
     if level not in LEVELS:

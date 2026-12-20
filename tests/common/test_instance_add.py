@@ -20,6 +20,7 @@ import json
 
 import pytest
 
+from conftest import machine
 from dbabrain.common import instance_admin
 from dbabrain.lib import secret_text as _secret_text
 
@@ -49,8 +50,8 @@ def _secrets(root):
 def test_one_call_writes_the_inventory_the_credential_and_the_secret(tmp_path):
     root = _root(tmp_path)
     answer = instance_admin.add_instance(
-        {"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab",
-         "username": "sa", "password": "s3cret"},
+        machine({"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab",
+         "username": "sa", "password": "s3cret"}),
         data_dir=root, key=KEY)
 
     assert _instances(root)[0]["server_id"] == "LAB-1"
@@ -67,22 +68,23 @@ def test_the_next_steps_it_answers_are_commands_that_run(tmp_path):
 
     root = _root(tmp_path)
     answer = instance_admin.add_instance(
-        {"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab",
-         "username": "sa", "password": "s3cret"},
+        machine({"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab",
+         "username": "sa", "password": "s3cret"}),
         data_dir=root, key=KEY)
 
     words = set(top.APPS) | set(top.ALIASES)
     for line in answer["next"]:
         assert line.split()[0] == "dbabrain" and line.split()[1] in words, line
-    assert any("check-secret" in line and answer["password_ref"] in line for line in answer["next"])
+    # It named the ref until ORD 535 P15 - in quoted JSON PowerShell 5.1 breaks; '{}' signs in with every login.
+    assert "dbabrain common check-secret '{}'" in answer["next"]
     assert not any("run-sql" in line for line in answer["next"])
 
 
 def test_the_password_is_never_written_in_the_clear(tmp_path):
     root = _root(tmp_path)
     instance_admin.add_instance(
-        {"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab",
-         "username": "sa", "password": "s3cret"},
+        machine({"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab",
+         "username": "sa", "password": "s3cret"}),
         data_dir=root, key=KEY)
 
     # Not in any file this command touched, and no plaintext store was created on the way.
@@ -95,8 +97,8 @@ def test_the_password_is_never_written_in_the_clear(tmp_path):
 def test_the_credential_name_is_derived_so_the_three_files_cannot_disagree(tmp_path):
     root = _root(tmp_path)
     answer = instance_admin.add_instance(
-        {"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab",
-         "username": "sa", "password": "x"},
+        machine({"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab",
+         "username": "sa", "password": "x"}),
         data_dir=root, key=KEY)
 
     name = answer["credential_name"]
@@ -117,8 +119,9 @@ def test_the_port_defaults_per_engine_rather_than_to_one_number(tmp_path):
             # db_name only matters to postgresql/mysql, which refuse without one; the other two
             # ignore it, so passing it everywhere keeps this test about the port. Oracle states its
             # service, as it must (rules R50).
-            {"server_id": f"T-{db_type}", "db_type": db_type, "ip": "192.0.2.10", "site": "LAB", "environment": "lab",
-             "db_name": "postgres", **({"service_name": "FREEPDB1"} if db_type == "oracle" else {})},
+            machine({"server_id": f"T-{db_type}", "db_type": db_type, "ip": "192.0.2.10", "site": "LAB",
+                     "environment": "lab", "db_name": "postgres",
+                     **({"service_name": "FREEPDB1"} if db_type == "oracle" else {})}),
             data_dir=root, key=KEY)
         assert _instances(root)[0]["port"] == port
 
@@ -126,7 +129,7 @@ def test_the_port_defaults_per_engine_rather_than_to_one_number(tmp_path):
 def test_an_explicit_port_wins(tmp_path):
     root = _root(tmp_path)
     instance_admin.add_instance(
-        {"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab", "port": 1453},
+        machine({"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab", "port": 1453}),
         data_dir=root, key=KEY)
     assert _instances(root)[0]["port"] == 1453
 
@@ -136,9 +139,9 @@ def test_unknown_fields_are_passed_through_rather_than_dropped(tmp_path):
     # is a target whose OS metrics never run.
     root = _root(tmp_path)
     instance_admin.add_instance(
-        {"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab",
+        machine({"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab",
          "major_version": 16, "service_name": "MSSQL", "platform": "linux",
-         "cmd_access": {"method": "ssh", "auth_type": "password"}},
+         "cmd_access": {"method": "ssh", "auth_type": "password"}}),
         data_dir=root, key=KEY)
     record = _instances(root)[0]
     assert record["major_version"] == 16
@@ -147,7 +150,7 @@ def test_unknown_fields_are_passed_through_rather_than_dropped(tmp_path):
 
 def test_a_duplicate_server_id_is_refused_rather_than_overwritten(tmp_path):
     root = _root(tmp_path)
-    payload = {"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab"}
+    payload = machine({"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab"})
     instance_admin.add_instance(dict(payload), data_dir=root, key=KEY)
     with pytest.raises(instance_admin.InstanceAdminError) as excinfo:
         instance_admin.add_instance(dict(payload), data_dir=root, key=KEY)
@@ -158,10 +161,10 @@ def test_a_duplicate_server_id_is_refused_rather_than_overwritten(tmp_path):
 def test_replace_overwrites_exactly_one_record(tmp_path):
     root = _root(tmp_path)
     instance_admin.add_instance(
-        {"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab"},
+        machine({"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab"}),
         data_dir=root, key=KEY)
     instance_admin.add_instance(
-        {"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.99", "site": "LAB", "environment": "lab", "replace": True},
+        machine({"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.99", "site": "LAB", "environment": "lab", "replace": True}),
         data_dir=root, key=KEY)
     assert len(_instances(root)) == 1
     assert _instances(root)[0]["ip"] == "192.0.2.99"
@@ -172,6 +175,25 @@ def test_a_missing_required_field_names_all_of_them(tmp_path):
     with pytest.raises(instance_admin.InstanceAdminError) as excinfo:
         instance_admin.add_instance({"server_id": "LAB-1"}, data_dir=root, key=KEY)
     assert "db_type" in str(excinfo.value) and "ip" in str(excinfo.value)
+
+
+def test_a_postgresql_record_without_its_database_is_refused_and_nothing_stands_in(tmp_path):
+    """ORD 535 F02 (2026-12-14): the help said `database_name` was REQUIRED and, in the same breath, that without it
+    the connection "falls back to service_name, or to the server_id" - a fallback the operator rules out. Neither
+    half of the code does that: this command refuses the record, and a hand-written one is refused at connection
+    (R50). The help now says so, and this holds both the refusal and the sentence."""
+    root = _root(tmp_path)
+    with pytest.raises(instance_admin.InstanceAdminError) as excinfo:
+        instance_admin.add_instance(
+            {"server_id": "LAB-PG", "db_type": "postgresql", "ip": "192.0.2.20", "port": 5432, "site": "LAB",
+             "environment": "lab", "username": "monitor", "password": "x"},
+            data_dir=root, key=KEY)
+    assert "database_name" in str(excinfo.value)
+    # P14 (the tanthanhkaka02 run): the refusal itself still said "falls back to the server_id" after F02.
+    assert "falls back" not in str(excinfo.value) and "nothing is taken in its place" in str(excinfo.value)
+    assert _instances(root) == []
+    assert "falls back" not in instance_admin.USAGE
+    assert "nothing is taken in its place" in " ".join(instance_admin.USAGE.split())
 
 
 def test_a_username_with_no_secret_at_all_is_refused(tmp_path):
@@ -197,8 +219,8 @@ def test_giving_both_a_password_and_a_ref_is_refused(tmp_path):
 def test_an_existing_ref_is_pointed_at_rather_than_re_stored(tmp_path):
     root = _root(tmp_path)
     answer = instance_admin.add_instance(
-        {"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab",
-         "username": "sa", "password_ref": "SHARED_MONITOR_PW"},
+        machine({"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab",
+         "username": "sa", "password_ref": "SHARED_MONITOR_PW"}),
         data_dir=root, key=KEY)
     assert answer["password_stored_encrypted"] is False
     assert _credentials(root)[0]["credentials"][0]["password_ref"] == "SHARED_MONITOR_PW"
@@ -225,12 +247,12 @@ def test_a_wrong_passphrase_refuses_rather_than_replacing_the_store(tmp_path):
     # the next connection attempt.
     root = _root(tmp_path)
     instance_admin.add_instance(
-        {"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab",
-         "username": "sa", "password": "first"}, data_dir=root, key=KEY)
+        machine({"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab",
+         "username": "sa", "password": "first"}), data_dir=root, key=KEY)
     with pytest.raises(instance_admin.InstanceAdminError) as excinfo:
         instance_admin.add_instance(
-            {"server_id": "LAB-2", "db_type": "sqlserver", "ip": "192.0.2.11", "site": "LAB", "environment": "lab",
-             "username": "sa", "password": "second"}, data_dir=root, key="wrong-passphrase")
+            machine({"server_id": "LAB-2", "db_type": "sqlserver", "ip": "192.0.2.11", "site": "LAB", "environment": "lab",
+             "username": "sa", "password": "second"}), data_dir=root, key="wrong-passphrase")
     assert "could not be opened" in str(excinfo.value)
     assert _secrets(root)["MSSQL_LAB_1_MONITOR"] == "first"
     # The secret is stored before the login is filed, so the refused one left no login behind.
@@ -240,11 +262,11 @@ def test_a_wrong_passphrase_refuses_rather_than_replacing_the_store(tmp_path):
 def test_a_second_target_keeps_the_first_one_s_secret(tmp_path):
     root = _root(tmp_path)
     instance_admin.add_instance(
-        {"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab",
-         "username": "sa", "password": "one"}, data_dir=root, key=KEY)
+        machine({"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab",
+         "username": "sa", "password": "one"}), data_dir=root, key=KEY)
     instance_admin.add_instance(
-        {"server_id": "LAB-2", "db_type": "postgresql", "ip": "192.0.2.11", "site": "LAB", "environment": "lab",
-         "db_name": "postgres", "username": "postgres", "password": "two"},
+        machine({"server_id": "LAB-2", "db_type": "postgresql", "ip": "192.0.2.11", "site": "LAB", "environment": "lab",
+         "db_name": "postgres", "username": "postgres", "password": "two"}),
         data_dir=root, key=KEY)
     secrets = _secrets(root)
     assert secrets["MSSQL_LAB_1_MONITOR"] == "one"
@@ -252,13 +274,23 @@ def test_a_second_target_keeps_the_first_one_s_secret(tmp_path):
     assert len(_instances(root)) == 2
 
 
-def test_a_target_with_no_login_is_allowed_and_writes_no_credential(tmp_path):
-    # Some targets are reached with a credential configured elsewhere; registering the machine is
-    # still worth doing on its own.
+def test_an_engine_with_no_login_is_refused_and_an_inactive_one_writes_no_credential(tmp_path):
+    # Until 2.2 a target with no login was registered, "reached with a credential configured elsewhere" - and
+    # every connection to it then failed at the scan, not here. A database is reached with its default login, so
+    # an active engine record states one (1.604, rules R59): refused, named, nothing written.
+    from dbabrain.lib import instance_fields
+
     root = _root(tmp_path)
-    answer = instance_admin.add_instance(
-        {"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab"},
-        data_dir=root, key=KEY)
+    request = machine({"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB",
+                       "environment": "lab"})
+    del request["default_credential_name"]
+    assert instance_fields.term("default_credential_name", request) == instance_fields.REQUIRED
+    with pytest.raises(instance_admin.InstanceAdminError, match="default_credential_name"):
+        instance_admin.add_instance(dict(request), data_dir=root, key=KEY)
+    assert _instances(root) == [] and _credentials(root) == []
+
+    # Switched off, it is kept for later with no login, and held to it when switched on.
+    answer = instance_admin.add_instance({**request, "active": False}, data_dir=root, key=KEY)
     assert answer["credential_name"] == ""
     assert _credentials(root) == []
     assert "default_credential_name" not in _instances(root)[0]
@@ -281,8 +313,8 @@ def test_the_command_is_registered_and_listed():
 def _registered(tmp_path):
     root = _root(tmp_path)
     instance_admin.add_instance(
-        {"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab", "port": 1433,
-         "username": "monitor", "password": "first"}, data_dir=root, key=KEY)
+        machine({"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab", "port": 1433,
+         "username": "monitor", "password": "first"}), data_dir=root, key=KEY)
     return root
 
 
@@ -380,7 +412,7 @@ def test_an_existing_second_login_is_overwritten_only_with_replace(tmp_path):
 def test_keep_default_false_is_an_ordinary_registration_and_not_written_on_the_record(tmp_path):
     root = _root(tmp_path)
     instance_admin.add_instance(
-        {"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab", "keep_default": False},
+        machine({"server_id": "LAB-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB", "environment": "lab", "keep_default": False}),
         data_dir=root, key=KEY)
     assert "keep_default" not in _instances(root)[0]
 
@@ -398,3 +430,31 @@ def test_the_command_says_a_login_was_added_not_that_the_server_was_registered(t
     cli._instance_add_command([json.dumps(_second_login()), "--key", KEY])
     message = json.loads(capsys.readouterr().out)["message"]
     assert message.startswith("added login MSSQL_LAB_1_DBA on LAB-1, beside its default")
+
+
+def test_the_next_steps_read_the_same_on_powershell_and_a_missing_version_is_said(tmp_path):
+    """ORD 535 P15 and P17 (the tanthanhkaka02 run). `next` named the ref in single-quoted JSON with double quotes
+    inside - PowerShell 5.1 drops them, so the first command after adding a server failed. And a record without
+    major_version was collected with a guessed variant: the pre-17 checkpoint query on PostgreSQL 18. Now the answer
+    says, when the record is written, that the version-split metrics wait for it."""
+    root = _root(tmp_path)
+    base = {"server_id": "LAB-PG", "db_type": "postgresql", "ip": "192.0.2.20", "port": 5432, "site": "LAB",
+            "environment": "lab", "database_name": "postgres", "username": "monitor", "password": "x"}
+    # An active record without its version is refused since 2.2 (1.604, rules R59); an inactive one is still
+    # written, and the answer still says what waits for the version.
+    answer = instance_admin.add_instance({**base, "active": False}, data_dir=root, key=KEY)
+    assert not [step for step in answer["next"] if "'" in step and '"' in step]
+    assert len(answer["warnings"]) == 1 and "major_version" in answer["warnings"][0]
+    answer = instance_admin.add_instance(machine({**base, "major_version": 18, "replace": True}), data_dir=root, key=KEY)
+    assert answer["warnings"] == []
+
+
+def test_the_help_reads_in_whole_groups():
+    """ORD 535 P13 (the tanthanhkaka02 run): the help cut a sentence ("... the same warnings apply here as in the")
+    with the database_name block and ended it on the last line, and put the login fields under the host paragraph.
+    The fields, the login, the changes and the host now read as groups, each sentence whole."""
+    usage = instance_admin.USAGE
+    assert "as in the\n" not in usage and "Three fields fail" not in usage
+    assert usage.index("database_name  REQUIRED") < usage.index("The login") < usage.index("Changing what is there") \
+        < usage.index('db_type "host"')
+    assert "never asks for a password" in usage

@@ -38,8 +38,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import landing_of
+from conftest import landing_of, no_repository
 from dbabrain.backup_restore import events, restore_by_id, restore_script, workflow
+from dbabrain.backup_restore.server_metadata import ServerMetadataPlan
 from dbabrain.common import backup_copy
 from dbabrain.lib import restore_space
 from dbabrain.lib.integrity import RestoreIntegrity
@@ -48,16 +49,19 @@ from dbabrain.lib.integrity import RestoreIntegrity
 # environment nothing states is refused since 0.39.0 (D-39.6) - see tests/conftest.py.
 pytestmark = pytest.mark.usefixtures("restore_targets_are_lab")
 
-# The eleven steps since 0.40.0 (1.375), as the workflow calls and says them - 1 and 11 are its
-# caller's: 2 copy, 3 metadata before, 4 certificate, 5/6 each full and diff a start and a done, 7 each
-# log, 8 the check, 9 metadata after, 10 the plain files; a step that does not apply said, with why.
-SUCCESS = ["COPY_START", "COPY_DONE", "METADATA_DONE", "CERT_DONE", "DIFF_START", "DIFF_DONE", "STEP_SKIP",
-           "CHECK_START", "CHECK_DONE", "METADATA_DONE", "PLAIN_DONE"]
+# The rows of the kind's list since 2.5.0 (2.2.0.5), as the workflow runs and says them - the last is its caller's:
+# a PostgreSQL restore is 1 started, 2 copy, 3 metadata before (off: the entry's server_metadata.enabled), 4 its
+# chain - a start and a done per operation -, 5 the check, 6 metadata after (off), 7 the plain files. Each phase is
+# the row's step function and the event.
+SUCCESS = ["START", "RESTORE_COPY_START", "RESTORE_COPY_DONE", "RESTORE_METADATA_BEFORE_SKIP", "RESTORE_CHAIN_START",
+           "RESTORE_CHAIN_DONE", "RESTORE_CHECK_START", "RESTORE_CHECK_DONE", "RESTORE_METADATA_AFTER_SKIP",
+           "RESTORE_PLAIN_FILES_CLEARED_DONE"]
 
 
 def _job(db_type="postgresql", *, remote=True, metadata=False):
     return SimpleNamespace(
-        restore_id="LAB_A_TO_B", db_type=db_type, label=f"LAB_A_TO_B ({db_type})",
+        restore_id="LAB_A_TO_B", db_type=db_type, label=f"LAB_A_TO_B ({db_type})", action="restore",
+        oracle_restore_method="rman" if db_type == "oracle" else "",
         server_id="LAB-192-0-2-49", target_server_id="LAB-192-0-2-50",
         target_container="PG_LAB_B", is_remote=remote, env={}, env_secrets={},
         backup_dir="/b/PG_LAB_A", source_backup_host_dir="/b/PG_LAB_A",
@@ -68,7 +72,7 @@ def _job(db_type="postgresql", *, remote=True, metadata=False):
         integrity=RestoreIntegrity(copy_retry_interval_seconds=0),
         # What a SQL Server entry states it restores (1.362): every database of the folder.
         landing=landing_of(),
-        server_metadata=SimpleNamespace(enabled=metadata))
+        server_metadata=ServerMetadataPlan(enabled=metadata, phases=("pre-database", "post-database")))
 
 
 PG_PLAN = [
@@ -116,7 +120,7 @@ def drill(monkeypatch):
         monkeypatch.setattr(restore_script, "transfer_backup_to_target", transfer)
         monkeypatch.setattr(restore_script, "prune_staged_backups",
                             lambda *a, **k: state["calls"].append(("prune",))
-                            or {"pruned": 4, "retention_seconds": 259200})
+                            or {"ran": True, "pruned": 4, "retention_seconds": 259200})
         monkeypatch.setattr(restore_script, "replay_metadata_phase", replay)
         monkeypatch.setattr(restore_by_id, "_execute", execute)
         request = {"restore_id": job.restore_id,
@@ -125,8 +129,7 @@ def drill(monkeypatch):
         monkeypatch.setattr(workflow, "emit_backup_restore_event",
                             lambda **k: state["events"].append((k["phase"], k["message"])))
         say = workflow._RestoreSay(app_config=None, logger=None, notify=None, metadata={},
-                                   restore_id=job.restore_id, engine=job.db_type, target=job.target_server_id,
-                                   source=job.server_id)
+                                   restore_id=job.restore_id, target=job.target_server_id, source=job.server_id)
         return workflow.run_restore_by_id(request, say=say)
 
     run.state = state
@@ -162,17 +165,19 @@ def test_the_delete_runs_after_the_verify_and_not_inside_the_copy(drill):
 def test_an_in_place_restore_has_no_copy_and_no_delete(drill):
     drill(_job(remote=False))
 
-    # Step 2 said as not applying: the target reads the source's own folder.
-    assert _phases(drill) == ["STEP_SKIP", "METADATA_DONE", "CERT_DONE", "DIFF_START", "DIFF_DONE", "STEP_SKIP",
-                              "CHECK_START", "CHECK_DONE", "METADATA_DONE"]
-    assert "2. Copy: none" in drill.state["events"][0][1]
+    # The copy and the plain files said as having nothing to act on: the target reads the source's own folder.
+    assert _phases(drill) == ["START", "RESTORE_COPY_SKIP", "RESTORE_METADATA_BEFORE_SKIP", "RESTORE_CHAIN_START",
+                              "RESTORE_CHAIN_DONE", "RESTORE_CHECK_START", "RESTORE_CHECK_DONE",
+                              "RESTORE_METADATA_AFTER_SKIP", "RESTORE_PLAIN_FILES_CLEARED_SKIP"]
+    assert "2. Copy to LAB-192-0-2-50: none" in drill.state["events"][1][1]
+    assert "reads the source's own folder" in drill.state["events"][1][1]
 
 
 def test_a_failed_copy_stops_at_copy_start(drill):
     with pytest.raises(RuntimeError, match="not writable"):
         drill(_job(), copy_fails=True)
 
-    assert _phases(drill) == ["COPY_START"]
+    assert _phases(drill) == ["START", "RESTORE_COPY_START"]
     assert drill.state["ops"] == []
 
 
@@ -180,7 +185,8 @@ def test_a_failed_restore_step_stops_before_the_verify_and_deletes_nothing(drill
     with pytest.raises(restore_by_id.RestoreByIdError, match="RMAN-06054"):
         drill(_job(), fail_op="restore-diff")
 
-    assert _phases(drill) == ["COPY_START", "COPY_DONE", "METADATA_DONE", "CERT_DONE", "DIFF_START"]
+    assert _phases(drill) == ["START", "RESTORE_COPY_START", "RESTORE_COPY_DONE", "RESTORE_METADATA_BEFORE_SKIP",
+                              "RESTORE_CHAIN_START"]
     assert ("prune",) not in drill.state["calls"]
 
 
@@ -188,8 +194,8 @@ def test_a_failed_verify_is_announced_then_fails_the_run_and_deletes_nothing(dri
     with pytest.raises(restore_by_id.RestoreByIdError, match="1 of 2 database"):
         drill(_job(), verify_ok=False)
 
-    assert _phases(drill)[-2:] == ["CHECK_START", "CHECK_ERROR"]
-    assert "2 database(s) checked, 1 unusable" in _said(drill, "CHECK_ERROR")
+    assert _phases(drill)[-2:] == ["RESTORE_CHECK_START", "RESTORE_CHECK_ERROR"]
+    assert "2 database(s) checked, 1 unusable" in _said(drill, "RESTORE_CHECK_ERROR")
     assert ("prune",) not in drill.state["calls"]
 
 
@@ -198,9 +204,11 @@ def test_instance_metadata_is_replayed_before_the_databases_and_after_them(drill
         {"op": "restore-full", "request": {"database_name": "APPDB", "backup_path": "/b/APPDB_FULL.bak"}},
         {"op": "verify-restore", "request": {}}])
 
-    assert _phases(drill) == ["COPY_START", "COPY_DONE", "METADATA_DONE", "CERT_DONE", "FULL_START", "FULL_DONE",
-                              "STEP_SKIP", "STEP_SKIP", "CHECK_START", "CHECK_DONE", "METADATA_DONE", "PLAIN_DONE"]
-    assert "3. Instance metadata before the restore done" in _said(drill, "METADATA_DONE")
+    assert _phases(drill) == ["START", "RESTORE_COPY_START", "RESTORE_COPY_DONE", "RESTORE_METADATA_BEFORE_DONE",
+                              "RESTORE_ENCRYPTION_KEY_SKIP", "RESTORE_FULL_START", "RESTORE_FULL_DONE",
+                              "RESTORE_DIFF_SKIP", "RESTORE_LOG_SKIP", "RESTORE_CHECK_START", "RESTORE_CHECK_DONE",
+                              "RESTORE_METADATA_AFTER_DONE", "RESTORE_PLAIN_FILES_CLEARED_DONE"]
+    assert "3. Instance metadata before the restore done" in _said(drill, "RESTORE_METADATA_BEFORE_DONE")
     assert [c for c in drill.state["calls"] if c[0] == "metadata"] == [
         ("metadata", "pre-database"), ("metadata", "post-database")]
 
@@ -208,35 +216,37 @@ def test_instance_metadata_is_replayed_before_the_databases_and_after_them(drill
 def test_no_post_database_metadata_after_a_restore_that_failed(drill):
     with pytest.raises(restore_by_id.RestoreByIdError):
         drill(_job("sqlserver", metadata=True), fail_op="restore-full", plan=[
-            {"op": "restore-full", "request": {"database_name": "APPDB"}}])
+            {"op": "restore-full", "request": {"database_name": "APPDB", "backup_path": "/b/APPDB_FULL.bak"}}])
 
     assert [c for c in drill.state["calls"] if c[0] == "metadata"] == [("metadata", "pre-database")]
 
 
-@pytest.mark.parametrize("engine, reason", [
-    ("postgresql", "inside the physical backup"), ("oracle", "inside the physical backup"),
-    ("sqlserver", "server_metadata is off for this entry")])
-def test_an_entry_without_metadata_says_why_once(drill, engine, reason):
-    drill(_job(engine))
+@pytest.mark.parametrize("engine", ["postgresql", "oracle", "sqlserver"])
+def test_an_entry_without_metadata_says_why_once(drill, engine):
+    drill(_job(engine), plan=PG_PLAN if engine == "postgresql" else [
+        {"op": "restore-full", "request": {"database_name": "APPDB", "backup_path": "/b/APPDB_FULL.bak"}},
+        {"op": "verify-restore", "request": {}}])
 
-    # With no metadata there is still a message, before and after (the operator, 2026-11-15).
-    said = [message for phase, message in drill.state["events"] if phase == "METADATA_DONE"]
-    assert len(said) == 2 and all("not restored" in m and reason in m for m in said)
+    # With no metadata there is still a message, before and after (the operator, 2026-11-15) - since 2.5.0 the
+    # step switched off, with the entry's field that does it.
+    said = [message for phase, message in drill.state["events"] if phase.startswith("RESTORE_METADATA")]
+    assert len(said) == 2 and all(": off" in m and "server_metadata.enabled is false" in m for m in said)
 
 
 # --------------------------------------------------------------------------- #
 # What the messages say
 # --------------------------------------------------------------------------- #
-def test_each_step_names_what_goes_in_and_the_first_to_which_point(drill, monkeypatch):
+def test_each_step_names_what_goes_in(drill):
     drill(_job())
-    assert "base backup 20260925T0047Z_FULL + 1 incremental(s), then WAL replay" in _said(drill, "DIFF_START")
 
-    said = []
-    monkeypatch.setattr(workflow, "emit_backup_restore_event", lambda **k: said.append(k["message"]))
-    workflow._RestoreSay(app_config=None, logger=None, notify=None, metadata={}, restore_id="R", engine="postgresql",
-                         target="B").started(source="A", moment="2026-09-25 08:23:46 +08:00", copy_only=False,
-                                             from_repository=False, remote=True)
-    assert said[0].startswith("1. Restore process started") and "to 2026-09-25 08:23:46 +08:00" in said[0]
+    assert "base backup 20260925T0047Z_FULL + 1 incremental(s), then WAL replay" in _said(drill, "RESTORE_CHAIN_START")
+
+
+def test_step_1_says_the_moment_the_restore_goes_to(drill):
+    drill(_job(), point_in_time="2026-09-25 08:23:46 +08:00")
+
+    assert _said(drill, "START").startswith("1. Restore process started")
+    assert "to 2026-09-25 " in _said(drill, "START")
 
 
 def test_a_sql_server_plan_is_named_per_database_and_oracle_by_its_duplicate():
@@ -244,9 +254,10 @@ def test_a_sql_server_plan_is_named_per_database_and_oracle_by_its_duplicate():
         {"op": "restore-full", "request": {"database_name": "APPDB", "backup_path": "/b/APPDB_FULL.bak"}},
         {"op": "restore-log", "request": {"database_name": "APPDB", "backup_paths": ["/b/1.trn", "/b/2.trn"]}},
     ]) == "APPDB: full APPDB_FULL.bak + 2 log(s)"
-    assert "RMAN DUPLICATE of FREE from /stage/ora" in restore_by_id._plan_summary([
-        {"op": "restore-full", "request": {"mode": "duplicate", "oracle_sid": "FREE",
-                                           "backup_location": "/stage/ora"}}])
+    assert "RMAN DUPLICATE of PRIDB1 on SRC onto FREE on TGT from /stage/ora" in restore_by_id._plan_summary([
+        {"op": "restore-full", "request": {"mode": "duplicate", "oracle_sid": "FREE", "backup_location": "/stage/ora"},
+         "duplicated": {"of": {"server_id": "SRC", "oracle_sid": "PRIDB1"},
+                        "onto": {"server_id": "TGT", "oracle_sid": "FREE"}}}])
 
 
 def test_a_step_without_a_named_path_is_described_not_indexed():
@@ -277,6 +288,18 @@ def test_a_step_event_leads_with_its_own_message():
 # --------------------------------------------------------------------------- #
 # Each step is its own common.cli command
 # --------------------------------------------------------------------------- #
+def _chain_read_by_position(monkeypatch, include):
+    """Since 2.2.0 (1.592) a PostgreSQL copy states the chain the catalog's LSNs name - held by
+    tests/lib/test_a_restore_copies_the_chain_its_positions_name.py; here it is given."""
+    from dbabrain.backup_restore import restore_script as _rs
+    from dbabrain.lib.restore.position_chain import Chosen
+
+    chosen = Chosen(engine="postgresql", include=tuple(include), paths=(), members=("F",), logs=0,
+                    first_log="", last_log="", reached=False, said="read by position")
+    monkeypatch.setattr(_rs, "_position_chain", lambda *_a, **_k: chosen)
+    return chosen
+
+
 def test_the_copy_is_a_plan_a_staging_a_copy_and_its_times_and_the_delete_starts_with_a_listing(monkeypatch):
     """The plan (0.34.0, 1.213b) is how the checksum gate learns the files before any moves; it
     reads the chain as well since 0.38.0, where `backup-chain` was a command of its own."""
@@ -310,6 +333,7 @@ def test_the_copy_is_a_plan_a_staging_a_copy_and_its_times_and_the_delete_starts
     monkeypatch.setattr(restore_script.common_cli, "run", run)
     monkeypatch.setattr(restore_script, "_ssh_login",
                         lambda target, **k: {"host": target.host, "username": "u", "password": "p"})
+    _chain_read_by_position(monkeypatch, ["base/F", "wal/"])
     job = _job()
     source = SimpleNamespace(host="192.0.2.49", container_name="PG_LAB_A")
     target = SimpleNamespace(host="192.0.2.50", container_name="")
@@ -319,15 +343,14 @@ def test_the_copy_is_a_plan_a_staging_a_copy_and_its_times_and_the_delete_starts
     pruned = restore_script.prune_staged_backups(job, target=target)
 
     assert [c for c, _ in called] == [
-        "prepare-staging",                      # the plan: the chain and the files, from the source alone
+        "prepare-staging",                      # the plan: the files of the chain, from the source alone
         "file-checksum", "file-checksum",       # the gate: the source, then what the target holds
         "prepare-staging", "copy-files", "finish-staging",
         "file-checksum",                        # the copy proven on the target
         "list-files"]                           # the delete, asked for after the restore
     plan, staged, copy, finish, listing = (called[index][1] for index in (0, 3, 4, 5, 7))
     assert plan["plan_only"] is True and "plan_only" not in staged
-    assert plan["chain"] == {"db_type": "postgresql", "backup_dir": "/b/PG_LAB_A", "container": "PG_LAB_A",
-                             "point_in_time": "2026-09-25 08:23:46 +08:00"}
+    assert plan["include"] == ["base/F", "wal/"] and "chain" not in plan
     assert staged["include"] == ["base/F", "wal/"] and staged["replace"] == ["wal/0001"]
     assert staged["source"]["host"] == "192.0.2.49" and staged["target"]["host"] == "192.0.2.50"
     assert [(one["source"], one["target"], one["size_bytes"], one["sha256"]) for one in copy["files"]] == [
@@ -406,10 +429,10 @@ def test_a_backup_reports_start_then_its_end_or_its_error_with_the_reason(monkey
 
     emitted = []
     job = backup_module.BackupJob(
-        backup_id="PG_LAB_A_DB", job="database_full", db_type="postgresql",
+        backup_id="PG_LAB_A_DB", job="database_full", level="full", db_type="postgresql",
         server_id="LAB-192-0-2-49", script="assets/backup/postgresql/pg_basebackup_database.sh",
         backup_dir="/b/PG_LAB_A", cleanup_retention=259200, time_window=TimeWindow(),
-        server_metadata=ServerMetadataPlan())
+        server_metadata=ServerMetadataPlan(), offload=no_repository())
     monkeypatch.setattr(backup_module, "DbaBrainStore", _Store)
     _emit = lambda **k: emitted.append(k)
     monkeypatch.setattr(backup_module, "emit_backup_restore_event", _emit)
@@ -547,3 +570,27 @@ def test_the_skip_names_the_node_that_writes_the_bundle_and_the_command_that_exp
     assert report["status"] == "SKIPPED"
     assert "server_metadata.enabled too" not in line
     assert "export-instance-bundle" in report["error"] and "inactive" in report["error"]
+
+
+def test_a_postgresql_restore_with_incrementals_is_one_step_named_by_its_types(drill):
+    """The operator, 2026-12-16: the START line listed "5 full", 3 and 4 each said "none", and 5 said nothing - the
+    base backup is combined with its incrementals and restored as 6.1, and the record could not tell that from a
+    step missed. Since 2.5.0 a PostgreSQL restore's kind has one chain step, named by the types it applies."""
+    drill(_job())
+
+    assert _said(drill, "RESTORE_CHAIN_START").startswith("4.1 Restore FULL_BASE + INCR_BASE")
+    assert "4 Restore FULL_BASE + INCR_BASE" in _said(drill, "START")
+
+
+def test_a_postgresql_step_states_its_finish_times_in_utc_beside_its_stop():
+    """The operator, 2026-12-16: "backups finished 2026-12-13 01:06:53 .. 2026-12-16 14:07:47" was the +07
+    repository host's clock with no zone, beside "stopped at 2026-12-14 11:17:39 +00:00"."""
+    from dbabrain.backup_restore import restore_by_id
+
+    step = {"op": "restore-diff", "request": {"stopat": "2026-12-14 11:17:39 +00:00"},
+            "chain": [{"path": "/r/F", "finished_at": "2026-12-13 01:06:53", "finished_at_utc": "2026-12-12 18:06:53"},
+                      {"path": "/r/wal/", "finished_at": "2026-12-16 14:07:47", "finished_at_utc": "2026-12-16 07:07:47"}]}
+
+    assert restore_by_id.step_facts(step)["finished"] == ["2026-12-12 18:06:53 +00:00", "2026-12-16 07:07:47 +00:00"]
+    assert "(backups finished 2026-12-12 18:06:53 +00:00 .. 2026-12-16 07:07:47 +00:00), stopped at 2026-12-14 " \
+           "11:17:39 +00:00" in restore_by_id.step_said(step)

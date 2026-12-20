@@ -18,6 +18,59 @@ from dbabrain.db.store_base import epoch_moment, utc_now_text
 from dbabrain.db.store_schema import _redacted_raw_json
 
 
+def insert_send_message(
+    conn: Any,
+    *,
+    tlgchat_id: str,
+    message_text: str,
+    reply_message_id: int | None = None,
+    entities: str | None = None,
+    note: str = "",
+    source_type: str | None = None,
+    source_id: str | None = None,
+    metadata: dict | None = None,
+    message_type: str | None = None,
+) -> int:
+    """One outgoing Telegram message's row, written on ``conn`` - in the caller's own transaction, so a change and the
+    message that says it are written together or not at all (2.3: the MCP users' changes, ``db.mcp_requests``)."""
+    metadata_json = json.dumps(metadata or {}, ensure_ascii=False, sort_keys=True)
+    cursor = conn.execute(
+        """
+        INSERT INTO telegram_send_messages
+        (
+            tlgchat_id,
+            message_text,
+            entities,
+            note,
+            host,
+            os_user,
+            ip_address,
+            reply_message_id,
+            source_type,
+            source_id,
+            message_type,
+            metadata_json
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """,
+        (
+            tlgchat_id,
+            message_text,
+            entities,
+            note,
+            socket.gethostname(),
+            getpass.getuser(),
+            "",
+            reply_message_id,
+            source_type,
+            source_id,
+            (str(message_type).strip().lower() or None) if message_type else None,
+            metadata_json,
+        ),
+    )
+    return int(cursor.lastrowid)
+
+
 class TelegramMixin:
 
     def upsert_telegram_messages(self, messages: list[dict]) -> int:
@@ -623,43 +676,11 @@ class TelegramMixin:
         ``message_type`` consistent instead of each app inventing its own vocabulary.
         """
         self.initialize()
-        metadata_json = json.dumps(metadata or {}, ensure_ascii=False, sort_keys=True)
         with self.connect() as conn:
-            cursor = conn.execute(
-                """
-                INSERT INTO telegram_send_messages
-                (
-                    tlgchat_id,
-                    message_text,
-                    entities,
-                    note,
-                    host,
-                    os_user,
-                    ip_address,
-                    reply_message_id,
-                    source_type,
-                    source_id,
-                    message_type,
-                    metadata_json
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                """,
-                (
-                    tlgchat_id,
-                    message_text,
-                    entities,
-                    note,
-                    socket.gethostname(),
-                    getpass.getuser(),
-                    "",
-                    reply_message_id,
-                    source_type,
-                    source_id,
-                    (str(message_type).strip().lower() or None) if message_type else None,
-                    metadata_json,
-                ),
-            )
-            return int(cursor.lastrowid)
+            return insert_send_message(
+                conn, tlgchat_id=tlgchat_id, message_text=message_text, reply_message_id=reply_message_id,
+                entities=entities, note=note, source_type=source_type, source_id=source_id, metadata=metadata,
+                message_type=message_type)
 
     def fetch_pending_telegram_send_messages(
         self, limit: int = 50, *, per_chat: int | None = None,

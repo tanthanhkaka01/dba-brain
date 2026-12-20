@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from dbabrain.reports.page_texts import page_rules
+
 DIAGNOSTICS_CODES: tuple[str, ...] = (
     "LOG_RECENT_CRITICAL",
     "ORACLE_ADR_INCIDENTS",
@@ -24,10 +26,6 @@ DIAGNOSTICS_CODES: tuple[str, ...] = (
     "POSTGRES_SERVER_LOG",
     "DATABASE_SUSPECT_PAGES",
 )
-
-#: Fetch window capped at one day regardless of page view: diagnostics are current states,
-#: and an older run's finding that has cleared must not be brought forward.
-DIAGNOSTICS_DAYS = 1
 
 LABELS: dict[str, str] = {
     "LOG_RECENT_CRITICAL": "Error log",
@@ -131,7 +129,7 @@ def build_diagnostics(rows: list[dict[str, Any]] | None) -> dict[str, Any]:
                 "unit": str(r.get("metric_unit") or r.get("unit") or ""),
                 "message": str(r.get("message") or ""),
             }
-            for r in candidates[:20]
+            for r in candidates[:page_rules()["table_rows"]["diagnostic_lines"]]
         ]
 
         # findingCount counts genuine issues (non-OK, non-LOGGING findings).

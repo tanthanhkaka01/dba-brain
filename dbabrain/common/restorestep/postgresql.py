@@ -40,11 +40,14 @@ are its rules, moved into the API.
 
 from __future__ import annotations
 
+import json
 import shlex
+import time
 from pathlib import PurePosixPath
 from typing import Any
 
 from dbabrain.common.hostcmd import DOCKER, Host, parse_host, run
+from dbabrain.lib import container_state, pg_recovery
 from dbabrain.lib.shell import docker_cli
 from dbabrain.common.restorestep import DIFF, FULL, LOG, RestoreStepError, stated_seconds
 
@@ -164,6 +167,76 @@ def _host_of(host: Host) -> Host:
     return replace(host, runtime="linux", container="")
 
 
+def _native_port(directory: str, port: str) -> str:
+    """The port a cluster on the host itself listens on, appended to ``postgresql.auto.conf`` (2.2.0, 1.592).
+
+    The data directory is the SOURCE's, configuration and all: a container's cluster listens on 5432 inside it,
+    and on a host that already serves 5432 (a container's mapped port, another cluster) the restored one could
+    not start - or would answer for the other one. The target instance's ``port`` (db_instances.json, 1.604) is what it listens on."""
+    conf = f"{directory.rstrip('/')}/postgresql.auto.conf"
+    return f"printf '%s\\n' {shlex.quote(f'port = {int(port)}')} >> {shlex.quote(conf)}"
+
+
+def _pg_ctl(bin_dir: str) -> str:
+    """``pg_ctl`` of the stated ``bin_dir`` - never looked for: not on PATH on Debian/Ubuntu, and a host can hold
+    two majors (``/usr/lib/postgresql/<major>/bin``); the one that runs the cluster is the entry's word."""
+    if not bin_dir.startswith("/"):
+        raise RestoreStepError("bin_dir is required for a restore onto the host itself, as an absolute path - the "
+                               "PostgreSQL binaries that run its cluster (pg_ctl, pg_combinebackup); none is "
+                               f"looked for. Got {bin_dir!r}.")
+    return shlex.quote(f"{bin_dir.rstrip('/')}/pg_ctl")
+
+
+def native_commands(data_dir: str, staging: str, build: str, *, wal_dir: str, target_time: str, port: str,
+                    bin_dir: str) -> dict[str, str]:
+    """A cluster running on the host itself (2.2.0, 1.592) - stopped, rebuilt, configured, started.
+
+    Until 2.2.0 this path only rebuilt and swapped: it replaced the data directory of a cluster that was still
+    running, wrote no recovery configuration before the first start (the lesson the container path learnt on
+    2026-09-24), and started nothing - a native restore never ran to its check. Every command runs as the login
+    the target's ``cmd_access`` states, which must be the OS user that owns the data directory (``postgres``): a
+    data directory written by anyone else is one PostgreSQL refuses to start on."""
+    data_q = shlex.quote(data_dir.rstrip("/"))
+    staging_q = shlex.quote(staging.rstrip("/"))
+    log_q = shlex.quote(f"{staging.rstrip('/')}.log")
+    ctl = f"PGCTL={_pg_ctl(bin_dir)}; [ -x \"$PGCTL\" ] || {{ echo \"$PGCTL: not there\" >&2; exit 127; }}"
+    configure = []
+    if wal_dir:
+        configure.append(_recovery_config(staging, wal_dir, target_time))
+    if port:
+        configure.append(_native_port(staging, port))
+    return {
+        # Stopped only when it runs: a target that was never started, or crashed, has nothing to stop.
+        "stop": f"{ctl}; if \"$PGCTL\" -D {data_q} status >/dev/null 2>&1; then \"$PGCTL\" -D {data_q} -m fast -w "
+                "-t 300 stop; fi",
+        "build": build + (" && " + " && ".join(configure) if configure else ""),
+        "swap": (f"shopt -s dotglob nullglob 2>/dev/null; rm -rf {data_q}/* && mv {staging_q}/* {data_q}/ && "
+                 f"rmdir {staging_q} && chmod 700 {data_q}"),
+        # The log beside the data directory, not in it: a start that fails is read from it.
+        "start": f"{ctl}; \"$PGCTL\" -D {data_q} -l {log_q} -w -t 300 start || {{ tail -30 {log_q} >&2; exit 1; }}",
+    }
+
+
+def _wait_for_native_recovery(host: Host, *, port: str, timeout: int) -> dict[str, Any]:
+    """Until the cluster on the host leaves recovery - what the container path waits for, asked with psql."""
+    port_option = f"-p {shlex.quote(port)} " if port else ""
+    deadline = time.monotonic() + timeout
+    answer = ""
+    while time.monotonic() < deadline:
+        result = run(host, f"psql -U postgres {port_option}-tAXqc {shlex.quote(pg_recovery.SQL)}", timeout=60)
+        recovery = pg_recovery.answered(result)
+        answer = json.dumps(recovery) if recovery is not None else pg_recovery.unread(result)
+        if recovery is not None and recovery["in_recovery"] is False:
+            return recovery
+        if recovery is not None and recovery["replay_paused"] is True:
+            raise RestoreStepError(
+                "the cluster on the host reached its recovery target and PAUSED there, read-only. The data is at "
+                "the target; promote it with SELECT pg_promote() if it is the one wanted.")
+        time.sleep(3)
+    raise RestoreStepError(f"the cluster on the host did not finish recovery within {timeout} s "
+                           f"(the server answered: {answer or 'nothing'}).")
+
+
 def _recovery_config(directory: str, wal_dir: str, target_time: str = "") -> str:
     """Shell that makes ``directory`` start in archive recovery from ``wal_dir``.
 
@@ -184,7 +257,7 @@ def _recovery_config(directory: str, wal_dir: str, target_time: str = "") -> str
             f"touch {shlex.quote(directory.rstrip('/') + '/recovery.signal')}")
 
 
-def _wait_for_recovery(on_host: Host, host: Host, *, run_as: str, timeout: int) -> str:
+def _wait_for_recovery(on_host: Host, host: Host, *, run_as: str, timeout: int) -> dict[str, Any]:
     """Until the restored cluster has replayed what it was given and left recovery.
 
     A server in archive recovery accepts connections, so a check run straight after the start
@@ -193,8 +266,8 @@ def _wait_for_recovery(on_host: Host, host: Host, *, run_as: str, timeout: int) 
     import time
 
     probe = (f"{docker_cli(host.sudo)} exec -u {shlex.quote(run_as)} {shlex.quote(host.container)} "
-             "psql -tAc 'select pg_is_in_recovery()'")
-    state = (f"{docker_cli(host.sudo)} inspect -f '{{{{.State.Status}}}} {{{{.RestartCount}}}}' "
+             f"psql -tAXqc {shlex.quote(pg_recovery.SQL)}")
+    state = (f"{docker_cli(host.sudo)} inspect -f {shlex.quote(container_state.FORMAT)} "
              f"{shlex.quote(host.container)}")
     deadline = time.monotonic() + timeout
     answer = ""
@@ -202,32 +275,32 @@ def _wait_for_recovery(on_host: Host, host: Host, *, run_as: str, timeout: int) 
     while time.monotonic() < deadline:
         # A cluster that cannot recover exits, and `restart: unless-stopped` brings it back to
         # fail again - which looked like a long recovery for 30 minutes on 2026-09-24. A restart
-        # or a stopped container ends the wait, with the server's own last words.
-        status, _, restarts = (run(on_host, state, timeout=60)["stdout"] or "").strip().partition(" ")
-        if first_restarts is None:
-            first_restarts = restarts
-        if status in {"restarting", "exited", "dead"} or restarts != first_restarts:
-            tail = run(on_host, f"{docker_cli(host.sudo)} logs --tail 8 {shlex.quote(host.container)} 2>&1",
-                       timeout=60)["stdout"].strip()
-            raise RestoreStepError(
-                f"{host.container} stopped while recovering ({status or 'unknown'}); its log ends: {tail[-700:]}")
+        # or a stopped container ends the wait, with the server's own last words. Docker's own JSON
+        # (2.2, 1.615): an inspect that answered nothing is no state, never a restart count of "".
+        container = container_state.read(run(on_host, state, timeout=60)["stdout"])
+        if container is not None:
+            if first_restarts is None:
+                first_restarts = container["restart_count"]
+            if container["status"] in {"restarting", "exited", "dead"} or container["restart_count"] > first_restarts:
+                tail = run(on_host, f"{docker_cli(host.sudo)} logs --tail 8 {shlex.quote(host.container)} 2>&1",
+                           timeout=60)["stdout"].strip()
+                raise RestoreStepError(
+                    f"{host.container} stopped while recovering ({json.dumps(container)}); its log ends: {tail[-700:]}")
         result = run(on_host, probe, timeout=60)
-        answer = (result["stdout"] or "").strip()
-        if result["exit_code"] == 0 and answer == "f":
-            return "recovered"
-        if result["exit_code"] == 0 and answer == "t":
+        recovery = pg_recovery.answered(result)
+        answer = json.dumps(recovery) if recovery is not None else pg_recovery.unread(result)
+        if recovery is not None and recovery["in_recovery"] is False:
+            return recovery
+        if recovery is not None and recovery["replay_paused"] is True:
             # Paused at a recovery target is not "still recovering": nothing will move it on, and
             # the wait used to run its full thirty minutes. Said at once, with what to do.
-            paused = run(on_host, probe.replace("pg_is_in_recovery()", "pg_is_wal_replay_paused()"),
-                         timeout=60)
-            if paused["exit_code"] == 0 and (paused["stdout"] or "").strip() == "t":
-                raise RestoreStepError(
-                    f"{host.container} reached its recovery target and PAUSED there, read-only "
-                    "(recovery_target_action = 'pause'). The data is at the target; promote it with "
-                    "SELECT pg_promote() if it is the one wanted.")
+            raise RestoreStepError(
+                f"{host.container} reached its recovery target and PAUSED there, read-only "
+                "(recovery_target_action = 'pause'). The data is at the target; promote it with "
+                "SELECT pg_promote() if it is the one wanted.")
         time.sleep(3)
     raise RestoreStepError(
-        f"{host.container} did not finish recovery within {timeout} s (pg_is_in_recovery: "
+        f"{host.container} did not finish recovery within {timeout} s (the server answered: "
         f"{answer or 'no answer'}); read its log: docker logs {host.container}")
 
 
@@ -290,7 +363,7 @@ def _combine_command(paths: list[str], staging: str, bin_dir: str) -> str:
             f'"$BIN" -o {shlex.quote(staging)} {" ".join(members)} && rm -rf {work_q}')
 
 
-def _target_holds(ask: Any, data_dir: str, *, overwrite: bool) -> str:
+def _target_holds(ask: Any, data_dir: str, *, overwrite: bool) -> dict[str, Any]:
     """What the data directory holds before it is replaced, in one sentence - or the refusal.
 
     ``ask(command)`` runs the shell where the directory is and answers as ``run`` does. With
@@ -304,7 +377,7 @@ def _target_holds(ask: Any, data_dir: str, *, overwrite: bool) -> str:
     holds = target_holds.read_postgresql(result.get("stdout") or "", data_dir)
     if not overwrite and not (holds.read and holds.empty):
         raise RestoreStepError(target_holds.refusal("postgresql", holds))
-    return holds.what + (" - replaced (overwrite_existing is true)" if overwrite and not holds.empty else "")
+    return target_holds.answer(holds, overwrite=overwrite)
 
 
 def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, Any]:
@@ -386,19 +459,29 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
     overwrite = request.get("overwrite_existing") is True
 
     if host.runtime != DOCKER:
-        command = f"{build} && {swap}"
+        port = str(request.get("port") or "").strip()
+        if port and not port.isdigit():
+            raise RestoreStepError(f"port must be a number; got {port!r}.")
+        plan = native_commands(data_dir, staging, build, wal_dir=wal_dir, target_time=target_time, port=port,
+                               bin_dir=bin_dir)
         if dry_run:
-            return {"db_type": "postgresql", "level": level, "command": command,
-                    "action": action, "dry_run": True}
+            return {"db_type": "postgresql", "level": level, "plan": plan, "action": action, "dry_run": True}
         held = _target_holds(lambda check: run(host, check, timeout=300), data_dir, overwrite=overwrite)
-        result = run(host, command, timeout=stated_seconds(request, "timeout_seconds",
-                                                            what="how long the rebuild may run"))
-        if result["exit_code"] != 0:
-            raise RestoreStepError(
-                f"{action} failed (exit {result['exit_code']}): "
-                f"{(result['stderr'] or result['stdout']).strip()[-400:]}")
+        limit = stated_seconds(request, "timeout_seconds", what="how long the rebuild may run")
+        for name in ("stop", "build", "swap", "start"):
+            result = run(host, plan[name], timeout=limit)
+            if result["exit_code"] != 0:
+                raise RestoreStepError(
+                    f"{action}: {name} failed (exit {result['exit_code']}): "
+                    f"{(result['stderr'] or result['stdout']).strip()[-400:]}")
+        recovery = (_wait_for_native_recovery(host, port=port, timeout=stated_seconds(
+            request, "recovery_timeout_seconds", what="how long the WAL replay may take"))
+                    if wal_dir else None)  # no WAL given: started at the end of the backup, nothing waited for
         return {"db_type": "postgresql", "level": level, "applied": paths,
-                "data_dir": data_dir, "action": action, "target_held": held}
+                "data_dir": data_dir, "action": action, "target_held": held, "recovery": recovery,
+                "recovery_target_time": target_time or None, "port": int(port) if port else None,
+                "note": "stopped, rebuilt, recovery configured before the first start, started, waited for "
+                        "until recovery ended - on the host itself"}
 
     # --- container: stop it, rebuild it from a helper, start it, wait for recovery ------------
     #
@@ -493,7 +576,7 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
     recovery = (_wait_for_recovery(on_host, host, run_as=run_as,
                                    timeout=stated_seconds(request, "recovery_timeout_seconds",
                                                           what="how long the WAL replay may take"))
-                if wal_dir else "no WAL given - started at the end of the backup")
+                if wal_dir else None)  # no WAL given: started at the end of the backup, nothing waited for
 
     return {"db_type": "postgresql", "level": level, "applied": paths,
             "data_dir": data_dir, "action": action, "container": host.container,

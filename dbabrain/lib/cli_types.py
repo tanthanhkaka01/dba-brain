@@ -118,12 +118,23 @@ FilePullPushAnswer = TypedDict('FilePullPushAnswer', {
 }, total=False)
 
 
-#: One sha256 per file, taken where the file is, and the files that were not there. (file-checksum)
+#: A build of dbabrain, measured: the dbabrain-build/1 digest of its package's files. (build-digest)
+BuildDigestAnswer = TypedDict('BuildDigestAnswer', {
+    'digest': str | None,
+    'version': str | None,
+    'file_count': int | None,
+    'package_dir': str | None,
+    'files': list[Any] | None,
+}, total=False)
+
+
+#: One sha256 per file, taken where the file is; the files that were not there, and the ones opened whose bytes could not be read. (file-checksum)
 FileChecksumAnswer = TypedDict('FileChecksumAnswer', {
     'algorithm': str | None,
     'host': str | None,
-    'files': list[dict[str, Any]] | None,
+    'files': list[Any],
     'missing': list[str] | None,
+    'unreadable': list[Any],
     'file_count': int | None,
     'bytes_total': int | None,
     'folder': str | None,
@@ -137,7 +148,7 @@ FileChecksumAnswer = TypedDict('FileChecksumAnswer', {
 #: One line per file copied or not, with the bytes that arrived. (copy-files)
 CopyFilesAnswer = TypedDict('CopyFilesAnswer', {
     'source_kind': str | None,
-    'files': list[dict[str, Any]] | None,
+    'files': list[Any],
     'copied': int | None,
     'failed': int | None,
     'bytes_copied': int | None,
@@ -156,39 +167,48 @@ BackupStopAnswer = TypedDict('BackupStopAnswer', {
     'pid_file': str | None,
     'process_alive': bool | None,
     'killed': list[int] | None,
-    'sessions_killed': list[dict[str, Any]] | None,
-    'sessions_left': list[dict[str, Any]] | None,
+    'sessions_killed': list[Any],
+    'sessions_left': list[Any],
     'stopped': bool | None,
     'exit_code': int | None,
     'duration_ms': int | None,
     'error': str | None,
+    'problems': list[str],
 }, total=False)
 
 
 #: The backup files a directory holds, one row each. (list-backup-files)
 BackupFileListAnswer = TypedDict('BackupFileListAnswer', {
-    'files': list[Any] | None,
+    'files': list[Any],
     'counts': dict[str, Any] | None,
     'newest_finished_at': str | None,
     'unreadable': list[Any] | None,
 }, total=False)
 
 
-#: One backup file.
+#: One file a backup run wrote, read from its script's FILE line (lib.integrity.parse_file_lines).
 BackupFileAnswer = TypedDict('BackupFileAnswer', {
-    'path': str | None,
-    'kind': str | None,
-    'database_name': str | None,
-    'size_bytes': int | None,
-    'finished_at': str | None,
-    'finished_at_utc': str | None,
-    'age_seconds': int | None,
-    'first_lsn': int | None,
-    'last_lsn': int | None,
-    'checkpoint_lsn': int | None,
-    'differential_base_lsn': int | None,
-    'start_wal': str | None,
-    'wal_segments': list[Any] | None,
+    'path': Required[str],
+    'file_name': Required[str],
+    'file_folder': Required[str],
+    'database_name': Required[str],
+    'host_path': Required[str],
+    'container_name': Required[str],
+    'file_type': Required[str],
+    'size_bytes': Required[int | None],
+    'sha256': Required[str | None],
+    'engine_verify': Required[str],
+    'engine_verify_text': Required[str],
+    'encrypted': Required[bool | None],
+    'backup_started_at': Required[str | None],
+    'chain_first': str,
+    'chain_last': str,
+    'chain_checkpoint': str,
+    'chain_base': str,
+    'chain_diff_base': str,
+    'chain_timeline': str,
+    'chain_sequence_first': str,
+    'chain_sequence_last': str,
 }, total=False)
 
 
@@ -201,11 +221,15 @@ BackupPruneAnswer = TypedDict('BackupPruneAnswer', {
     'cutoff': str | None,
     'keep': list[Any] | None,
     'obsolete': list[Any] | None,
-    'obsolete_paths': list[Any] | None,
+    'obsolete_paths': list[str] | None,
     'counts': dict[str, Any] | None,
     'total': int | None,
     'reclaimable_bytes': int | None,
     'sizes_known': bool | None,
+    'windows': dict[str, Any] | None,
+    'level_cutoffs': dict[str, Any] | None,
+    'deleted': dict[str, Any] | None,
+    'refused': str | None,
 }, total=False)
 
 
@@ -263,7 +287,7 @@ ListFilesRequest = TypedDict('ListFilesRequest', {
 ListFilesAnswer = TypedDict('ListFilesAnswer', {
     'folder': str | None,
     'folder_found': bool | None,
-    'files': list[Any] | None,
+    'files': list[Any],
     'listed': int | None,
     'truncated': bool | None,
     'folders': list[Any] | None,
@@ -376,6 +400,7 @@ SchemaListAnswer = TypedDict('SchemaListAnswer', {
 #: One database object or the server's activity read: a table, a definition, what runs now, a plan. (table-info, object-source, db-activity, query-plan)
 DbInspectRequest = TypedDict('DbInspectRequest', {
     'target': str | None,
+    'server_id': str | None,
     'credential_name': str | None,
     'sql_access': dict[str, Any] | None,
     'database_name': str | None,
@@ -549,6 +574,44 @@ ConfigMigrationAnswer = TypedDict('ConfigMigrationAnswer', {
 }, total=False)
 
 
+#: Whether a PostgreSQL cluster has left recovery, as the server answered it (2.2, 1.614).
+PostgresqlRecoveryAnswer = TypedDict('PostgresqlRecoveryAnswer', {
+    'in_recovery': Required[bool],
+    'replay_paused': Required[bool],
+    'databases': Required[int],
+    'server_warning': str | None,
+}, total=False)
+
+
+#: A Docker container's state as docker inspect answers it (2.2, 1.615).
+ContainerStateAnswer = TypedDict('ContainerStateAnswer', {
+    'status': Required[str],
+    'restart_count': Required[int],
+}, total=False)
+
+
+#: An Oracle instance as v$instance says it is, after a restore step (2.2, 1.615).
+OracleInstanceStateAnswer = TypedDict('OracleInstanceStateAnswer', {
+    'instance_name': Required[str],
+    'status': Required[str],
+}, total=False)
+
+
+#: An Oracle database as v$database says it is, after a restore step (2.2, 1.615); none in NOMOUNT.
+OracleDatabaseStateAnswer = TypedDict('OracleDatabaseStateAnswer', {
+    'name': Required[str],
+    'open_mode': Required[str],
+    'database_role': Required[str],
+    'dbid': Required[int],
+}, total=False)
+
+
+#: The SCN the newest archived-log backup under a folder reaches, as the source database answers it (2.2, 1.615).
+OracleNewestLogScnAnswer = TypedDict('OracleNewestLogScnAnswer', {
+    'next_change': Required[int | None],
+}, total=False)
+
+
 #: One restore step on one engine: what it applied, or would. (restore-full, restore-diff, restore-log)
 RestoreStepAnswer = TypedDict('RestoreStepAnswer', {
     'db_type': str | None,
@@ -567,7 +630,7 @@ RestoreStepAnswer = TypedDict('RestoreStepAnswer', {
     'stopat': str | None,
     'mode': str | None,
     'steps': list[Any] | None,
-    'scripts': list[Any] | None,
+    'scripts': dict[str, Any] | None,
     'cataloged': list[Any] | None,
     'backup_location': str | None,
     'note': str | None,
@@ -576,10 +639,11 @@ RestoreStepAnswer = TypedDict('RestoreStepAnswer', {
     'container': str | None,
     'data_dir': str | None,
     'wrote': str | None,
-    'plan': list[Any] | None,
+    'plan': dict[str, Any] | None,
+    'recovery': dict[str, Any] | None,
     'recovery_target_time': str | None,
-    'staged_into_container': bool | None,
-    'target_held': str | None,
+    'staged_into_container': list[str] | None,
+    'target_held': dict[str, Any] | None,
     'pdb': str | None,
     'schemas': dict[str, Any] | None,
     'imp_verdict': str | None,
@@ -591,6 +655,9 @@ RestoreStepAnswer = TypedDict('RestoreStepAnswer', {
     'objects': int | None,
     'replaced': list[Any] | None,
     'left': str | None,
+    'port': int | None,
+    'read_from_host': list[str] | None,
+    'wal_copy': str | None,
 }, total=False)
 
 
@@ -636,15 +703,950 @@ VerifyRestoreAnswer = TypedDict('VerifyRestoreAnswer', {
 }, total=False)
 
 
+#: One backup a list-backup-files answer names (common.backupfiles.row).
+BackupFileListingAnswer = TypedDict('BackupFileListingAnswer', {
+    'path': Required[str],
+    'kind': Required[str],
+    'database_name': Required[str | None],
+    'size_bytes': Required[int | None],
+    'finished_at': Required[str | None],
+    'age_seconds': Required[int | None],
+    'first_lsn': str | None,
+    'last_lsn': str | None,
+    'checkpoint_lsn': str | None,
+    'differential_base_lsn': str | None,
+    'finished_at_utc': str | None,
+    'start_wal': str | None,
+    'wal_segments': list[str],
+}, total=False)
+
+
+#: One engine session a backup stop ended or found still open.
+BackupStopSessionAnswer = TypedDict('BackupStopSessionAnswer', {
+    'session_id': Required[int],
+    'database': Required[str],
+}, total=False)
+
+
+#: One file a copy-files answer names, copied and proven or not.
+CopiedFileAnswer = TypedDict('CopiedFileAnswer', {
+    'source': Required[str],
+    'target': Required[str],
+    'file_name': Required[str],
+    'size_bytes': Required[int],
+    'sha256': Required[str],
+    'ok': Required[bool],
+    'bytes_copied': Required[int],
+    'sha256_streamed': Required[str | None],
+    'error': Required[str],
+    'exists': bool,
+    'warning': str,
+    'encrypted_path': str,
+    'encrypted_size_bytes': int,
+    'encrypted_sha256': str,
+    'key_id': int,
+    'age_version': str,
+}, total=False)
+
+
+#: One file a file-checksum answer names - hashed, or opened and not readable.
+HashedFileAnswer = TypedDict('HashedFileAnswer', {
+    'path': Required[str],
+    'sha256': Required[str | None],
+    'size_bytes': Required[int | None],
+    'mtime_utc': Required[str | None],
+    'reason': str,
+}, total=False)
+
+
+#: One entry a list-files answer names.
+ListedFileAnswer = TypedDict('ListedFileAnswer', {
+    'path': Required[str],
+    'type': Required[str],
+    'size_bytes': Required[int],
+    'mtime_utc': Required[str | None],
+}, total=False)
+
+
+#: Where SQL Server says a restored database was restored to (msdb.restorehistory).
+RestoredToAnswer = TypedDict('RestoredToAnswer', {
+    'stop_at': Required[str | None],
+    'last_backup_finished': Required[str | None],
+    'last_backup_finished_utc': Required[str | None],
+    'last_backup_type': Required[str | None],
+    'restored_at': Required[str | None],
+}, total=False)
+
+
+#: An Oracle instance and its database as they answered (lib.oracle_state.read).
+OracleStateAnswer = TypedDict('OracleStateAnswer', {
+    'instance': Required[dict[str, Any] | None],
+    'database': Required[dict[str, Any] | None],
+}, total=False)
+
+
+#: One database a verify-restore answer judged.
+VerifiedDatabaseAnswer = TypedDict('VerifiedDatabaseAnswer', {
+    'database_name': Required[str],
+    'ok': Required[bool],
+    'state': Required[str | None],
+    'detail': Required[str],
+    'recovery_model': str | None,
+    'restored_to': dict[str, Any] | None,
+    'recovery': dict[str, Any] | None,
+    'oracle_state': dict[str, Any],
+}, total=False)
+
+
+#: One command a restore step ran - or, in a dry run, would run.
+RestoreStepRunAnswer = TypedDict('RestoreStepRunAnswer', {
+    'step': Required[str],
+    'exit_code': int | None,
+    'output_tail': str,
+    'state': dict[str, Any] | None,
+}, total=False)
+
+
+#: What a restore's target held before it was replaced, as the step read it (common.restorestep.target_holds.answer).
+TargetHeldAnswer = TypedDict('TargetHeldAnswer', {
+    'read': Required[bool],
+    'empty': Required[bool],
+    'what': Required[str],
+    'replaced': Required[bool],
+}, total=False)
+
+
+#: A file past its window that the catalog does not know - kept, by name (backup_restore.verified_cleanup.delete_files).
+CleanupKeptAnswer = TypedDict('CleanupKeptAnswer', {
+    'path': Required[str],
+    'reason': Required[str],
+}, total=False)
+
+
+#: An item past its window whose deletion was not proven (backup_restore.verified_cleanup).
+CleanupNotDeletedAnswer = TypedDict('CleanupNotDeletedAnswer', {
+    'path': Required[str],
+    'status': Required[str],
+    'reason': str,
+}, total=False)
+
+
+#: What a restore's staging cleanup did: whether it ran, how many staged files past retention it removed, what it kept and why (backup_restore.restore_script.prune_staged_backups).
+StagingPruneAnswer = TypedDict('StagingPruneAnswer', {
+    'ran': Required[bool],
+    'reason': str,
+    'pruned': Required[int],
+    'retention_seconds': Required[int],
+    'folders_removed': int,
+    'kept_unknown': list[Any],
+    'not_deleted': list[Any],
+    'error': str,
+}, total=False)
+
+
+#: A file deleted by hand with force: what was removed (backup_restore.verified_cleanup).
+CleanupForcedAnswer = TypedDict('CleanupForcedAnswer', {
+    'path': Required[str],
+    'size_bytes': Required[int | None],
+    'sha256': Required[str | None],
+}, total=False)
+
+
+#: What a verified cleanup did with the paths it was given: each deleted, gone already, would be deleted, not deleted, kept or forced (backup_restore.verified_cleanup.delete_files).
+VerifiedCleanupAnswer = TypedDict('VerifiedCleanupAnswer', {
+    'deleted': Required[list[str]],
+    'already_gone': Required[list[str]],
+    'would_delete': Required[list[str]],
+    'not_deleted': Required[list[Any]],
+    'kept': Required[list[Any]],
+    'forced': Required[list[Any]],
+}, total=False)
+
+
+#: A listed backup file with the retention rule's verdict (lib.backupfiles_retention.plan_retention).
+JudgedBackupFileAnswer = TypedDict('JudgedBackupFileAnswer', {
+    'path': Required[str],
+    'kind': str,
+    'database_name': str | None,
+    'size_bytes': int | None,
+    'finished_at': str | None,
+    'age_seconds': int | None,
+    'first_lsn': str | None,
+    'last_lsn': str | None,
+    'checkpoint_lsn': str | None,
+    'differential_base_lsn': str | None,
+    'finished_at_utc': str | None,
+    'start_wal': str | None,
+    'wal_segments': list[str],
+    'verdict': Required[str],
+    'reason': Required[str],
+}, total=False)
+
+
+#: One backup entry's prune: what it judged, deleted and kept (backup_restore.prune.run_prune).
+PruneBackupsJobAnswer = TypedDict('PruneBackupsJobAnswer', {
+    'job': Required[str],
+    'status': Required[str],
+    'reason': str,
+    'error': str,
+    'path': str,
+    'retention_days': int,
+    'obsolete': int,
+    'deleted': int,
+    'kept': int,
+    'kept_unknown': list[Any],
+    'forced': list[Any],
+    'not_deleted': list[Any],
+    'report_only': bool,
+}, total=False)
+
+
+#: What backup_restore prune-backups did across the entries it was given (backup_restore.prune.run_prune).
+PruneBackupsAnswer = TypedDict('PruneBackupsAnswer', {
+    'configured': Required[int],
+    'pruned': Required[int],
+    'obsolete': Required[int],
+    'deleted': Required[int],
+    'failed': Required[int],
+    'skipped': Required[int],
+    'kept_unknown': Required[int],
+    'apply': Required[bool],
+    'force': Required[bool],
+    'mode': Required[str],
+    'jobs': Required[list[Any]],
+}, total=False)
+
+
+#: A stored backup file the scrub found changed or gone.
+ScrubFileAnswer = TypedDict('ScrubFileAnswer', {
+    'server_id': Required[str],
+    'file': Required[str],
+    'host_path': Required[str],
+}, total=False)
+
+
+#: A stored backup file the scrub did not read, and why.
+ScrubSkippedAnswer = TypedDict('ScrubSkippedAnswer', {
+    'file': Required[str],
+    'why': Required[str],
+}, total=False)
+
+
+#: A stored backup file gone by design - its retention, the archive cleanup or the offload's release - marked pruned.
+ScrubPrunedAnswer = TypedDict('ScrubPrunedAnswer', {
+    'server_id': Required[str],
+    'file': Required[str],
+    'why': Required[str],
+}, total=False)
+
+
+#: A stored backup file whose run's hash step failed and whose hash could not be taken now either.
+ScrubUnhashedAnswer = TypedDict('ScrubUnhashedAnswer', {
+    'server_id': Required[str],
+    'file': Required[str],
+    'host_path': Required[str],
+    'reason': Required[str],
+}, total=False)
+
+
+#: A stored backup file whose run's hash step failed, finished by this pass.
+ScrubHashedLateAnswer = TypedDict('ScrubHashedLateAnswer', {
+    'server_id': Required[str],
+    'file': Required[str],
+    'host_path': Required[str],
+    'sha256': Required[str],
+    'gap_seconds': Required[int],
+    'window_seconds': Required[int],
+}, total=False)
+
+
+#: A stored backup file whose run's hash step failed, read again only past its entry's late_hash_window_seconds: deleted at its source unproven, never offloaded (2.2.0.1).
+ScrubDiscardedAnswer = TypedDict('ScrubDiscardedAnswer', {
+    'server_id': Required[str],
+    'file': Required[str],
+    'host_path': Required[str],
+    'gap_seconds': Required[int],
+    'window_seconds': Required[int],
+    'deleted': Required[bool],
+    'replaced_by_run_id': Required[int | None],
+    'replaced_by_started_at': Required[str | None],
+    'reason': Required[str],
+}, total=False)
+
+
+#: A stored backup file its server opened and could not read - a bad block, a CRC error - marked damaged in the catalog.
+ScrubDamagedAnswer = TypedDict('ScrubDamagedAnswer', {
+    'file': Required[dict[str, Any]],
+    'database_name': Required[str],
+    'file_type': Required[str],
+    'reason': Required[str],
+    'found_at': Required[str],
+    'repository_copy': Required[bool],
+    'chain_gap': Required[dict[str, Any] | None],
+    'chain_whole': Required[str],
+}, total=False)
+
+
+#: A log, WAL segment or archivelog lost, and the point-in-time window its loss breaks.
+ChainGapAnswer = TypedDict('ChainGapAnswer', {
+    'database_name': Required[str],
+    'file': Required[str],
+    'file_type': Required[str],
+    'placed': Required[bool],
+    'lost_from': Required[str | None],
+    'next_base': Required[str | None],
+    'next_base_started_at': Required[str | None],
+}, total=False)
+
+
+#: verify-backup-files: each stored backup file held to the checksum its backup recorded (backup.verify_backup_files).
+BackupScrubAnswer = TypedDict('BackupScrubAnswer', {
+    'checked': Required[int],
+    'match': Required[int],
+    'mismatch': Required[list[Any]],
+    'missing': Required[list[Any]],
+    'skipped': Required[list[Any]],
+    'pruned': Required[list[Any]],
+    'unreadable': Required[list[Any]],
+    'damaged': Required[list[Any]],
+    'unhashed': Required[list[Any]],
+    'hashed_late': Required[list[Any]],
+    'discarded': Required[list[Any]],
+}, total=False)
+
+
+#: One file's hash step, finished by a later pass within its entry's late_hash_window_seconds - or why not (BackupCatalogStore.take_late_checksum).
+LateChecksumAnswer = TypedDict('LateChecksumAnswer', {
+    'file_id': Required[int],
+    'file_name': Required[str],
+    'taken': Required[bool],
+    'reason': str,
+    'sha256': str,
+    'taken_at': str,
+    'window_seconds': Required[int],
+    'gap_seconds': int,
+    'past_window': bool,
+}, total=False)
+
+
+#: How many of each finding a repository folder check made.
+RepositoryCountsAnswer = TypedDict('RepositoryCountsAnswer', {
+    'stray': Required[int],
+    'missing': Required[int],
+    'size_differs': Required[int],
+    'not_a_file': Required[int],
+}, total=False)
+
+
+#: A server's repository folder held to the copies the catalog proved there (offload.check_repository / check_folder).
+RepositoryCheckAnswer = TypedDict('RepositoryCheckAnswer', {
+    'clean': Required[bool | None],
+    'message': Required[str],
+    'folder': str,
+    'files': int | None,
+    'expected': int,
+    'counts': dict[str, Any],
+    'findings': dict[str, Any],
+    'skipped': bool,
+    'offloads_running': list[str],
+    'found': str | None,
+}, total=False)
+
+
+#: A backup entry the loader kept out of every pass, and why (backup.load_backup_jobs(...).refused).
+RefusedBackupEntryAnswer = TypedDict('RefusedBackupEntryAnswer', {
+    'backup_id': Required[str],
+    'index': Required[int],
+    'active': Required[bool],
+    'reason': Required[str],
+}, total=False)
+
+
+#: What a backup pass said of a kept-out entry: refused (once per reason) or loading again (backup.say_refused_entries).
+RefusedEntrySaidAnswer = TypedDict('RefusedEntrySaidAnswer', {
+    'backup_id': Required[str],
+    'phase': Required[str],
+    'reason': Required[str | None],
+}, total=False)
+
+
+#: A restore entry the loader kept out of every pass, and why (restore_script.load_script_restores(...).refused).
+RefusedRestoreEntryAnswer = TypedDict('RefusedRestoreEntryAnswer', {
+    'restore_id': Required[str],
+    'index': Required[int],
+    'active': Required[bool],
+    'reason': Required[str],
+}, total=False)
+
+
+#: What a restore pass said of a kept-out entry: refused (once per reason) or loading again (backup.say_refused_entries with id_key restore_id).
+RefusedRestoreSaidAnswer = TypedDict('RefusedRestoreSaidAnswer', {
+    'restore_id': Required[str],
+    'phase': Required[str],
+    'reason': Required[str | None],
+}, total=False)
+
+
+#: Which backup and restore entries the scheduled passes would keep out, and whether an active one is among them (backup_restore check-entries; control deploy asks it before shipping restore_config.json).
+CheckEntriesAnswer = TypedDict('CheckEntriesAnswer', {
+    'ok': Required[bool],
+    'backups_loaded': Required[int],
+    'restores_loaded': Required[int],
+    'refused_backups': Required[list[Any]],
+    'refused_restores': Required[list[Any]],
+}, total=False)
+
+
+#: Where a backup file sits in its engine's log sequence, as its script read it.
+ReceiptChainAnswer = TypedDict('ReceiptChainAnswer', {
+    'chain_first': str | None,
+    'chain_last': str | None,
+    'chain_checkpoint': str | None,
+    'chain_base': str | None,
+    'chain_diff_base': str | None,
+    'chain_timeline': str | None,
+    'chain_sequence_first': str | None,
+    'chain_sequence_last': str | None,
+}, total=False)
+
+
+#: One file a backup script wrote, as it states it (lib.integrity.parse_file_lines reads it).
+ReceiptBackupFileAnswer = TypedDict('ReceiptBackupFileAnswer', {
+    'db': Required[str],
+    'type': Required[str],
+    'size': Required[int | None],
+    'sha256': Required[str],
+    'verify': Required[str],
+    'encrypted': Required[bool | None],
+    'start': Required[str],
+    'note': str,
+    'chain': dict[str, Any] | None,
+    'wal_ranges': str,
+    'parent_wal_ranges': str,
+    'host_path': Required[str],
+    'container': Required[str],
+    'path': Required[str],
+}, total=False)
+
+
+#: How a backup, stop or restore script ended - its last line (lib.script_receipt.ended_ok).
+ScriptResultAnswer = TypedDict('ScriptResultAnswer', {
+    'status': Required[str],
+    'reason': str,
+    'level': str,
+    'retention_days': int,
+    'retention_seconds': int | None,
+    'databases': list[str],
+    'encrypted': bool,
+    'archived_wal': str | None,
+    'wal_files_kept': int,
+    'target': str,
+    'size': int | None,
+    'export': str,
+    'verify': str,
+    'rman_rc': int,
+    'note': str,
+    'instance_metadata': str,
+    'phase': str,
+    'restore_id': str,
+    'restored': dict[str, Any],
+}, total=False)
+
+
+#: One line a backup, stop or restore script answers: exactly one of its receipt objects (lib.script_receipt.read).
+ScriptLineAnswer = TypedDict('ScriptLineAnswer', {
+    'backup_file': dict[str, Any],
+    'stop_step': dict[str, Any],
+    'restore_phase': dict[str, Any],
+    'result': dict[str, Any],
+}, total=False)
+
+
+#: One step a backup stop took on the run's host: a process step (the pid file, a process ended, the run's process checked, its container checked) or a session step (a SQL Server session ended, or left).
+ReceiptStopStepAnswer = TypedDict('ReceiptStopStepAnswer', {
+    'step': Required[str],
+    'pid': Required[int | None],
+    'found': Required[bool | None],
+    'alive': Required[bool | None],
+    'session_id': Required[int | None],
+    'database': Required[str | None],
+}, total=False)
+
+
+#: A restore script entering one of its phases.
+ReceiptRestorePhaseAnswer = TypedDict('ReceiptRestorePhaseAnswer', {
+    'phase': Required[str],
+    'note': Required[str],
+}, total=False)
+
+
+#: What a restore script's verify phase read from the restored database; each engine states its own fields.
+RestoreScriptVerifiedAnswer = TypedDict('RestoreScriptVerifiedAnswer', {
+    'open_mode': str,
+    'database_name': str,
+    'dbid': str,
+    'object_count': int | None,
+    'fresh': bool,
+    'age_minutes': int | None,
+    'allowed_minutes': int | None,
+    'server_version': str,
+    'database_count': int | None,
+    'relation_count': int | None,
+    'system_identifier': str,
+    'checkpoint': str,
+}, total=False)
+
+
+#: One step a restore ran, and whether it worked.
+RestoreStepDoneAnswer = TypedDict('RestoreStepDoneAnswer', {
+    'step': Required[str],
+    'ok': Required[bool],
+}, total=False)
+
+
+#: A database a restore took up from this entry's own unfinished run (1.372).
+RestoreContinuedAnswer = TypedDict('RestoreContinuedAnswer', {
+    'database_name': Required[str],
+    'source_database': Required[str],
+    'complete': Required[bool],
+    'from_run': Required[int | None],
+    'after_file': Required[str | None],
+    'after': Required[str | None],
+    'skipped': int,
+    'left': int,
+}, total=False)
+
+
+#: Where one restored database stopped, as the target recorded it, against what the plan asked (1.362).
+RestoreLandedAnswer = TypedDict('RestoreLandedAnswer', {
+    'database_name': Required[str],
+    'source_database': Required[str],
+    'state': Required[str | None],
+    'asked': Required[str],
+    'by_stopat': Required[bool],
+    'chain_ends': Required[str],
+    'stop_at': Required[str | None],
+    'last_backup_finished': Required[str | None],
+    'last_backup_type': Required[str | None],
+    'restored_at': Required[str | None],
+    'verdict': Required[str],
+}, total=False)
+
+
+#: The staged copies a restore deleted once it worked (1.371) - decrypted or plain.
+RestorePlainDeletedAnswer = TypedDict('RestorePlainDeletedAnswer', {
+    'plain_files': Required[int],
+    'deleted': Required[int],
+    'already_gone': Required[int],
+    'bytes_deleted': Required[int],
+    'earlier_runs': int,
+    'not_deleted': list[Any],
+    'error': str,
+    'recorded': int,
+    'record_error': str,
+}, total=False)
+
+
+#: One file a restore staged on its target, proven there.
+RestoreStagedFileAnswer = TypedDict('RestoreStagedFileAnswer', {
+    'path': Required[str],
+    'size_bytes': Required[int],
+    'sha256': Required[str],
+    'key_id': int,
+    'already_staged': bool,
+    'decrypted_on': str,
+}, total=False)
+
+
+#: What a restore onto another machine copied there and proved - from the source server, or decrypted from the repository's encrypted copies.
+RestoreTransferredAnswer = TypedDict('RestoreTransferredAnswer', {
+    'copied': Required[int],
+    'bytes_copied': Required[int],
+    'skipped': Required[int],
+    'encrypted': bool,
+    'files': list[Any],
+    'copy_mode': str,
+    'restore_run_id': int | None,
+    'restore_from': str,
+    'repository_server_id': str,
+    'repository_dir': str,
+    'space_check': dict[str, Any] | None,
+    'opened_for_engine': bool | None,
+    'absent_at_source': list[str],
+    'folders_absent_at_source': list[str],
+    'removed_absent_at_source': int,
+    'written_after_the_plan': list[str],
+    'integrity': dict[str, Any],
+    'include': list[str],
+    'copy_selection': str,
+    'chain_said': str,
+    'chain_members': list[Any],
+    'pruned': int,
+    'retention_seconds': int,
+}, total=False)
+
+
+#: What restore-by-id did: a restore run, or a copy only (2.2, 1.627). Its dry run answers another object.
+RestoreByIdAnswer = TypedDict('RestoreByIdAnswer', {
+    'restore_id': Required[str],
+    'db_type': Required[str],
+    'copy_only': bool,
+    'dry_run': bool,
+    'steps': Required[list[Any]],
+    'transferred': dict[str, Any] | None,
+    'point_in_time': str | None,
+    'warnings': Required[list[str]],
+    'plan': str,
+    'verify': dict[str, Any] | None,
+    'pruned': dict[str, Any] | None,
+    'landed': list[Any],
+    'restore_run_id': int | None,
+    'continued': list[Any],
+    'plain_deleted': dict[str, Any] | None,
+}, total=False)
+
+
+#: The rows a correction changes, table by table.
+CatalogCorrectRowsAnswer = TypedDict('CatalogCorrectRowsAnswer', {
+    'backup_files': int,
+    'backup_file_checks': int,
+    'restore_run_files': int,
+    'restore_chain_files': int,
+    'copy_attempts': int,
+}, total=False)
+
+
+#: What catalog-correct wrote, or would write (2.1, G-25).
+CatalogCorrectAnswer = TypedDict('CatalogCorrectAnswer', {
+    'file_id': Required[int],
+    'file_name': Required[str],
+    'backup_id': Required[str],
+    'column': Required[str],
+    'was': Required[str],
+    'value': Required[str],
+    'how': Required[str],
+    'applied': Required[bool],
+    'rows': Required[dict[str, Any]],
+    'correction_id': int,
+}, total=False)
+
+
+#: What catalog-correct-run wrote, or would write, and what in the store proves it (2.5.0, 2.2.0.11 / 2.2.0.13).
+CatalogCorrectRunAnswer = TypedDict('CatalogCorrectRunAnswer', {
+    'table': Required[str],
+    'run_id': Required[int],
+    'column': Required[str],
+    'was': Required[str],
+    'value': Required[str],
+    'proof': Required[str],
+    'applied': Required[bool],
+    'tables_changed': str,
+    'correction_id': int,
+}, total=False)
+
+
+#: One run row's column to correct where the store proves it, with who and why (backup_restore catalog-correct-run).
+CatalogCorrectRunRequest = TypedDict('CatalogCorrectRunRequest', {
+    'table': Required[str],
+    'run_id': Required[int],
+    'column': Required[str],
+    'value': Required[str],
+    'reason': Required[str],
+    'by': Required[str],
+    'apply': bool,
+}, total=False)
+
+
+#: What the signing of the rows written before signed, signed as found and refused (backup_restore catalog-sign-existing, 2.4.0.1).
+CatalogSignExistingAnswer = TypedDict('CatalogSignExistingAnswer', {
+    'applied': Required[bool],
+    'signing_run_id': Required[int | None],
+    'dkid': Required[str],
+    'snapshot': Required[dict[str, Any]],
+    'counts': Required[dict[str, Any]],
+    'refused_total': Required[int],
+    'refused': Required[list[Any]],
+}, total=False)
+
+
+#: The signing of the rows written before the catalog signed, asked once per node (backup_restore catalog-sign-existing, 2.4.0.1).
+CatalogSignExistingRequest = TypedDict('CatalogSignExistingRequest', {
+    'by': Required[str],
+    'apply': bool,
+}, total=False)
+
+
+#: One row the signing of the rows written before refused, and why (2.4.0.1).
+SigningRefusalAnswer = TypedDict('SigningRefusalAnswer', {
+    'table': Required[str],
+    'row_id': Required[int],
+    'why': Required[str],
+}, total=False)
+
+
+#: One catalogued file whose coordinates could not be written.
+ChainCoordinatesFailedAnswer = TypedDict('ChainCoordinatesFailedAnswer', {
+    'file_id': Required[int],
+    'why': Required[str],
+}, total=False)
+
+
+#: Where each file of a run sits in its engine's log sequence, and when its backup began and ended, asked of the source and written where the row has none (2.1.0, 1.570; 2.5.0.3).
+ChainCoordinatesFillAnswer = TypedDict('ChainCoordinatesFillAnswer', {
+    'asked': Required[int],
+    'found': Required[int],
+    'not_known': Required[int],
+    'written': Required[int],
+    'would_write': Required[int],
+    'failed': Required[list[Any]],
+    'notes': Required[list[str]],
+    'times_found': Required[int],
+    'times_not_known': Required[int],
+    'times_written': Required[int],
+    'times_would_write': Required[int],
+    'times_kept': Required[int],
+    'error': str,
+}, total=False)
+
+
+#: One dead run of the entry, recorded as its own backup run with what it wrote (2.2, 1.609).
+BackupAdoptedRunAnswer = TypedDict('BackupAdoptedRunAnswer', {
+    'job_run_id': Required[int],
+    'job': Required[str],
+    'backup_run_id': Required[int | None],
+    'files': Required[int],
+    'names': Required[list[str]],
+    'chain_coordinates': dict[str, Any],
+}, total=False)
+
+
+#: What a backup run took in of its entry's runs that died before cataloguing what they wrote (2.2, 1.609).
+BackupAdoptAnswer = TypedDict('BackupAdoptAnswer', {
+    'dead': Required[int],
+    'adopted': Required[list[Any]],
+    'waiting': Required[list[str]],
+    'not_given': Required[list[str]],
+    'error': str,
+}, total=False)
+
+
+#: What a backup run put in the catalog (0.34.0, 1.214).
+BackupCataloguedAnswer = TypedDict('BackupCataloguedAnswer', {
+    'backup_run_id': Required[int],
+    'files': Required[int],
+    'level': Required[str | None],
+    'verified': Required[int],
+    'unverified': Required[list[str]],
+    'chain_coordinates': dict[str, Any],
+}, total=False)
+
+
+#: The whole of what a backup run's script said it wrote, kept when the catalog could not be written (2.5.0, item 2.2.0.5).
+BackupReceiptAnswer = TypedDict('BackupReceiptAnswer', {
+    'job_run_id': Required[int],
+    'backup_run_id': Required[int | None],
+    'backup_id': Required[str],
+    'server_id': Required[str],
+    'level': Required[str],
+    'started_at': Required[str],
+    'ended_at': Required[str],
+    'status': Required[str],
+    'error_text': Required[str],
+    'files': Required[list[Any]],
+}, total=False)
+
+
+#: What became of a backup run the catalog holds no file of, when a later backup reached it (2.5.0, item 2.2.0.5).
+UnrecordedRunAnswer = TypedDict('UnrecordedRunAnswer', {
+    'outcome': Required[str],
+    'tier': Required[str],
+    'age_seconds': Required[int | None],
+    'files': Required[int],
+    'why': Required[str],
+}, total=False)
+
+
+#: The full each database of a differential stands on, read before it runs (2.5.0, item 2.2.0.5).
+FullBasesAnswer = TypedDict('FullBasesAnswer', {
+    'databases': Required[list[Any]],
+}, total=False)
+
+
+#: Whether the full one database's next differential stands on is still held (2.5.0, item 2.2.0.5).
+FullBaseAnswer = TypedDict('FullBaseAnswer', {
+    'database': Required[str],
+    'state': Required[str],
+    'why': Required[str],
+}, total=False)
+
+
+#: Whether a backup folder holds a ransomware marker (2.2, 1.615).
+RansomCheckAnswer = TypedDict('RansomCheckAnswer', {
+    'checked': Required[bool],
+    'markers': Required[list[str]],
+    'error': Required[str | None],
+}, total=False)
+
+
+#: A backup run's rolling scrub, counted (1.218): the lists are in output_backup_scrub.
+BackupScrubCountedAnswer = TypedDict('BackupScrubCountedAnswer', {
+    'checked': Required[int],
+    'match': Required[int],
+    'mismatch_count': Required[int],
+    'missing_count': Required[int],
+    'pruned_count': Required[int],
+    'unreadable_count': Required[int],
+    'unhashed_count': Required[int],
+    'hashed_late_count': Required[int],
+    'discarded_count': Required[int],
+    'damaged_count': Required[int],
+    'error': Required[str | None],
+}, total=False)
+
+
+#: The few facts of an instance metadata export or replay a run keeps (1.5.0): the whole report is in its evidence file.
+ServerMetadataSummaryAnswer = TypedDict('ServerMetadataSummaryAnswer', {
+    'ok': Required[bool],
+    'status': Required[str],
+    'error': str,
+    'blockers': list[str],
+    'evidence_file': str,
+    'warnings': list[str],
+    'failures': list[str],
+    'replayed': list[str],
+}, total=False)
+
+
+#: The lockdown a run turned on (1.220).
+LockdownEngagedAnswer = TypedDict('LockdownEngagedAnswer', {
+    'lockdown_id': Required[int | None],
+    'already_on': Required[bool | None],
+}, total=False)
+
+
+#: What a backup run's job_runs row is closed with (its metadata_json).
+BackupRunMetadataAnswer = TypedDict('BackupRunMetadataAnswer', {
+    'backup_id': Required[str],
+    'job': Required[str],
+    'server_id': Required[str],
+    'adopted': dict[str, Any],
+    'exit_code': Required[int | None],
+    'duration_ms': Required[int],
+    'stdout_tail': Required[str],
+    'timeout_stop': dict[str, Any],
+    'catalog': dict[str, Any],
+    'chain_broken': list[Any],
+    'ransom_check': dict[str, Any],
+    'ransom_markers': list[str],
+    'size_anomalies': list[str],
+    'scrub': dict[str, Any],
+    'server_metadata': dict[str, Any],
+    'lockdown': dict[str, Any],
+}, total=False)
+
+
+#: What a script restore run's job_runs row starts and is closed with (its metadata_json).
+RestoreRunMetadataAnswer = TypedDict('RestoreRunMetadataAnswer', {
+    'restore_id': Required[str],
+    'db_type': Required[str],
+    'server_id': Required[str],
+    'target_container': Required[str | None],
+    'source_id': Required[str],
+    'target_id': Required[str | None],
+    'target_host': Required[str | None],
+    'restore_mode': Required[str],
+    'point_in_time_original': str,
+    'point_in_time_utc': str,
+    'action': Required[str],
+    'exit_code': int | None,
+    'duration_ms': int,
+    'status': str,
+    'restored': str,
+    'verified': str,
+    'landed': str,
+    'continued': str,
+    'plain_deleted': str,
+    'outcome': dict[str, Any] | None,
+    'warnings': list[str],
+}, total=False)
+
+
+#: One file type's window in a recorded retention.
+RetentionWindowAnswer = TypedDict('RetentionWindowAnswer', {
+    'file_type': Required[str],
+    'seconds': Required[int | None],
+}, total=False)
+
+
+#: The retention a backup run recorded of its entry (1.233): backup_runs.retention_json.
+RetentionRecordAnswer = TypedDict('RetentionRecordAnswer', {
+    'default_seconds': Required[int | None],
+    'uniform': Required[bool],
+    'by_type': Required[list[Any]],
+}, total=False)
+
+
+#: The RMAN chain an Oracle source named right after a backup run (0.40.0, 1.380): the pieces a restore from the repository copies by.
+RmanChainRecordAnswer = TypedDict('RmanChainRecordAnswer', {
+    'pieces': Required[list[str]],
+    'error': Required[str | None],
+    'clock_offset_minutes': Required[int | None],
+    'recorded_at': Required[str],
+}, total=False)
+
+
+#: What asking an Oracle source for its RMAN chain after a backup did (0.40.0, 1.380).
+RmanChainAskedAnswer = TypedDict('RmanChainAskedAnswer', {
+    'piece_count': Required[int],
+    'clock_offset_minutes': Required[int | None],
+    'error': Required[str | None],
+}, total=False)
+
+
+#: One redo thread as an Oracle source stated it right after a backup run (V$THREAD, 2.6.0.4).
+RedoThreadAnswer = TypedDict('RedoThreadAnswer', {
+    'thread': Required[int],
+    'status': Required[str],
+    'enabled': Required[str],
+    'last_sequence': Required[int | None],
+    'last_change': Required[str | None],
+}, total=False)
+
+
+#: Each redo thread's state as an Oracle source stated it right after a backup run (2.6.0.4): a thread CLOSED then holds back no moment up to it.
+RedoThreadsRecordAnswer = TypedDict('RedoThreadsRecordAnswer', {
+    'threads': Required[list[Any]],
+    'error': Required[str | None],
+    'recorded_at': Required[str],
+}, total=False)
+
+
+#: The plaintext secret store a node may keep beside the encrypted one, as secret-set found it.
+PlaintextSourceAnswer = TypedDict('PlaintextSourceAnswer', {
+    'path': Required[str],
+    'exists': Required[bool],
+    'holds_ref': bool,
+    'warning': str,
+}, total=False)
+
+
+#: Which tool a step used and who decided it (lib.target_profile.ToolChoice).
+ToolChoiceAnswer = TypedDict('ToolChoiceAnswer', {
+    'tool': Required[str],
+    'chosen_by': Required[str],
+    'reason': Required[str],
+}, total=False)
+
+
 #: One backup run on a host. (backup-database)
 BackupDatabaseAnswer = TypedDict('BackupDatabaseAnswer', {
     'status': str | None,
     'exit_code': int | None,
     'stdout': str | None,
     'stderr': str | None,
-    'receipt': dict[str, Any] | None,
+    'receipt': bool,
     'error': str | None,
-    'files': list[dict[str, Any]] | None,
+    'files': list[Any] | None,
     'dry_run': bool | None,
     'duration_ms': int | None,
     'db_type': str | None,
@@ -765,6 +1767,18 @@ CopyBackupDirRequest = TypedDict('CopyBackupDirRequest', {
 }, total=False)
 
 
+#: One catalogued file's type to correct, with who and why (backup_restore catalog-correct).
+CatalogCorrectRequest = TypedDict('CatalogCorrectRequest', {
+    'file_id': Required[int],
+    'column': str,
+    'was': Required[str],
+    'value': Required[str],
+    'reason': Required[str],
+    'by': Required[str],
+    'apply': bool,
+}, total=False)
+
+
 #: A restore's staging folder to make ready for a backup directory's files, and the question of which still have to travel. (prepare-staging)
 PrepareStagingRequest = TypedDict('PrepareStagingRequest', {
     'source': dict[str, Any] | None,
@@ -781,6 +1795,18 @@ PrepareStagingRequest = TypedDict('PrepareStagingRequest', {
     'plan_only': bool | None,
     'incoming': list[dict[str, Any]] | None,
     'dry_run': bool | None,
+}, total=False)
+
+
+#: prepare-staging's chain: which source catalog to ask for the backup chain a restore needs (common.cli_backup_copy._chain).
+StagingChainRequest = TypedDict('StagingChainRequest', {
+    'db_type': Required[str],
+    'backup_dir': str | None,
+    'container': str | None,
+    'oracle_home': str | None,
+    'oracle_sid': str | None,
+    'point_in_time': str | None,
+    'databases': list[str] | None,
 }, total=False)
 
 
@@ -803,6 +1829,10 @@ PrepareStagingAnswer = TypedDict('PrepareStagingAnswer', {
     'absent_at_source': list[Any] | None,
     'folders_absent_at_source': list[Any] | None,
     'space_check': dict[str, Any] | None,
+    'staging': str,
+    'refused': bool,
+    'pending_bytes': int,
+    'dry_run': bool,
 }, total=False)
 
 
@@ -848,7 +1878,7 @@ RegistrationAnswer = TypedDict('RegistrationAnswer', {
     'input_type': str | None,
     'script_path': str | None,
     'script_abs': str | None,
-    'script_written': bool | None,
+    'script_written': str | None,
     'database_name': str | None,
     'active': bool | None,
     'manual_only': bool | None,
@@ -857,6 +1887,7 @@ RegistrationAnswer = TypedDict('RegistrationAnswer', {
     'replaced': bool | None,
     'files_written': list[Any] | None,
     'next': list[Any] | None,
+    'warnings': list[Any] | None,
 }, total=False)
 
 
@@ -887,7 +1918,7 @@ SecretSetAnswer = TypedDict('SecretSetAnswer', {
     'ref': str | None,
     'store': str | None,
     'written': bool | None,
-    'plaintext_source': str | None,
+    'plaintext_source': dict[str, Any],
 }, total=False)
 
 
@@ -1052,7 +2083,7 @@ KeyRequestAnswer = TypedDict('KeyRequestAnswer', {
 }, total=False)
 
 
-#: Where this node's dbabrain key stands, and what each gated feature may do now. (key-status)
+#: Where this node's dbabrain key stands, whether it may link the node, and dbabrain.dev's answer about the key. (key-status)
 KeyStatusAnswer = TypedDict('KeyStatusAnswer', {
     'standing': dict[str, Any] | None,
     'online': dict[str, Any] | None,
@@ -1083,6 +2114,7 @@ RunSqlAnswer = TypedDict('RunSqlAnswer', {
     'via': str | None,
     'login': str | None,
     'client': str | None,
+    'db_version': str,
 }, total=False)
 
 
@@ -1092,7 +2124,7 @@ RunCmdAnswer = TypedDict('RunCmdAnswer', {
     'host': str | None,
     'host_profile': dict[str, Any] | None,
     'shell': str | None,
-    'shell_dialect': str | None,
+    'shell_dialect': dict[str, Any] | None,
     'method': str | None,
     'command': str | None,
     'exit_code': int | None,
@@ -1149,7 +2181,7 @@ TargetListAnswer = TypedDict('TargetListAnswer', {
 
 #: The estate's inventory, summarised. (inventory-summary)
 InventorySummaryAnswer = TypedDict('InventorySummaryAnswer', {
-    'inventory': dict[str, Any] | None,
+    'inventory': str,
     'file': str | None,
 }, total=False)
 
@@ -1181,12 +2213,26 @@ SelfStatusAnswer = TypedDict('SelfStatusAnswer', {
 }, total=False)
 
 
+#: Which runtime store this node is declared on - named, never connected to, never a password (self-status).
+SelfStatusStoreAnswer = TypedDict('SelfStatusStoreAnswer', {
+    'backend': Required[str],
+    'host': str | None,
+    'port': int | None,
+    'database': str | None,
+    'schema': str | None,
+    'username': str | None,
+    'path': str | None,
+}, total=False)
+
+
 #: Secret refs proved by using them. (check-secret, rotate-password)
 SecretCheckAnswer = TypedDict('SecretCheckAnswer', {
     'ok': bool | None,
-    'selected': list[Any] | None,
+    'selected': int | None,
     'summary': dict[str, Any] | None,
     'results': list[Any] | None,
+    'stored': int,
+    'stranded': list[str],
 }, total=False)
 
 
@@ -1199,12 +2245,12 @@ IdentifierScanAnswer = TypedDict('IdentifierScanAnswer', {
     'files_scanned': int | None,
     'files_with_findings': int | None,
     'hits': int | None,
-    'certain': list[Any] | None,
-    'likely': list[Any] | None,
-    'review': list[Any] | None,
+    'certain': int,
+    'likely': int,
+    'review': int,
     'review_only_files': list[Any] | None,
-    'unrecognised_addresses': list[Any] | None,
-    'allowed': list[Any] | None,
+    'unrecognised_addresses': dict[str, Any],
+    'allowed': int,
     'files': list[Any] | None,
     'refused': bool | None,
     'secrets_searched': int | None,
@@ -1218,8 +2264,8 @@ ExampleLiftAnswer = TypedDict('ExampleLiftAnswer', {
     'source': str | None,
     'destination': str | None,
     'records': int | None,
-    'referenced_files': list[Any] | None,
-    'blanked': list[Any] | None,
+    'referenced_files': int,
+    'blanked': int,
     'identifier_hits': int | None,
     'terms': list[Any] | None,
     'written': bool | None,
@@ -1231,11 +2277,11 @@ ExampleLiftAnswer = TypedDict('ExampleLiftAnswer', {
 ShowcaseAnswer = TypedDict('ShowcaseAnswer', {
     'source': str | None,
     'output': str | None,
-    'pages': list[Any] | None,
+    'pages': int,
     'files': list[Any] | None,
-    'terms': dict[str, Any] | None,
-    'days_covered': int | None,
-    'kept_node_naming': bool | None,
+    'terms': int,
+    'days_covered': list[str],
+    'kept_node_naming': list[str],
     'left_as_ordinary_words': list[Any] | None,
     'unmapped_kinds': list[Any] | None,
     'allowed': list[Any] | None,
@@ -1299,6 +2345,7 @@ AskRequest = TypedDict('AskRequest', {
 #: A gated action on a host: facts, a service, a restart, its OS updates. (host-facts, host-service, host-restart, host-updates)
 HostOperationRequest = TypedDict('HostOperationRequest', {
     'target': str | None,
+    'server_id': str | None,
     'access': dict[str, Any] | None,
     'platform': str | None,
     'action': str | None,
@@ -1318,6 +2365,7 @@ HostOperationRequest = TypedDict('HostOperationRequest', {
     'rules': dict[str, Any] | None,
     'operation': str | None,
     'restart': bool | None,
+    'confirm_target': str | None,
 }, total=False)
 
 
@@ -1341,12 +2389,14 @@ SqlserverEmergencyRequest = TypedDict('SqlserverEmergencyRequest', {
     'reason': str | None,
     'connection': dict[str, Any] | None,
     'rules': dict[str, Any] | None,
+    'confirm_target': str | None,
 }, total=False)
 
 
 #: A cumulative update checked, applied or verified on one instance. (sqlserver-precheck, sqlserver-apply-cu, sqlserver-verify-build)
 SqlserverPatchRequest = TypedDict('SqlserverPatchRequest', {
     'target': str | None,
+    'server_id': str | None,
     'credential_name': str | None,
     'instance_name': str | None,
     'kb': str | None,
@@ -1367,12 +2417,14 @@ SqlserverPatchRequest = TypedDict('SqlserverPatchRequest', {
     'access': dict[str, Any] | None,
     'policy': dict[str, Any] | None,
     'rules': dict[str, Any] | None,
+    'confirm_target': str | None,
 }, total=False)
 
 
 #: An instance's server-level metadata exported, replayed or verified. (sqlserver-export-instance, sqlserver-replay-instance, sqlserver-verify-instance)
 SqlserverInstanceRequest = TypedDict('SqlserverInstanceRequest', {
     'target': str | None,
+    'server_id': str | None,
     'credential_name': str | None,
     'output_dir': str | None,
     'bundle_dir': str | None,
@@ -1391,6 +2443,7 @@ SqlserverInstanceRequest = TypedDict('SqlserverInstanceRequest', {
     'policy': dict[str, Any] | None,
     'secrets': dict[str, Any] | None,
     'rules': dict[str, Any] | None,
+    'confirm_target': str | None,
 }, total=False)
 
 
@@ -1425,6 +2478,13 @@ BackupPackRequest = TypedDict('BackupPackRequest', {
     'local_path': str | None,
     'sha256': str | None,
     'timeout_seconds': int | None,
+}, total=False)
+
+
+#: Which tree to measure as a build; {} measures the package the command runs from. (build-digest)
+BuildDigestRequest = TypedDict('BuildDigestRequest', {
+    'package_dir': str | None,
+    'with_files': bool | None,
 }, total=False)
 
 
@@ -1614,6 +2674,7 @@ FilesDeleteVerifiedRequest = TypedDict('FilesDeleteVerifiedRequest', {
 #: One instance's databases, schemas or jobs listed. (list-databases, list-schemas, list-jobs)
 CatalogRequest = TypedDict('CatalogRequest', {
     'target': str | None,
+    'server_id': str | None,
     'credential_name': str | None,
     'sql_access': dict[str, Any] | None,
     'secrets': dict[str, Any] | None,
@@ -1630,6 +2691,7 @@ CatalogRequest = TypedDict('CatalogRequest', {
 #: A spreadsheet or CSV loaded into a new table. (create-table-from-xlsx)
 TableLoadRequest = TypedDict('TableLoadRequest', {
     'target': str | None,
+    'server_id': str | None,
     'credential_name': str | None,
     'sql_access': dict[str, Any] | None,
     'database_name': str | None,
@@ -1705,6 +2767,7 @@ RestoreStepRequest = TypedDict('RestoreStepRequest', {
     'encryption_password': str | None,
     'mode': str | None,
     'oracle_sid': str | None,
+    'oracle_home': str | None,
     'bin_dir': str | None,
     'data_dir': str | None,
     'run_as': str | None,
@@ -1713,6 +2776,7 @@ RestoreStepRequest = TypedDict('RestoreStepRequest', {
     'dry_run': bool | None,
     'timeout_seconds': int | None,
     'recovery_timeout_seconds': int | None,
+    'port': int | None,
     'pdb': str | None,
     'schemas': list[Any] | None,
     'into': list[Any] | None,
@@ -1776,6 +2840,7 @@ VerifyRestoreRequest = TypedDict('VerifyRestoreRequest', {
     'database_names': list[Any] | None,
     'database_name': str | None,
     'oracle_sid': str | None,
+    'oracle_home': str | None,
     'timeout_seconds': int | None,
     'consistency': bool | None,
     'consistency_timeout_seconds': int | None,
@@ -1945,6 +3010,18 @@ InstanceAddRequest = TypedDict('InstanceAddRequest', {
     'replace': bool | None,
     'active': bool | None,
     'keep_default': bool | None,
+    'instance_name': str | None,
+    'sid': str | None,
+    'major_version': int | None,
+    'server_name': str | None,
+    'os': str | None,
+    'platform': str | None,
+    'owner': str | None,
+    'oracle_home': str | None,
+    'pg_bin_dir': str | None,
+    'pg_data_dir': str | None,
+    'container_name': str | None,
+    'note': str | None,
 }, total=False)
 
 
@@ -1983,8 +3060,8 @@ SqlCommandAddRequest = TypedDict('SqlCommandAddRequest', {
     'script_paths': list[Any] | None,
     'final_script_paths': list[Any] | None,
     'sql_text': str | None,
-    'version_from': int | None,
-    'version_to': int | None,
+    'version_from': str | None,
+    'version_to': str | None,
     'parameters': list[Any] | None,
     'autocommit': bool | None,
     'progress_per_file': bool | None,
@@ -2161,7 +3238,7 @@ AiKeyRequest = TypedDict('AiKeyRequest', {
 #: Get this node a dbabrain key from dbabrain.dev: an email sign-in, the key into the encrypted store. (key-request, key-renew)
 KeyRequestRequest = TypedDict('KeyRequestRequest', {
     'node': str | None,
-    'server': str | None,
+    'server': Required[str],
     'wait': bool | None,
 }, total=False)
 
@@ -2169,13 +3246,13 @@ KeyRequestRequest = TypedDict('KeyRequestRequest', {
 #: This node's dbabrain key read offline, and dbabrain.dev's answer about it. (key-status)
 KeyStatusRequest = TypedDict('KeyStatusRequest', {
     'online': bool | None,
-    'server': str | None,
 }, total=False)
 
 
 #: A statement to run on one target, and how. (run-sql)
 RunSqlRequest = TypedDict('RunSqlRequest', {
     'target': str | None,
+    'server_id': str | None,
     'sql_text': str | None,
     'sql_file': str | None,
     'database_name': str | None,
@@ -2206,6 +3283,7 @@ RunSqlRequest = TypedDict('RunSqlRequest', {
 #: One shell command on a host. (run-cmd)
 RunCmdRequest = TypedDict('RunCmdRequest', {
     'target': str | None,
+    'server_id': str | None,
     'access': dict[str, Any] | None,
     'platform': str | None,
     'profile': dict[str, Any] | None,
@@ -2219,24 +3297,29 @@ RunCmdRequest = TypedDict('RunCmdRequest', {
     'assume_yes': bool | None,
     'authorized_by': dict[str, Any] | None,
     'reason': str | None,
+    'confirm_target': str | None,
 }, total=False)
 
 
 #: Which sessions to trace on one instance. (trace-session)
 TraceSessionRequest = TypedDict('TraceSessionRequest', {
     'target': str | None,
+    'server_id': str | None,
     'session_id': int | None,
     'blocking_only': bool | None,
     'min_tran_seconds': int | None,
     'key': str | None,
     'key_base64': str | None,
     'connection': dict[str, Any] | None,
+    'timeout_seconds': int | None,
+    'database_name': str | None,
 }, total=False)
 
 
 #: How deep to check an instance. (db-status)
 DbStatusRequest = TypedDict('DbStatusRequest', {
     'target': str | None,
+    'server_id': str | None,
     'depth': str | None,
     'database_name': str | None,
     'database_names': list[Any] | None,
@@ -2247,6 +3330,7 @@ DbStatusRequest = TypedDict('DbStatusRequest', {
 #: A host to probe for its management ports. (probe-host)
 ProbeHostRequest = TypedDict('ProbeHostRequest', {
     'target': str | None,
+    'server_id': str | None,
     'host': str | None,
     'ports': list[Any] | None,
     'timeout_seconds': int | None,
@@ -2334,7 +3418,7 @@ ShowcaseRequest = TypedDict('ShowcaseRequest', {
     'source': str | None,
     'output': str | None,
     'pattern': str | None,
-    'stamp': str | None,
+    'stamp': bool | None,
     'allow': list[Any] | None,
     'extra_terms': dict[str, Any] | None,
     'force': bool | None,
@@ -2378,6 +3462,7 @@ CopySchemaRequest = TypedDict('CopySchemaRequest', {
     'lock_name': str | None,
     'lock_timeout_seconds': int | None,
     'target': str | None,
+    'server_id': str | None,
     'schema': str | None,
     'database_name': str | None,
     'timeout_seconds': int | None,
@@ -2489,6 +3574,83 @@ ImportDataAnswer = TypedDict('ImportDataAnswer', {
 }, total=False)
 
 
+#: What db.cli flow-steps does: list, show, set or retire a step list of the store (2.5.0, item 2.2.0.5).
+FlowStepsRequest = TypedDict('FlowStepsRequest', {
+    'operation': Required[str],
+    'kind': str,
+    'step': str,
+    'flow_step': dict[str, Any],
+    'flow_kind': dict[str, Any],
+    'new': bool,
+    'reason': str,
+    'by': str,
+    'apply': bool,
+}, total=False)
+
+
+#: What db.cli flow-steps read, wrote or would write (2.5.0, item 2.2.0.5).
+FlowStepsAnswer = TypedDict('FlowStepsAnswer', {
+    'operation': Required[str],
+    'applied': Required[bool],
+    'kinds': Required[list[Any]],
+    'steps': Required[list[Any]],
+    'changes': Required[list[str]],
+}, total=False)
+
+
+#: What one step function's plan form answers at step 0: planned on its facts, off by the entry's config, or refused by name (2.5.0, item 2.2.0.5).
+StepPlanAnswer = TypedDict('StepPlanAnswer', {
+    'step_function': Required[str],
+    'state': Required[str],
+    'off_field': Required[str | None],
+    'off_value': Required[str | None],
+    'reason': Required[str | None],
+    'facts': Required[dict[str, Any]],
+}, total=False)
+
+
+#: The facts a step's plan names what it acts on by (2.5.0, item 2.2.0.5).
+StepPlanFactsAnswer = TypedDict('StepPlanFactsAnswer', {
+    'kind': str,
+    'steps': int,
+    'backup_id': str,
+    'restore_id': str,
+    'server_id': str,
+    'job': str,
+    'level': str,
+    'script': str,
+    'databases': list[str],
+    'repository': str,
+    'repository_folder': str,
+    'encrypt': bool,
+    'delete_source': bool,
+    'repository_check': bool,
+    'target': str,
+    'copies': bool,
+    'from_repository': bool,
+    'copy_only': bool,
+    'point_in_time': str | None,
+    'file_types': str,
+    'files': list[str],
+    'phase': str,
+    'in_physical_backup': bool,
+    'replays': str,
+    'certificate': str | None,
+    'consistency': bool,
+    'open_steps': int,
+}, total=False)
+
+
+#: What one step of a restore answers once it ran: its row of run_steps done, and what it did (2.5.0, item 2.2.0.5).
+RunStepAnswer = TypedDict('RunStepAnswer', {
+    'number': Required[int],
+    'step': Required[str],
+    'name': Required[str],
+    'state': Required[str],
+    'facts': Required[dict[str, Any]],
+}, total=False)
+
+
 __all__ = [
     'GateReportAnswer',
     'AskAnswer',
@@ -2498,6 +3660,7 @@ __all__ = [
     'FileRelayAnswer',
     'BackupPackAnswer',
     'FilePullPushAnswer',
+    'BuildDigestAnswer',
     'FileChecksumAnswer',
     'CopyFilesAnswer',
     'BackupStopAnswer',
@@ -2530,10 +3693,94 @@ __all__ = [
     'CheckObjectsAnswer',
     'CheckReferencesAnswer',
     'ConfigMigrationAnswer',
+    'PostgresqlRecoveryAnswer',
+    'ContainerStateAnswer',
+    'OracleInstanceStateAnswer',
+    'OracleDatabaseStateAnswer',
+    'OracleNewestLogScnAnswer',
     'RestoreStepAnswer',
     'RestoreKeyAnswer',
     'RestoreMetadataAnswer',
     'VerifyRestoreAnswer',
+    'BackupFileListingAnswer',
+    'BackupStopSessionAnswer',
+    'CopiedFileAnswer',
+    'HashedFileAnswer',
+    'ListedFileAnswer',
+    'RestoredToAnswer',
+    'OracleStateAnswer',
+    'VerifiedDatabaseAnswer',
+    'RestoreStepRunAnswer',
+    'TargetHeldAnswer',
+    'CleanupKeptAnswer',
+    'CleanupNotDeletedAnswer',
+    'StagingPruneAnswer',
+    'CleanupForcedAnswer',
+    'VerifiedCleanupAnswer',
+    'JudgedBackupFileAnswer',
+    'PruneBackupsJobAnswer',
+    'PruneBackupsAnswer',
+    'ScrubFileAnswer',
+    'ScrubSkippedAnswer',
+    'ScrubPrunedAnswer',
+    'ScrubUnhashedAnswer',
+    'ScrubHashedLateAnswer',
+    'ScrubDiscardedAnswer',
+    'ScrubDamagedAnswer',
+    'ChainGapAnswer',
+    'BackupScrubAnswer',
+    'LateChecksumAnswer',
+    'RepositoryCountsAnswer',
+    'RepositoryCheckAnswer',
+    'RefusedBackupEntryAnswer',
+    'RefusedEntrySaidAnswer',
+    'RefusedRestoreEntryAnswer',
+    'RefusedRestoreSaidAnswer',
+    'CheckEntriesAnswer',
+    'ReceiptChainAnswer',
+    'ReceiptBackupFileAnswer',
+    'ScriptResultAnswer',
+    'ScriptLineAnswer',
+    'ReceiptStopStepAnswer',
+    'ReceiptRestorePhaseAnswer',
+    'RestoreScriptVerifiedAnswer',
+    'RestoreStepDoneAnswer',
+    'RestoreContinuedAnswer',
+    'RestoreLandedAnswer',
+    'RestorePlainDeletedAnswer',
+    'RestoreStagedFileAnswer',
+    'RestoreTransferredAnswer',
+    'RestoreByIdAnswer',
+    'CatalogCorrectRowsAnswer',
+    'CatalogCorrectAnswer',
+    'CatalogCorrectRunAnswer',
+    'CatalogCorrectRunRequest',
+    'CatalogSignExistingAnswer',
+    'CatalogSignExistingRequest',
+    'SigningRefusalAnswer',
+    'ChainCoordinatesFailedAnswer',
+    'ChainCoordinatesFillAnswer',
+    'BackupAdoptedRunAnswer',
+    'BackupAdoptAnswer',
+    'BackupCataloguedAnswer',
+    'BackupReceiptAnswer',
+    'UnrecordedRunAnswer',
+    'FullBasesAnswer',
+    'FullBaseAnswer',
+    'RansomCheckAnswer',
+    'BackupScrubCountedAnswer',
+    'ServerMetadataSummaryAnswer',
+    'LockdownEngagedAnswer',
+    'BackupRunMetadataAnswer',
+    'RestoreRunMetadataAnswer',
+    'RetentionWindowAnswer',
+    'RetentionRecordAnswer',
+    'RmanChainRecordAnswer',
+    'RmanChainAskedAnswer',
+    'RedoThreadAnswer',
+    'RedoThreadsRecordAnswer',
+    'PlaintextSourceAnswer',
+    'ToolChoiceAnswer',
     'BackupDatabaseAnswer',
     'CreateDbDockerAnswer',
     'MoveDbDockerAnswer',
@@ -2543,7 +3790,9 @@ __all__ = [
     'RunSqlcmdAnswer',
     'BackupChainRequest',
     'CopyBackupDirRequest',
+    'CatalogCorrectRequest',
     'PrepareStagingRequest',
+    'StagingChainRequest',
     'FinishStagingRequest',
     'PrepareStagingAnswer',
     'FinishStagingAnswer',
@@ -2574,6 +3823,7 @@ __all__ = [
     'TargetListAnswer',
     'InventorySummaryAnswer',
     'SelfStatusAnswer',
+    'SelfStatusStoreAnswer',
     'SecretCheckAnswer',
     'IdentifierScanAnswer',
     'ExampleLiftAnswer',
@@ -2588,6 +3838,7 @@ __all__ = [
     'SqlserverInstanceRequest',
     'FileTransferRequest',
     'BackupPackRequest',
+    'BuildDigestRequest',
     'FileChecksumRequest',
     'CopyFilesRequest',
     'BackupStopRequest',
@@ -2665,4 +3916,9 @@ __all__ = [
     'ExportDataAnswer',
     'ImportDataRequest',
     'ImportDataAnswer',
+    'FlowStepsRequest',
+    'FlowStepsAnswer',
+    'StepPlanAnswer',
+    'StepPlanFactsAnswer',
+    'RunStepAnswer',
 ]

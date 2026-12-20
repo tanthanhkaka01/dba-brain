@@ -20,46 +20,25 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
 
 from dbabrain.backup_restore import restore_messages, schedule
-from dbabrain.backup_restore.config import BackupRestoreConfig, load_restore_configs
+from dbabrain.backup_restore.config import retired_smb_entries
 from dbabrain.backup_restore.restore_script import (
     load_script_restores,
-    run_script_restore,
     select_due_script_restores,
     unusable_reason,
 )
 from dbabrain.backup_restore.events import emit_backup_restore_event, stdout_excerpt
-from dbabrain.backup_restore.server_metadata import replay_phase
 from dbabrain.lib.integrity import (
     ACTION_COPY_ONLY, IntegrityConfigError, require_overwrite_stated, require_restore_action)
 from dbabrain.lib.offload import OffloadConfigError, require_restore_from
 from dbabrain.lib.restore import landing as restore_landing
 from dbabrain.lib.restore import stated as restore_stated
-from dbabrain.lib import instance_bundle
+from dbabrain.lib import instance_bundle, run_clock
+from dbabrain.lib.declared import declared
 from dbabrain.db.store import DbaBrainStore, RunAlreadyClaimed, utc_now_text
-
-
-def select_due_restores(
-    *,
-    configs: list[BackupRestoreConfig],
-    latest_runs: dict[str, Any],
-    now: datetime | None = None,
-    local_now: datetime | None = None,
-) -> list[BackupRestoreConfig]:
-    """The due subset, by the same rule backup jobs use."""
-    return [
-        config for config in configs
-        if config.active and config.restore_id and schedule.is_due(
-            job_code=schedule.restore_job_code(config.restore_id),
-            time_window=config.time_window,
-            latest_runs=latest_runs,
-            now=now,
-            local_now=local_now,
-        )
-    ]
+from dbabrain.logging_ops import log_event
 
 
 def restore_mode_metadata(point_in_time: str) -> dict[str, Any]:
@@ -106,29 +85,16 @@ def script_restore_metadata(job: Any) -> dict[str, Any]:
     }
 
 
-def replay_engine_phase(
-    config: BackupRestoreConfig, *, phase: str, announce: Any = None,
-) -> tuple[str, dict[str, Any]]:
-    """One metadata phase for an engine-path entry. Returns (``PHASE=`` lines, reports by phase).
+@declared(answers="output_restore_run_metadata")
+def restore_run_row(metadata: dict[str, Any], *, exit_code: int | None, duration_ms: int, status: str,
+                    restored: dict[str, str], outcome: dict[str, Any] | None) -> dict[str, Any]:
+    """What a restore run's row is closed with: the declared ``output_restore_run_metadata`` (2.2, 1.631).
 
-    The engine path restores through an SMB share and a ``sqlcmd`` connection, so unlike the
-    script path it has no ``target_container`` to identify the instance with - what it has is the
-    target host's ip, in ``vm_credential_target``. That is the whole adaptation; the decision
-    itself, the ordering rule and the failure policy are shared.
-    """
-    plan = getattr(config, "server_metadata", None)
-    if plan is None or not getattr(plan, "enabled", False):
-        return "", {}
-    line, report = replay_phase(
-        plan,
-        phase=phase,
-        label=config.restore_id or config.source_id,
-        source_server_id=config.source_id,
-        target_server_id=config.target_id,
-        target_host=config.vm_credential_target,
-        announce=announce,
-    )
-    return line, ({phase: report} if report else {})
+    ``outcome`` is the restore's own answer, ``output_restore_by_id``, as it is - ``None`` when it failed. Until
+    1.631 the row kept it as ``stdout_tail``: its JSON dumped to text and cut at the excerpt's length, a word where
+    the facts were."""
+    return {**metadata, "exit_code": exit_code, "duration_ms": duration_ms, "status": status, **restored,
+            "outcome": outcome}
 
 
 def _dry_run_plan(job: Any, *, copy_only: bool, point_in_time: str | None, key: Any, key_base64: Any,
@@ -226,38 +192,12 @@ def _entry_action(entry: Any, *, copy_only: bool) -> tuple[str | None, Exception
         return None, exc
 
 
-def _share_restored(output: Any) -> dict[str, str]:
-    """What a share-driven restore's END message says it did (0.39.0, 1.370): the databases restored,
-    the check, and where each stopped - read off the workflow's own summary."""
-    said: dict[str, str] = {}
-    if not isinstance(output, dict):
-        return said
-    latest = output.get("restore-latest") if isinstance(output.get("restore-latest"), dict) else {}
-    restored = [str(name) for source in latest.get("sources") or [] if isinstance(source, dict)
-                for name, status in (source.get("per_database_restore_status") or {}).items()
-                if str(status) == "SUCCESS"]
-    if restored:
-        said["restored"] = ", ".join(restored)
-    verify = output.get("verify-restore") or {}
-    if isinstance(verify, dict) and verify.get("checked") is not None:
-        said["verified"] = f"{verify.get('checked')} database(s) checked, {verify.get('failed') or 0} unusable"
-        landed = [item for target in verify.get("targets") or [] if isinstance(target, dict)
-                  for item in target.get("landed") or []]
-        if landed:
-            from dbabrain.backup_restore.restore_by_id import landed_said
-
-            said["landed"] = landed_said(landed)
-    return said
-
-
 def run_scheduled_restores(
     *,
     app_config: Any,
     config_path: str,
     logger: Any = None,
     restore_id: str | None = None,
-    copy_hours: int | None = None,
-    delete_retention: int | None = None,
     dry_run: bool = False,
     force: bool = False,
     key: str | None = None,
@@ -277,19 +217,18 @@ def run_scheduled_restores(
     what ``/spbot_restore`` runs): it runs whether or not the entry is active, as the SQL Server
     path always has. ``point_in_time`` reaches a script-driven restore's plan.
     """
-    configs = load_restore_configs(config_path)
-    # Both kinds are loaded before --restore-id is judged: a script-driven entry (Oracle,
-    # PostgreSQL) is absent from the SQL Server list, so filtering that list alone would report
-    # a perfectly valid restore_id as missing.
+    # One route since 2.2 (1.596): an SMB entry (source.backup_share) is not run - each is named in the
+    # answer with how to restate it, and an active one is said as a warning; the script entries run.
+    retired = retired_smb_entries(config_path)
     script_jobs = load_script_restores(config_path)
     if restore_id:
         # An inactive entry the loader could not read is not "missing": it says what it lacks.
-        why_not = unusable_reason(configs, restore_id) or unusable_reason(script_jobs, restore_id)
-        configs = [item for item in configs if item.restore_id == restore_id]
+        why_not = (retired.get(restore_id) or {}).get("why") or unusable_reason(script_jobs, restore_id)
         script_jobs = [item for item in script_jobs if item.restore_id == restore_id]
+        retired = {}
         if why_not:
             raise ValueError(why_not)
-        if not configs and not script_jobs:
+        if not script_jobs:
             raise ValueError(f"No backup_restore entry found with restore_id={restore_id}.")
 
     store = DbaBrainStore.from_config(app_config)
@@ -299,15 +238,8 @@ def run_scheduled_restores(
     # the table. Every entry is considered, not just the due ones.
     stale = schedule.reap_stale_runs(
         store=store, app_config=app_config, logger=logger,
-        timeouts={
-            **{schedule.restore_job_code(c.restore_id): c.time_window.timeout
-               for c in configs if c.restore_id},
-            **{job.job_code: job.time_window.timeout for job in script_jobs},
-        },
-        notify={
-            **{schedule.restore_job_code(c.restore_id): c.notify for c in configs if c.restore_id},
-            **{job.job_code: job.notify for job in script_jobs},
-        },
+        timeouts={job.job_code: job.time_window.timeout for job in script_jobs},
+        notify={job.job_code: job.notify for job in script_jobs},
     )
     # And the catalog's own row of a run that ended without writing its end (1.506).
     try:
@@ -319,138 +251,37 @@ def run_scheduled_restores(
         pass
     listed_at = utc_now_text()
     latest_runs = store.fetch_latest_job_runs_by_job_code()
-    # --force skips the schedule, never a restore already in flight - two restores into one
-    # database is exactly what the RUNNING row is there to stop.
-    due = ([c for c in configs
-            if c.active and not schedule.is_running(schedule.restore_job_code(c.restore_id), latest_runs)]
-           if force else select_due_restores(configs=configs, latest_runs=latest_runs))
+    refused = list(getattr(script_jobs, "refused", None) or [])
+    if not restore_id and not dry_run:
+        # An entry the loader kept out (1.623) stops only itself: said once per reason, and when it loads.
+        from dbabrain.backup_restore.backup import say_refused_entries
+        from dbabrain.backup_restore.events import RESTORE_REFUSED_COMMAND
 
+        say_refused_entries(app_config=app_config, logger=logger, refused=refused, latest_runs=latest_runs,
+                            id_key="restore_id", command=RESTORE_REFUSED_COMMAND, noun="restore")
     summary: dict[str, Any] = {
-        "configured": len(configs),
-        "due": len(due),
+        "refused": refused,
+        "configured": 0,
+        "due": 0,
         "ran": 0,
         "succeeded": 0,
         "failed": 0,
-        "skipped": len(configs) - len(due),
+        "skipped": 0,
         "dry_run": bool(dry_run),
         "timed_out": stale,
         "restores": [],
     }
+    # Each SMB entry, by name, with how to restate it; an active one is the operator's to restate, said as a
+    # warning every pass until it is - a drill that silently stopped running is what this must not become.
+    if retired:
+        summary["not_run_smb"] = [{"restore_id": rid, "active": item["active"], "why": item["why"]}
+                                  for rid, item in sorted(retired.items())]
+        active = sorted(rid for rid, item in retired.items() if item["active"])
+        if active and logger is not None:
+            log_event(logger, level="warning", message=(
+                f"restore entries not run - SMB route retired in 2.2, restate each as a script entry: "
+                f"{', '.join(active)}"))
 
-    for config in due:
-        if dry_run:
-            summary["restores"].append({"restore_id": config.restore_id, "status": "dry-run"})
-            continue
-        job_code = schedule.restore_job_code(config.restore_id)
-        # Taken and done by an overlapping async run since this one listed it (schedule.taken_since).
-        if not force and schedule.taken_since(store, job_code, listed_at):
-            summary["skipped"] += 1
-            summary["restores"].append({"restore_id": config.restore_id, "status": "taken-by-another-run"})
-            continue
-        action, action_error = _entry_action(config, copy_only=copy_only)
-        is_copy = action == ACTION_COPY_ONLY
-        noun = "Copy only" if is_copy else "Restore"
-        metadata = {"restore_id": config.restore_id, "source_id": config.source_id, "target_id": config.target_id,
-                    "action": action or ""}
-        try:
-            log_id, _started_at = schedule.start_run(
-                store=store, job_code=job_code,
-                message=f"{noun} {config.restore_id} started.", metadata=metadata,
-            )
-        except RunAlreadyClaimed as exc:
-            summary["skipped"] += 1
-            summary["restores"].append({"restore_id": config.restore_id,
-                                        "status": "already-running", "detail": str(exc)})
-            continue
-        summary["ran"] += 1
-        started = time.monotonic()
-        started_at = utc_now_text()
-        # Every step said here, as the workflow calls it (0.40.0, 1.375): 1 now, 2-10 as each runs, 11 below.
-        say = _RestoreSay(app_config=app_config, logger=logger, notify=config.notify, metadata=metadata,
-                          restore_id=str(config.restore_id), engine="sqlserver", target=str(config.target_id),
-                          source=str(config.source_id))
-        say.started(source=str(config.source_id), moment="", copy_only=is_copy, from_repository=False, remote=True)
-        phase_reports: dict[str, Any] = {}
-        try:
-            if action_error is not None:
-                raise action_error
-            # Through the CLI module's door, the one a hand run takes too: the steps are said here (say).
-            from dbabrain.backup_restore.cli import run_restore_workflow
-
-            output = run_restore_workflow(
-                restore_configs=[config],
-                app_config=app_config,
-                copy_hours=copy_hours,
-                delete_retention=delete_retention,
-                dry_run=False,
-                force=force,
-                logger=logger,
-                copy_only=is_copy,
-                # The catalog's run row points at this one (1.214).
-                job_run_id=log_id,
-                say=say,
-                # A copy-only run touches nothing on the target instance: no metadata replayed.
-                replay_metadata=not is_copy,
-            )
-            phase_reports = dict(output.get("server_metadata") or {})
-            # Returning without raising is NOT the same as the restore having worked. A database
-            # that fails is caught per-database on purpose, so the remaining ones still run - which
-            # means the only signal that something was lost is the engine's own verdict. Trusting
-            # "it did not raise" is what sent a ✅ "status=done" for the 2026-08-08 02:00 drill that
-            # never restored APPDB_Prod and left it unreachable in RESTORING.
-            failed_databases = sorted(
-                name for name, db_status in (output.get("per_database_restore_status") or {}).items()
-                if str(db_status) not in {"SUCCESS", "SUCCESS_RESUMED", "DRY_RUN"}
-            )
-            if str(output.get("status", "")) in {"SUCCESS", "DRY_RUN"} and not failed_databases:
-                status = "done"
-                error_text = None
-            else:
-                status = "error"
-                per_database = output.get("per_database_restore_status") or {}
-                checked = [name for name in failed_databases if str(per_database.get(name)) == "CHECK_FAILED"]
-                not_restored = [name for name in failed_databases if name not in checked]
-                error_text = (
-                    f"restore reported {output.get('status')!s}"
-                    + (f"; databases not restored: {', '.join(not_restored)}" if not_restored else "")
-                    # Restored and recovered - only the check after it failed.
-                    + (f"; integrity check (DBCC CHECKDB) failed: {', '.join(checked)}" if checked else "")
-                )[-2000:]
-        except Exception as exc:  # noqa: BLE001 - one restore must not stop the others.
-            output = {"status": "ERROR", "error": str(exc), **dict(getattr(exc, "metadata", None) or {})}
-            phase_reports = dict(output.get("server_metadata") or {})
-            status = "error"
-            error_text = str(exc)[-2000:]
-
-        duration_ms = int((time.monotonic() - started) * 1000)
-        # "status" is the key the event formatter renders as `status=...`. Publishing only
-        # "output_status" is why every "Restore workflow finished." message ever sent ended in a
-        # bare `status=` - the formatter looked for output.status, then status, and this branch
-        # supplied neither. output_status stays: it is the engine's own verdict, which is not
-        # always the same thing as whether the run completed.
-        end_metadata = {**metadata, "duration_ms": duration_ms,
-                        "status": status,
-                        "output_status": str(output.get("status", ""))}
-        if phase_reports:
-            end_metadata["server_metadata"] = phase_reports
-        end_message = f"{noun} {config.restore_id} finished: {status}." + (
-            " Nothing restored - the files are staged and proven on the target." if is_copy and status == "done" else "")
-        schedule.finish_run(
-            store=store, log_id=log_id, status=status,
-            message=end_message,
-            duration_ms=duration_ms, error_text=error_text,
-            metadata=end_metadata,
-        )
-        say.finished(status=status, copy_only=is_copy, restored=_share_restored(output), error=error_text or "",
-                     seconds=duration_ms // 1000, run_row=end_metadata)
-        summary["succeeded" if status == "done" else "failed"] += 1
-        summary["restores"].append({
-            "restore_id": config.restore_id, "status": status,
-            "duration_ms": duration_ms, "output_status": str(output.get("status", "")),
-        })
-
-    # Script-driven engines (Oracle, PostgreSQL) share this scheduler and these run rows; only
-    # the execution differs, so they are appended to the same summary.
     summary["configured"] += len(script_jobs)
     script_due = ([j for j in script_jobs
                    if (j.active or on_demand) and not schedule.is_running(j.job_code, latest_runs)]
@@ -493,14 +324,11 @@ def run_scheduled_restores(
         summary["ran"] += 1
         started = time.monotonic()
         started_at = utc_now_text()
-        # Every step said here, as the workflow calls it (0.40.0, 1.375): 1 now, 2-10 as each runs, 11 below.
+        # Every step said as its row runs (0.40.0, 1.375; 2.5.0, item 2.2.0.5): step 1 lists what step 0 planned,
+        # the last is said below, with what the run row records.
         say = _RestoreSay(app_config=app_config, logger=logger, notify=job.notify, metadata=metadata,
-                          restore_id=job.restore_id, engine=str(job.db_type or "").lower(),
-                          target=str(job.target_server_id or job.server_id), source=str(job.server_id),
-                          method=str(getattr(job, "oracle_restore_method", "") or ""))
-        say.started(source=str(job.server_id), moment=point_in_time, copy_only=is_copy,
-                    from_repository=getattr(job, "restore_from", None) == "repository",
-                    remote=bool(getattr(job, "is_remote", False)))
+                          restore_id=job.restore_id, target=str(job.target_server_id or job.server_id),
+                          source=str(job.server_id))
         try:
             # Since 2.69.52 the scheduled restore drives dbabrain.common's primitives instead of the
             # shell script. The script remains on disk and still works; what changed is that the
@@ -515,25 +343,22 @@ def run_scheduled_restores(
                  **({"point_in_time": point_in_time} if point_in_time else {}),
                  **({"copy_only": True} if is_copy else {})},
                 key=key, key_base64=key_base64,
-                # The copy's checksum gate records into it (0.34.0, 1.213b); None still gates.
+                # Its kind's steps are read from it and every step recorded in it (2.2.0.5): none refuses the run.
                 catalog=_open_catalog(app_config, logger),
                 job_run_id=log_id, say=say,
             )
             status, exit_code = "done", 0
-            out = json.dumps(outcome, default=str)
-            err = ""
             error_text = None
             warnings = [str(w) for w in (outcome.get("warnings") or [])]
             restored = restored_said(outcome)
         except Exception as exc:  # noqa: BLE001 - one restore must not stop the others.
-            status, exit_code, out, err = "error", None, "", str(exc)
+            status, exit_code, outcome = "error", None, None
             error_text = str(exc)[-2000:]
             warnings = []
             restored = {}
         duration_ms = int((time.monotonic() - started) * 1000)
-        end_metadata = {**metadata, "exit_code": exit_code, "duration_ms": duration_ms,
-                        "status": status, **restored,
-                        "stdout_tail": stdout_excerpt(out)}
+        end_metadata = restore_run_row(metadata, exit_code=exit_code, duration_ms=duration_ms, status=status,
+                                       restored=restored, outcome=outcome)
         end_message = f"{noun} {job.label} finished: {status}." + (
             " Nothing restored - the files are staged and proven on the target." if is_copy and status == "done" else "")
         if warnings:
@@ -575,8 +400,6 @@ def run_workflow(
     force: bool = False,
     env_overrides: dict[str, str] | None = None,
     backup_type: str | None = None,
-    copy_hours: int | None = None,
-    delete_retention: int | None = None,
     skip_backup: bool = False,
     skip_restore: bool = False,
     copy_only: bool = False,
@@ -601,7 +424,7 @@ def run_workflow(
     if not skip_restore:
         result["restore"] = run_scheduled_restores(
             app_config=app_config, config_path=config_path, logger=logger,
-            restore_id=restore_id, copy_hours=copy_hours, delete_retention=delete_retention,
+            restore_id=restore_id,
             dry_run=dry_run, force=force, key=key, key_base64=key_base64, copy_only=copy_only,
         )
 
@@ -618,14 +441,16 @@ def run_workflow(
 
 
 # --------------------------------------------------------------------------- #
-# A backup's ten steps - said here, and only here (0.40.0, 1.374)
+# A backup's steps - the rows of its run, run and said here (0.40.0, 1.374; 2.5.0, item 2.2.0.5)
 # --------------------------------------------------------------------------- #
 # The operator, 2026-11-16: *the messages are handled in the outermost code, not inside each internal
-# proc* - and, asked which: run_workflow orchestrates the whole process. Per due job it says 1 and 2,
-# runs the backup, says 3, copies that backup's files right there and says 4-10. The procs under it
-# (backup.run_claimed_backup_job, the offload's copy, encryption, deletes) answer what they did and say
-# nothing. What is left over - a copy to try again, files past offload_files_per_pass, an encryption
-# still running, the upkeep - is run_offloads' pass, and its messages are said here too.
+# proc* - and, asked which: run_workflow orchestrates the whole process. Per due job it plans the run (step 0),
+# runs the backup's own rows, copies that backup's files right there and says the repository's rows. The procs
+# under it (backup.run_claimed_backup_job, the offload's copy, encryption, deletes) answer what they did and say
+# nothing. What is left over - a copy to try again, files past offload_files_per_pass, an encryption still running,
+# the upkeep - is run_offloads' pass, and its messages are said here too. Since 2.5.0 the steps are the rows step 0
+# wrote from the kind's list in the store (backup_flow): their numbers and their names are the rows', never this
+# module's.
 @dataclass
 class _Pass:
     """What every step of a pass needs: where it records, how it reaches its hosts, who it tells."""
@@ -663,8 +488,9 @@ def _say(ctx: _Pass, *, command: str, phase: str, said: dict[str, Any], notify: 
 
 def _record_rman_chain(item: Any, *, run_id: Any, ctx: _Pass) -> dict[str, Any] | None:
     """Ask the Oracle source's RMAN which pieces form the restore chain now, and keep the answer on the
-    backup run (0.40.0, 1.380) - ``{"pieces": n}``, ``{"error": why}``, or ``None`` when the entry does
-    not record its chain.
+    backup run (0.40.0, 1.380) - the declared ``output_rman_chain_asked`` (``piece_count``, ``clock_offset_minutes``,
+    ``error``), or ``None`` when the entry does not record its chain. ``pieces`` named the count here and the list on
+    the row until 2.2 (1.633).
 
     The same question a restore from the server asks at copy time (``prepare-staging`` with its
     ``chain``, plan only: nothing is read or changed at the source but RMAN's catalog), asked while the
@@ -686,7 +512,10 @@ def _record_rman_chain(item: Any, *, run_id: Any, ctx: _Pass) -> dict[str, Any] 
         answer = common_cli.run("prepare-staging", {
             "source": _ssh_login(source, data_dir=ctx.data_dir, key=ctx.key, key_base64=ctx.key_base64),
             "source_dir": source_dir, "make_readable": False, "plan_only": True,
-            "chain": {"db_type": "oracle", "backup_dir": item.backup_dir, "container": source.container_name}},
+            "chain": {"db_type": "oracle", "backup_dir": item.backup_dir, "container": source.container_name,
+                      # On the host itself (2.2, 1.608): RMAN is asked with the instance's home and the entry's SID.
+                      "oracle_home": getattr(source, "oracle_home", "") or "",
+                      "oracle_sid": str((getattr(item, "env", None) or {}).get("ORACLE_SID") or "")}},
             stream_stderr=True)
         pieces = [str(piece) for piece in answer.get("include") or []]
         if not pieces:
@@ -697,14 +526,14 @@ def _record_rman_chain(item: Any, *, run_id: Any, ctx: _Pass) -> dict[str, Any] 
 
         clock, _why = source_clock.ask(item.server_id, db_type="oracle", data_dir=ctx.data_dir)
         ctx.catalog.record_rman_chain(int(run_id), pieces=pieces, clock_offset_minutes=clock)
-        return {"pieces": len(pieces), **({"clock_offset_minutes": clock} if clock is not None else {})}
+        return {"piece_count": len(pieces), "clock_offset_minutes": clock, "error": None}
     except Exception as exc:  # noqa: BLE001 - the backup stands; its step 3 says why the chain was not kept
         error = " ".join(f"{type(exc).__name__}: {exc}".split())[:500]
         try:
             ctx.catalog.record_rman_chain(int(run_id), error=error)
         except Exception:  # noqa: BLE001 - the catalog itself failing is said by the same line
             pass
-        return {"error": error}
+        return {"piece_count": 0, "clock_offset_minutes": None, "error": error}
 
 
 def run_backup(
@@ -724,13 +553,15 @@ def run_backup(
     offload: bool = True,
     sleep: Any = time.sleep,
 ) -> dict[str, Any]:
-    """Run the due backup jobs, each through its whole process, and say every step of it.
+    """Run the due backup jobs, each through the rows of its kind's list (2.5.0, item 2.2.0.5), and say every step.
 
-    ``offload`` false (``--skip-offload``) stops each process at its backup: steps 4-9 are left to a
+    ``offload`` false (``--skip-offload``) stops each process at its backup: the repository's rows are left to a
     later pass, which says them and the process's end.
     """
     from dbabrain.backup_restore import backup as B
+    from dbabrain.backup_restore import backup_flow as BF
     from dbabrain.backup_restore import backup_messages as BM
+    from dbabrain.backup_restore import lost_full as LF
     from dbabrain.backup_restore import offload as O
     from dbabrain.db.lockdown_store import lockdown_on
 
@@ -739,85 +570,227 @@ def run_backup(
     summary = plan.summary
     ctx = _Pass(app_config=app_config, store=plan.store, catalog=plan.catalog, logger=logger, data_dir=data_dir,
                 key=key, key_base64=key_base64, sleep=sleep, locked=False)
-    entries = {entry.backup_id: entry for entry in O.entries_from_jobs(plan.jobs)} if offload and plan.due else {}
-    for item in plan.due:
+    entries = {entry.backup_id: entry for entry in O.entries_from_jobs(plan.jobs, every=plan.loaded)} if offload and plan.due else {}
+    waiting = [(item, None) for item in plan.due]
+    while waiting:
+        item, taken_for = waiting.pop(0)
         if dry_run:
-            summary["jobs"].append(B.dry_run_line(item))
+            summary["jobs"].append(_backup_dry_run(item, catalog=plan.catalog))
             continue
-        log_id, started_at, skipped = B.claim_backup_job(item, store=plan.store, listed_at=plan.listed_at, force=force)
+        noted: tuple[str, ...] = ()
+        bases = None
+        if taken_for is not None:
+            noted, bases = taken_for
+        elif LF.asks(item, backup_type):
+            # The full it stands on, decided from evidence before anything runs (Q5): one really lost is taken again
+            # first, as a run of its own, and then this differential.
+            bases, fulls, noted = _lost_fulls(item, ctx=ctx, jobs=plan.loaded)
+            if fulls:
+                entries.update({entry.backup_id: entry for entry in O.entries_from_jobs(
+                    [job for job in plan.loaded if job.backup_id in {full.backup_id for full in fulls}],
+                    every=plan.loaded)} if offload else {})
+                noted = (*noted, *(f"⚠ the full of {', '.join(full.scope.databases)} was lost: taken again just before, "
+                                   f"by {full.label}" for full in fulls))
+                waiting[:0] = [*((full, (tuple(LF.why_taken(item, full, bases)), None)) for full in fulls),
+                               (item, (noted, bases))]
+                summary["due"] += len(fulls)
+                continue
+        # A full taken for a differential is not due by its own schedule, and is never narrowed by this pass's options.
+        for_another = item.level == "full" and taken_for is not None
+        log_id, clock, skipped = B.claim_backup_job(item, store=plan.store, listed_at=plan.listed_at,
+                                                    force=force or for_another)
         if log_id is None:
             summary["skipped"] += 1
             summary.setdefault(skipped.pop("skipped"), []).append(skipped)
             continue
+        started_at = clock.started_at
         summary["ran"] += 1
         said_by = {"backup_id": item.backup_id, "job": item.job, "server_id": item.server_id}
-        # Steps 1 and 2 - every level alike (the operator, 2026-11-16: full, diff and log share one path);
-        # what reaches a chat is the job's notify.
-        _say(ctx, command="backup", phase="START", said=BM.process_started(item, started_at=started_at),
-             notify=item.notify, metadata=said_by, message=f"{item.label} started.", started_at=started_at)
-        _say(ctx, command="backup", phase="BACKUP_START", said=BM.backup_started(item, started_at=started_at),
-             notify=item.notify, metadata=said_by, started_at=started_at)
-        outcome = B.run_claimed_backup_job(
-            item, log_id=log_id, started_at=started_at, app_config=app_config, config_path=config_path,
-            store=plan.store, catalog=plan.catalog, data_dir=data_dir, key=key, key_base64=key_base64,
-            env_overrides=env_overrides, backup_type=backup_type, dry_run=dry_run)
+        try:
+            # Step 0: the kind's list read from the store, every step planned, named and written as a row of the run.
+            steps = BF.plan(item, catalog=plan.catalog, clock=clock, job_run_id=log_id)
+        except Exception as exc:  # noqa: BLE001 - one job's refusal is its own run's, never the pass's
+            error = " ".join(f"{type(exc).__name__}: {exc}".split())[:2000]
+            _say(ctx, command="backup", phase="PLAN_ERROR", said=BM.refused(item.backup_id, BF.plan_said(plan.catalog),
+                                                                             error),
+                 notify=item.notify, metadata=said_by, level="error", started_at=started_at)
+            outcome = B.refused_outcome(item, log_id=log_id, clock=clock, error=error)
+            B.close_backup_job(outcome, store=plan.store)
+            B.count_backup(summary, outcome)
+            continue
+        run = BF.BackupRun(
+            item=item, steps=steps, started_at=started_at, job_run_id=log_id,
+            tell=lambda phase, said, *, item=item, said_by=said_by, **values: _say(
+                ctx, command="backup", phase=phase, said=said, notify=item.notify,
+                metadata=values.pop("metadata", said_by), started_at=started_at, **values),
+            noted=noted, bases=bases,
+            run_job=lambda *, backup_run_id, item=item, log_id=log_id, clock=clock, own=for_another:
+            B.run_claimed_backup_job(
+                item, log_id=log_id, clock=clock, app_config=app_config, config_path=config_path, store=plan.store,
+                catalog=plan.catalog, data_dir=data_dir, key=key, key_base64=key_base64,
+                env_overrides=None if own else env_overrides, backup_type=None if own else backup_type,
+                dry_run=dry_run, backup_run_id=backup_run_id),
+            after_backup=lambda outcome, *, item=item: _after_backup(item, outcome, ctx=ctx),
+            recover=lambda found, *, by_run_id, begins: _recover(
+                found, by_run_id=by_run_id, begins=begins, ctx=ctx, jobs=plan.loaded, refused=plan.summary["refused"],
+                config_path=config_path, store=plan.store))
+        stopped_at = BF.run_own_rows(run)
+        outcome = run.outcome
+        if outcome is None:
+            # Stopped before its backup answered (its start could not be said, its step raised): the job's row closes
+            # with why, and at which step.
+            outcome = B.refused_outcome(item, log_id=log_id, clock=clock, error=stopped_at["error"],
+                                        step=int(stopped_at["row"]["number"]))
         if outcome.stopped:
             B.count_backup(summary, outcome)
             continue
         result = outcome.result
         times = {"started_at": started_at, "finished_at": outcome.finished_at}
-        run_id = (outcome.catalog_summary or {}).get("backup_run_id")
-        # Oracle (0.40.0, 1.380): the restore chain asked of the source's RMAN now, while it answers, and
-        # kept on the run - a restore from the repository copies by it. A failure leaves the backup standing.
-        chain = _record_rman_chain(item, run_id=run_id, ctx=ctx) if result.status == "done" else None
-        level = outcome.level
-        if chain and chain.get("error") and level in (None, "logging", "info"):
-            level = "warning"
-        # Step 3, said BEFORE the run's row closes: a pass of its own takes a backup's files only once
-        # that row is no longer RUNNING, so no copy can be told ahead of it - on 2026-11-15 "Copy +
-        # encrypt started" came four minutes before "Backup diff done".
-        _say(ctx, command="backup", phase="END" if result.status == "done" else "ERROR",
-             said=BM.backup_done(item, result=result, started_at=started_at, finished_at=outcome.finished_at,
-                                 catalog_summary=outcome.catalog_summary, scrub=outcome.scrub,
-                                 anomalies=outcome.anomalies, markers=outcome.markers,
-                                 server_metadata=outcome.metadata.get("server_metadata"), chain=chain,
-                                 lockdown=outcome.metadata.get("lockdown")),
-             notify=item.notify, metadata=outcome.metadata, level=level, message=outcome.message,
-             duration_ms=result.duration_ms, error_text=result.error_text, **times)
+        run_id = steps.backup_run_id
+        done_row = steps.row("backup_done")
+        if stopped_at is not None and stopped_at["row"] is not done_row:
+            # Stopped before its backup's end - nothing written to carry on (section 5.2, step 2): the process
+            # ends at that step, said by its last row.
+            _say(ctx, command="backup", phase="PROCESS_DONE",
+                 said=BM.process_done(item.backup_id, steps.last, started_at=started_at,
+                                      finished_at=outcome.finished_at, failed_step=stopped_at["row"]["number"],
+                                      where=[B.where_without_a_repository(item, outcome.catalog_summary)],
+                                      error=stopped_at["error"][:300]),
+                 notify=item.notify, metadata=outcome.metadata, level="error", **times)
+            B.close_backup_job(outcome, store=plan.store)
+            B.count_backup(summary, outcome)
+            continue
         entry = entries.get(item.backup_id)
         claimed = None
         takes = B.repository_takes_it(plan.catalog, item, outcome.catalog_summary)
-        if takes and entry is not None and run_id is not None:
+        if takes and entry is not None and steps.runs("copy_started"):
             # The offload claimed BEFORE the backup's row closes: no other pass takes these files first.
             try:
                 claimed = O.start_offload_run(entry, store=plan.store, metadata={
                     "backup_id": entry.backup_id, "server_id": entry.server_id,
                     "repository_server_id": entry.offload.server_id, "backup_run_id": int(run_id)})
             except RunAlreadyClaimed:
-                claimed = None  # another pass holds this entry's offload: a later pass says 4-10
+                claimed = None  # another pass holds this entry's offload: a later pass says the repository's rows
         elif not takes:
-            # Nothing of this backup goes to the repository: its process ends here, in its own message.
-            _say(ctx, command="backup", phase="PROCESS_DONE",
-                 said=BM.process_done(item.backup_id, started_at=started_at, finished_at=outcome.finished_at,
-                                      failed_step="" if result.status == "done" else "3",
-                                      where=[B.where_without_a_repository(item, outcome.catalog_summary)],
-                                      error="" if result.status == "done"
-                                      else " ".join(str(result.error_text or "failed").split())[:300]),
-                 notify=item.notify, metadata=outcome.metadata, level=outcome.level, **times)
+            # Nothing of this backup goes to the repository: its process ends here, in its last row's message.
+            failed = result.status != "done"
+            _end(steps, lambda: _say(
+                ctx, command="backup", phase="PROCESS_DONE",
+                said=BM.process_done(item.backup_id, steps.last, started_at=started_at,
+                                     finished_at=outcome.finished_at,
+                                     failed_step=done_row["number"] if failed else None,
+                                     where=[B.where_without_a_repository(item, outcome.catalog_summary)],
+                                     warnings=BM.export_warnings(outcome.metadata.get("server_metadata")),
+                                     error=" ".join(str(result.error_text or "failed").split())[:300]
+                                     if failed else ""),
+                notify=item.notify, metadata=outcome.metadata, level=outcome.level, **times), done=not failed)
         B.close_backup_job(outcome, store=plan.store)
         B.count_backup(summary, outcome)
         if claimed is not None:
             ctx.locked = lockdown_on(app_config)
-            run = plan.catalog.backup_run(int(run_id))
+            backup_run = plan.catalog.backup_run(int(run_id))
             per_pass = int(entry.offload.files_per_pass)
             summary.setdefault("offload", []).append(_offload(
-                entry, ctx=ctx, run=run, rows=O.run_rows(entry, catalog=plan.catalog, backup_run_id=int(run_id)),
+                entry, ctx=ctx, run=backup_run, steps=steps, own=True,
+                rows=O.run_rows(entry, catalog=plan.catalog, backup_run_id=int(run_id)),
                 releasable=[], expirable=O._expirable(entry, plan.catalog), last=True, claimed=claimed,
                 bundle_of=_bundle_to_carry(item, outcome), bundle_left_on_node=_bundle_left_on_node(item, outcome),
                 refresh_release=O.release_refresher(entry, catalog=plan.catalog, locked=ctx.locked,
                                                     per_pass=per_pass),
                 summary={"ran": 0, "succeeded": 0, "failed": 0}))
     return summary
+
+
+def _lost_fulls(item: Any, *, ctx: _Pass, jobs: Any) -> tuple[dict[str, Any], list[Any], tuple[str, ...]]:
+    """``(bases, fulls, said)``: the full each database of a SQL Server differential stands on (``lost_full.read``), the
+    full jobs to run before it, and its step 1's lines about what is not settled."""
+    from dbabrain.backup_restore import backup as B
+    from dbabrain.backup_restore import lost_full as LF
+
+    try:
+        secrets = B._load_secrets(data_dir=ctx.data_dir, key=ctx.key, key_base64=ctx.key_base64)
+    except Exception:  # noqa: BLE001 - the login is then looked up without them, and says why if it cannot
+        secrets = None
+    bases = LF.read(item, catalog=ctx.catalog, data_dir=ctx.data_dir, secrets=secrets)
+    latest = ctx.store.fetch_latest_job_runs_by_job_code()
+
+    def last_started(job: Any) -> Any:
+        row = latest.get(job.job_code)
+        return None if row is None else row["started_at"]
+
+    fulls, said = LF.fulls_to_take(item, bases, jobs=jobs, last_started=last_started)
+    return bases, fulls, tuple(said)
+
+
+def _recover(found: list[dict[str, Any]], *, by_run_id: int | None, begins: Any, ctx: _Pass, jobs: Any, refused: Any,
+             config_path: Any, store: Any) -> list[Any]:
+    """Earlier runs' open steps carried on (``backup_recover.carry_on``) with the parts this workflow has: the scrub on
+    one run's unhashed files, a run never recorded held to its receipt, and the offload of one run - claimed, said and
+    recorded as any offload is."""
+    from dbabrain.backup_restore import backup as B
+    from dbabrain.backup_restore import backup_recover as BR
+    from dbabrain.backup_restore import offload as O
+    from dbabrain.backup_restore import unrecorded
+    from dbabrain.backup_restore.adopt import DEAD_STATUS
+    from dbabrain.db import flow_steps as FS
+    from dbabrain.db.lockdown_store import lockdown_on
+
+    ctx.locked = lockdown_on(ctx.app_config)
+
+    def ended_unreported(job_run_id: int) -> bool:
+        held = store.fetch_job_run(job_run_id)
+        return held is not None and str(held["status"] or "").upper() == DEAD_STATUS
+
+    def record_late(run: dict[str, Any], row: dict[str, Any], entry_jobs: list[Any], claim: Any) -> dict[str, Any]:
+        with ctx.catalog.connect() as conn:
+            kept = next(held["result_json"] for held in FS.run_steps_of(conn, backup_run_id=int(run["backup_run_id"]))
+                        if held["run_step_id"] == row["run_step_id"])
+        return unrecorded.carry_on(run, result_json=kept, jobs=entry_jobs, catalog=ctx.catalog,
+                                   app_config=ctx.app_config, claim=claim, ended_unreported=ended_unreported,
+                                   data_dir=ctx.data_dir, key=ctx.key, key_base64=ctx.key_base64)
+
+    def hash_late(backup_id: str, backup_run_id: int) -> dict[str, Any]:
+        return B.verify_backup_files(app_config=ctx.app_config, config_path=config_path, backup_id=backup_id,
+                                     data_dir=ctx.data_dir, key=ctx.key, key_base64=ctx.key_base64,
+                                     limit=len(ctx.catalog.backup_run_rows(backup_run_id)),
+                                     unhashed_of_run=backup_run_id)
+
+    def carry_out(entry: Any, run: dict[str, Any], steps: Any) -> dict[str, Any]:
+        plan = O.plan_entry(entry, catalog=ctx.catalog, app_config=ctx.app_config, running=set(), locked=ctx.locked)
+        return _offload(entry, ctx=ctx, run=run, steps=steps, own=False,
+                        rows=O.run_rows(entry, catalog=ctx.catalog, backup_run_id=int(run["backup_run_id"])),
+                        releasable=plan.releasable, expirable=plan.expirable, last=True,
+                        refresh_release=O.release_refresher(entry, catalog=ctx.catalog, locked=ctx.locked,
+                                                            per_pass=plan.per_pass),
+                        summary={"ran": 0, "succeeded": 0, "failed": 0})
+
+    return BR.carry_on(found, by_run_id=by_run_id, recovery=BR.Recovery(
+        catalog=ctx.catalog, jobs=jobs, refused=frozenset(str(item["backup_id"]) for item in refused),
+        entries={entry.backup_id: entry for entry in O.entries_from_jobs(jobs)}, hash_late=hash_late,
+        record_late=record_late, offload=carry_out, begins=begins,
+        sealed=lambda entry: O.encryption_state(entry, app_config=ctx.app_config)[0]))
+
+
+def _after_backup(item: Any, outcome: Any, *, ctx: _Pass) -> tuple[dict[str, Any] | None, str]:
+    """What the backup's end says beside its files: an Oracle entry's RMAN chain, asked of its source now (0.40.0,
+    1.380), and the level of its message - a chain not recorded is a warning; the backup stands."""
+    run_id = (outcome.catalog_summary or {}).get("backup_run_id")
+    chain = _record_rman_chain(item, run_id=run_id, ctx=ctx) if outcome.result.status == "done" else None
+    level = outcome.level
+    if chain and chain.get("error") and level in (None, "logging", "info"):
+        level = "warning"
+    return chain, level
+
+
+def _backup_dry_run(item: Any, *, catalog: Any) -> dict[str, Any]:
+    """A dry run of a due job is its step 0 alone: the kind's steps planned and named, nothing opened, written or
+    run - or why its run would be refused, by name."""
+    from dbabrain.backup_restore import backup_flow as BF
+
+    try:
+        return {"job": item.label, "status": "dry-run", "steps": BF.dry_rows(item, catalog=catalog)}
+    except Exception as exc:  # noqa: BLE001 - the refusal is the answer
+        return {"job": item.label, "status": "refused", "error": " ".join(f"{type(exc).__name__}: {exc}".split())}
 
 
 def run_offloads(
@@ -837,6 +810,8 @@ def run_offloads(
     ``offload_files_per_pass``, an encryption an earlier pass left running, the upkeep - said as the
     steps they are (1.374). An entry with nothing to do writes nothing: no run row, no message.
     ``limit`` overrides the entry's ``offload_files_per_pass`` for this pass only."""
+    from dbabrain.backup_restore import backup_flow as BF
+    from dbabrain.backup_restore import backup_recover as BR
     from dbabrain.backup_restore import offload as O
     from dbabrain.backup_restore import schedule
     from dbabrain.db.backup_catalog import BackupCatalogStore
@@ -859,29 +834,78 @@ def run_offloads(
     ctx = _Pass(app_config=app_config, store=store, catalog=catalog, logger=logger, data_dir=data_dir, key=key,
                 key_base64=key_base64, sleep=sleep, locked=lockdown_on(app_config))
     running = O.backup_runs_still_running(store)
+    backing_up = O.backup_jobs_running(store)
     for entry in entries:
+        if not dry_run:
+            # A step left running by a process that ended without reporting (killed, its container replaced) is
+            # closed `failed` once no process of the entry runs - never left running for ever (UC-239-TC19).
+            BF.close_orphans(catalog, store, entry.backup_id, prefixes=O.process_codes(entry))
         plan = O.plan_entry(entry, catalog=catalog, app_config=app_config, running=running, locked=ctx.locked,
-                            limit=limit)
-        if plan.empty:
+                            limit=limit, backing_up=backing_up)
+        # A run with a repository step failed and no file waiting for its copy: nothing above would name it again, so
+        # this pass carries it on (2.5.0, S6) - the whole recovery of an entry whose level no DIFF or LOG follows.
+        waiting = BR.open_repository_steps(catalog, entry, taken={row.get("backup_run_id") for row in plan.rows},
+                                           busy=bool(set(O.process_codes(entry)) & backing_up))
+        if plan.empty and not waiting:
             continue
         if dry_run:
             summary["jobs"].append({"backup_id": entry.backup_id, "status": "dry-run", "to_copy": len(plan.rows),
                                     "to_release": len(plan.releasable), "to_expire": len(plan.expirable),
-                                    "to_encrypt": len(plan.encryptable)})
+                                    "to_encrypt": len(plan.encryptable),
+                                    "to_recover": len(BR.grouped(waiting))})
             continue
+        if waiting:
+            _recover_in_a_pass(entry, waiting, ctx=ctx, config_path=config_path, summary=summary, store=store)
+            plan = O.plan_entry(entry, catalog=catalog, app_config=app_config, running=running, locked=ctx.locked,
+                                limit=limit, backing_up=backing_up)
+            if plan.empty:
+                continue
         refresh = O.release_refresher(entry, catalog=catalog, locked=ctx.locked, per_pass=plan.per_pass)
-        # One backup after another: each backup's files are one offload run with its own steps, so one
+        # One backup after another: each backup's files are one offload run carrying out that run's rows, so one
         # backup's messages are never interleaved with another's. The retention and the folder check go
-        # with the last; a pass with no file to copy is the entry's upkeep, its step 9 said alone.
+        # with the last; a pass with no file to copy is the entry's upkeep, said alone by its step's name.
         groups = O.by_backup_run(plan.rows) or [(None, [])]
         for index, (run_id, group) in enumerate(groups):
             last = index == len(groups) - 1
+            run = catalog.backup_run(run_id) if run_id is not None else None
             summary["jobs"].append(_offload(
-                entry, ctx=ctx, run=catalog.backup_run(run_id) if run_id is not None else None, rows=group,
+                entry, ctx=ctx, run=run, steps=_steps_of_offload(entry, run, ctx=ctx), own=False, rows=group,
                 releasable=plan.releasable if index == 0 else [], expirable=plan.expirable if last else [],
                 last=last, refresh_release=refresh, summary=summary))
     summary["said"] = O.said(summary, backup_id=backup_id, dry_run=dry_run)
     return summary
+
+
+def _recover_in_a_pass(entry: Any, waiting: list[dict[str, Any]], *, ctx: _Pass, config_path: Any,
+                       summary: dict[str, Any], store: Any) -> None:
+    """An entry's earlier runs carried on by an offload pass: each step closed is ``done`` - no later backup did it. The
+    offload says the steps it carries out; a run that can no longer be carried on is said here."""
+    from dbabrain.backup_restore import backup_flow as BF
+    from dbabrain.backup_restore import backup_messages as BM
+
+    carried = _recover(waiting, by_run_id=None, begins=lambda: None, ctx=ctx, jobs=entry.jobs, refused=(),
+                       config_path=config_path, store=store)
+    summary["jobs"] += [{"backup_id": one.backup_id, "backup_run_id": one.backup_run_id, "status": one.outcome,
+                         "steps": one.steps, "why": one.why} for one in carried]
+    abandoned = [one for one in carried if one.outcome == "abandoned"]
+    if abandoned:
+        _say(ctx, command="offload", phase="RECOVER_DONE",
+             said=BM.recover_done(entry.backup_id, BF.step_said(ctx.catalog, "repository_upkeep"), abandoned),
+             notify=entry.first.notify, metadata={"backup_id": entry.backup_id, "server_id": entry.server_id},
+             level="warning")
+
+
+def _steps_of_offload(entry: Any, run: dict[str, Any] | None, *, ctx: _Pass) -> Any:
+    """The rows a pass carries out for ``run`` (``backup_flow.steps_of_run``); ``None`` for the entry's upkeep alone,
+    which is no run's. A run whose steps cannot be named is a failure of that run's offload, said by it."""
+    from dbabrain.backup_restore import backup_flow as BF
+
+    if run is None:
+        return None
+    try:
+        return BF.steps_of_run(ctx.catalog, run, entry.jobs)
+    except Exception as exc:  # noqa: BLE001 - that run's offload fails by name; the pass goes on
+        return exc
 
 
 def _bundle_to_carry(item: Any, outcome: Any) -> Any:
@@ -902,18 +926,21 @@ def _bundle_left_on_node(item: Any, outcome: Any) -> bool:
                 and exported.get("ok"))
 
 
-def _offload(entry: Any, *, ctx: _Pass, run: dict[str, Any] | None, rows: list[dict[str, Any]],
-             releasable: list[dict[str, Any]], expirable: list[dict[str, Any]], last: bool, summary: dict[str, Any],
-             refresh_release: Any = None, claimed: tuple[int, str] | None = None,
+def _offload(entry: Any, *, ctx: _Pass, run: dict[str, Any] | None, steps: Any, own: bool,
+             rows: list[dict[str, Any]], releasable: list[dict[str, Any]], expirable: list[dict[str, Any]], last: bool,
+             summary: dict[str, Any], refresh_release: Any = None, claimed: tuple[int, str] | None = None,
              bundle_of: Any = None, bundle_left_on_node: bool = False) -> dict[str, Any]:
-    """One offload run - one backup's files, or the entry's upkeep - with its steps 4-10 said in order.
+    """One offload run - one backup's files, or the entry's upkeep - carrying out the run's repository rows in order
+    and saying each (``steps``: the run's rows, ``backup_flow.BackupSteps``; ``None`` for the upkeep alone).
 
-    Steps 8-10 wait for the backup's last file: a backup cut by ``offload_files_per_pass`` says its copy
-    "done in part" and ends in a later pass. A step that fails ends the process at that step; the next
-    pass starts again from its copy. An encryption an earlier pass left running is not a failure: this
-    pass says 7 and 8 waiting, 9, and 10, and the pass that finishes it says that backup's 7, 8 and 10
-    (the operator, 2026-11-16).
+    The rows after the copy wait for the backup's last file: a backup cut by ``offload_files_per_pass`` says its copy
+    in part and ends in a later pass. A step that fails ends the process at that step; the next pass starts again
+    from its copy. An encryption an earlier pass left running is not a failure: this pass says the encryption and the
+    plain files waiting, the upkeep, and the end, and the pass that finishes it says that backup's encryption, plain
+    files and end (the operator, 2026-11-16). ``own``: the run that just ended, in its own process - any other run's
+    messages name it, its id and when it was taken (2.2.0.12).
     """
+    from dbabrain.backup_restore import backup_flow as BF
     from dbabrain.backup_restore import backup_messages as BM
     from dbabrain.backup_restore import offload as O
 
@@ -933,46 +960,78 @@ def _offload(entry: Any, *, ctx: _Pass, run: dict[str, Any] | None, rows: list[d
     repository_id = str(entry.offload.server_id)
     result: dict[str, Any] = {}
     error = ""
-    step = "4"   # the step a failure is charged to - where the process stopped, said by step 10
+    unnamed = steps if isinstance(steps, Exception) else None
+    steps = None if unnamed is not None else steps
+    # The row a failure is charged to - where the process stopped, said by its last row. A run carried on with nothing
+    # left to copy (2.5.0, S6) is charged to its first step still open, never to a copy that was made.
+    step = "copy_started"
+    if steps is not None and not rows:
+        step = next((row["function"] for row in steps.rows if row["number"] > steps.row("backup_done")["number"]
+                     and row["state"] in ("failed", "planned")), step)
     left = 0
     encrypted: set[int] = set()
     on_the_way: dict[str, Any] | None = None
     after: dict[str, Any] = {}
-    waiting_before = O.waiting_backups(ctx.store, entry) if entry.offload.encrypt else {}
+    waiting_before: dict[int, list[int]] = {}
 
-    def tell(phase: str, said: dict[str, Any], *, backup_run_id: int | None = run_id) -> None:
+    def tell(phase: str, said: dict[str, Any], *, about: dict[str, Any] | None = run,
+             level: str | None = None) -> None:
+        if about is not None and (not own or about is not run):
+            # Not the run that just ended (2.2.0.12): said with the run it is about.
+            said = {**said, "flow_lines": [BM.earlier_run(about), *said.get("flow_lines", [])]}
         _say(ctx, command="offload", phase=phase, said=said, notify=entry.first.notify, started_at=started_at,
-             metadata={**metadata, **({"backup_run_id": backup_run_id} if backup_run_id is not None else {})})
+             metadata={**metadata, **({"backup_run_id": int(about["backup_run_id"])} if about is not None else {})},
+             level=level)
+
+    def mark(function: str, state: str, **values: Any) -> None:
+        if steps is not None:
+            steps.set(function, state, **values)
 
     try:
+        if unnamed is not None:
+            raise unnamed
+        if entry.offload.encrypt:
+            waiting_before = O.waiting_backups(ctx.store, entry, catalog=ctx.catalog)
         hosts, secrets = O.open_hosts(entry, data_dir=ctx.data_dir, key=ctx.key, key_base64=ctx.key_base64)
         sealing = O.sealing_of(entry, app_config=ctx.app_config, secrets=secrets, key=ctx.key,
                                key_base64=ctx.key_base64) if rows else None
-        if rows and run_id is not None:
+        if rows and steps is not None:
             again = any(str(r.get("offload_state") or "") == "failed" for r in rows) or any(
                 str(f.get("offload_state") or "") == "verified" for f in ctx.catalog.backup_run_rows(run_id))
+            mark("copy_started", "running", started=True)
             tell("COPY_START", BM.copy_started(
-                entry.backup_id, files=len(rows), size_bytes=sum(int(r.get("size_bytes") or 0) for r in rows),
-                repository=repository_id, again=again,
+                entry.backup_id, steps.row("copy_started"), files=len(rows),
+                size_bytes=sum(int(r.get("size_bytes") or 0) for r in rows), again=again,
                 directory=any(O.I.is_base_directory(r.get("file_type"), r.get("file_name")) for r in rows)))
-            if entry.offload.encrypt:
-                tell("ENCRYPT_START", BM.encrypt_started(entry.backup_id, on_the_way=sealing is not None))
+            if steps.runs("encrypt_started"):
+                mark("encrypt_started", "running", started=True)
+                tell("ENCRYPT_START", BM.encrypt_started(entry.backup_id, steps.row("encrypt_started"),
+                                                         on_the_way=sealing is not None))
         if rows:
             result["copy"] = O.offload_entry(entry, catalog=ctx.catalog, hosts=hosts, rows=rows, sleep=ctx.sleep,
                                              sealing=sealing)
+            mark("copy_started", "done", ended=True, result={"files": len(rows)})
             if bundle_of is not None:
                 result["bundle"] = _carry_bundle(entry, bundle_of, ctx=ctx, hosts=hosts, secrets=secrets)
-            if run_id is not None:
+            if steps is not None:
                 left = O.files_left(entry, catalog=ctx.catalog, backup_run_id=run_id)
-                tell("COPY_DONE", BM.copy_done(entry.backup_id, result["copy"], repository=repository_id, left=left,
-                                               bundle=result.get("bundle"), bundle_left_on_node=bundle_left_on_node))
-        step = "6"
+                copied = result["copy"]
+                tell("COPY_DONE", BM.copy_done(entry.backup_id, steps.row("copy_done"), copied,
+                                               repository=repository_id, left=left, bundle=result.get("bundle"),
+                                               bundle_left_on_node=bundle_left_on_node))
+                if copied.get("failed"):
+                    mark("copy_done", "failed", started=True, ended=True, error_text="; ".join(copied["failed"][:5]))
+                elif not left:
+                    mark("copy_done", "done", started=True, ended=True,
+                         result={"verified": copied["verified"], "files": copied["files"]})
+        step = "encrypt_started"
         if entry.offload.encrypt:
             after = O.encrypt_copies(entry, app_config=ctx.app_config, catalog=ctx.catalog, hosts=hosts,
                                      secrets=secrets, key=ctx.key, key_base64=ctx.key_base64)
             on_the_way = (result.get("copy") or {}).pop("sealed", None)
             result["encrypt"] = O._merge_encrypt(on_the_way, after)
-        step = "8"
+            mark("encrypt_started", "done", ended=True)
+        step = "backup_plain_files_cleared"
         if refresh_release is not None and (rows or result.get("encrypt")):
             # This pass's own copies, verified (and sealed) just now, are released in this pass too.
             releasable = refresh_release()
@@ -982,24 +1041,27 @@ def _offload(entry: Any, *, ctx: _Pass, run: dict[str, Any] | None, rows: list[d
         if releasable:
             result["release"] = O.release_sources(entry, catalog=ctx.catalog, hosts=hosts, rows=releasable,
                                                   encrypted=encrypted, sealed=sealed)
-        step = "9"
+        step = "repository_upkeep"
         if expirable and last:
             result["expire"] = O.prune_repository(entry, catalog=ctx.catalog, hosts=hosts, encrypted=encrypted,
                                                   sealed=sealed)
         if entry.offload.repository_check and last:
             result["repository_check"] = O.check_folder(entry, store=ctx.store, catalog=ctx.catalog,
                                                         app_config=ctx.app_config, hosts=hosts)
-        step = "10"
+        step = "backup_process_done"
     except Exception as exc:  # noqa: BLE001 - one entry's failure is its own run's, never the pass's
         error = f"{type(exc).__name__}: {exc}"[:2000]
-    # Whose rows: this backup's (steps 7, 8), an earlier backup that was waiting (its 7, 8, 10), or the
-    # rest - sealed late (step 9).
-    own = ({int(f["file_id"]) for f in ctx.catalog.backup_run_rows(run_id)} if run_id is not None and not error
-           else set())
+        failing = steps.row(step) if steps is not None else None
+        if failing is not None and failing["state"] != "off":
+            mark(step, "failed", started=failing["state"] == "planned", ended=True, error_text=error)
+    # Whose rows: this backup's (its encryption, its plain files), an earlier backup that was waiting (its
+    # encryption, plain files and end), or the rest - sealed late (the upkeep).
+    own_ids = ({int(f["file_id"]) for f in ctx.catalog.backup_run_rows(run_id)} if run_id is not None and not error
+               else set())
     sealed_now = set(encrypted) | set(after.get("file_ids") or [])
     finished_waiting = {b: ids for b, ids in waiting_before.items() if b != run_id and ids and set(ids) <= sealed_now}
-    late = O.rows_of(after, exclude=own | {i for ids in finished_waiting.values() for i in ids})
-    own_waiting = [i for i in after.get("waiting_ids") or [] if i in own]
+    late = O.rows_of(after, exclude=own_ids | {i for ids in finished_waiting.values() for i in ids})
+    own_waiting = [i for i in after.get("waiting_ids") or [] if i in own_ids]
     if own_waiting:
         metadata["encrypt_waiting"] = own_waiting
     if finished_waiting:
@@ -1016,18 +1078,24 @@ def _offload(entry: Any, *, ctx: _Pass, run: dict[str, Any] | None, rows: list[d
     own_files = O.repository_files(ctx.catalog, run_id) if run_id is not None else []
     own_names = [str(f.get("file_name")) for f in own_files]
     upkeep = dict(server_id=entry.server_id, repository=repository_id, offload=entry.offload,
-                  earlier_released=len([i for i in released.get("deleted_ids") or [] if int(i) not in own]),
+                  earlier_released=len([i for i in released.get("deleted_ids") or [] if int(i) not in own_ids]),
                   release_refused=[r for r in released.get("refused") or []
                                    if not any(str(r).startswith(name) for name in own_names)],
                   expired=result.get("expire") or None, late=late, check=result.get("repository_check") or None)
-    if run is not None:
-        _say_the_end_of_a_backup(entry, run, ctx=ctx, result=result, error=error, step=step, left=left,
-                                 own=own, files=own_files, encrypted=set(encrypted), on_the_way=on_the_way,
+    if run is not None and steps is not None:
+        _say_the_end_of_a_backup(entry, run, steps, ctx=ctx, result=result, error=error, step=step, left=left,
+                                 own=own_ids, files=own_files, encrypted=set(encrypted), on_the_way=on_the_way,
                                  after=after, own_waiting=own_waiting, upkeep=upkeep, last=last,
                                  finished_at=finished_at, tell=tell, key_until=key_until)
+    elif run is not None:
+        # Its steps could not be named (taken before 2.5.0, its level no job's any more): its offload fails by
+        # name, said by the upkeep's step.
+        tell("UPKEEP_DONE", BM.repository_upkeep(entry.backup_id, BF.step_said(ctx.catalog, "repository_upkeep"),
+                                                 **upkeep, error=error))
     elif error or released or result.get("expire") or result.get("repository_check") \
             or late.get("encrypted") or late.get("failed"):
-        tell("UPKEEP_DONE", BM.repository_upkeep(entry.backup_id, **upkeep, error=error))
+        tell("UPKEEP_DONE", BM.repository_upkeep(entry.backup_id, BF.step_said(ctx.catalog, "repository_upkeep"),
+                                                 **upkeep, error=error))
     summary["succeeded" if status == "done" else "failed"] += 1
     return {"backup_id": entry.backup_id, "status": status, **result, **({"error": error} if error else {})}
 
@@ -1051,44 +1119,75 @@ def _carry_bundle(entry: Any, job: Any, *, ctx: _Pass, hosts: Any, secrets: dict
 
 def _say_a_finished_wait(entry: Any, run: dict[str, Any], *, ids: list[int], after: dict[str, Any], ctx: _Pass,
                          sealed: set[int], finished_at: Any, tell: Any, key_until: str) -> None:
-    """An earlier backup whose encryption this pass finished: its 7 done, 8 cleared, 10 done."""
+    """An earlier backup whose encryption this pass finished: its encryption done, its plain files cleared, its end
+    - each said by that run's own row, and named as that run (2.2.0.12)."""
+    from dbabrain.backup_restore import backup_flow as BF
     from dbabrain.backup_restore import backup_messages as BM
     from dbabrain.backup_restore import offload as O
 
     run_id = int(run["backup_run_id"])
+    try:
+        steps = BF.steps_of_run(ctx.catalog, run, entry.jobs)
+    except Exception as exc:  # noqa: BLE001 - said by the upkeep: its steps cannot be named
+        tell("UPKEEP_DONE", BM.repository_upkeep(
+            entry.backup_id, BF.step_said(ctx.catalog, "repository_upkeep"), server_id=entry.server_id,
+            repository=str(entry.offload.server_id), offload=entry.offload,
+            error=f"backup run {run_id}: {type(exc).__name__}: {exc}"[:400]), about=run)
+        return
     files = O.repository_files(ctx.catalog, run_id)
     on_repository = [f for f in files if str(f.get("offload_state") or "") == "verified"]
     plain = sum(1 for f in on_repository if int(f["file_id"]) not in sealed)
-    tell("ENCRYPT_DONE", BM.encrypt_done(entry.backup_id, O.rows_of(after, only=set(ids)), key_until=key_until),
-         backup_run_id=run_id)
-    tell("PLAIN_DONE", BM.plain_cleared(
-        entry.backup_id, server_id=entry.server_id, delete_source=bool(entry.offload.delete_source), released=None,
-        own_files=len(files), own_released=sum(1 for f in files if str(f.get("state") or "") != "present"),
-        repository=str(entry.offload.server_id), repository_plain=plain), backup_run_id=run_id)
-    tell("PROCESS_DONE", BM.process_done(
-        entry.backup_id, started_at=run.get("started_at"), finished_at=finished_at, failed_step="8" if plain else "",
+    warnings = _backup_run_warnings(run, ctx=ctx)
+    tell("ENCRYPT_DONE", BM.encrypt_done(entry.backup_id, steps.row("encrypt_done"),
+                                         O.rows_of(after, only=set(ids)), key_until=key_until), about=run)
+    steps.set("encrypt_done", "done", ended=True)
+    plain_row = steps.row("backup_plain_files_cleared")
+    if plain_row is not None and plain_row["state"] != "off":
+        tell("PLAIN_DONE", BM.plain_cleared(
+            entry.backup_id, plain_row, server_id=entry.server_id, delete_source=bool(entry.offload.delete_source),
+            released=None, own_files=len(files),
+            own_released=sum(1 for f in files if str(f.get("state") or "") != "present"),
+            repository=str(entry.offload.server_id), repository_plain=plain), about=run)
+        steps.set("backup_plain_files_cleared", "failed" if plain else "done", ended=True)
+    failed = _plain_failed_at(steps) if plain else None
+    _end(steps, lambda: tell("PROCESS_DONE", BM.process_done(
+        entry.backup_id, steps.last, started_at=run.get("started_at"), finished_at=finished_at, failed_step=failed,
         where=[f"✅ on {entry.offload.server_id}: {len(on_repository)} of {len(files)} file(s) of this backup"
-               + (", each .age" if on_repository and not plain else "")]), backup_run_id=run_id)
+               + (", each .age" if on_repository and not plain else "")], warnings=warnings),
+         about=run, level="warning" if warnings and not plain else None), done=failed is None)
 
 
-def _say_the_end_of_a_backup(entry: Any, run: dict[str, Any], *, ctx: _Pass, result: dict[str, Any], error: str,
-                             step: str, left: int, own: set[int], files: list[dict[str, Any]], encrypted: set[int],
-                             on_the_way: dict[str, Any] | None, after: dict[str, Any], own_waiting: list[int],
-                             upkeep: dict[str, Any], last: bool, finished_at: Any, tell: Any, key_until: str) -> None:
-    """Steps 7-10 of one backup - once its last file is through, or when a step failed.
+def _plain_failed_at(steps: Any) -> Any:
+    """The row plain files left on the repository are charged to: its plain-files row, or - where the entry keeps its
+    sources and that row is off - its encryption's end, whose work left them plain."""
+    row = steps.row("backup_plain_files_cleared")
+    if row is None or row["state"] == "off":
+        row = steps.row("encrypt_done")
+    return row["number"]
 
-    Step 8 is read, not assumed (the operator listed it as *clear the plain files from server_id and the
-    repo*): at the source, how many of this backup's files are deleted and how many kept; at the
-    repository, which of its copies are not sealed."""
+
+def _say_the_end_of_a_backup(entry: Any, run: dict[str, Any], steps: Any, *, ctx: _Pass, result: dict[str, Any],
+                             error: str, step: str, left: int, own: set[int], files: list[dict[str, Any]],
+                             encrypted: set[int], on_the_way: dict[str, Any] | None, after: dict[str, Any],
+                             own_waiting: list[int], upkeep: dict[str, Any], last: bool, finished_at: Any, tell: Any,
+                             key_until: str) -> None:
+    """The repository rows of one backup after its copy - once its last file is through, or when a step failed.
+
+    The plain files are read, not assumed (the operator listed the step as *clear the plain files from server_id and
+    the repo*): at the source, how many of this backup's files are deleted and how many kept; at the repository,
+    which of its copies are not sealed."""
     from dbabrain.backup_restore import backup_messages as BM
     from dbabrain.backup_restore import offload as O
 
     copied = result.get("copy") or {}
     released = result.get("release") or {}
-    if error and step in ("4", "6", "8"):
+    warnings = _backup_run_warnings(run, ctx=ctx)
+    if error and step in ("copy_started", "copy_done", "encrypt_started", "encrypt_done",
+                          "backup_plain_files_cleared"):
         # Stopped before its steps were through: the process ends at the step it was in.
-        tell("PROCESS_DONE", BM.process_done(entry.backup_id, started_at=run.get("started_at"),
-                                             finished_at=finished_at, failed_step=step, error=error))
+        tell("PROCESS_DONE", BM.process_done(entry.backup_id, steps.last, started_at=run.get("started_at"),
+                                             finished_at=finished_at, failed_step=steps.row(step)["number"],
+                                             error=error, warnings=warnings))
         return
     own_encrypt = O.rows_of(after, only=own)
     if on_the_way:
@@ -1096,71 +1195,101 @@ def _say_the_end_of_a_backup(entry: Any, run: dict[str, Any], *, ctx: _Pass, res
                        "encrypted": own_encrypt["encrypted"] + int(on_the_way.get("encrypted") or 0),
                        "failed": list(on_the_way.get("failed") or []) + own_encrypt["failed"],
                        "key_id": on_the_way.get("key_id") or own_encrypt.get("key_id")}
-    if copied and entry.offload.encrypt:
-        tell("ENCRYPT_DONE", BM.encrypt_done(entry.backup_id, own_encrypt, key_until=key_until,
-                                             waiting=len(own_waiting), repository=str(entry.offload.server_id)))
-    failed_step = "5" if copied.get("failed") else "7" if own_encrypt.get("failed") else ""
-    if not failed_step and left:
+    if copied and steps.runs("encrypt_done"):
+        tell("ENCRYPT_DONE", BM.encrypt_done(entry.backup_id, steps.row("encrypt_done"), own_encrypt,
+                                             key_until=key_until, waiting=len(own_waiting),
+                                             repository=str(entry.offload.server_id)))
+        if own_encrypt.get("failed"):
+            steps.set("encrypt_done", "failed", started=True, ended=True,
+                      error_text="; ".join(str(f) for f in own_encrypt["failed"][:5]))
+        elif not own_waiting:
+            steps.set("encrypt_done", "done", started=True, ended=True,
+                      result={"encrypted": own_encrypt.get("encrypted", 0), "key_id": own_encrypt.get("key_id")})
+    failed_step = (steps.row("copy_done")["number"] if copied.get("failed")
+                   else steps.row("encrypt_done")["number"] if own_encrypt.get("failed") else None)
+    if failed_step is None and left:
         return  # copied in part: the rest, and this backup's end, in a later pass
     names = [str(f.get("file_name")) for f in files]
     own_refused = [r for r in released.get("refused") or [] if any(str(r).startswith(name) for name in names)]
     on_repository = [f for f in files if str(f.get("offload_state") or "") == "verified"]
     repository_plain = (sum(1 for f in on_repository if int(f["file_id"]) not in encrypted)
                         if entry.offload.encrypt else None)
-    if not failed_step:
+    if failed_step is None and steps.runs("backup_plain_files_cleared"):
         tell("PLAIN_DONE", BM.plain_cleared(
-            entry.backup_id, server_id=entry.server_id, delete_source=bool(entry.offload.delete_source),
-            released={"refused": own_refused}, own_files=len(files),
+            entry.backup_id, steps.row("backup_plain_files_cleared"), server_id=entry.server_id,
+            delete_source=bool(entry.offload.delete_source), released={"refused": own_refused}, own_files=len(files),
             own_released=sum(1 for f in files if str(f.get("state") or "") != "present"),
             repository=str(entry.offload.server_id), repository_plain=repository_plain, locked=ctx.locked,
             waiting=bool(own_waiting)))
-    said = BM.repository_upkeep(entry.backup_id, **upkeep, error=error)
+        if own_refused or (repository_plain and not own_waiting):
+            steps.set("backup_plain_files_cleared", "failed", started=True, ended=True,
+                      error_text="; ".join(str(r) for r in own_refused[:5])
+                      or f"{repository_plain} file(s) of this backup still plain on {entry.offload.server_id}")
+        elif not own_waiting:
+            steps.set("backup_plain_files_cleared", "done", started=True, ended=True)
+    said = BM.repository_upkeep(entry.backup_id, steps.row("repository_upkeep"), **upkeep, error=error)
     if not last and entry.offload.repository_check:
         # The folder is checked once a pass, after its last backup: said there, not "not run" here.
         said["flow_lines"] = [line if not line.startswith("- repository check") else
                               "- repository check: after the last backup of this pass" for line in said["flow_lines"]]
     tell("UPKEEP_DONE", said)
-    if not failed_step and (own_refused or (repository_plain and not own_waiting)):
-        failed_step = "8"
-    if not failed_step and str(run.get("status") or "").upper() == "ERROR":
+    upkeep_failed = "FAILED" in said["flow_title"]
+    steps.set("repository_upkeep", "failed" if upkeep_failed else "done", started=True, ended=True,
+              **({"error_text": error or "; ".join(line for line in said["flow_lines"] if line.startswith("❌"))}
+                 if upkeep_failed else {}))
+    if failed_step is None and (own_refused or (repository_plain and not own_waiting)):
+        failed_step = _plain_failed_at(steps)
+    if (failed_step is None and str(run.get("status") or "").upper() == "ERROR"
+            and steps.row("backup_done")["state"] not in ("done", "recovered")):
         # The backup itself failed on the server; its good files still went to the repository.
-        failed_step = "3"
+        failed_step = steps.row("backup_done")["number"]
+    if failed_step is None and error:
+        failed_step = steps.row(step)["number"]
     sealed_all = bool(on_repository) and all(int(f["file_id"]) in encrypted for f in on_repository)
-    tell("PROCESS_DONE", BM.process_done(
-        entry.backup_id, started_at=run.get("started_at"), finished_at=finished_at, failed_step=failed_step,
+    _end(steps, lambda: tell("PROCESS_DONE", BM.process_done(
+        entry.backup_id, steps.last, started_at=run.get("started_at"), finished_at=finished_at,
+        failed_step=failed_step,
         where=[f"✅ on {entry.offload.server_id}: {len(on_repository)} of {len(files)} file(s) of this backup"
                + (", each .age" if entry.offload.encrypt and sealed_all else "")],
-        later=(f"{len(own_waiting)} file(s) still being encrypted - steps 7 and 8 are said again when a later pass "
-               "finishes them" if own_waiting else ""),
-        error=error))
+        later=(f"{len(own_waiting)} file(s) still being encrypted - its encryption and plain files are said again "
+               "when a later pass finishes them" if own_waiting else ""),
+        error=error, warnings=warnings),
+         level="warning" if warnings and failed_step is None and not error else None),
+         done=failed_step is None and not own_waiting)
+
+
+def _end(steps: Any, say: Any, *, done: bool) -> None:
+    """The process's last row: said, then ``done`` where every step before it was. A message refused after the work
+    was done fails that row alone - its step's recoverability is ``by_correction``: the record is corrected, nothing
+    is run again (section 5.2, step 10)."""
+    try:
+        say()
+    except Exception as exc:  # noqa: BLE001 - the backup and its copies stand; only their record failed
+        steps.set(steps.last["function"], "failed", started=True, ended=True,
+                  error_text=" ".join(f"{type(exc).__name__}: {exc}".split())[:2000])
+        return
+    if done:
+        steps.set(steps.last["function"], "done", started=True, ended=True)
+
+
+def _backup_run_warnings(run: dict[str, Any], *, ctx: _Pass) -> list[str]:
+    """What the backup's own run warned of that its step 10 names (2.2.0.3) - read off that run's row, as a later
+    pass that ends the process reads it too: the backup's outcome is gone by then, its row is not."""
+    from dbabrain.backup_restore import backup_messages as BM
+
+    job_run_id = run.get("job_run_id")
+    row = ctx.store.fetch_job_run(int(job_run_id)) if job_run_id is not None else None
+    if row is None:
+        return []
+    return BM.export_warnings(json.loads(row["metadata_json"] or "{}").get("server_metadata"))
 
 
 # --------------------------------------------------------------------------- #
-# A restore's eleven steps - called and said here (0.40.0, 1.375)
+# A restore's steps - the rows of its run, called and said here (0.40.0, 1.375; 2.5.0, item 2.2.0.5)
 # --------------------------------------------------------------------------- #
-# The operator, 2026-11-16: the workflow calls each restore step itself and says it, as it does a
-# backup's; restore_by_id only answers. Confirmed steps: 1 started, 2 copy, 3 metadata before,
-# 4 certificate, 5 full (5.1, 5.2 ... per database, a start and a done), 6 diff (the same), 7 log (one
-# message per file, 7.1, 7.2 ...), 8 check, 9 metadata after, 10 plain files cleared, 11 done - the
-# same numbers for every engine, a step that does not apply still said, with why.
-_NOT_APPLIED = {
-    2: "the target reads the source's own folder - nothing is copied",
-    10: "nothing was staged on the target for this restore",
-}
-_NOT_APPLIED_BY_ENGINE = {
-    ("sqlserver", 6): "no differential after the full",
-    ("sqlserver", 7): "no log after it",
-    ("postgresql", 6): "the incrementals are combined into the base backup",
-    ("postgresql", 7): "the WAL is replayed with the base backup",
-    ("oracle", 6): "inside the RMAN duplicate",
-    ("oracle", 7): "the archived logs are applied inside the RMAN duplicate",
-}
-#: An Oracle entry restoring an export's dump with imp (2.1, G-26) - said instead of the RMAN reasons above.
-_NOT_APPLIED_BY_METHOD = {
-    ("imp", 6): "an export is one whole dump - nothing incremental",
-    ("imp", 7): "an export is one point in time - no logs to apply",
-    ("imp", 8): "the import counted every table's rows against imp's own report",
-}
+# The operator, 2026-11-16: the workflow calls each restore step itself and says it, as it does a backup's;
+# restore_by_id only answers. Since 2.5.0 the steps are the rows step 0 wrote from the kind's list in the store
+# (restore_flow): their numbers and their names are the rows', never this module's.
 
 
 def restored_said(outcome: dict[str, Any]) -> dict[str, str]:
@@ -1188,23 +1317,22 @@ def restored_said(outcome: dict[str, Any]) -> dict[str, str]:
 
 
 class _RestoreSay:
-    """Says one restore's steps in order: numbers each, says a step that does not apply, and knows the
-    step a failure stopped at."""
+    """Says one restore's steps as its rows run - each under its row's number and name - and knows the row a failure
+    stopped in. Holds no step of its own: the rows are step 0's (:meth:`follow`)."""
 
     def __init__(self, *, app_config: Any, logger: Any, notify: Any, metadata: dict[str, Any], restore_id: str,
-                 engine: str, target: str, source: str = "", command: str = "restore-workflow",
-                 method: str = "") -> None:
+                 target: str, source: str = "", command: str = "restore-workflow") -> None:
         self.app_config, self.logger, self.notify = app_config, logger, notify
         self.metadata, self.restore_id, self.command = metadata, restore_id, command
-        self.engine = "postgresql" if engine == "postgres" else engine
-        self.method = method
         self.target = target
         self.source = source
-        self.remote = False  # set by started(): whether anything is copied onto the target
-        self.at = 1          # the last step said
-        self.current = "1"   # the step running now - where a failure stopped
-        self.counts = {5: 0, 6: 0, 7: 0}
-        self.started_at = utc_now_text()
+        self.rows: list[dict[str, Any]] = []      # the run's rows, once step 0 wrote them
+        self.current: dict[str, Any] | None = None  # the row running now - where a failure stopped
+        self.closed = False  # the row running last said itself done: a failure now is AFTER it, not in it
+        self.left_behind: dict[str, Any] | None = None  # what a failed run left on the target (2.2.0.8)
+        # Its end is measured from this, on the monotonic clock (2.2.0.13): the wall clock is set back daily.
+        self.clock = run_clock.RunClock.start()
+        self.started_at = self.clock.started_at
 
     def _emit(self, phase: str, said: dict[str, Any], *, level: str | None = None,
               event: dict[str, Any] | None = None, **extra: Any) -> None:
@@ -1218,85 +1346,49 @@ class _RestoreSay:
             logger=self.logger, started_at=self.started_at, metadata={**self.metadata, **extra, **said},
             notify=self.notify, **(event or {}))
 
-    def _reach(self, number: int) -> None:
-        """Every step between the last said and ``number`` that did not run, said with why."""
-        for step in range(self.at + 1, number):
-            # Nothing copied and nothing staged only in place: a restore onto another machine says 2 and 10 itself.
-            reason = ((_NOT_APPLIED.get(step) if not self.remote else None)
-                      or _NOT_APPLIED_BY_METHOD.get((self.method, step))
-                      or _NOT_APPLIED_BY_ENGINE.get((self.engine, step)))
-            if reason:
-                self._emit("STEP_SKIP", restore_messages.none(self.restore_id, step, reason))
-        self.at = max(self.at, number)
-        self.current = str(number)
+    def follow(self, rows: list[dict[str, Any]]) -> None:
+        """The run's rows as step 0 wrote them: what the last message is numbered by."""
+        self.rows = rows
 
-    def started(self, *, source: str, moment: str, copy_only: bool, from_repository: bool, remote: bool) -> None:
-        self.remote = remote
-        plan = restore_messages.plan_line(target=self.target, remote=remote, from_repository=from_repository,
-                                          copy_only=copy_only)
-        self._emit("START", restore_messages.process_started(
-            self.restore_id, source=source, target=self.target, moment=moment, plan=plan, copy_only=copy_only,
-            from_repository=from_repository))
+    def entering(self, row: dict[str, Any]) -> None:
+        """A row about to run: a failure from now on is that row's, said by the last step."""
+        self.current = row
+        self.closed = False
 
-    def copy(self, event: str, *, transferred: dict[str, Any] | None = None, from_repository: bool = False) -> None:
-        self._reach(2)
-        self._emit("COPY_START" if event == "start" else "COPY_DONE", restore_messages.copy_step(
-            self.restore_id, target=self.target, event=event, transferred=transferred,
-            from_repository=from_repository, source=self.source))
+    def started(self, said: dict[str, Any], *, row: dict[str, Any]) -> None:
+        """Step 1 - the run's start, with every step step 0 planned."""
+        self.entering(row)
+        self._emit("START", said)
 
-    def metadata_said(self, number: int, report: dict[str, Any]) -> None:
-        self._reach(number)
-        self._emit("METADATA_DONE", restore_messages.metadata_step(self.restore_id, number=number, report=report),
-                   level="warning" if report.get("status") != "OFF" and not report.get("ok", True) else None)
+    def done(self, row: dict[str, Any]) -> None:
+        """``row`` is over - done, or said off: what fails next fails after it, not in it (run 21577, 2026-12-16).
+        Read off its row, never off a message: a log said done is not its step done."""
+        self.current = row
+        self.closed = True
 
-    def entering(self, number: int) -> None:
-        """A step about to run that says nothing until it is done (the certificate, a log): a failure in it
-        is that step's, said by 11."""
-        self._reach(number)
+    def tell(self, phase: str, said: dict[str, Any], *, row: dict[str, Any], level: str | None = None) -> None:
+        """One message of ``row``."""
+        if self.current is not row:
+            self.entering(row)
+        self._emit(phase, said, level=level)
 
-    def certificate(self, result: dict[str, Any]) -> None:
-        self._reach(4)
-        self._emit("CERT_DONE", restore_messages.certificate_step(self.restore_id, result=result))
-
-    def chain(self, kind: str, event: str, facts: dict[str, Any], *, seconds: int | None = None) -> None:
-        step = 5 if kind == "full" else 6
-        self._reach(step)
-        if event == "start":
-            self.counts[step] += 1
-        number = f"{step}.{max(self.counts[step], 1)}"
-        self._emit(f"{kind.upper()}_{'START' if event == 'start' else 'DONE'}", restore_messages.chain_step(
-            self.restore_id, number=number, kind=kind, event=event, facts=facts, seconds=seconds))
-
-    def log(self, facts: dict[str, Any], *, seconds: int | None = None, result: str = "applied",
-            reason: str = "") -> None:
-        """One log file - applied, passed over (a share's Msg 4326 / 4305 file out of the chain), or failed."""
-        self._reach(7)
-        self.counts[7] += 1
-        self._emit("LOG_DONE", restore_messages.log_step(self.restore_id, number=f"7.{self.counts[7]}",
-                                                          facts=facts, seconds=seconds, result=result, reason=reason))
-
-    def check(self, event: str, *, checked: Any = None, failed: Any = None) -> None:
-        self._reach(8)
-        self._emit("CHECK_START" if event == "start" else "CHECK_DONE",
-                   restore_messages.check_step(self.restore_id, event=event, checked=checked, failed=failed))
-
-    def plain(self, cleaned: dict[str, Any]) -> None:
-        self._reach(10)
-        self._emit("PLAIN_DONE", restore_messages.plain_step(self.restore_id, target=self.target, cleaned=cleaned))
+    def left(self, left_behind: dict[str, Any] | None) -> None:
+        """What a failed run left on the target, said in its last message (2.2.0.8)."""
+        self.left_behind = left_behind
 
     def finished(self, *, status: str, copy_only: bool = False, restored: dict[str, Any] | None = None,
                  warnings: list[str] | None = None, error: str = "", seconds: int | None = None,
                  run_row: dict[str, Any] | None = None) -> None:
-        """Step 11. ``run_row``: what the run's row records (its status, duration, output tail), carried on the
-        event as before."""
-        if status == "done" and not copy_only:
-            self._reach(11)
+        """The last step, under the kind's last row. ``run_row``: what the run's row records (its status, duration,
+        output tail), carried on the event as before."""
+        ended_at = self.clock.ended_at()
         self._emit("END" if status == "done" else "ERROR", restore_messages.process_done(
-            self.restore_id, status=status, failed_step="" if status == "done" else self.current,
-            copy_only=copy_only, restored=restored, warnings=warnings, error=error, seconds=seconds),
+            self.restore_id, status=status, last=self.rows[-1] if self.rows else None, failed_at=self.current,
+            copy_only=copy_only, restored=restored, warnings=warnings, error=error, seconds=seconds,
+            started_at=self.started_at, finished_at=ended_at, after_step=self.closed, left=self.left_behind),
             level=("warning" if warnings else "logging") if status == "done" else "error",
             # The run's end as its event row records it: when, how long, and why it failed.
-            event={"finished_at": utc_now_text(), "duration_ms": None if seconds is None else int(seconds) * 1000,
+            event={"finished_at": ended_at, "duration_ms": None if seconds is None else int(seconds) * 1000,
                    "error_text": error or None},
             **(run_row or {}))
 
@@ -1306,8 +1398,12 @@ def run_restore_by_id(request: dict[str, Any], *, data_dir: Any = None, key: str
                       say: _RestoreSay | None = None) -> dict[str, Any]:
     """Restore one configured entry, calling each of restore_by_id's steps in order and saying each
     (``say``; ``None`` says nothing). Its run rows in the catalog are closed with the outcome."""
+    from dbabrain.backup_restore import restore_flow
     from dbabrain.backup_restore.copy_gate import close_restore_runs
 
+    # Before anything is read: the kind's list of steps is in the catalog, and every step is recorded there (2.5.0,
+    # item 2.2.0.5).
+    catalog = restore_flow.required_catalog(catalog, restore_id=str(request.get("restore_id") or ""))
     runs: list[tuple[int, bool]] = []
     try:
         result = _restore_by_id_steps(request, data_dir=data_dir, key=key, key_base64=key_base64, catalog=catalog,
@@ -1323,621 +1419,18 @@ def _restore_by_id_steps(request: dict[str, Any], *, data_dir: Any, key: str | N
                          catalog: Any, job_run_id: int | None, say: _RestoreSay | None,
                          runs: list[tuple[int, bool]]) -> dict[str, Any]:
     from dbabrain.backup_restore import restore_by_id as R
-    from dbabrain.backup_restore.copy_gate import record_run
 
     prep = R.prepare(request, data_dir=data_dir, key=key, key_base64=key_base64, catalog=catalog)
     if prep.dry_run:
         return R.dry_run(prep, catalog=catalog)
-    job, restore_id, engine = prep.job, prep.restore_id, prep.engine
-    # A name the target already holds, and a replace under a lockdown, refused BEFORE anything is copied.
-    resume = {} if prep.copy_only else R.refuse_before_copy(prep, catalog=catalog)
-
-    transferred, target_host = None, None
-    if prep.remote:
-        if say:
-            say.copy("start", from_repository=prep.from_repository)
-        transferred, target_host = R.copy(prep, catalog=catalog)
-        if say:
-            say.copy("done", transferred=transferred, from_repository=prep.from_repository)
-    run_id = R.open_run(prep, transferred=transferred, catalog=catalog, job_run_id=job_run_id, runs=runs)
-    if prep.copy_only:
-        # 1.216: copied from server_id to the target and proven - nothing restored, no metadata replayed,
-        # the staging kept (it is the product).
-        return {"restore_id": restore_id, "db_type": engine, "copy_only": True, "dry_run": False,
-                "transfer": transferred, "steps": [], "warnings": []}
-
-    warnings: list[str] = []
-    pre = R.metadata(prep, instance_bundle.PRE_DATABASE)
-    if say:
-        say.metadata_said(3, pre)
-    warnings += [w for w in [R.metadata_warning(pre, instance_bundle.PRE_DATABASE)] if w]
-    if say:
-        say.entering(4)
-    cert = R.certificate(prep)
-    if say:
-        say.certificate(cert)
-    steps = R.plan_chain(prep, resume=resume)
-    if cert.get("step"):
-        # The certificate was the first step of the plan before it became one of its own: its place in
-        # the answer and the plan's summary stays.
-        steps.insert(0, cert["step"])
-
-    plan = R._plan_summary(steps)
-    restoring = [s for s in steps if s.get("request") and s["op"] != "verify-restore" and not s.get("done")]
-    record_run(catalog, run_id, phase="restoring")
-    # Every file this restore is about to apply, in order, written before the first one goes in (0.39.0).
-    chain_of_step, chain_warning = R._record_chain(catalog, run_id, job, steps, clock=prep.source_clock_offset_minutes,
-                                                   asked=prep.point_in_time)
-    if chain_warning:
-        warnings.append(chain_warning)
-    continued = [s["continued"] for s in steps if s.get("op") == "continued"]
-    chain_number = {id(s): number for number, s in
-                    enumerate([s for s in restoring if s["op"] in R._CHAIN_STEPS], start=1)}
-    results: list[dict[str, Any]] = []
-    verify: dict[str, Any] | None = None
-    expects: list[dict[str, Any]] = []
-    landed: list[dict[str, Any]] = []
-    for index, step in enumerate(steps):
-        if step.get("warning"):
-            warnings.append(step["warning"])
-            continue
-        if step["op"] == "expect":
-            # Not a step: what the plan says this database stops at, held to the target after the check.
-            expects.append(step["expect"])
-            continue
-        if step["op"] == "continued":
-            continue
-        if step.get("done"):
-            # Run before planning (the certificate); recorded, not repeated.
-            results.append({"step": step["op"], "ok": True})
-            continue
-        op = step["op"]
-        facts = R.step_facts(step) if op in R._CHAIN_STEPS else {}
-        if op == "verify-restore":
-            record_run(catalog, run_id, phase="verifying_db")
-            if say:
-                say.check("start")
-        elif op in ("restore-full", "restore-diff") and say:
-            say.chain("full" if op == "restore-full" else "diff", "start", facts)
-        elif op == "restore-log" and say:
-            say.entering(7)
-        started = time.monotonic()
-        outcome = R.apply(step, catalog=catalog, run_id=run_id, positions=chain_of_step.get(index),
-                          number=chain_number.get(id(step)), total=len(chain_number), restore_id=restore_id)
-        seconds = int(time.monotonic() - started)
-        if say and op in ("restore-full", "restore-diff"):
-            say.chain("full" if op == "restore-full" else "diff", "done", facts, seconds=seconds)
-        elif say and op == "restore-log":
-            say.log(facts, seconds=seconds)
-        results.append({"step": op, "ok": bool(outcome.get("ok", True))})
-        if op == "verify-restore":
-            verify = {"checked": outcome.get("checked"), "failed": outcome.get("failed")}
-            # Where each database stopped, as the TARGET recorded it, against what the plan asked (1.362).
-            landed, off_target = R.where_it_stopped(expects, outcome.get("databases") or [])
-            if landed:
-                record_run(catalog, run_id, landed_json=json.dumps(landed, default=str))
-            record_run(catalog, run_id, databases_failed=int(outcome.get("failed") or 0),
-                       databases_ok=max(int(outcome.get("checked") or 0) - int(outcome.get("failed") or 0), 0))
-            if say:
-                say.check("done", checked=outcome.get("checked"), failed=outcome.get("failed"))
-            if not outcome.get("ok"):
-                # A restore that finished and left a database nobody can query is the failure the whole
-                # check exists to catch; it must not be reported as success.
-                raise R.RestoreByIdError(
-                    f"{restore_id}: restored, but verification failed - "
-                    f"{outcome.get('failed')} of {outcome.get('checked')} database(s) unusable.")
-            if off_target:
-                # Open and consistent, and not where it was asked to be (1.363 said done seven hours early).
-                raise R.RestoreByIdError(
-                    f"{restore_id}: restored and checked, but not to what was asked - " + "; ".join(off_target))
-    # Only after a restore that worked: Agent job steps name databases that have to exist.
-    post = R.metadata(prep, instance_bundle.POST_DATABASE)
-    if say:
-        say.metadata_said(9, post)
-    warnings += [w for w in [R.metadata_warning(post, instance_bundle.POST_DATABASE)] if w]
-
-    cleaned: dict[str, Any] | None = None
-    if transferred is not None and target_host is not None:
-        cleaned = R.cleanup(prep, transferred=transferred, target_host=target_host, run_id=run_id, catalog=catalog)
-        warnings += cleaned["warnings"]
-        if say:
-            say.plain(cleaned)
-    pruned = (cleaned or {}).get("pruned")
-    plain = (cleaned or {}).get("plain")
-    return {"restore_id": restore_id, "db_type": engine, "steps": results,
-            "transferred": transferred, "point_in_time": prep.point_in_time or None,
-            "warnings": warnings, "plan": plan, "verify": verify, "pruned": pruned,
-            "landed": landed, "restore_run_id": run_id,
-            "continued": continued, "plain_deleted": plain}
+    return _restore_prepared(prep, catalog=catalog, job_run_id=job_run_id, say=say, runs=runs)
 
 
-# --------------------------------------------------------------------------- #
-# The share-driven restore's steps - called and said here too (0.40.0, 1.375)
-# --------------------------------------------------------------------------- #
-def _share_facts(plan: Any, path: Any, *, last: bool = False, log_number: int = 0) -> dict[str, Any]:
-    """What one file of a share-driven database applies, as facts the step words say."""
-    from pathlib import PureWindowsPath
+@declared(answers="output_restore_by_id")
+def _restore_prepared(prep: Any, *, catalog: Any, job_run_id: int | None, say: _RestoreSay | None,
+                      runs: list[tuple[int, bool]]) -> dict[str, Any]:
+    """The restore itself, once prepared - step 0, then each row of its kind's list (``restore_flow``): its answer
+    is the declared ``output_restore_by_id`` (2.2, 1.627)."""
+    from dbabrain.backup_restore import restore_flow
 
-    from dbabrain.lib.timezone import format_display
-
-    pit = plan.point_in_time_utc
-    return {"database": str(plan.candidate.source_database_name), "landing": str(plan.candidate.restore_database_name),
-            "files": [PureWindowsPath(str(path)).name] if path else [],
-            "stopat": (str(plan.stopat_source or format_display(pit)) if last and pit is not None else ""),
-            "recovered": bool(last and pit is not None),
-            **({"log_number": log_number, "log_total": len(plan.selected_log_backups)} if log_number else {})}
-
-
-def restore_share_database(*, config: Any, app_config: Any, database: Any = None, backup_file: Any = None,
-                           dry_run: bool = False, logger: Any = None, point_in_time_utc: Any = None,
-                           chain: Any = None, certificate_result: Any = None,
-                           say: _RestoreSay | None = None) -> dict[str, Any]:
-    """One database of a share-driven restore: its chain planned, then its full, its diff and each of its
-    logs applied - each called and said here - then its recovery and its check."""
-    from dbabrain.backup_restore import restore_database as D
-
-    plan = D.plan_database(config=config, dbabrain_config=app_config, database=database, backup_file=backup_file,
-                           logger=logger, point_in_time_utc=point_in_time_utc)
-    plan.certificate_result = certificate_result
-    if dry_run:
-        return D.dry_run_answer(plan)
-    try:
-        D.begin_database(plan, chain=chain)
-        facts = _share_facts(plan, plan.candidate.backup_file_on_vm)
-        if say:
-            say.chain("full", "start", facts)
-        started = time.monotonic()
-        outcome = D.apply_full(plan)
-        if say and outcome.get("status") != "SKIPPED":
-            say.chain("full", "done", facts, seconds=int(time.monotonic() - started))
-        if plan.selected_diff_backup:
-            facts = _share_facts(plan, plan.selected_diff_backup)
-            if say:
-                say.chain("diff", "start", facts)
-            started = time.monotonic()
-        outcome = D.apply_diff(plan)
-        if say and plan.selected_diff_backup and outcome.get("status") != "SKIPPED":
-            say.chain("diff", "done", facts, seconds=int(time.monotonic() - started))
-        started = time.monotonic()
-        total = len(plan.selected_log_backups)
-        if say and total:
-            say.entering(7)
-        for index, path, result, reason in D.LogChain(plan).each():
-            if say:
-                say.log(_share_facts(plan, path, last=index == total, log_number=index),
-                        seconds=int(time.monotonic() - started), result=result, reason=reason)
-            started = time.monotonic()
-        return D.finish_database(plan)
-    except Exception as exc:
-        D.fail_database(plan, exc)
-        raise
-
-
-def restore_share_server(*, config: Any, dbabrain_config: Any, dry_run: bool = False, logger: Any = None,
-                         point_in_time_utc: Any = None, chain: Any = None,
-                         say: _RestoreSay | None = None) -> dict[str, Any]:
-    """Every database of one share-driven entry: the certificate first (step 4), then each database in
-    turn; one database's failure does not stop the others (unless a point in time is asked)."""
-    from dbabrain.backup_restore import restore_database as D
-    from dbabrain.backup_restore.config import assert_target_is_allowed
-
-    D.validate_restore_target_is_not_source(config)
-    # Never into a production instance the entry does not allow (1.223).
-    assert_target_is_allowed(restore_id=getattr(config, "restore_id", ""), target_server_id=getattr(config, "target_id", ""),
-                             allowed=bool(getattr(config, "allow_production_target", False)))
-    start_monotonic = time.monotonic()
-    D.ensure_vm_share_credential(config)
-    if say:
-        say.entering(4)
-    certificate = D.ensure_source_certificate_quietly(config=config, dry_run=dry_run, logger=logger)
-    if say:
-        say.certificate({"status": "none"} if (certificate or {}).get("none")
-                        else {"status": "imported", "name": (certificate or {}).get("certificate_name")})
-    results: list[dict[str, Any]] = []
-    for database, backup_file, label in D.server_databases(config, point_in_time_utc):
-        try:
-            results.append(restore_share_database(
-                config=config, app_config=dbabrain_config, database=database, backup_file=backup_file, dry_run=dry_run,
-                logger=logger, point_in_time_utc=point_in_time_utc, chain=chain, certificate_result=certificate,
-                say=say))
-        except Exception as exc:  # noqa: BLE001 - one database's failure must not abort the others
-            D._emit_restore_log(logger, f"restore-database FAILED database={label} "
-                                        f"error={str(exc).replace(chr(10), ' ')[:300]}", level="error")
-            if point_in_time_utc is not None:
-                raise
-            results.append({"database_name": label, "status": D._failed_status(exc), "error": str(exc)[:500]})
-    return D.server_result(config, results, certificate_result=certificate, dry_run=dry_run,
-                           start_monotonic=start_monotonic, logger=logger)
-
-
-def _share_metadata(config: Any, phase: str, say: "_RestoreSay | None") -> dict[str, Any]:
-    """One metadata phase of a share-driven entry, said as its step (3 before, 9 after)."""
-    plan = getattr(config, "server_metadata", None)
-    if plan is None or not getattr(plan, "enabled", False):
-        report: dict[str, Any] = {"ok": True, "status": "OFF", "reason": "server_metadata is off for this entry"}
-        reports: dict[str, Any] = {}
-    else:
-        _line, reports = replay_engine_phase(config, phase=phase, announce=None)
-        report = reports.get(phase) or {"ok": True, "status": "OFF",
-                                        "reason": f"the entry's server_metadata has no {phase} phase"}
-    if say:
-        say.metadata_said(3 if phase == instance_bundle.PRE_DATABASE else 9, report)
-    return reports
-
-
-def run_share_restore(
-    *,
-    restore_configs: list[BackupRestoreConfig],
-    app_config: object,
-    copy_hours: int | None = None,
-    delete_retention: int | None = None,
-    dry_run: bool = False,
-    force: bool = False,
-    logger: object | None = None,
-    point_in_time_utc: object = None,
-    copy_only: bool = False,
-    job_run_id: int | None = None,
-    say: "_RestoreSay | None" = None,
-    replay_metadata: bool = False,
-) -> dict[str, object]:
-    """A share-driven restore - each entry's copy, every database's full, diff and logs, the check, the
-    cleanup - its steps called and said here (0.40.0, 1.375; ``say``: ``None`` says nothing).
-
-    ``copy_only`` (0.34.0, 1.216): the same preflight, copy and checksum gate from ``server_id`` to the
-    target, then stop - no RESTORE, no verify, no cleanup of the staging, which is the product. The
-    catalog's run rows say ``copy_only`` and end ``copied``.
-    """
-    from dbabrain.backup_restore.cli import (
-        ChainRecord, RestoreWorkflowError, _build_per_restore_results, _build_restore_mapping, _close_catalog_runs,
-        _count_restore_statuses, _failed_restore_databases, _format_restore_workflow_stdout, _held_to_the_plan,
-        _load_secrets, _open_catalog, _restore_failure_text, _restored_databases, _verify_plan, _workflow_phase,
-        common_cli, dataclasses, errors, log_event, newest_backup_hint, point_in_time_window_start,
-        run_copy_backup, run_delete_backup, run_target_preflight, sanitize_text, summarize_error_tail)
-    from dbabrain.backup_restore.copy_gate import record_run
-
-    restore_mode = "POINT_IN_TIME" if point_in_time_utc is not None else "LATEST"
-    if copy_only:
-        from dbabrain.lib.integrity import ACTION_COPY_ONLY
-
-        restore_configs = [dataclasses.replace(c, action=ACTION_COPY_ONLY) for c in restore_configs]
-    mappings = [_build_restore_mapping(c) for c in restore_configs]
-    # The backup catalog's run rows this workflow opens - one per source copied - closed at the end
-    # with the restore's own outcome (0.34.0). A copy the gate refused keeps its `refused`.
-    catalog = None if dry_run else _open_catalog(app_config, logger)
-    gated_runs: list[tuple[int, bool]] = []
-    # Each entry's run row, in the configs' order, moved through its phases below (1.214).
-    run_ids: list[int | None] = []
-    summary: dict[str, object] = {
-        "status": "RUNNING",
-        "overall_workflow_status": "RUNNING",
-        "restore_mode": restore_mode,
-        "point_in_time_utc": point_in_time_utc.isoformat() if point_in_time_utc is not None and hasattr(point_in_time_utc, "isoformat") else None,
-        "restore_count": len(restore_configs),
-        "mappings": mappings,
-        "per_restore_results": None,
-        "copy-backup": None,
-        "restore-latest": None,
-        "verify-restore": None,
-        "delete-backup": None,
-    }
-    _rw_restore_id = restore_configs[0].restore_id if len(restore_configs) == 1 else ""
-    _rid = f"restore_id={_rw_restore_id} " if _rw_restore_id else ""
-    workflow_start = time.monotonic()
-    if logger:
-        log_event(logger, level="logging", message=f"{_rid}restore-workflow start restore_mode={restore_mode}")
-    try:
-        # Preflight: validate (and if possible prepare) each target before touching any files.
-        # Windows: checks UNC share, tries WinRM create, then admin-share fallback.
-        # Linux: no-op — SSH/SFTP handles dir creation lazily.
-        # run_target_preflight returns a patched config when admin-share fallback is used
-        # (vm_import_unc overridden to admin share path). Scoped per restore_id.
-        _preflighted: list[BackupRestoreConfig] = []
-        with _workflow_phase(logger, f"{_rid}restore-workflow preflight", summary=summary, current_phase="preflight", restore_count=len(restore_configs)):
-            for config in restore_configs:
-                # The space check in here counts the chain the copy will take, and a point in time
-                # has a chain of its own (0.26.0 §1.74). It leaves out what is already staged
-                # unless the copy is forced, which writes those files again (§1.76).
-                measured = (dataclasses.replace(config, copy_window_end_utc=point_in_time_utc)
-                            if point_in_time_utc is not None else config)
-                override = run_target_preflight(measured, logger=logger, recopy=force,
-                                                dry_run=dry_run)
-                _preflighted.append(override if override is not None else config)
-        restore_configs = _preflighted
-
-        # How far back each entry copies: the run's --copy-hours when one was given, else the entry's
-        # own copy_recent_hours. Until 0.25.0 the flag defaulted to 24 and always won, so an entry's
-        # copy_recent_hours - set, say, to reach a weekly FULL - was read, parsed and never used
-        # (the 100.250 restore on the 0.25.0 soak copied 24 h of LOGs and no FULL).
-        def _hours(config: BackupRestoreConfig) -> int:
-            return int(copy_hours) if copy_hours is not None else int(config.copy_recent_hours)
-
-        def _window_start(config: BackupRestoreConfig):
-            return point_in_time_window_start(point_in_time_utc, _hours(config))
-
-        copy_window_end = point_in_time_utc if point_in_time_utc is not None else None
-        copy_window_start = _window_start(restore_configs[0]) if restore_configs else None
-        with _workflow_phase(
-            logger,
-            f"{_rid}restore-workflow calculating-copy-window",
-            summary=summary,
-            current_phase="calculating-copy-window",
-            restore_mode=restore_mode,
-            copy_hours=_hours(restore_configs[0]) if restore_configs else copy_hours,
-            window_start_utc=copy_window_start.isoformat() if copy_window_start is not None else None,
-            window_end_utc=copy_window_end.isoformat() if copy_window_end is not None else None,
-        ):
-            pass
-        copy_outputs = []
-        if dry_run:
-            # **A dry run copies nothing** (0.27.0 item 1.93). It ran the whole copy until then -
-            # tens of GB over SMB onto the target - and rehearsed only the restore. The space check
-            # in the preflight has already said what the copy would write; the restore below is
-            # rehearsed on what is staged now.
-            if logger:
-                log_event(logger, level="logging",
-                          message=f"{_rid}restore-workflow dry run: the copy is not run")
-            summary["copy-backup"] = {"status": "DRY_RUN", "sources": []}
-        # Every step in the flow format a backup's messages have (0.39.0, 1.370): the id and the step on
-        # the first line, a line per fact - the share-driven path sent the older key=value shape.
-        _flow_id = str(restore_configs[0].restore_id or restore_configs[0].source_id) if restore_configs else ""
-        if not dry_run and say:
-            say.copy("start")
-        with _workflow_phase(logger, f"{_rid}restore-workflow copy-backup", summary=summary, current_phase="copy-backup", source_count=len(restore_configs)):
-            for config in ([] if dry_run else restore_configs):
-                copy_window_start = _window_start(config)
-                step_config = dataclasses.replace(
-                    config,
-                    copy_recent_hours=_hours(config),
-                    copy_window_start_utc=copy_window_start,
-                    copy_window_end_utc=copy_window_end,
-                )
-                result = run_copy_backup(step_config, logger=logger, force=force, catalog=catalog)
-                if result.restore_run_id is not None:
-                    gated_runs.append((result.restore_run_id, bool((result.integrity or {}).get("proven"))))
-                run_ids.append(result.restore_run_id)
-                # What the row cannot know at the gate: the moment asked for, and the scheduler's row.
-                record_run(catalog, result.restore_run_id, job_run_id=job_run_id,
-                           point_in_time=point_in_time_utc.isoformat() if point_in_time_utc is not None
-                           and hasattr(point_in_time_utc, "isoformat") else "LATEST")
-                copy_outputs.append(
-                    {
-                        "source_id": step_config.source_id,
-                        "returncode": result.returncode,
-                        "restore_run_id": result.restore_run_id,
-                        "integrity": result.integrity,
-                        "copy_recent_hours": step_config.copy_recent_hours,
-                        "copy_window_start_utc": copy_window_start.isoformat() if copy_window_start is not None else None,
-                        "copy_window_end_utc": copy_window_end.isoformat() if copy_window_end is not None else None,
-                        "files_considered": result.files_considered,
-                        "copied": result.copied,
-                        "skipped": result.skipped,
-                    }
-                )
-                if result.returncode != 0:
-                    raise errors.OperationFailed(f"copy-backup failed for source_id={step_config.source_id} returncode={result.returncode}")
-                if result.files_considered == 0:
-                    raise errors.OperationFailed(
-                        "copy-backup selected no files "
-                        f"for source_id={step_config.source_id} restore_id={step_config.restore_id or 'unknown'} "
-                        f"window_start_utc={copy_window_start.isoformat() if copy_window_start is not None else 'now-minus-hours'} "
-                        f"window_end_utc={copy_window_end.isoformat() if copy_window_end is not None else 'unbounded'}"
-                        + newest_backup_hint(step_config)
-                    )
-        if not dry_run:
-            summary["copy-backup"] = {"status": "SUCCESS", "sources": copy_outputs}
-            _copied = sum(int(o.get("copied") or 0) for o in copy_outputs)
-            _skipped = sum(int(o.get("skipped") or 0) for o in copy_outputs)
-            if say:
-                say.copy("done", transferred={"copied": _copied, "skipped": _skipped})
-
-        if copy_only:
-            # Copied and proven, and nothing restored: the staged chain is what this run is for.
-            # Its cleanup is left alone - a copy-only target keeps every chain it was given until
-            # the keep-the-newest-chain rule exists (plan D8).
-            summary["status"] = "DRY_RUN" if dry_run else "SUCCESS"
-            summary["overall_workflow_status"] = summary["status"]
-            summary["copy_only"] = True
-            summary["duration_seconds"] = round(time.monotonic() - workflow_start, 3)
-            _close_catalog_runs(catalog, gated_runs, phase="copied", error_text="")
-            if logger:
-                log_event(logger, level="logging",
-                          message=f"{_rid}restore-workflow copy only - nothing restored status={summary['status']} "
-                                  f"elapsed_seconds={summary['duration_seconds']}")
-            return summary
-
-        # Instance metadata before the databases (step 3), after the copy and before the certificate:
-        # the order the operator confirmed (2026-11-16). Never fatal - the databases are the deliverable.
-        if replay_metadata and not dry_run:
-            summary["server_metadata"] = {}
-            for config in restore_configs:
-                summary["server_metadata"].update(_share_metadata(config, instance_bundle.PRE_DATABASE, say))
-        with _workflow_phase(logger, f"{_rid}restore-workflow restore-preparation", summary=summary, current_phase="restore-preparation", source_count=len(restore_configs)):
-            restore_inputs = list(restore_configs)
-        for run_id in run_ids:
-            record_run(catalog, run_id, phase="restoring")
-        _restore_started = time.monotonic()
-        with _workflow_phase(logger, f"{_rid}restore-workflow restore-execution", summary=summary, current_phase="restore-execution", source_count=len(restore_inputs)):
-            # The chain each source's restore applies, on that source's copy run (1.367): run_ids is in
-            # the order of restore_configs, one per source; a dry run copied nothing and records nothing.
-            chains = [ChainRecord(catalog, run_id, str(config.source_id), str(config.target_id))
-                      if catalog is not None and run_id is not None and not dry_run else None
-                      for config, run_id in zip(restore_inputs, run_ids + [None] * (len(restore_inputs) - len(run_ids)))]
-            restore_outputs = [
-                restore_share_server(config=config, dbabrain_config=app_config, dry_run=dry_run, logger=logger,
-                                     point_in_time_utc=point_in_time_utc, **({"chain": chain} if chain else {}),
-                                     **({"say": say} if say is not None and not dry_run else {}))
-                for config, chain in zip(restore_inputs, chains)
-            ]
-        restore_counts = _count_restore_statuses(restore_outputs)
-        failed_databases = _failed_restore_databases(restore_outputs)
-        summary["restore-latest"] = {
-            # Computed, not asserted. This said `SUCCESS` whenever no exception escaped, while the
-            # `failed` count directly below it was already right - so on 2026-09-15 a database left
-            # mid-restore by `Msg 5149` was recorded FAILED in `backup_restore_history` and
-            # announced to the group as `status=done`. The count was never the missing part.
-            "status": "DRY_RUN" if dry_run else ("FAILED" if failed_databases else "SUCCESS"),
-            "sources": restore_outputs,
-        }
-        summary.update(restore_counts)
-        per_restore_results = _build_per_restore_results(restore_configs, restore_outputs)
-        summary["per_restore_results"] = per_restore_results
-        if failed_databases:
-            # Raised rather than returned, so the one `except` below sets the status, the error tail
-            # and the alert - the shape `delete-backup` already uses for a non-zero return code.
-            #
-            # **And this deliberately stops before the retention cleanup.** A restore drill is what
-            # proves the backups are restorable; pruning them in the same run that failed to restore
-            # one is exactly backwards. Do not "fix" the early return.
-            raise errors.OperationFailed(f"{_restore_failure_text(restore_outputs, failed_databases)} "
-                               "Retention cleanup was not run.")
-
-        # **The last question, and the only one that matters to whoever asked for the restore:
-        # can the database be opened?** Every step above reports on the command it ran, and a
-        # command can return having left a database mid-restore - which is exactly what happened on
-        # 2026-09-15, when `Msg 5149` stopped a restore and the run still announced `status=done`.
-        # `verify-restore` runs a real query rather than reading a state column, because a database
-        # can read ONLINE and still refuse one while it finishes an upgrade step.
-        #
-        # `restore_by_id` has planned this as its last step for all three engines since it was
-        # written; this path never called it. So the check existed and the nightly job skipped it.
-        verify_outputs: list[dict[str, object]] = []
-        if not dry_run:
-            for run_id in run_ids:
-                record_run(catalog, run_id, phase="verifying_db")
-            if say:
-                say.check("start")
-            with _workflow_phase(logger, f"{_rid}restore-workflow verify-restore", summary=summary,
-                                 current_phase="verify-restore", source_count=len(restore_configs)):
-                try:
-                    verify_secrets = _load_secrets(data_dir=None, key=None, key_base64=None)
-                except Exception as exc:  # noqa: BLE001 - no key is a state, not a broken restore
-                    # The restore itself got its credentials some other way (a generated batch, an
-                    # ssh session). Failing the whole run because *this* check could not read the
-                    # store would make the check more fragile than the work it is checking.
-                    verify_secrets = {}
-                    _verify_unavailable = sanitize_text(str(exc))
-                else:
-                    _verify_unavailable = ""
-                stopped_short: list[str] = []
-                # Each entry with its own restore's answer: one that states restore_all_databases is
-                # checked on every database its run restored, by the backup's name (1.101).
-                for position, (config, restore_output) in enumerate(zip(restore_inputs, restore_outputs)):
-                    request, why_not = _verify_plan(config, verify_secrets,
-                                                    _restored_databases(restore_output))
-                    if request is None:
-                        verify_outputs.append({
-                            "restore_id": config.restore_id, "target_id": config.target_id,
-                            "status": "SKIPPED",
-                            "reason": _verify_unavailable or why_not,
-                        })
-                        continue
-                    outcome = common_cli.run("verify-restore", request)
-                    # The entry's own row says how many of its databases opened (1.214).
-                    _checked_here = int(outcome.get("checked") or 0)
-                    _failed_here = int(outcome.get("failed") or 0)
-                    record_run(catalog, run_ids[position] if position < len(run_ids) else None,
-                               databases_ok=max(_checked_here - _failed_here, 0), databases_failed=_failed_here)
-                    # Where each database stopped, as the TARGET recorded it, against what its restore
-                    # asked (0.39.0, 1.367) - the repository path's rule on this path too: a database
-                    # that opens and checks clean can still be hours short of what was asked.
-                    landed, off_target = _held_to_the_plan(restore_output, outcome)
-                    if landed:
-                        record_run(catalog, run_ids[position] if position < len(run_ids) else None,
-                                   landed_json=json.dumps(landed, default=str))
-                    stopped_short.extend(f"{config.restore_id}: {line}" for line in off_target)
-                    verify_outputs.append({
-                        "restore_id": config.restore_id, "target_id": config.target_id,
-                        "status": "SUCCESS" if outcome.get("ok") and not off_target else "FAILED",
-                        "checked": outcome.get("checked"), "failed": outcome.get("failed"),
-                        "databases": outcome.get("databases"), "landed": landed,
-                    })
-            unusable = [
-                str(db.get("database_name"))
-                for item in verify_outputs
-                for db in (item.get("databases") or [])
-                if isinstance(db, dict) and not db.get("ok")
-            ]
-            _checked = sum(int(item.get("checked") or 0) for item in verify_outputs)
-            _skipped_entries = sum(1 for item in verify_outputs if item.get("status") == "SKIPPED")
-            summary["verify-restore"] = {
-                "status": "FAILED" if unusable else "SUCCESS",
-                "checked": _checked, "failed": len(unusable),
-                "skipped_entries": _skipped_entries, "targets": verify_outputs,
-            }
-            if say:
-                say.check("done", checked=_checked, failed=len(unusable))
-            if unusable:
-                # Same reason the failed-restore count raises: the retention cleanup must not prune
-                # the backups when the drill that proves them restorable has just failed.
-                raise errors.OperationFailed(
-                    f"restore finished but {len(unusable)} database(s) cannot be opened: "
-                    f"{', '.join(sorted(unusable))}. Retention cleanup was not run.")
-            if stopped_short:
-                # Open and consistent, and not where it was asked to be: a success that is not one.
-                raise errors.OperationFailed(
-                    "restored and checked, but not to what was asked - " + "; ".join(stopped_short)
-                    + ". Retention cleanup was not run.")
-
-        # Instance metadata after the databases (step 9) - only after a restore that worked and was
-        # checked: Agent job steps name databases that have to exist.
-        if replay_metadata and not dry_run:
-            for config in restore_configs:
-                summary.setdefault("server_metadata", {}).update(
-                    _share_metadata(config, instance_bundle.POST_DATABASE, say))
-        delete_outputs = []
-        # Announced like every other phase. Until 2026-09-11 the retention cleanup was the one
-        # phase that wrote nothing to the store: it logged to a file inside the container and
-        # nowhere else, so across 254 recorded workflow runs there was not a single row saying
-        # whether it had ever pruned anything. "Is retention running?" had no answer short of
-        # shelling into the worker and grepping.
-        with _workflow_phase(logger, f"{_rid}restore-workflow delete-backup", summary=summary, current_phase="delete-backup", source_count=len(restore_configs), cleanup_retention=delete_retention):
-            for config in restore_configs:
-                # Seconds the whole way down now. This used to convert the configured seconds into
-                # hours with `max(1, seconds // 3600)` before handing them over, which turned any
-                # retention under an hour into an hour without saying so.
-                step_config = (config if delete_retention is None
-                               else dataclasses.replace(config, cleanup_retention=delete_retention))
-                result = run_delete_backup(step_config, logger=logger, dry_run=dry_run)
-                delete_outputs.append(
-                    {
-                        "source_id": step_config.source_id,
-                        "returncode": result.returncode,
-                        "cleanup_retention": result.cleanup_retention,
-                        "files_considered": result.files_considered,
-                        "deleted": result.deleted,
-                        "skipped": getattr(result, "skipped", 0),
-                    }
-                )
-                if result.returncode != 0:
-                    raise errors.OperationFailed(f"delete-backup failed for source_id={step_config.source_id} returncode={result.returncode}")
-        _deleted = sum(int(item.get("deleted") or 0) for item in delete_outputs)
-        _considered = sum(int(item.get("files_considered") or 0) for item in delete_outputs)
-        _skipped = sum(int(item.get("skipped") or 0) for item in delete_outputs)
-        # The counts are the point: "SUCCESS" on its own cannot distinguish a cleanup that pruned
-        # thirteen files from one that scanned nothing, and both had been reported identically.
-        if say:
-            say.plain({"plain": None, "pruned": {"pruned": _deleted, "skipped": f"{_considered} considered, "
-                                                                          f"{_skipped} kept"}, "kept": 0})
-        summary["delete-backup"] = {"status": "SUCCESS", "sources": delete_outputs,
-                                    "files_considered": _considered, "deleted": _deleted,
-                                    "skipped": _skipped}
-        summary["status"] = "SUCCESS"
-        summary["overall_workflow_status"] = "SUCCESS"
-        summary["duration_seconds"] = round(time.monotonic() - workflow_start, 3)
-        _close_catalog_runs(catalog, gated_runs, phase="done", error_text="")
-        if logger:
-            log_event(logger, level="logging", message=f"{_rid}restore-workflow completion status=SUCCESS elapsed_seconds={summary['duration_seconds']}")
-            log_event(logger, level="logging", message=f"{_rid}{_format_restore_workflow_stdout(summary)}")
-        return summary
-    except Exception as exc:
-        summary["status"] = "FAILED"
-        summary["overall_workflow_status"] = "FAILED"
-        summary["duration_seconds"] = round(time.monotonic() - workflow_start, 3)
-        summary["exception_type"] = type(exc).__name__
-        summary["exception_message"] = sanitize_text(str(exc))
-        summary["error_tail"] = summarize_error_tail(str(exc))
-        _close_catalog_runs(catalog, gated_runs, phase="error",
-                            error_text=sanitize_text(f"{type(exc).__name__}: {exc}")[:2000])
-        if logger:
-            log_event(logger, level="critical", message=sanitize_text(f"{_rid}restore-workflow failed error={type(exc).__name__}: {exc}"))
-        raise RestoreWorkflowError(str(exc), metadata=summary) from exc
+    return restore_flow.run_restore(prep, catalog=catalog, job_run_id=job_run_id, say=say, runs=runs)

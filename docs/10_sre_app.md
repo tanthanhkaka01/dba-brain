@@ -2,7 +2,7 @@
 
 ## Overview
 
-> **Needs a dbabrain key (1.0.0).** The SRE commands (`run-cmd-adhoc` included) start only on a node holding a valid key from dbabrain.dev (`dbabrain key-request`, free, an email sign-in - [13](./13_common.md#a-dbabrain-key-key-request-key-renew-key-status-100)). Without one the scheduler does not start them and a run by hand says how to get one and exits 0; after a key's end and its 3 days of grace, new work stops - they refuse with exit 3. [03](./03_app_command_daemon.md#the-dbabrain-key-what-starts-without-one-and-the-warnings-100) has the gate.
+> **Needs the node's registration certificate (2.3; a dbabrain key 1.0.0 - 2.2).** The SRE commands (`run-cmd-adhoc` included) start only on a node holding the node's registration certificate (2.3 - whatever dbabrain key the node holds; its admin runs `dbabrain mcp register` once the node is linked, and again before each certificate's term ends, 14 days at most - [16](./16_mcp_app.md#the-certificate-opens-the-premium-features-23)). Without one the scheduler does not start them and a run by hand says how to get one and exits 0; once it expires, is revoked or superseded, new work stops - they refuse with exit 3. [03](./03_app_command_daemon.md#the-gate-what-starts-without-the-nodes-certificate-and-the-warnings-23) has the gate.
 
 `dbabrain.sre` orchestrates the full lifecycle of a VMware Workstation lab: clone and provision VMs, deploy database clusters via Ansible, validate cluster health, and run ad-hoc commands through a bastion host.
 
@@ -24,8 +24,7 @@ Every `<name>_password` in this config can be written three ways, read in this o
 value in the store once and the config file stops being a place secrets live:
 
 ```bash
-# add LAB_SA to secrets/secret_text.json, then
-dbabrain encrypt-secret --key-base64 <your passphrase, base64>
+printf '%s' '{"ref": "LAB_SA", "value": "<password>"}' | dbabrain common secret-set -    # stdin only
 ```
 
 The literal stays supported because it is genuinely defensible here: these values configure a

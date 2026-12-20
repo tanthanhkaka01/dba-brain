@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import shlex
 from dataclasses import dataclass
+from typing import Any
 
 __all__ = ["Holds", "FIRST_NORMAL_OBJECT_ID", "oracle_script", "postgresql_command", "read_oracle",
            "read_postgresql", "refusal"]
@@ -135,6 +136,14 @@ def read_oracle(text: str, sid: str) -> Holds:
     schemas = [line[len("USER_SCHEMA="):] for line in lines if line.startswith("USER_SCHEMA=")]
     return Holds(True, False, f"{name} holds {count} segment(s) owned by its own schema(s)"
                  + (f" ({', '.join(schemas)}{', ...' if len(schemas) >= 10 else ''})" if schemas else ""))
+
+
+def answer(holds: Holds, *, overwrite: bool) -> dict[str, Any]:
+    """What the target held, as the restore step answers it - the declared object ``output_target_held``
+    (2.2, 1.617). It was one sentence, with *replaced* appended to its end: whether the target was read,
+    whether it was empty and whether it was replaced are each their own fact."""
+    return {"read": holds.read, "empty": holds.empty, "what": holds.what,
+            "replaced": bool(overwrite and not holds.empty)}
 
 
 def refusal(engine: str, holds: Holds) -> str:

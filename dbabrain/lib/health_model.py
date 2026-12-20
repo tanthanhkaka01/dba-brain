@@ -27,6 +27,8 @@ from __future__ import annotations
 import datetime
 import re
 
+from dbabrain.lib import page_rules
+
 # ``ERROR`` is the collector failing, ``CRITICAL`` is the collector succeeding and not liking what
 # it found. Both are red on a page: a metric that cannot be read is not a healthy metric.
 CRITICAL_STATUSES = {"CRITICAL", "ERROR"}
@@ -47,12 +49,6 @@ COLLECTOR_FAILURE_ACTION = ("Nothing was read, so this says nothing about the se
                             "error names - the credential or its auth type, the host's access, a "
                             "permission or the network path - and the next run fills it in.")
 
-#: Metrics whose SQL returns ``OK`` on every branch: they are logging-only by design, so the
-#: report has to judge them or the page shows a green tile next to 300 ms reads. The thresholds
-#: are stated on the tile so nobody reads a report rule as an alerting one.
-REPORT_JUDGED_CODES = ("PERFORMANCE_IO_LATENCY", "PAGE_LIFE_EXPECTANCY")
-
-
 def severity_of(status: str) -> str:
     upper = str(status or "").upper()
     if upper in CRITICAL_STATUSES:
@@ -64,27 +60,18 @@ def severity_of(status: str) -> str:
     return "OK"
 
 
-def report_judged_severity(code: str, value) -> str:
-    """Severity for the two logging-only metrics, from their value rather than their status."""
-    if value is None:
-        return "OK"
-    if code == "PERFORMANCE_IO_LATENCY":
-        return "CRITICAL" if value >= 50 else "WARNING" if value >= 20 else "OK"
-    if code == "PAGE_LIFE_EXPECTANCY":
-        return "CRITICAL" if 0 < value < 300 else "WARNING" if 0 < value < 2000 else "OK"
-    return "OK"
-
-
-def current_severity(*, code: str, status: str, value=None) -> str:
-    """The severity both pages must show for one current row."""
-    if code in REPORT_JUDGED_CODES:
-        return report_judged_severity(code, value)
+def current_severity(*, code: str, status: str, rules: dict, value=None, item: str = "") -> str:
+    """The severity both pages must show for one current row: by its value where ``rules`` (``page_rules``) grade the
+    metric so - its collector logs it without judging - and by its status everywhere else."""
+    metric = page_rules.judged_rule(rules, code, item)
+    if metric is not None and "warning" in metric:
+        return page_rules.severity_by_value(metric, value)
     return severity_of(status)
 
 
-#: The note ``metrics/collector.py::_apply_severity_override`` appends to a message when
-#: ``metrics.metric_overrides`` remaps a status — the only record of what the row graded itself
-#: before config lowered it.
+#: The note the collector appended to a message when ``metrics.metric_overrides`` remapped a status, until 2.4.0.3 -
+#: the only record of what such a row graded itself before config lowered it. Rows written since hold their grade,
+#: and :func:`silenced_to` says what their alert is lowered to (``lib.severity_map``).
 _REMAP_NOTE = re.compile(r"severity remapped\s+([A-Z_]+)\s*->\s*([A-Z_]+)\s+by metric_overrides",
                          re.IGNORECASE)
 
@@ -107,6 +94,17 @@ def downgraded_from(message: str) -> str:
         return ""
     was, now = severity_of(match.group(1)), severity_of(match.group(2))
     return was if SEVERITY_RANK.get(was, 0) > SEVERITY_RANK.get(now, 0) else ""
+
+
+def silenced_to(grade: object, alert: object) -> str:
+    """The severity a row's alert is lowered to, when a ``severity_map`` tells it below its grade (2.4.0.3), or ``""``.
+
+    The mirror of :func:`downgraded_from` for rows written since 2.4.0.3: their status is the grade, and the page marks
+    them *silenced* with the level the map tells them at - read from today's map, so lifting it shows at the next page
+    build. A map that raises a row needs no mark: the alert already says more than the grade."""
+    was, told = severity_of(str(grade or "")), severity_of(str(alert or ""))
+    # Said in the map's own word (LOGGING, not OK): it is what the alert is told at.
+    return str(alert or "").strip().upper() if SEVERITY_RANK.get(told, 0) < SEVERITY_RANK.get(was, 0) else ""
 
 
 # `to_number` lived here until 2026-08-16 and was called by nothing — one of three identical
@@ -166,7 +164,7 @@ def age_hint(text: str, *, now: int) -> str:
 
 
 def group_findings(findings: list[dict], *, now: int) -> list[dict]:
-    """Group per-item findings by metric code, worst first, each saying what to do.
+    """Group per-item findings by metric code - CRITICAL first, then by name - each saying what to do.
 
     Flat, one row per item, this list was 48 near-identical lines on the ERP host — 24 of them a
     statistics object name and a date. Grouping collapses those into one line with the count and
@@ -206,6 +204,8 @@ def group_findings(findings: list[dict], *, now: int) -> list[dict]:
             # the fleet page by the store's ISO text. Both sort correctly against themselves,
             # which is all this needs — it is never compared across the two.
             "collectedAt": finding.get("collectedAt"),
+            # Its alert lowered by a severity_map (silenced_to): graded as it is, told at this.
+            "silencedTo": finding.get("silencedTo") or "",
         })
 
     out = []
@@ -228,5 +228,7 @@ def group_findings(findings: list[dict], *, now: int) -> list[dict]:
         stamps = [row["collectedAt"] for row in group["items"] if row["collectedAt"] is not None]
         group["collectedAt"] = max(stamps, key=str) if stamps else None
         out.append(group)
-    out.sort(key=lambda group: (-SEVERITY_RANK[group["severity"]], -group["count"], group["label"]))
+    # CRITICAL before WARNING, then by name. The count came second, and put a failing disk - one item - under every
+    # metric that happens to have many (the operator, 2026-12-19: *no hard-coded order but critical first*).
+    out.sort(key=lambda group: (-SEVERITY_RANK[group["severity"]], str(group["label"]).lower()))
     return out

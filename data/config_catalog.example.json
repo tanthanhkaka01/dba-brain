@@ -81,6 +81,13 @@
             "report_code"
           ],
           "label_field": "display_name"
+        },
+        {
+          "collection": "health_areas",
+          "key_fields": [
+            "key"
+          ],
+          "label_field": "key"
         }
       ]
     },

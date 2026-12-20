@@ -86,16 +86,3 @@ def test_the_restore_accepts_both_names_and_compares_the_stamp_without_the_marke
     assert '[0-9]{8}_[0-9]{6}Z?\\.$3' in text
     assert text.count("Z\\{0,1\\}\\.") == 4        # FULL, DIFF, the DIFF base, and LOG stamps
 
-
-def test_a_marked_name_is_read_as_utc_and_an_unmarked_one_as_before():
-    """dbabrain' own names carry the Z and are UTC. A name written by another tool on the source
-    server (a maintenance plan, an Ola Hallengren job) carries none and stamps local time, so it
-    keeps the reading it always had rather than moving by the server's offset."""
-    from dbabrain.backup_restore.shell_quoting import backup_time_from_name
-
-    marked = backup_time_from_name("APPDB_FULL_20260919_072256Z.bak")
-    unmarked = backup_time_from_name("SRV_APPDB_FULL_20260919_072256.bak")
-
-    assert marked == datetime(2026, 9, 19, 7, 22, 56, tzinfo=timezone.utc).timestamp()
-    assert unmarked == datetime(2026, 9, 19, 7, 22, 56).timestamp()
-    assert backup_time_from_name("APPDB_FULL_01.bak") is None

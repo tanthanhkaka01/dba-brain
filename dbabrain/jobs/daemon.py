@@ -23,6 +23,7 @@ from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib import secret_broker as secret_broker_client
 from dbabrain.lib import secret_text
 from dbabrain.lib.secret_text import SECRET_KEY_ENV_VAR, resolve_cli_key
+from dbabrain.lib.secret_text import resolve_key as resolve_store_key
 from dbabrain.lib.config import DEFAULT_CONFIG_PATH, DbaBrainConfig, load_config, resolve_config_path
 from dbabrain.lib.time_window import (
     DueVerdict,
@@ -42,8 +43,8 @@ from dbabrain.lib import node_role as node_role_rule
 from dbabrain.lib import run_mode as run_mode_lib
 from dbabrain.lib import app_schedule
 from dbabrain.db.store import utc_now_text
+from dbabrain.db import node_certificate
 from dbabrain.jobs import key_gate as key_gate_mod
-from dbabrain.lib.dbabrain_key import carries_the_alerts as dk_carries_the_alerts
 from dbabrain.jobs import key_watch
 from dbabrain.jobs import memory_guard
 from dbabrain.jobs import sealed_node
@@ -147,8 +148,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 # job_runs is the busiest table in the store — the daemon appends to it on every app-command
 # start and finish — and nothing pruned it, so it reached ~1M rows / 965 MB with the oldest row
 # 2.5 months back. The daemon is the right owner: it is the process that writes most of those
-# rows and the only one always running.
-JOB_RUNS_RETENTION_DAYS = 15
+# rows and the only one always running. HOW OLD a row is before it moves is the node's own
+# field, ``job_runs_archive_after_seconds`` in data/store_config.json (2.3, audit 2026-12-17 F2:
+# it was the constant 15 days here); absent is "not configured" and nothing moves.
 #: How often to sweep. Not every tick: the loop runs every 1-10s and a `SELECT ... LIMIT` per
 #: tick would be pure noise against a table this size.
 JOB_RUNS_SWEEP_INTERVAL_SECONDS = 300
@@ -157,14 +159,14 @@ JOB_RUNS_SWEEP_INTERVAL_SECONDS = 300
 JOB_RUNS_SWEEP_BATCH_SIZE = 20000
 JOB_RUNS_SWEEP_MAX_BATCHES = 1
 
-_JOB_RUNS_SWEEP_STATE: dict[str, float] = {"last_swept_at": 0.0}
+_JOB_RUNS_SWEEP_STATE: dict[str, float] = {"last_swept_at": 0.0, "said_not_configured": 0.0}
 
 
 def sweep_job_runs_history(
     *,
     store: DbaBrainStore,
+    after_seconds: int | None,
     logger: Any = None,
-    retention_days: int = JOB_RUNS_RETENTION_DAYS,
     interval_seconds: int = JOB_RUNS_SWEEP_INTERVAL_SECONDS,
     now: float | None = None,
 ) -> int:
@@ -172,17 +174,28 @@ def sweep_job_runs_history(
 
     Returns how many rows moved (0 when the interval has not elapsed).
 
+    ``after_seconds`` is the store's ``job_runs_archive_after_seconds``. ``None`` is "not configured":
+    nothing moves, and the log says so once per process, naming the field - not every pass, or the
+    line would teach its reader to skip it.
+
     Every failure is swallowed. Housekeeping must never take the scheduler down with it: a
     daemon that cannot archive is a table that grows, while a daemon that dies is every app
     command on the node not running.
     """
+    if after_seconds is None:
+        if logger and not _JOB_RUNS_SWEEP_STATE["said_not_configured"]:
+            log_app_event(logger, "app.daemon.job_runs_sweep", status="not_configured",
+                          reason="data/store_config.json states no job_runs_archive_after_seconds: "
+                                 "job_runs rows are not moved to job_runs_history")
+        _JOB_RUNS_SWEEP_STATE["said_not_configured"] = 1.0
+        return 0
     moment = time.monotonic() if now is None else now
     if moment - _JOB_RUNS_SWEEP_STATE["last_swept_at"] < interval_seconds:
         return 0
     _JOB_RUNS_SWEEP_STATE["last_swept_at"] = moment
     try:
         moved = store.archive_old_job_runs(
-            retention_days=retention_days,
+            after_seconds=after_seconds,
             batch_size=JOB_RUNS_SWEEP_BATCH_SIZE,
             max_batches=JOB_RUNS_SWEEP_MAX_BATCHES,
         )
@@ -198,7 +211,7 @@ def sweep_job_runs_history(
             "app.daemon.job_runs_sweep",
             status="done",
             moved=moved,
-            retention_days=retention_days,
+            after_seconds=after_seconds,
         )
     return moved
 
@@ -385,7 +398,8 @@ def main(argv: list[str]) -> int:
                     single_pass=bool(args.once),
                 )
                 # After scheduling, never before: a due app command must not wait on cleanup.
-                sweep_job_runs_history(store=store, logger=logger)
+                sweep_job_runs_history(store=store, logger=logger,
+                                       after_seconds=config.store.job_runs_archive_after_seconds)
                 sweep_output_files(runtime_dir=config.runtime_dir,
                                    retention_days=config.output_retention_days, logger=logger)
                 run_sealed_backstop(logger=logger)
@@ -675,19 +689,28 @@ def run_scheduler_scan(
 
     sweep_run_requests(store, logger=logger)
     requests = open_run_requests(store, logger=logger)
-    # The dbabrain key, read once a scan (1.0.0, K4): reports, backup / restore, SRE and the MCP
-    # connector start only while it allows; nothing else is asked. Never a reason the scan stops.
+    # The gate, read once a scan (1.0.0, K4): reports (the metric alerts with them), backup / restore and SRE start
+    # only while the node's registration certificate allows (2.3 - the dbabrain key decides only the link, `mcp
+    # connect`); nothing else is asked. A gate that cannot be built refuses every gated command, saying why - never
+    # "nothing is gated" (the operator, 2026-12-17: no exceptions, no fallback).
     try:
-        key_gate = key_gate_mod.KeyGate.for_scan(data_dir)
-        # K5: the day's online check of the key, and the warnings before and after its end.
+        key_gate = key_gate_mod.KeyGate.for_scan(data_dir, store=store)
+        try:
+            warn_days, warn_unreadable = key_watch.warn_days_of(data_dir), ""
+        except Exception as exc:  # noqa: BLE001 - said by the watch, once a day, naming the file
+            warn_days, warn_unreadable = None, f"{type(exc).__name__}: {str(exc)[:300]}"
+        # K5, 2.3: the contact with dbabrain.dev within the window its certificate carries, and the certificate's
+        # warnings - inside mcp_tools.json's certificate_warn_days before its end, once a day; every day after it.
         key_gate = key_watch.watch(
             data_dir, key_gate, now=datetime.now(timezone.utc),
             push=lambda level, text: _push_daemon_telegram(
-                store=store, level=level, message=text, note="dbabrain key", source_id="dbabrain_key"),
-            check_online=_check_key_online,
-            regate=lambda: key_gate_mod.KeyGate.for_scan(data_dir))
-    except Exception as exc:  # noqa: BLE001 - node_standing already answers instead of raising
-        key_gate = None
+                store=store, level=level, message=text, note="node certificate", source_id="node_certificate"),
+            check_online=lambda: _check_node_status(store),
+            regate=lambda: key_gate_mod.KeyGate.for_scan(data_dir, store=store),
+            warn_days=warn_days, warn_unreadable=warn_unreadable,
+            contact_seconds=node_certificate.contact_seconds_here(data_dir, key=resolve_store_key() or None))
+    except Exception as exc:  # noqa: BLE001 - the scan goes on for what needs no certificate
+        key_gate = key_gate_mod.KeyGate.unreadable(f"{type(exc).__name__}: {str(exc)[:200]}")
         log_app_event(logger, "app.daemon.key_gate_failed", status="warning", level="warning", error=str(exc)[:200])
 
     for app_command in active_commands:
@@ -768,8 +791,7 @@ def run_scheduler_scan(
                 request_id=requested["request_id"],
                 requested_by=requested["requested_by"],
             )
-        if key_gate is not None and not _key_allows(key_gate, app_command, store=store, logger=logger,
-                                                    requested=requested):
+        if not _key_allows(key_gate, app_command, store=store, logger=logger, requested=requested):
             continue
         try:
             start_app_command(
@@ -799,36 +821,33 @@ def run_scheduler_scan(
             continue
 
 
-def _check_key_online() -> None:
-    """D5: ``common.cli key-status`` asks dbabrain.dev and keeps its answer beside data/."""
-    from dbabrain.transport import common_cli
-
-    common_cli.run_allowing_failure("key-status", {}, timeout_seconds=60)
+def _check_node_status(store: Any) -> None:
+    """D5, 2.3: dbabrain.dev asked about the node's certificate (``GET /node/status``) at the address of the node's
+    server record, and its signed answer kept in the node's row of the store (``db.node_certificate.keep_status_on``).
+    Raises when nothing was kept, so the watch records the try as failed (the gate reads only what was kept). Until
+    2.3 this ran ``common.cli key-status``, which kept the answer in the secret file - ``common`` never reaches the
+    store, where it lives now."""
+    node_certificate.keep_status_on(store, key=resolve_store_key() or None)
 
 
 def _key_allows(key_gate: Any, app_command: AppCommand, *, store: Any, logger: Any, requested: Any) -> bool:
-    """Whether the dbabrain key lets this due command start - said once on Telegram, logged each time."""
+    """Whether the gate lets this due command start - the node's certificate (2.3), the key for the link - said once
+    on Telegram, logged each time."""
     gated = key_gate.decide(app_command.command_text, requested=requested is not None)
     if gated is None:
         return True
     feature, decision = gated
-    alerts_only = not decision.allowed and dk_carries_the_alerts(app_command.command_text)
+    reason = key_gate.reason_of(feature)
     if not decision.allowed:
-        # Only a refusal: the term and the grace are said once for the node by key_watch.
-        said_alerts = " - its metric alerts still run" if alerts_only else ""
+        # Only a refusal: the certificate's end, coming or come, is said once a day for the node by key_watch.
         key_gate.say_once(feature, decision, lambda level, text: _push_daemon_telegram(
-            store=store, level=level, message=f"{app_command.display_name}: {text}{said_alerts}",
+            store=store, level=level, message=f"{app_command.display_name}: {text}",
             metadata=app_command_metadata(app_command, feature=feature),
-            note="dbabrain key", source_id="dbabrain_key"))
+            note=reason.replace("_", " "), source_id=reason))
     if decision.allowed:
         return True
-    if alerts_only:
-        # 1.478: the instant alerts are scheduled reports; the command starts, and runs only them.
-        log_app_event(logger, "app.daemon.command.alerts_only", app_command=app_command, status="due",
-                      reason="dbabrain_key", feature=feature, detail=decision.sentence)
-        return True
     log_app_event(logger, "app.daemon.command.skip_key", app_command=app_command, status="skipped",
-                  reason="dbabrain_key", feature=feature, detail=decision.sentence)
+                  reason=reason, feature=feature, detail=decision.sentence)
     if requested is not None:
         # Closed with the reason, not put back: put back, it would be claimed and refused every tick.
         try:

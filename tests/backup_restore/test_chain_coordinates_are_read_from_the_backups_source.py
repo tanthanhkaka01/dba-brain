@@ -108,3 +108,26 @@ def test_after_a_run_the_answer_never_raises_whatever_the_catalog_does():
 
     answer = reader.after_run(Broken(), backup_run_id=1, engine="sqlserver", server_id="SRC")
     assert "store down" in answer["error"]
+
+
+def _many(catalog, count):
+    _record(catalog, "sqlserver", [{"file_name": f"f{n}.trn", "file_type": "LOG", "file_path": f"/b/f{n}.trn"}
+                                   for n in range(count)])
+
+
+def test_every_file_of_the_entry_is_asked_and_a_cap_of_the_caller_says_how_many_it_left(catalog):
+    _many(catalog, 450)
+    job = SimpleNamespace(backup_id="E1", server_id="SRC", db_type="sqlserver")
+    newest = _Source([["/b/f449.trn", "41000000000000001", "41000000000000900", "0", "0", None]])
+
+    whole = reader.backfill(catalog=catalog, job=job, apply=False, run=newest, connection=CONNECTION)
+    assert (whole["asked"], whole["found"], whole["truncated"], whole["left"], whole["limit"]) == (450, 1, False, 0, None)
+
+    capped = reader.backfill(catalog=catalog, job=job, apply=False, limit=100, run=newest, connection=CONNECTION)
+    assert (capped["asked"], capped["found"], capped["truncated"], capped["left"]) == (100, 0, True, 350)
+
+
+def test_a_catalog_of_more_than_5000_unplaced_files_is_read_whole(catalog):
+    """The first 5000 were read, oldest first, and nothing said so after a run."""
+    _many(catalog, 5001)
+    assert len(catalog.files_without_coordinates(backup_id="E1")) == 5001

@@ -1,0 +1,170 @@
+"""A person ties their own email to a user by redeeming an invite - once - and nothing else touches a live tie
+(UC-441, 2.3.0.1).
+
+The operator, 2026-12-17: the admin makes an invite for a user; the person opens its URL and signs in at Cloudflare
+Access with their own email, and the node ties that email to the user. The email is then the one the sign-in proved,
+never one someone typed. Only the token's SHA-256 is kept, so reading the store redeems nothing; an invite ties once.
+And a live tie ends only when a new invite of that user is redeemed, or by an explicit untie: making a second
+invite, letting one end, revoking one, or a redemption that is refused leaves the tie exactly as it was - a user
+in the middle of a call must not lose their email because somebody else's link went stale.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+
+import pytest
+
+from dbabrain.db import mcp_requests as M
+from dbabrain.db.store import DbaBrainStore
+
+MADE = "2026-12-17T08:00:00Z"
+ENDS = "2026-12-18T08:00:00Z"
+
+
+def _token(word):
+    return hashlib.sha256(word.encode()).hexdigest()
+
+
+def _user(user_id):
+    return {"user_id": user_id, "level": 50, "roles": [], "grants": [], "allowed_apps": ["claude.ai"],
+            "tunnel_key_seconds": None, "active": True, "added_by": "owner", "note": f"{user_id} for a test"}
+
+
+@pytest.fixture
+def store(tmp_path):
+    store = DbaBrainStore(tmp_path / "store.sqlite")
+    store.initialize()
+    for user_id in ("lan", "minh"):
+        M.user_upsert(store, _user(user_id), by="admin", now=MADE)
+    return store
+
+
+def _invite(store, word, user_id="lan", ends=ENDS):
+    return M.invite_created(store, user_id=user_id, token_sha256=_token(word), created_by="admin", expires_at=ends,
+                            now=MADE)
+
+
+def _redeem(store, word, account, now="2026-12-17T09:00:00Z"):
+    return M.invite_redeem(store, token_sha256=_token(word), account=account, now=now)
+
+
+def _tie(store, user_id="lan"):
+    tie = M.live_binding(store, user_id)
+    return (tie["account"], tie["binding_id"]) if tie else None
+
+
+def test_an_invite_ties_the_email_the_person_signed_in_with(store):
+    invite = _invite(store, "first")
+    tied = _redeem(store, "first", " Lan@Example.com ")
+    assert tied["invite_id"] == invite and tied["user_id"] == "lan" and tied["previous_account"] is None
+    assert M.live_tie_of_account(store, "lan@example.com") == {"user_id": "lan", "binding_id": tied["binding_id"]}
+    assert [tie["bound_by"] for tie in M.live_ties(store)] == [f"invite {invite}"]
+    with store.connect() as conn:
+        row = dict(conn.execute("SELECT * FROM mcp_user_invites").fetchone())
+    assert (row["redeemed_account"], row["binding_id"]) == ("lan@example.com", tied["binding_id"])
+    assert row["token_sha256"] == _token("first") and "first" not in str(row.values()), "never the token itself"
+
+
+def test_an_invite_ties_once(store):
+    _invite(store, "first")
+    _redeem(store, "first", "lan@example.com")
+    with pytest.raises(M.McpInviteRefused) as refused:
+        _redeem(store, "first", "someone@example.com")
+    assert refused.value.reason == "redeemed" and _tie(store)[0] == "lan@example.com"
+
+
+@pytest.mark.parametrize("make, reason", [
+    (lambda store: None, "unknown"),
+    (lambda store: M.invite_revoke(store, _invite(store, "word"), by="admin"), "revoked"),
+    (lambda store: _invite(store, "word", ends="2026-12-17T08:30:00Z"), "expired"),
+    # A removed user's open invites are revoked with it.
+    (lambda store: (_invite(store, "word"), M.user_remove(store, "lan", by="admin")), "revoked"),
+    (lambda store: (_invite(store, "word"), M.tie_account(store, "minh", "lan@example.com", by="admin")),
+     "account_taken"),
+])
+def test_each_refused_redemption_writes_nothing(store, make, reason):
+    make(store)
+    ties_before = M.live_ties(store)
+    with pytest.raises(M.McpInviteRefused) as refused:
+        _redeem(store, "word", "lan@example.com")
+    assert refused.value.reason == reason
+    assert M.live_ties(store) == ties_before
+    with store.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) AS n FROM mcp_user_invites WHERE redeemed_at IS NOT NULL"
+                            ).fetchone()["n"] == 0
+
+
+def test_making_ending_or_revoking_an_invite_leaves_the_live_tie(store):
+    _invite(store, "first")
+    _redeem(store, "first", "lan@example.com")
+    tie = _tie(store)
+    second = _invite(store, "second")
+    assert _tie(store) == tie, "a second invite leaves the tie"
+    M.invite_revoke(store, second, by="admin")
+    assert _tie(store) == tie, "a revoked invite leaves the tie"
+    _invite(store, "third", ends="2026-12-17T08:30:00Z")
+    with pytest.raises(M.McpInviteRefused):
+        _redeem(store, "third", "lan@other.example.com")
+    assert _tie(store) == tie, "an invite that ended, refused, leaves the tie"
+
+
+def test_a_redeemed_invite_ends_the_tie_before_it_and_opens_the_new_one(store):
+    _invite(store, "first")
+    old = _redeem(store, "first", "lan@example.com")
+    invite = _invite(store, "second")
+    new = _redeem(store, "second", "lan@work.example.com", now="2026-12-17T10:00:00Z")
+    assert new["previous_account"] == "lan@example.com" and new["binding_id"] != old["binding_id"]
+    with store.connect() as conn:
+        ended = dict(conn.execute("SELECT * FROM mcp_user_accounts WHERE binding_id = ?",
+                                  (old["binding_id"],)).fetchone())
+    assert ended["unbound_by"] == f"invite {invite}" and ended["unbound_at"].startswith("2026-12-17T10:00")
+    assert _tie(store) == ("lan@work.example.com", new["binding_id"])
+
+
+def test_an_explicit_untie_ends_the_tie_and_says_which_email(store):
+    _invite(store, "first")
+    _redeem(store, "first", "lan@example.com")
+    untied = M.account_untie(store, "lan", by="admin")
+    assert (untied["user_id"], untied["account"]) == ("lan", "lan@example.com") and _tie(store) is None
+    with pytest.raises(M.McpUsersRefused) as refused:
+        M.account_untie(store, "lan", by="admin")
+    assert refused.value.reason == "not_tied"
+
+
+def test_a_redeemed_invite_cannot_be_revoked_and_a_revoked_one_not_twice(store):
+    _invite(store, "first")
+    redeemed = _redeem(store, "first", "lan@example.com")["invite_id"]
+    with pytest.raises(M.McpInviteRefused, match="cannot be revoked"):
+        M.invite_revoke(store, redeemed, by="admin")
+    other = _invite(store, "second")
+    M.invite_revoke(store, other, by="admin")
+    with pytest.raises(M.McpInviteRefused, match="already"):
+        M.invite_revoke(store, other, by="admin")
+
+
+def test_an_invite_is_kept_by_its_hash_and_made_only_for_a_user(store):
+    with pytest.raises(ValueError, match="SHA-256"):
+        M.invite_created(store, user_id="lan", token_sha256="the-token-itself", created_by="admin", expires_at=ENDS,
+                         now=MADE)
+    with pytest.raises(M.McpInviteRefused):
+        _invite(store, "x", user_id="nobody")
+    _invite(store, "same")
+    with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+        _invite(store, "same", user_id="minh")
+
+
+def test_the_store_holds_an_invite_to_one_time_by_itself(store):
+    invite = _invite(store, "first")
+    with store.connect() as conn:
+        with pytest.raises(sqlite3.IntegrityError, match="ck_mcp_user_invites_redeemed"):
+            conn.execute("UPDATE mcp_user_invites SET redeemed_at = ? WHERE invite_id = ?", (MADE, invite))
+    tied = _redeem(store, "first", "lan@example.com")
+    with store.connect() as conn:
+        with pytest.raises(sqlite3.IntegrityError, match="ck_mcp_user_invites_once"):
+            conn.execute("UPDATE mcp_user_invites SET revoked_at = ?, revoked_by = 'x' WHERE invite_id = ?",
+                         (MADE, invite))
+    assert tied["binding_id"]
+    assert [change["action"] for change in M.user_changes(store, object="invite", object_id=invite)] == [
+        "redeem", "create"]

@@ -11,46 +11,43 @@ active row of the same key by the store that reads it.
 
 The table's own UNIQUE (``recipient``; ``server_id, certificate_name, thumbprint``) held one row per key;
 from schema 2 it holds one ACTIVE row per key - a partial unique index - so the retired generations
-can stay beside the active one.
+can stay beside the active one. A table still holding schema 1's UNIQUE stops the start (2.3): dbabrain
+never drops that constraint, nor rebuilds the table, itself.
 """
 
 from __future__ import annotations
 
 import json
-import re
 from typing import Any
 
 from dbabrain.db import backend as backend_mod
 from dbabrain.db.store import utc_now_text
+from dbabrain.db.store_schema import StoreTableNotAsBuilt
 from dbabrain.lib import secret_text
 
 #: What a retired row carries; NULL on the active one.
 RETIRE_COLUMNS = (("retired_at", "TIMESTAMPTZ NULL"), ("replaced_by", "INTEGER NULL"), ("retired_reason", "VARCHAR(4000) NULL"))
+#: The two tables :func:`migrate` is called for, and schema 1's UNIQUE on each - what ``store_steps`` asks before a start.
+SCHEMA_ONE_UNIQUES = (("backup_certificates", "uq_backup_certificates"), ("repository_keys", "uq_repository_keys_recipient"))
 _RETIRE_NAMES = tuple(name for name, _ in RETIRE_COLUMNS)
 
 
 def migrate(conn: Any, backend: str, *, table: str, old_constraint: str, index: str,
-            unique_columns: tuple[str, ...], schema_sql: str) -> None:
+            unique_columns: tuple[str, ...]) -> None:
     """Bring a schema-1 ``table`` to schema 2: the retire columns, and UNIQUE over the active rows only.
 
-    PostgreSQL: the columns are added and the table constraint dropped where the table stands.
-    SQLite cannot drop a table constraint, so a table still declaring it is rebuilt from today's
-    declaration in ``schema_sql`` and its rows copied across, ids and all. Run twice, it changes nothing.
+    The retire columns and the partial unique index are added where the table stands. A table still
+    holding schema 1's UNIQUE (``old_constraint``) is refused with :class:`StoreTableNotAsBuilt` before
+    anything is changed: taking that constraint away is a DROP on PostgreSQL and a whole-table rebuild on
+    SQLite (which cannot drop a table constraint), and dbabrain never drops or rebuilds on its own. Run
+    twice, it changes nothing.
     """
+    if holds_constraint(conn, backend, table, old_constraint):
+        raise StoreTableNotAsBuilt(still_holds(backend, table, old_constraint))
     if backend == backend_mod.POSTGRESQL_BACKEND:
         for name, sql in RETIRE_COLUMNS:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {sql}")
-        conn.execute(f"ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {old_constraint}")
     else:
-        declared = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
-                                (table,)).fetchone()
-        if declared is not None and old_constraint in str(declared["sql"] or ""):
-            before = [str(r["name"]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
-            conn.execute(f"ALTER TABLE {table} RENAME TO {table}_before_v2")
-            conn.execute(_create_statement(schema_sql, table))
-            kept = ", ".join(before)
-            conn.execute(f"INSERT INTO {table} ({kept}) SELECT {kept} FROM {table}_before_v2")
-            conn.execute(f"DROP TABLE {table}_before_v2")
         present = {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
         for name, sql in RETIRE_COLUMNS:
             if name not in present:
@@ -59,11 +56,27 @@ def migrate(conn: Any, backend: str, *, table: str, old_constraint: str, index: 
                  "WHERE retired_at IS NULL")
 
 
-def _create_statement(script: str, table: str) -> str:
-    match = re.search(rf"CREATE TABLE IF NOT EXISTS {table}\s*\(.*?\);", script, re.DOTALL)
-    if match is None:
-        raise ValueError(f"the schema declares no {table}")
-    return match.group(0).replace("CREATE TABLE IF NOT EXISTS", "CREATE TABLE", 1)
+# Until 2.3 this migration dropped schema 1's UNIQUE on PostgreSQL and, on SQLite, renamed the table aside, made it
+# again from today's CREATE, copied the rows and DROPPED the old copy - at start, on its own. The operator,
+# 2026-12-17, after a start-up rebuild of another table came within a foreign key of losing 715 rows: *never drop
+# anything, and the code must never drop or delete on its own.* Every store made from 1.0.0 is built without it.
+def holds_constraint(conn: Any, backend: str, table: str, constraint: str) -> bool:
+    if backend == backend_mod.POSTGRESQL_BACKEND:
+        row = conn.execute("SELECT COUNT(*) AS n FROM pg_constraint WHERE conname = ? AND conrelid = to_regclass(?)",
+                           (constraint, table)).fetchone()
+        return bool(row and row["n"])
+    declared = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone()
+    return declared is not None and constraint in str(declared["sql"] or "")
+
+
+def still_holds(backend: str, table: str, constraint: str) -> str:
+    how = (f"drop it by hand (ALTER TABLE {table} DROP CONSTRAINT {constraint})"
+           if backend == backend_mod.POSTGRESQL_BACKEND else
+           f"SQLite cannot drop a table constraint: make {table} again by hand from this version's CREATE TABLE "
+           "with every row it holds")
+    return (f"store table {table} still holds schema 1's UNIQUE {constraint} (one row per key, where a passphrase "
+            f"change keeps the retired rows beside the active one); dbabrain does not drop a constraint or rebuild a "
+            f"table itself - {how}, then start again")
 
 
 def reseal(conn: Any, *, table: str, id_column: str, envelope_column: str, unique_columns: tuple[str, ...],

@@ -1,0 +1,59 @@
+{
+  "note": "The dbabrain-build/1 text of a made-up package (lib/build_digest.py, connector/worker/src/builds.ts). Read by tests/lib/test_a_build_is_measured_by_its_files.py (written out as a tree and measured) and connector/worker/test/builds.test.mts (read as wheel entries) - the two implementations of one format. The names are chosen to sort differently by path parts, by code points and by UTF-8 bytes; crlf.sql keeps its CRLF; stray.pyc is outside __pycache__ and counts. `skipped` is written into the tree and never measured.",
+  "format": "dbabrain-build/1",
+  "version": "9.99.01",
+  "files": [
+    {
+      "path": "dbabrain/__init__.py",
+      "content_b64": "ZnJvbSBkYmFicmFpbi5saWIudmVyc2lvbiBpbXBvcnQgX192ZXJzaW9uX18K"
+    },
+    {
+      "path": "dbabrain/lib/version.py",
+      "content_b64": "X192ZXJzaW9uX18gPSAiOS45OS4wMSIK"
+    },
+    {
+      "path": "dbabrain/Zebra.py",
+      "content_b64": "IyBhbiB1cHBlci1jYXNlIG5hbWUgc29ydHMgYmVmb3JlIGV2ZXJ5IGxvd2VyLWNhc2Ugb25lCg=="
+    },
+    {
+      "path": "dbabrain/a-b.py",
+      "content_b64": "IyAnLScgKDB4MmQpIHNvcnRzIGJlZm9yZSAnLicgYW5kICcvJwo="
+    },
+    {
+      "path": "dbabrain/a.py",
+      "content_b64": "IyAnLicgKDB4MmUpIHNvcnRzIGJldHdlZW4gJy0nIGFuZCAnLycK"
+    },
+    {
+      "path": "dbabrain/a/b.py",
+      "content_b64": "IyBhIGZvbGRlcidzIGZpbGVzIGNvbWUgYWZ0ZXIgYS1iLnB5IGFuZCBhLnB5OiBieXRlcywgbm90IHBhdGggcGFydHMK"
+    },
+    {
+      "path": "dbabrain/lib/z.py",
+      "content_b64": "IyB6Cg=="
+    },
+    {
+      "path": "dbabrain/lib/été.py",
+      "content_b64": "IyBhIG5vbi1BU0NJSSBuYW1lOiBpdHMgVVRGLTggYnl0ZXMgKDB4YzMgLi4uKSBzb3J0IGFmdGVyICd6Jwo="
+    },
+    {
+      "path": "dbabrain/crlf.sql",
+      "content_b64": "U0VMRUNUIDE7DQpTRUxFQ1QgMjsNCg=="
+    },
+    {
+      "path": "dbabrain/stray.pyc",
+      "content_b64": "AAECIGEgLnB5YyBvdXRzaWRlIF9fcHljYWNoZV9fIGNvdW50cw=="
+    },
+    {
+      "path": "dbabrain/empty.txt",
+      "content_b64": ""
+    }
+  ],
+  "skipped": [
+    {
+      "path": "dbabrain/lib/__pycache__/version.cpython-313.pyc",
+      "content_b64": "Ynl0ZWNvZGU="
+    }
+  ],
+  "canonical_text": "dbabrain-build/1\ndbabrain/Zebra.py\t55\t125de5217995a5d700b4b8c9a96e079253a29a938fb044461e3334f3e0b79f9f\ndbabrain/__init__.py\t45\t77c62a45efc47e0d5a65b63ad8066143bfc01c60a56c69d8293bb7768a97609f\ndbabrain/a-b.py\t38\t9e7bc2b100cf3509c5a9e026f29b004b3a0581056eccc9e2629ec3f4c148da4f\ndbabrain/a.py\t39\tf57b64c9f0de3528c3578169f19bd95260a51d14ab410f812f7bff3659cfba5e\ndbabrain/a/b.py\t69\t6be8255d0965dcfb6bbbc04298ed1f3b5a4162f3da5a98445585ebd7f0928b74\ndbabrain/crlf.sql\t22\tb5c23e54161ef79971fbb59224f4ebdb906e2a200ef2d888aadc2a5d22ece3a2\ndbabrain/empty.txt\t0\te3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\ndbabrain/lib/version.py\t24\t3094ba566d04a5697eda828e10588b43eb79f982db4a57ec1ab2715cfa064fbd\ndbabrain/lib/z.py\t4\t0a26489d4bc47fc4a757c44874bbb979a306999b57f95ea93afe46cd35043199\ndbabrain/lib/été.py\t62\t25420c01f73c475b3989a09a2c5197a28ecf65a8eabed551b6249deac9a90b66\ndbabrain/stray.pyc\t37\t96b42e24bc49a97eae42310508f0e9c1cca664b7ddb035188b51773fe55a705a\n",
+  "digest": "07ed154fa3a59061909c834e569443163802c1491289d7e5a9a4d7c868df3720"
+}

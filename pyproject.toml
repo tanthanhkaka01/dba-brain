@@ -23,7 +23,7 @@ license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Trieu Tan Thanh" }]
 keywords = ["dba", "dba-tool", "database", "database-tools", "sqlserver", "sql-server", "oracle", "postgresql", "mysql",
             "monitoring", "backup", "restore", "operations", "mcp", "mcp-server", "ai-agents", "claude"]
-version = "2.1.0"
+version = "2.6.0"
 
 # Measured 2026-08-21, not guessed (D-05):
 #
@@ -76,6 +76,8 @@ classifiers = [
 # an ODBC driver and an Oracle client to start.
 dependencies = [
     "cryptography>=42.0.0",
+    # Every input and output is a strict model generated from the shared config (2.2): validate_by_alias is 2.11's.
+    "pydantic>=2.11,<3",
     "pyrage>=1.2.0",
     "PyYAML>=6.0.2",
     "tzdata>=2024.1",

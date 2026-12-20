@@ -22,6 +22,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import target_instance
+
 from dbabrain.backup_restore import restore_by_id
 from dbabrain.common.restorestep import RestoreStepError, target_holds as T
 
@@ -114,7 +116,7 @@ def postgres(monkeypatch):
         if "inspect -f" in command:
             return {"exit_code": 0, "stdout": "postgres:18\n", "stderr": ""}
         if "pg_is_in_recovery" in command:
-            return {"exit_code": 0, "stdout": "f\n", "stderr": ""}
+            return {"exit_code": 0, "stdout": "{\"in_recovery\" : false, \"replay_paused\" : false, \"databases\" : 4}\n", "stderr": ""}
         return {"exit_code": 0, "stdout": json.dumps([{"Mounts": mounts}]), "stderr": ""}
 
     monkeypatch.setattr(pg, "run", fake_run)
@@ -153,7 +155,9 @@ def test_a_target_that_holds_nothing_is_restored_onto_without_the_word(postgres,
     answer = postgres(held=held)
 
     assert [c for c in postgres.calls if c.endswith(" stop c")] and [c for c in postgres.calls if "mv -t" in c]
-    assert answer["target_held"].startswith("/var/lib/postgresql/18/docker is ")
+    held = answer["target_held"]
+    assert held["read"] is True and held["empty"] is True and held["replaced"] is False
+    assert held["what"].startswith("/var/lib/postgresql/18/docker is ")
 
 
 def test_what_cannot_be_read_is_not_replaced(postgres):
@@ -167,8 +171,9 @@ def test_the_entrys_word_replaces_it_and_the_answer_says_what_was_there(postgres
     answer = postgres(overwrite_existing=True)
 
     assert [c for c in postgres.calls if "mv -t" in c]
-    assert "holds 1 database(s) of its own" in answer["target_held"]
-    assert answer["target_held"].endswith("replaced (overwrite_existing is true)")
+    # Each fact its own field (2.2, 1.617): it was one sentence with "replaced" appended.
+    assert "holds 1 database(s) of its own" in answer["target_held"]["what"]
+    assert answer["target_held"]["empty"] is False and answer["target_held"]["replaced"] is True
 
 
 @pytest.mark.parametrize("word", [1, "true", None, False])
@@ -179,7 +184,7 @@ def test_only_true_is_the_word(postgres, word):
 
 def test_a_host_with_no_container_is_asked_the_same_way(postgres):
     with pytest.raises(RestoreStepError, match="holds 1 database"):
-        postgres(runtime="linux")
+        postgres(runtime="linux", bin_dir="/usr/lib/postgresql/18/bin")
 
     assert len(postgres.calls) == 1 and DONE in postgres.calls[0], "asked, and nothing else ran"
 
@@ -198,14 +203,17 @@ def oracle(monkeypatch):
     import dbabrain.common.restorestep.oracle as ora
     import dbabrain.common.restorestep.postgresql as pg
 
+    from tests.conftest import OracleInstance
+
     calls: list[str] = []
     state = {"held": f"OPEN_MODE=READ WRITE\nUSER_SEGMENTS=7\nUSER_SCHEMA=APP\n{DONE}\n"}
+    instance = OracleInstance("FREE")
 
     def fake_run(host, command, **kw):
         calls.append(command)
         if "sqlplus" in command and "rman" not in command and len([c for c in calls if "sqlplus" in c]) == 1:
             return {"exit_code": 0, "stdout": state["held"], "stderr": ""}
-        return {"exit_code": 0, "stdout": "Finished Duplicate Db", "stderr": ""}
+        return instance.reply(command) or {"exit_code": 0, "stdout": "", "stderr": ""}
 
     monkeypatch.setattr(pg, "run", fake_run)
     monkeypatch.setattr(ora, "run", fake_run)
@@ -239,39 +247,43 @@ def test_an_open_database_with_no_user_data_is_duplicated_onto(oracle):
     answer = oracle(held=f"OPEN_MODE=READ WRITE\nUSER_SEGMENTS=0\n{DONE}\n")
 
     assert [c for c in oracle.calls if "rman auxiliary" in c]
-    assert answer["target_held"] == "FREE is open and no schema of its own owns a segment"
+    assert answer["target_held"] == {"read": True, "empty": True, "replaced": False,
+                                     "what": "FREE is open and no schema of its own owns a segment"}
 
 
 def test_the_entrys_word_replaces_an_oracle_database(oracle):
     answer = oracle(overwrite_existing=True)
 
     assert [c for c in oracle.calls if "rman auxiliary" in c]
-    assert answer["target_held"].endswith("replaced (overwrite_existing is true)")
+    assert answer["target_held"]["replaced"] is True and answer["target_held"]["empty"] is False
 
 
 def test_the_question_is_asked_of_the_instance_the_restore_names(oracle):
     with pytest.raises(RestoreStepError):
         oracle()
 
-    assert oracle.calls[0].startswith("export ORACLE_SID=FREE && ")
+    assert oracle.calls[0].startswith("export ORACLE_SID=FREE; ")
 
 
 # --------------------------------------------------------------------------- #
 # The entry's word reaches both steps - and a lockdown takes it away
 # --------------------------------------------------------------------------- #
 def _pg_plan(monkeypatch, overwrite):
+    monkeypatch.setattr(restore_by_id, "_position_members", lambda job, **kw: ["a_FULL"])
     monkeypatch.setattr(restore_by_id, "_list_backup_files", lambda request: {
         "files": [{"path": "/in/base/a_FULL"}] if "full" in request["kinds"] else [],
         "newest_finished_at": "2026-09-24T10:00:00Z"})
+    target_instance(monkeypatch, "postgresql", container_name="c", pg_data_dir="/var/lib/postgresql/18/docker")
     job = SimpleNamespace(restore_timeout_seconds=7200, listing_timeout_seconds=300, recovery_timeout_seconds=1800, verify_timeout_seconds=300, checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="R", server_id="SRC", target_server_id="TGT", target_backup_dir="/in",
-                          target_visible_dir="", backup_dir="/o", env={"PGDATA": "/var/lib/postgresql/18/docker", "PG_STAGING": "/var/lib/postgresql/dbabrain_staging"}, overwrite_existing=overwrite)
+                          target_visible_dir="", backup_dir="/o", env={"PG_STAGING": "/var/lib/postgresql/dbabrain_staging"}, overwrite_existing=overwrite)
     return restore_by_id._plan_postgresql(job, {}, point_in_time="", data_dir=None,
                                           host={"runtime": "docker", "host": "h", "container": "c"})
 
 
-def _ora_plan(overwrite):
+def _ora_plan(monkeypatch, overwrite):
+    target_instance(monkeypatch, container_name="c")
     job = SimpleNamespace(restore_timeout_seconds=7200, listing_timeout_seconds=300, recovery_timeout_seconds=1800, verify_timeout_seconds=300, checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="R", server_id="SRC", target_server_id="TGT", target_backup_dir="/in",
-                          target_visible_dir="", backup_dir="/o", env={"ORACLE_SID": "FREE"}, env_secrets={},
+                          target_visible_dir="", backup_dir="/o", env={}, env_secrets={},
                           overwrite_existing=overwrite)
     return restore_by_id._plan_oracle(job, {}, point_in_time="", data_dir=None,
                                       host={"runtime": "docker", "host": "h", "container": "c"})
@@ -280,7 +292,7 @@ def _ora_plan(overwrite):
 @pytest.mark.parametrize("overwrite", [True, False])
 def test_the_plan_hands_each_engine_the_entrys_word(monkeypatch, overwrite):
     assert _pg_plan(monkeypatch, overwrite)[0]["request"]["overwrite_existing"] is overwrite
-    assert _ora_plan(overwrite)[0]["request"]["overwrite_existing"] is overwrite
+    assert _ora_plan(monkeypatch, overwrite)[0]["request"]["overwrite_existing"] is overwrite
 
 
 def test_a_lockdown_takes_the_word_away(monkeypatch):
@@ -289,11 +301,37 @@ def test_a_lockdown_takes_the_word_away(monkeypatch):
     monkeypatch.setattr(lockdown_store, "lockdown_on", lambda app_config=None: True)
 
     assert _pg_plan(monkeypatch, True)[0]["request"]["overwrite_existing"] is False
-    assert _ora_plan(True)[0]["request"]["overwrite_existing"] is False
+    assert _ora_plan(monkeypatch, True)[0]["request"]["overwrite_existing"] is False
 
 
 def test_the_requests_are_ones_the_steps_reference_takes(monkeypatch):
     from dbabrain.lib import request_check
 
-    for step in (_pg_plan(monkeypatch, False)[0], _ora_plan(False)[0]):
+    for step in (_pg_plan(monkeypatch, False)[0], _ora_plan(monkeypatch, False)[0]):
         assert request_check.refusal(request_check.check(step["op"], step["request"])) == ""
+
+
+def test_a_duplicate_that_printed_its_banner_but_left_the_database_mounted_failed(monkeypatch):
+    # 2.2, 1.615: the step was done when RMAN printed "Finished Duplicate Db"; the instance's own state decides now.
+    import dbabrain.common.restorestep.oracle as ora
+    import dbabrain.common.restorestep.postgresql as pg
+    from tests.conftest import OracleInstance
+
+    instance = OracleInstance("FREE", stuck="duplicate")
+
+    def fake_run(host, command, **kw):
+        answer = instance.reply(command)
+        if answer:
+            return answer
+        if "STARTUP NOMOUNT" in instance._script(command):
+            instance.status = "STARTED"
+        return {"exit_code": 0, "stdout": "Finished Duplicate Db at 15-DEC-26", "stderr": ""}
+
+    monkeypatch.setattr(pg, "run", fake_run)
+    monkeypatch.setattr(ora, "run", fake_run)
+    monkeypatch.setattr(ora, "_target_holds", lambda *a, **k: {"read": True, "empty": True, "what": "empty",
+                                                                    "replaced": False})
+    monkeypatch.setattr(pg, "_container_mounts", lambda *a, **k: [])
+    with pytest.raises(RestoreStepError, match="oracle duplicate failed: the database gave no state"):
+        ora.apply("full", {"timeout_seconds": 600, "mode": "duplicate", "oracle_sid": "FREE", "backup_location": "/in/ora",
+                           "host": {"runtime": "docker", "host": "h", "container": "c"}}, [])

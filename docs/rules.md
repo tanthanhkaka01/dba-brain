@@ -132,6 +132,9 @@ R38-R45 keep their numbers and stand with the other layer rules; R43 is R11's si
 | R53 | [On a worker the passphrase is in no environment, argv or file; it is read through `secret_text` only](#r53) | absolute | - |
 | R54 | [A sealed worker keeps no clear file on a disk; every write goes back sealed](#r54) | absolute | - |
 | R58 | [The metrics engine names no metric and grades no row; a metric's logic is its own file](#r58) | absolute (code) | a node's `report_policy.clock` and `metrics.expected_replica_count`: `upgrade-config` (`metric-inputs`) |
+| R59 | [Each instance field states, for each engine, whether it is required; a machine's facts are its instance's](#r59) | absolute | a restore entry's `env.ORACLE_HOME` / `ORACLE_SID` / `PGDATA` / `PG_BIN_DIR` / `PGPORT`: `upgrade-config` (`instance-facts`) |
+| R60 | [A backup's or restore's steps are listed by the store and done by the code's registry; each names only what the other holds](#r60) | absolute | - |
+| R61 | [A restore, a copy, a prune and a release act on a catalog row only when it verifies against the node's data key](#r61) | absolute | the rows written before 2.4.0.1: `backup_restore catalog-sign-existing`, once |
 
 ### 5. Code, tests and documentation
 
@@ -358,7 +361,7 @@ Inside `transport`, one function starts a process: `transport/process.py::execut
 
 ### R42
 
-**An app never runs another app's CLI from its code.** What two apps share is a rule (`lib`) or an operation (`common`). Two named exceptions, because running configured command lines is their job: the daemon (`jobs`, `app_commands.json`) and the bot (`telegram`, its command templates) - the lines come from configuration, not from code.
+**An app never runs another app's CLI from its code.** What two apps share is a rule (`lib`) or an operation (`common`). Two named exceptions, because running configured command lines is their job: the daemon (`jobs`, `app_commands.json`) and the bot (`telegram`, its command templates) - the lines come from configuration, not from code. MCP's `run-restore entry` starts a restore the same way since 2.2 (1.637): its line is `dbabrain/mcp/catalogue/restore_entry_command.json` (`mcp_restore_entry_command`), configuration the package ships - until then an argv written in `mcp/entry_restore.py`. And `control`'s push gate reads a file through `lib.config_check` (the models) instead of running `backup_restore check-entries`.
 
 **Guard:**
 
@@ -383,7 +386,7 @@ Inside `transport`, one function starts a process: `transport/process.py::execut
 - A test cannot read what a command does, so it holds what can be counted: every command name across every CLI - an argparse sub-command, one registered from a loop over a literal list (three hidden `backup_restore` commands were, unseen by the first scan), a JSON command in `db.cli`'s table, and `common.cli`'s contract list. A name in two CLIs is an app's **front door** to the `common.cli` command of that name - it finishes the request from the app's `data/` and hands it on, which the guard checks in the code (`sre`'s `create-db-docker`, `move-db-docker`) - or **two jobs sharing a word**, each named (`init`, `user-level`). Anything else is a duplicate.
 - **6 duplicates measured 2026-09-26, all resolved the same day** (the operator chose which stays): the inventory summary is `common`'s and the inventory workflow `reports`' (`control`'s two went); this node's clock is `db timezone` (`common`'s went); this node's status is `common self-status` (the bot states the last runs; `db`'s went); verifying a restore is `common verify-restore` (`backup_restore`'s went); and **a SQL Server RESTORE is written once**, in `common/restorestep/sqlserver.py` - `restore-latest` asks `restore-full` / `-diff` / `-log` for each step, the nightly's text byte for byte, and the extra routes went (`common restore-database`, `backup_restore`'s hidden step commands, `restore-by-id` for an SMB entry). `upgrade-config`'s `moved-commands` step rewrites a command line naming one that moved.
 - A duplicate under two different names is only found by a person: one found later goes into `DUPLICATES` with the decision it waits on, and the rule is baseline again until it is resolved.
-- Not a duplicate: `run-sql` and `run-sqlcmd` (a driver from this node / `sqlcmd` on the SQL Server host); `metric-batch` and `run-sql` (a batch of metric items; each item's SQL is read by `run-sql`'s own `execute_capture` since 0.25.0 - R11's question, answered there); `restore-latest` and `restore-by-id` (the chain of an SMB entry and of a script entry, both applied through the same `common` steps; `restore-workflow` runs either).
+- Not a duplicate: `run-sql` and `run-sqlcmd` (a driver from this node / `sqlcmd` on the SQL Server host); `metric-batch` and `run-sql` (a batch of metric items; each item's SQL is read by `run-sql`'s own `execute_capture` since 0.25.0 - R11's question, answered there).
 
 ### R44
 
@@ -489,16 +492,17 @@ Every `common` and `db` command answers in one envelope - `success`, `operation`
 
 ### R49
 
-**A `common.cli` request is held to its reference before the command reads it** - refused since 0.27.0 (see the mark). The reader (`common/cli_request.py::_read_json_request`, called through `cli.main`) checks the request against its command's `input_` entry in the **packaged** reference (`lib.request_check`, never a node's `data/` copy - R09): a value of the wrong kind or out of its range, and a required field left out, are refused with the field named and `error_kind` `request` (R15, R48). An unknown key, a deprecated spelling, an unlisted value of an open list and a blank optional field are not refused - a blank optional string is how code says "not given"; unknown keys and deprecated spellings are measured, one JSON line each, into the file `DBABRAIN_REQUEST_CHECK_LOG` names.
+**A `common.cli` request is held to its reference before the command reads it** - refused since 0.27.0, everything the model does not accept since 2.2 (see the mark). The reader (`common/cli_request.py::_read_json_request`, called through `cli.main`) validates the request with its command's strict pydantic model (`lib.models`, rendered from the `input_` entry of the **packaged** reference by `request-types --write`; `lib.request_check`, never a node's `data/` copy - R09). A value of the wrong kind or out of its range, a required field left out, an undeclared key and an older spelling are refused with the field named and `error_kind` `request` (R15, R48); a blank text is a value, held to its declaration. Every refused finding is also written, one JSON line each, into the file `DBABRAIN_REQUEST_CHECK_LOG` names. A successful answer of a command in `models.COMMAND_ANSWERS` is held to its `output_` model the same way (`lib.response.emit`): one that breaks it is answered as a failure of kind `internal` naming the fields.
 
 **Guard:**
 
 - `tests/lib/test_a_request_is_checked_against_the_reference.py::test_a_value_of_the_wrong_kind_is_refused_naming_the_field`
 - `tests/lib/test_a_request_is_checked_against_the_reference.py::test_a_required_field_left_out_is_refused_as_missing`
-- `tests/lib/test_a_request_is_checked_against_the_reference.py::test_an_unknown_key_is_measured_and_not_refused`
+- `tests/lib/test_a_request_is_checked_against_the_reference.py::test_an_unknown_key_is_refused_and_written_to_the_log`
+- `tests/lib/test_a_request_is_checked_against_the_reference.py::test_an_older_spelling_is_refused_naming_it`
 - `tests/lib/test_a_request_is_checked_against_the_reference.py::test_the_reference_is_the_packaged_copy_never_a_node_s_data`
 
-**Mark:** absolute since 0.27.0 (`lib.request_check.REFUSING` on, the operator's word of 2026-10-05; the 0.26.0 soak node's 24 hours of real requests held no `value` or `missing` finding). It shipped refusing on 2026-10-03 and the first node to run it refused every SQL task within a minute: the reference called `run-sql`'s `capture` a boolean, the runner sends `"all"` - the reference was wrong, and the suite could not see it, since most app tests fake the transport. So every finding was measured into `DBABRAIN_REQUEST_CHECK_LOG` until a node's log of real requests held no `value` or `missing` finding. Unknown keys and deprecated spellings are still measured, not refused - refusing them follows when their log is empty too. The measuring mode is kept and tested with the switch off.
+**Mark:** absolute since 0.27.0 (`lib.request_check.REFUSING` on, the operator's word of 2026-10-05; the 0.26.0 soak node's 24 hours of real requests held no `value` or `missing` finding). It shipped refusing on 2026-10-03 and the first node to run it refused every SQL task within a minute: the reference called `run-sql`'s `capture` a boolean, the runner sends `"all"` - the reference was wrong, and the suite could not see it, since most app tests fake the transport. So every finding was measured into `DBABRAIN_REQUEST_CHECK_LOG` until a node's log of real requests held no `value` or `missing` finding. Unknown keys and deprecated spellings were still measured, not refused, until 2.2 (the operator, 2026-12-16: *strict pydantic models in and out, no fallback of any kind*), which removed the switch and the measuring mode: the reference became the models, an unknown key and an older spelling are refused, a blank is no longer read as "not given", and `tests/lib/test_what_the_apps_send_is_what_the_reference_accepts.py` holds what the apps send to the same models before a node sees it.
 
 ## 3. Configuration and data
 
@@ -689,7 +693,7 @@ A restore names its target - `target_server_id`, and for an in-place restore `ta
 - `tests/lib/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_a_connection_is_never_built_on_a_default_port`
 - `tests/lib/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_a_host_is_never_reached_on_a_guess`
 - `tests/lib/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_one_metric_target_with_a_gap_fails_alone`
-- `tests/lib/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_the_parser_s_own_sqlcmd_default_does_not_answer_for_the_entry`
+- `tests/lib/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_a_restore_plan_never_logs_in_as_sa_on_its_own`
 - `tests/lib/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_instance_add_refuses_an_oracle_target_with_no_service`
 - `tests/lib/test_a_record_that_leaves_a_fact_to_a_default_is_refused.py::test_the_shipped_examples_state_every_fact`
 - `tests/backup_restore/test_every_backup_and_restore_field_is_stated.py::test_the_workflow_refuses_it_inside_that_entrys_run_naming_what_each_decides`
@@ -853,6 +857,63 @@ reach it; keep it on the repository - that is how dbabrain backs up.*
 - `tests/metrics/test_the_metrics_engine_names_no_metric_and_grades_no_row.py::test_every_exception_listed_is_still_there_so_the_list_only_shrinks`
 
 **Mark:** absolute (code) since 2026-12-11 - baseline when it was written the same day (the operator: *after standardizing this, fix the metrics that need the previous result*), with the clocks and POSTGRES_REPLICATION's replica count named in the guard; both moved the same day (the clocks to `metrics/collectors/graders/clock.py`, an 8i reading's zone through `store_reads`; the replica count into `050_postgresql_replication.sql` as `sql_settings`), and the guard's lists are empty. A node catalog or inventory written before carries `report_policy.clock` / `metrics.expected_replica_count`, read by nothing: `upgrade-config` (`metric-inputs`) moves them.
+
+### R59
+
+**Each `db_instance` field states, for each `db_type`, whether a record of that engine needs it - and a machine's own facts are fields of its instance, stated once there.** The table is the reference's (`describe-object db_instance`: each field's `required_by`, one term per engine - `required`, `required_on_host` (an engine on the host itself, no `container_name`), `optional`, `not_used` - and the entry's `required_by_terms`), and `lib.instance_fields.TABLE` is the same table, held equal by the guard. Two readers hold it: `instance-add` writes no active record with a gap, naming every one, and `check-objects` counts each gap of an active record as a violation (`missing`, or `value` for a field its engine does not use); an inactive record is held again when it is switched on. A machine's facts - Oracle's home and SID, PostgreSQL's data directory, binaries and port - are the target instance's (`oracle_home`, `instance_name` / `sid`, `pg_data_dir`, `pg_bin_dir`, `port`): a restore reads them there and nowhere else, and an entry whose `env` restates one is refused in its run (`check-objects` names it too) - nothing is looked for on the host (2.2, item 1.604: an `imp` onto an Oracle RAC node found no `sqlplus`, as an SSH login reads no profile and nothing had asked the instance for its home).
+
+**Guard:**
+
+- `tests/lib/test_each_instance_field_states_what_each_engine_needs.py::test_every_field_names_a_term_for_every_engine_and_none_is_left_out`
+- `tests/lib/test_each_instance_field_states_what_each_engine_needs.py::test_the_reference_and_lib_are_one_table`
+- `tests/lib/test_each_instance_field_states_what_each_engine_needs.py::test_each_term_means_in_the_reference_what_it_does_in_lib`
+- `tests/lib/test_each_instance_field_states_what_each_engine_needs.py::test_the_machines_own_facts_are_fields_of_the_instance`
+- `tests/lib/test_each_instance_field_states_what_each_engine_needs.py::test_each_required_field_left_out_is_named_by_both_readers`
+- `tests/lib/test_each_instance_field_states_what_each_engine_needs.py::test_a_field_its_engine_does_not_use_is_named_by_both_readers`
+- `tests/lib/test_each_instance_field_states_what_each_engine_needs.py::test_instance_add_refuses_an_oracle_on_the_host_without_its_home_naming_every_gap`
+- `tests/lib/test_each_instance_field_states_what_each_engine_needs.py::test_the_shipped_examples_state_what_each_engine_needs`
+- `tests/backup_restore/test_a_restore_runs_with_its_targets_own_facts.py::test_an_import_onto_the_host_runs_with_the_target_instances_home_and_sid`
+- `tests/backup_restore/test_a_restore_runs_with_its_targets_own_facts.py::test_a_target_instance_without_its_home_is_refused_before_anything_runs`
+- `tests/backup_restore/test_a_restore_runs_with_its_targets_own_facts.py::test_an_entry_that_restates_a_machine_fact_is_refused`
+- `tests/backup_restore/test_a_restore_runs_with_its_targets_own_facts.py::test_upgrade_config_moves_each_fact_onto_the_target_and_a_second_run_writes_nothing`
+
+**Mark:** absolute since 2026-12-15 (the operator: *each db type has its own required fields; the reference common and the standard, built so the automated tests catch it*). A node's restore entries written before state the facts in their env: `upgrade-config` (`instance-facts`) moves each onto its target instance, and refuses an entry whose target states it differently.
+
+### R60
+
+**A backup's or a restore's steps are listed by the store and done by the code's registry; each names only what the other holds.** Which steps a kind runs, in which order and under which name are rows of the backup catalog (`flow_kinds`, `flow_kind_steps`, `flow_steps`, loaded from `dbabrain/db/catalogue/flow_steps_seed.json` and changed by `db flow-steps`); the code holds only the functions, in one registry (`backup_restore/steps.py`, `STEP_FUNCTIONS`: each a run and a plan form answering the declared `output_step_plan`). The reference's `flow_step.step_function` enum is the vocabulary between them: the registry holds exactly its names, every one is named by a step of the seed, every step of the seed names one and is in a kind's list - so no list refuses its runs at step 0 for a function the code lacks, and no function is code no run reaches ([08](./08_backup_restore_app.md#the-step-functions-250-item-2205)).
+
+**Guard:**
+
+- `tests/tree/test_every_step_function_is_in_a_list_and_every_list_names_known_functions.py::test_the_registry_holds_exactly_the_functions_the_reference_declares`
+- `tests/tree/test_every_step_function_is_in_a_list_and_every_list_names_known_functions.py::test_every_function_of_the_registry_is_named_by_a_step_of_the_seed`
+- `tests/tree/test_every_step_function_is_in_a_list_and_every_list_names_known_functions.py::test_every_step_of_the_seed_names_a_function_of_the_registry`
+- `tests/tree/test_every_step_function_is_in_a_list_and_every_list_names_known_functions.py::test_every_step_of_the_seed_is_in_a_kinds_list`
+- `tests/tree/test_every_step_function_is_in_a_list_and_every_list_names_known_functions.py::test_every_function_has_a_declared_plan_form`
+- `tests/tree/test_no_step_list_is_written_in_code.py::test_the_guard_reads_the_backups_and_the_restores_modules`
+- `tests/tree/test_no_step_list_is_written_in_code.py::test_no_backup_or_restore_step_is_numbered_or_listed_in_code`
+
+**Mark:** absolute since 2026-12-18 (2.5.0, item 2.2.0.5 S2 - the operator, 2026-12-17: *each backup and each restore has its list of steps, kept in the DB*). No list of a restore's steps is written in code since S3, and none of a backup's since S5 (`plan_line` and the backup's numbered titles gone) - a step's number and name are its row's.
+
+### R61
+
+**A restore, a copy, a prune and a release act on a catalog row only when it verifies against the node's data key.** Since 2.4.0.1 every catalog fact a restore acts on is signed by its writer with the node's data key (a backup file as written, its late checksum, its repository copy, each correction, a proven copy, an RMAN chain, a restore's plan), and `BackupCatalogStore.file_verdicts` / `plan_verdicts` are the one reading of them. The doors: the copy gate (every restore's and every offload's copy) refuses the whole run before any file is hashed, naming each file and why; a run goes on from an unfinished one only when its plan verifies; prune, the source release and the repository's retention never delete a file whose row does not verify - not even forced - and say it as kept (`signature: ...`). A row refused when the rows written before were signed (`catalog-sign-existing`) reads `refused_at_migration` for ever. The file itself is never touched: it is restorable with the engine's own tools ([08](./08_backup_restore_app.md)). Every function of `backup_restore` that sends a delete command is named in the guard with why it may, so a new path that copies or deletes round the check fails until a person names it.
+
+**Guard:**
+
+- `tests/tree/test_a_catalog_row_is_acted_on_only_when_it_verifies.py::test_each_door_checks_the_row_before_it_acts`
+- `tests/tree/test_a_catalog_row_is_acted_on_only_when_it_verifies.py::test_the_copy_gate_refuses_before_it_hashes_anything`
+- `tests/tree/test_a_catalog_row_is_acted_on_only_when_it_verifies.py::test_prune_hands_the_rows_that_do_not_verify_to_the_delete_as_withheld`
+- `tests/tree/test_a_catalog_row_is_acted_on_only_when_it_verifies.py::test_every_function_that_sends_a_delete_is_named_with_why`
+- `tests/backup_restore/test_a_restore_refuses_an_unsigned_catalog_row_by_name.py::test_a_file_whose_row_was_changed_is_refused_by_name_before_anything_is_touched`
+- `tests/backup_restore/test_a_restore_refuses_an_unsigned_catalog_row_by_name.py::test_an_unsigned_row_is_refused_and_nothing_of_the_run_is_hashed`
+- `tests/backup_restore/test_a_restore_refuses_an_unsigned_catalog_row_by_name.py::test_a_row_refused_when_the_old_rows_were_signed_is_refused_for_ever`
+- `tests/backup_restore/test_a_restore_refuses_an_unsigned_catalog_row_by_name.py::test_an_unfinished_run_whose_plan_does_not_verify_is_not_gone_on_from`
+- `tests/backup_restore/test_a_restore_refuses_an_unsigned_catalog_row_by_name.py::test_prune_names_a_file_whose_row_does_not_verify_and_never_deletes_it`
+- `tests/backup_restore/test_the_repository_keeps_each_copy_by_its_file_types_retention.py::test_a_source_whose_catalog_row_does_not_verify_is_never_released`
+- `tests/backup_restore/test_the_repository_keeps_each_copy_by_its_file_types_retention.py::test_a_copy_whose_catalog_row_does_not_verify_is_kept_past_its_retention_and_says_why`
+
+**Mark:** absolute since 2026-12-19 (2.4.0.1 phase 2.5 - the operator, 2026-12-18: *this is only to stop others changing the code and using it without registering with dbabrain.dev*). A node's rows written before 2.4.0.1 carry no signature: the `backup_restore` door refuses every changing command until `catalog-sign-existing` has signed them once.
 
 ## 5. Code, tests and documentation
 

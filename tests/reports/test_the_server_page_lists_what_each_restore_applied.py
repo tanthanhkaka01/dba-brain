@@ -128,7 +128,7 @@ def test_the_section_counts_its_restores_and_the_ones_that_did_not_end_done(esta
     section = _section(estate)
 
     assert (section["shown"], section["failed"], section["refused"]) == (4, 1, 1)
-    assert section["limit"] == restores_table.RESTORE_ROWS
+    assert section["limit"] == restores_table.restore_rows()
 
 
 def test_each_file_is_listed_in_the_order_it_went_in_with_its_step_database_and_name_restored_as(estate):

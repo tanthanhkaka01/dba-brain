@@ -1,6 +1,6 @@
 """The report-judged metrics, judged again over 15 minutes, an hour and a day of stored rows.
 
-Two metrics are graded by the report and not by the collector (``health_model.REPORT_JUDGED_CODES``):
+Two metrics are graded by the report and not by the collector (``page_rules.judged_metrics``, those with a ``warning``):
 ``PERFORMANCE_IO_LATENCY`` and ``PAGE_LIFE_EXPECTANCY``. Until 2026-10-26 the report graded the one
 row of each metric's newest collection, and for both that row is the wrong question:
 
@@ -17,10 +17,11 @@ The operator's rule (2026-10-26) draws the line this module sits on: **the colle
 reports alert on the instant and never read the store; the report pages (the inventory and the
 server page) read only the store, and may judge a metric differently from the alert.** So nothing
 here changes what a collector grades or what an alert says. It takes the rows a report page has
-already loaded and reads them over three windows - the latest interval, the last hour and the last
-24 hours, the same three the Workload section uses - and **grades on the last hour**: long enough
-that one checkpoint or one scan does not decide it, short enough to be about today. The other two
-windows are printed beside it, so a spike that is over and a slow day that is not both show.
+already loaded and reads them over the windows of ``page_rules`` (``reports_config.json``, :mod:`dbabrain.lib.page_rules`
+- the same the Workload section uses) and **grades on its ``graded_window``**. As shipped: the latest interval, the last
+hour and the last 24 hours, graded on the hour - long enough that one checkpoint or one scan does not decide it, short
+enough to be about today. The others are printed beside it, so a spike that is over and a slow day that is not both show.
+Which metrics, by what thresholds and over what spans is that object's; nothing here states one (2.5.0.11).
 
 The arithmetic is :mod:`dbabrain.lib.interval_rates`, with its rules: a pair across a restart is
 refused, a window that could not be filled is labelled with the span it covered, and **no pair
@@ -32,7 +33,7 @@ start; Oracle's two variants write them from 2026-10-26.
 
 **The metrics the collector grades from one sample** - CPU, the disk queue, the wait sample - are
 read the same way the same day, with one difference that matters: their thresholds are the
-collector's, per metric and per server (``metric_overrides``, ``severity_map``), and a copy of them
+collector's, per metric and per server (``metric_overrides``), and a copy of them
 here would drift. So a page does not re-grade their values; it reads the severity **the collector
 gave each stored sample** and keeps the one that held for **at least half of the last hour** - and
 never on one sample of several (an hourly metric's hour holds two). One
@@ -44,61 +45,39 @@ only lower a finding that the hour did not sustain - it has no item of its own t
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
-from dbabrain.lib import health_model, interval_rates
+from dbabrain.lib import health_model, interval_rates, page_rules
 from dbabrain.lib.coerce import as_epoch, as_float
 
-IO_LATENCY_CODE = "PERFORMANCE_IO_LATENCY"
-PLE_CODE = "PAGE_LIFE_EXPECTANCY"
-#: The metrics a report page judges from a window of stored rows instead of the newest row.
-WINDOWED_CODES = (IO_LATENCY_CODE, PLE_CODE)
-#: Collector-graded items judged by the severity that held over the hour (``held_severity``).
-SUSTAINED_ITEMS = frozenset({
-    ("OS_CPU_USAGE", "cpu_usage"),
-    ("SYSTEM_CPU_MEMORY", "cpu"),
-    ("OS_DISK_USAGE", "disk_queue_length"),
-})
-#: The same, for items named after something of the estate's: a container's CPU share is
-#: ``<container>:cpu_share``, and the container's name is the operator's.
-SUSTAINED_SUFFIXES = (("DOCKER_CONTAINER_STATS", ":cpu_share"),)
-WAIT_SAMPLE_CODE = "PERFORMANCE_WAIT_STATS"
-#: Collector-graded metrics whose items change from one collection to the next: judged per
-#: collection, across every item of the code.
-SAMPLED_CODES = (WAIT_SAMPLE_CODE,)
-#: Every code a page loads history for, to judge any of the above.
-HISTORY_CODES = (*WINDOWED_CODES,
-                 *sorted({code for code, _item in SUSTAINED_ITEMS}
-                         | {code for code, _suffix in SUSTAINED_SUFFIXES}),
-                 *SAMPLED_CODES)
-#: The item key under which a sampled code's rows are grouped across all its items.
+#: The item key under which a per-collection metric's rows are grouped across all its items.
 ALL_ITEMS = "*"
 
-#: The three readings, in the order printed. ``newest_pair`` is the latest collection interval
-#: (15 minutes at the I/O metric's cadence); the others reach for the widest honest pair inside
-#: their span and refuse one shorter than half of it (``interval_rates.window_delta``).
-WINDOWS: tuple[dict[str, Any], ...] = (
-    {"key": "now", "label": "latest interval", "hours": 1.0, "newest_pair": True},
-    {"key": "hour", "label": "last hour", "hours": 1.0, "min_fraction": 0.5},
-    {"key": "day", "label": "last 24 hours", "hours": 24.0, "min_fraction": 0.5},
-)
-#: The window a severity is taken from. The latest interval answers when there is no hour yet -
-#: the first half hour after a restart - because a fresh interval is still about now.
-GRADED_WINDOW = "hour"
-
-#: How much history a page loads to fill the widest window. A day reaches back 24 hours exactly,
-#: and ``window_delta`` accepts the oldest sample inside it.
-HISTORY_DAYS = 1
-
+#: What a ``counter`` metric's message carries (:func:`io_samples`).
 IO_FIELDS = ["reads", "writes", "io_stall_read_ms", "io_stall_write_ms"]
-#: Fewer I/Os than this in a window and that direction is not graded: three reads that waited on a
-#: cold disk are not a latency, they are three reads. The interval collector's own gate
-#: (``@min_ios`` in ``080_sqlserver_io_latency_interval.sql``).
-MIN_IOS = 20
 
-#: The report rule, unchanged - only the figure it is applied to changed.
-IO_THRESHOLDS = "WARN ≥ 20 ms · CRITICAL ≥ 50 ms"
-PLE_THRESHOLDS = "WARN < 2000 s · CRITICAL < 300 s"
+_span = page_rules.span_text
+
+
+def history_codes(rules: dict[str, Any]) -> list[str]:
+    """Every code a page loads history for, to judge it."""
+    return sorted({metric["code"] for metric in rules["judged_metrics"]})
+
+
+def _read(windows: dict[str, Any], rules: dict[str, Any]) -> Any:
+    """The reading a severity is taken from. The newest one answers when the graded window has none yet - the first
+    half hour after a restart - because a fresh interval is still about now."""
+    return windows.get(rules["graded_window"]) or windows.get(page_rules.newest_window(rules)["key"])
+
+
+def _spans(rules: dict[str, Any]) -> list[dict[str, Any]]:
+    """The windows that are spans, not the newest reading."""
+    return [window for window in rules["windows"] if not window.get("newest_only")]
+
+
+def _title(window: dict[str, Any]) -> str:
+    return window["label"].capitalize()
 
 
 def _field(row: Any, key: str) -> Any:
@@ -107,17 +86,6 @@ def _field(row: Any, key: str) -> Any:
         return row[key]
     except (KeyError, IndexError, TypeError):
         return None
-
-
-def _span(seconds: float | None) -> str:
-    """The span a reading actually covered, as a reader says it."""
-    if not seconds:
-        return ""
-    minutes = seconds / 60.0
-    if minutes < 90:
-        return f"{round(minutes)} min"
-    hours = minutes / 60.0
-    return f"{hours:.0f} h" if abs(hours - round(hours)) < 0.05 else f"{hours:.1f} h"
 
 
 def _ms(value: float | None) -> str:
@@ -153,30 +121,31 @@ def _latency(delta: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
-def graded_latency(reading: dict[str, Any] | None) -> float | None:
+def graded_latency(reading: dict[str, Any] | None, min_ios: float) -> float | None:
     """The slower of read and write latency in one window, each counted only with enough I/O.
 
-    ``None`` when the window has no pair, or when neither direction reached :data:`MIN_IOS`.
+    ``None`` when the window has no pair, or when neither direction reached ``min_ios``: three reads that waited on a
+    cold disk are not a latency, they are three reads.
     """
     if not reading:
         return None
     values = [latency for latency, count in ((reading.get("readMs"), reading.get("reads")),
                                              (reading.get("writeMs"), reading.get("writes")))
-              if latency is not None and (count or 0) >= MIN_IOS]
+              if latency is not None and (count or 0) >= min_ios]
     return max(values) if values else None
 
 
-def io_windows(rows: list[Any]) -> dict[str, dict[str, Any] | None]:
+def io_windows(rows: list[Any], rules: dict[str, Any]) -> dict[str, dict[str, Any] | None]:
     """``{window key: reading or None}`` for one file's stored rows."""
     samples = io_samples(rows)
     out: dict[str, dict[str, Any] | None] = {}
-    for window in WINDOWS:
-        if window.get("newest_pair"):
+    for window in rules["windows"]:
+        if window.get("newest_only"):
             delta = interval_rates.interval_delta(samples, fields=IO_FIELDS,
-                                                  max_pair_hours=window["hours"])
+                                                  max_pair_hours=window["seconds"] / 3600)
         else:
             delta = interval_rates.window_delta(samples, fields=IO_FIELDS,
-                                                window_hours=window["hours"],
+                                                window_hours=window["seconds"] / 3600,
                                                 min_fraction=window["min_fraction"])
         out[window["key"]] = _latency(delta)
     return out
@@ -198,7 +167,7 @@ def io_since_start(rows: list[Any]) -> dict[str, Any] | None:
     }
 
 
-def io_interval_points(rows: list[Any]) -> list[list[Any]]:
+def io_interval_points(rows: list[Any], min_ios: float) -> list[list[Any]]:
     """``[[epoch, latency ms or None]]``, one per collection interval: what the chart draws.
 
     The stored ``metric_value`` is the since-boot average, which drifts by hundredths a day and
@@ -206,35 +175,35 @@ def io_interval_points(rows: list[Any]) -> list[list[Any]]:
     """
     points = []
     for pair in interval_rates.consecutive_deltas(io_samples(rows), fields=IO_FIELDS):
-        points.append([int(pair["to"]), graded_latency(_latency(pair))])
+        points.append([int(pair["to"]), graded_latency(_latency(pair), min_ios)])
     return points
 
 
-def io_window_line(windows: dict[str, Any] | None) -> str:
-    """The three readings on one line, read / write - what a tile prints under its figure."""
+def io_window_line(windows: dict[str, Any] | None, rules: dict[str, Any]) -> str:
+    """The readings on one line, read / write - what a tile prints under its figure."""
     if not windows:
         return ""
-    labels = {"now": "latest", "hour": "1 h", "day": "24 h"}
     parts = []
-    for window in WINDOWS:
+    for window in rules["windows"]:
         reading = windows.get(window["key"])
         if reading is None:
             continue
         read = "—" if reading["readMs"] is None else f"{reading['readMs']:.1f}"
         write = "—" if reading["writeMs"] is None else f"{reading['writeMs']:.1f}"
-        parts.append(f"{labels[window['key']]} {read} / {write} ms")
+        parts.append(f"{window['short']} {read} / {write} ms")
     return " · ".join(parts) + " (read / write)" if parts else ""
 
 
-def _io_summary(windows: dict[str, Any], since: dict[str, Any] | None) -> str:
-    parts = [f"Graded on the last hour, the slower of read and write with at least {MIN_IOS} "
-             f"I/Os ({IO_THRESHOLDS})."]
-    for window in WINDOWS:
+def _io_summary(windows: dict[str, Any], since: dict[str, Any] | None, rules: dict[str, Any],
+                metric: dict[str, Any]) -> str:
+    parts = [f"Graded on the {page_rules.graded_window(rules)['label']}, the slower of read and write with at least "
+             f"{metric['min_ios']:g} I/Os ({page_rules.thresholds_text(metric, 'ms')})."]
+    for window in rules["windows"]:
         reading = windows.get(window["key"])
         if reading is None:
-            parts.append(f"{window['label'].capitalize()}: no interval yet.")
+            parts.append(f"{_title(window)}: no interval yet.")
             continue
-        parts.append(f"{window['label'].capitalize()} ({reading['span']}): read "
+        parts.append(f"{_title(window)} ({reading['span']}): read "
                      f"{_ms(reading['readMs'])} · write {_ms(reading['writeMs'])} "
                      f"({reading['reads']:,} reads, {reading['writes']:,} writes).")
     if since:
@@ -247,14 +216,14 @@ def _io_summary(windows: dict[str, Any], since: dict[str, Any] | None) -> str:
 # --------------------------------------------------------------------------- #
 # Page life expectancy - a gauge, summarised
 # --------------------------------------------------------------------------- #
-def ple_windows(rows: list[Any]) -> dict[str, dict[str, Any] | None]:
+def ple_windows(rows: list[Any], rules: dict[str, Any]) -> dict[str, dict[str, Any] | None]:
     """``{window key: {latest, min, avg, max, samples, span} or None}`` over the stored readings."""
     samples = [{"collected_at": _field(row, "collected_at"), "ple": _field(row, "metric_value")}
                for row in rows]
     out: dict[str, dict[str, Any] | None] = {}
-    for window in WINDOWS:
-        summary = interval_rates.window_gauge(samples, fields=["ple"], window_hours=window["hours"],
-                                              newest_only=bool(window.get("newest_pair")))
+    for window in rules["windows"]:
+        summary = interval_rates.window_gauge(samples, fields=["ple"], window_hours=window["seconds"] / 3600,
+                                              newest_only=bool(window.get("newest_only")))
         reading = (summary or {}).get("readings", {}).get("ple")
         if not reading:
             out[window["key"]] = None
@@ -271,14 +240,14 @@ def ple_windows(rows: list[Any]) -> dict[str, dict[str, Any] | None]:
     return out
 
 
-def _ple_summary(windows: dict[str, Any]) -> str:
-    parts = [f"Graded on the last hour's average ({PLE_THRESHOLDS})."]
-    now = windows.get("now")
+def _ple_summary(windows: dict[str, Any], rules: dict[str, Any], metric: dict[str, Any]) -> str:
+    parts = [f"Graded on the {page_rules.graded_window(rules)['label']}'s average "
+             f"({page_rules.thresholds_text(metric, 's')})."]
+    now = windows.get(page_rules.newest_window(rules)["key"])
     if now:
         parts.append(f"Latest reading: {now['latest']:.0f} s.")
-    for key in ("hour", "day"):
-        reading = windows.get(key)
-        label = next(window["label"] for window in WINDOWS if window["key"] == key).capitalize()
+    for window in _spans(rules):
+        reading, label = windows.get(window["key"]), _title(window)
         if reading is None:
             parts.append(f"{label}: no reading.")
             continue
@@ -288,36 +257,37 @@ def _ple_summary(windows: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
-def ple_window_line(windows: dict[str, Any] | None) -> str:
+def ple_window_line(windows: dict[str, Any] | None, rules: dict[str, Any]) -> str:
     """The readings on one line, for a tile."""
     if not windows:
         return ""
     parts = []
-    if windows.get("now"):
-        parts.append(f"latest {windows['now']['latest']:.0f} s")
-    for key, label in (("hour", "1 h"), ("day", "24 h")):
-        reading = windows.get(key)
+    newest = page_rules.newest_window(rules)
+    if windows.get(newest["key"]):
+        parts.append(f"{newest['short']} {windows[newest['key']]['latest']:.0f} s")
+    for window in _spans(rules):
+        reading = windows.get(window["key"])
         if reading:
-            parts.append(f"{label} avg {reading['avg']:.0f} s, lowest {reading['min']:.0f} s")
+            parts.append(f"{window['short']} avg {reading['avg']:.0f} s, lowest {reading['min']:.0f} s")
     return " · ".join(parts)
 
 
 # --------------------------------------------------------------------------- #
 # Collector-graded samples - the severity that held
 # --------------------------------------------------------------------------- #
-def held_severity(statuses: list[Any]) -> str:
-    """The highest severity at least half of ``statuses`` reached - ``OK`` when none did.
+def held_severity(statuses: list[Any], held: dict[str, Any]) -> str:
+    """The highest severity at least ``held['share']`` of ``statuses`` reached - ``OK`` when none did.
 
-    The statuses are the collector's own, as stored: a ``severity_map`` that lowered a sample to
-    ``LOGGING`` lowered it here too, which is what keeps a page from un-silencing a decision.
+    The statuses are the collector's own, as stored: the grade since 2.4.0.3 (a ``severity_map`` lowers the alert
+    and the page marks it, ``server_health.mark_silenced``); a sample stored lowered before then stays lowered here.
     """
     severities = [health_model.severity_of(str(status or "")) for status in statuses]
     if not severities:
         return "OK"
-    # Half, and never one sample of several: CPU is read once an hour, so "the last hour" holds two
+    # A share, and never one sample of several (``min_samples``): CPU is read once an hour, so "the last hour" holds two
     # readings a few seconds under 60 minutes apart, and one 1-second 90 % from an hour ago made the
     # host CRITICAL beside a newest reading of 74 % OK (2026-11-06). A lone sample still decides.
-    need = max((len(severities) + 1) // 2, min(2, len(severities)))
+    need = max(math.ceil(len(severities) * held["share"]), min(int(held["min_samples"]), len(severities)))
     for severity in ("CRITICAL", "WARNING"):
         rank = health_model.SEVERITY_RANK[severity]
         if sum(1 for found in severities if health_model.SEVERITY_RANK.get(found, 0) >= rank) >= need:
@@ -325,14 +295,14 @@ def held_severity(statuses: list[Any]) -> str:
     return "OK"
 
 
-def _inside(samples: list[Any], hours: float, *, newest_only: bool = False) -> list[Any]:
+def _inside(samples: list[Any], seconds: float, *, newest_only: bool = False) -> list[Any]:
     if not samples:
         return []
     if newest_only:
         return samples[-1:]
     newest = as_epoch(_field(samples[-1], "collected_at")) or 0.0
     return [sample for sample in samples
-            if (as_epoch(_field(sample, "collected_at")) or 0.0) >= newest - hours * 3600]
+            if (as_epoch(_field(sample, "collected_at")) or 0.0) >= newest - seconds]
 
 
 def _span_of(samples: list[Any]) -> float:
@@ -346,11 +316,11 @@ def _not_ok(status: Any) -> bool:
     return health_model.severity_of(str(status or "")) not in ("OK", "UNKNOWN")
 
 
-def sustained_windows(rows: list[Any]) -> dict[str, dict[str, Any] | None]:
+def sustained_windows(rows: list[Any], rules: dict[str, Any]) -> dict[str, dict[str, Any] | None]:
     """``{window: {samples, avg, max, notOk, severity, span}}`` over one item's stored samples."""
     out: dict[str, dict[str, Any] | None] = {}
-    for window in WINDOWS:
-        inside = _inside(rows, window["hours"], newest_only=bool(window.get("newest_pair")))
+    for window in rules["windows"]:
+        inside = _inside(rows, window["seconds"], newest_only=bool(window.get("newest_only")))
         if not inside:
             out[window["key"]] = None
             continue
@@ -364,7 +334,7 @@ def sustained_windows(rows: list[Any]) -> dict[str, dict[str, Any] | None]:
             "avg": round(sum(values) / len(values), 2) if values else None,
             "max": round(max(values), 2) if values else None,
             "notOk": sum(1 for row in inside if _not_ok(_field(row, "status"))),
-            "severity": held_severity([_field(row, "status") for row in inside]),
+            "severity": held_severity([_field(row, "status") for row in inside], rules["held"]),
             "latestStatus": str(_field(inside[-1], "status") or ""),
         }
     return out
@@ -387,12 +357,12 @@ def _collections(rows: list[Any]) -> list[dict[str, Any]]:
     return sorted(by_stamp.values(), key=lambda sample: as_epoch(sample["collected_at"]) or 0.0)
 
 
-def sampled_windows(rows: list[Any]) -> dict[str, dict[str, Any] | None]:
+def sampled_windows(rows: list[Any], rules: dict[str, Any]) -> dict[str, dict[str, Any] | None]:
     """``{window: {samples, notOk, severity, span}}`` per collection of a sampled code."""
     collections = _collections(rows)
     out: dict[str, dict[str, Any] | None] = {}
-    for window in WINDOWS:
-        inside = _inside(collections, window["hours"], newest_only=bool(window.get("newest_pair")))
+    for window in rules["windows"]:
+        inside = _inside(collections, window["seconds"], newest_only=bool(window.get("newest_only")))
         if not inside:
             out[window["key"]] = None
             continue
@@ -402,7 +372,7 @@ def sampled_windows(rows: list[Any]) -> dict[str, dict[str, Any] | None]:
             "span": _span(seconds),
             "samples": len(inside),
             "notOk": sum(1 for sample in inside if _not_ok(sample["status"])),
-            "severity": held_severity([sample["status"] for sample in inside]),
+            "severity": held_severity([sample["status"] for sample in inside], rules["held"]),
             "latestStatus": inside[-1]["status"],
             "latestItem": inside[-1]["item"],
         }
@@ -418,54 +388,50 @@ def _number(value: float | None, unit: str) -> str:
     return f"{text} {unit}" if unit else text
 
 
-def _label(key: str) -> str:
-    return next(window["label"] for window in WINDOWS if window["key"] == key).capitalize()
-
-
-def _sustained_summary(windows: dict[str, Any], unit: str) -> str:
-    parts = ["Graded on the last hour: the severity the collector gave at least half of its "
-             "samples, by its own thresholds and this server's remaps."]
-    now = windows.get("now")
+def _sustained_summary(windows: dict[str, Any], unit: str, rules: dict[str, Any]) -> str:
+    parts = [f"Graded on the {page_rules.graded_window(rules)['label']}: the severity the collector gave at least "
+             f"{page_rules.share_text(rules)} of its samples, by its own thresholds and this server's remaps."]
+    now = windows.get(page_rules.newest_window(rules)["key"])
     if now:
         parts.append(f"Latest: {_number(now['avg'], unit)} ({now['latestStatus'] or 'no status'}).")
-    for key in ("hour", "day"):
-        reading = windows.get(key)
+    for window in _spans(rules):
+        reading = windows.get(window["key"])
         if reading is None:
             continue
         span = f" ({reading['span']})" if reading["span"] else ""
-        parts.append(f"{_label(key)}{span}: average {_number(reading['avg'], unit)}, peak "
+        parts.append(f"{_title(window)}{span}: average {_number(reading['avg'], unit)}, peak "
                      f"{_number(reading['max'], unit)}, {reading['notOk']} of {reading['samples']} "
                      f"samples not OK - held {reading['severity']}.")
     return " ".join(parts)
 
 
-def sustained_window_line(windows: dict[str, Any] | None, unit: str) -> str:
+def sustained_window_line(windows: dict[str, Any] | None, unit: str, rules: dict[str, Any]) -> str:
     """The readings on one line, for a tile."""
     if not windows:
         return ""
     parts = []
-    for key, label in (("hour", "1 h"), ("day", "24 h")):
-        reading = windows.get(key)
+    for window in _spans(rules):
+        reading = windows.get(window["key"])
         if reading:
-            parts.append(f"{label} avg {_number(reading['avg'], unit)}, peak "
+            parts.append(f"{window['short']} avg {_number(reading['avg'], unit)}, peak "
                          f"{_number(reading['max'], unit)}, "
                          f"{reading['notOk']}/{reading['samples']} not OK")
     return " · ".join(parts)
 
 
-def _sampled_summary(windows: dict[str, Any]) -> str:
-    parts = ["Graded on the last hour: a finding stays only when at least half of the hour's "
-             "samples found pressure, by the collector's own rule."]
-    now = windows.get("now")
+def _sampled_summary(windows: dict[str, Any], rules: dict[str, Any]) -> str:
+    parts = [f"Graded on the {page_rules.graded_window(rules)['label']}: a finding stays only when at least "
+             f"{page_rules.share_text(rules)} of its samples found pressure, by the collector's own rule."]
+    now = windows.get(page_rules.newest_window(rules)["key"])
     if now:
         named = f", {now['latestItem']}" if now.get("latestItem") else ""
         parts.append(f"Latest sample: {now['latestStatus']}{named}.")
-    for key in ("hour", "day"):
-        reading = windows.get(key)
+    for window in _spans(rules):
+        reading = windows.get(window["key"])
         if reading is None:
             continue
         span = f" ({reading['span']})" if reading["span"] else ""
-        parts.append(f"{_label(key)}{span}: {reading['notOk']} of {reading['samples']} samples "
+        parts.append(f"{_title(window)}{span}: {reading['notOk']} of {reading['samples']} samples "
                      f"not OK - held {reading['severity']}.")
     return " ".join(parts)
 
@@ -473,19 +439,22 @@ def _sampled_summary(windows: dict[str, Any]) -> str:
 # --------------------------------------------------------------------------- #
 # One entry point for both pages
 # --------------------------------------------------------------------------- #
-def is_sustained(code: str, item: str) -> bool:
+def is_held(code: str, item: str, rules: dict[str, Any]) -> bool:
     """Whether this ``(code, item)`` is a collector-graded sample judged by the severity that held."""
-    return (code, item) in SUSTAINED_ITEMS or any(
-        code == sustained_code and str(item or "").endswith(suffix)
-        for sustained_code, suffix in SUSTAINED_SUFFIXES)
+    return (page_rules.judged_rule(rules, code, item) or {}).get("how") == "held"
 
 
-def is_judged(code: str, item: str) -> bool:
+def is_per_collection(code: str, rules: dict[str, Any]) -> bool:
+    """Whether the code's items change from one collection to the next: judged across every item of it."""
+    return any(metric["code"] == code and metric["how"] == "held_per_collection" for metric in rules["judged_metrics"])
+
+
+def is_judged(code: str, item: str, rules: dict[str, Any]) -> bool:
     """Whether a page judges this ``(code, item)`` from its history rather than its newest row."""
-    return code in WINDOWED_CODES or code in SAMPLED_CODES or is_sustained(code, item)
+    return page_rules.judged_rule(rules, code, item) is not None
 
 
-def rejudge(code: str, rows: list[Any], *, item: str = "") -> dict[str, Any] | None:
+def rejudge(code: str, rows: list[Any], *, rules: dict[str, Any], item: str = "") -> dict[str, Any] | None:
     """What a report page grades for one ``(server, code, item)``, from its stored rows.
 
     ``rows`` are that item's rows - for a sampled code, every row of the code. Returns ``None`` for
@@ -497,41 +466,42 @@ def rejudge(code: str, rows: list[Any], *, item: str = "") -> dict[str, Any] | N
     window decided and what the others read; ``line`` the readings for a tile.
     """
     rows = sorted(rows, key=lambda row: as_epoch(_field(row, "collected_at")) or 0.0)
-    if code == IO_LATENCY_CODE:
-        windows = io_windows(rows)
-        reading = windows.get(GRADED_WINDOW) or windows.get("now")
-        value = graded_latency(reading)
+    metric = page_rules.judged_rule(rules, code, item)
+    if metric is None:
+        return None
+    if metric["how"] == "counter":
+        windows = io_windows(rows, rules)
+        reading = _read(windows, rules)
+        value = graded_latency(reading, metric["min_ios"])
         text = ("no interval yet" if reading is None
-                else f"under {MIN_IOS} I/Os in {reading['span']}" if value is None else "")
+                else f"under {metric['min_ios']:g} I/Os in {reading['span']}" if value is None else "")
         return {"value": value, "status": None, "lower_only": False, "text": text, "unit": "ms",
-                "windows": windows, "summary": _io_summary(windows, io_since_start(rows)),
-                "line": io_window_line(windows)}
-    if code == PLE_CODE:
-        windows = ple_windows(rows)
-        reading = windows.get(GRADED_WINDOW) or windows.get("now")
+                "windows": windows, "summary": _io_summary(windows, io_since_start(rows), rules, metric),
+                "line": io_window_line(windows, rules)}
+    if metric["how"] == "gauge":
+        windows = ple_windows(rows, rules)
+        reading = _read(windows, rules)
         value = reading["avg"] if reading else None
         return {"value": value, "status": None, "lower_only": False,
                 "text": "" if reading else "no reading", "unit": "seconds",
-                "windows": windows, "summary": _ple_summary(windows),
-                "line": ple_window_line(windows)}
-    if code in SAMPLED_CODES:
-        windows = sampled_windows(rows)
-        reading = windows.get(GRADED_WINDOW) or windows.get("now")
+                "windows": windows, "summary": _ple_summary(windows, rules, metric),
+                "line": ple_window_line(windows, rules)}
+    if metric["how"] == "held_per_collection":
+        windows = sampled_windows(rows, rules)
+        reading = _read(windows, rules)
         return {"value": None, "status": reading["severity"] if reading else None,
                 "lower_only": True, "text": "", "unit": "", "windows": windows,
-                "summary": _sampled_summary(windows),
-                "line": (f"1 h: {reading['notOk']}/{reading['samples']} samples not OK"
-                         if reading else "")}
-    if is_sustained(code, item):
-        windows = sustained_windows(rows)
-        reading = windows.get(GRADED_WINDOW) or windows.get("now")
-        unit = str(_field(rows[-1], "metric_unit") or "") if rows else ""
-        return {"value": reading["avg"] if reading else None,
-                "status": reading["severity"] if reading else None, "lower_only": False,
-                "text": "" if reading and reading["avg"] is not None else "no reading",
-                "unit": unit, "windows": windows, "summary": _sustained_summary(windows, unit),
-                "line": sustained_window_line(windows, unit)}
-    return None
+                "summary": _sampled_summary(windows, rules),
+                "line": (f"{page_rules.graded_window(rules)['short']}: {reading['notOk']}/{reading['samples']} "
+                         "samples not OK" if reading else "")}
+    windows = sustained_windows(rows, rules)
+    reading = _read(windows, rules)
+    unit = str(_field(rows[-1], "metric_unit") or "") if rows else ""
+    return {"value": reading["avg"] if reading else None,
+            "status": reading["severity"] if reading else None, "lower_only": False,
+            "text": "" if reading and reading["avg"] is not None else "no reading",
+            "unit": unit, "windows": windows, "summary": _sustained_summary(windows, unit, rules),
+            "line": sustained_window_line(windows, unit, rules)}
 
 
 def judged_status(newest_status: Any, judged: dict[str, Any]) -> str:
@@ -546,7 +516,7 @@ def judged_status(newest_status: Any, judged: dict[str, Any]) -> str:
     return held if rank.get(held, 0) < rank.get(newest, 0) else str(newest_status or "")
 
 
-def history_by_item(rows: list[Any]) -> dict[tuple[str, str, str], list[Any]]:
+def history_by_item(rows: list[Any], rules: dict[str, Any]) -> dict[tuple[str, str, str], list[Any]]:
     """``{(server_id, metric_code, metric_item): rows}`` for what a page judges, oldest first.
 
     A sampled code's rows are grouped under :data:`ALL_ITEMS` instead, because it is read per
@@ -556,21 +526,21 @@ def history_by_item(rows: list[Any]) -> dict[tuple[str, str, str], list[Any]]:
     for row in rows:
         code = str(_field(row, "metric_code") or "")
         item = str(_field(row, "metric_item") or "")
-        if not is_judged(code, item):
+        if not is_judged(code, item, rules):
             continue
         server = str(_field(row, "server_id") or _field(row, "ip") or "")
-        grouped.setdefault((server, code, ALL_ITEMS if code in SAMPLED_CODES else item),
+        grouped.setdefault((server, code, ALL_ITEMS if is_per_collection(code, rules) else item),
                            []).append(row)
     return grouped
 
 
 def history_for(history: dict[tuple[str, str, str], list[Any]], server: str, code: str,
-                item: str) -> list[Any]:
+                item: str, rules: dict[str, Any]) -> list[Any]:
     """The rows :func:`rejudge` needs for one ``(server, code, item)``."""
-    return history.get((server, code, ALL_ITEMS if code in SAMPLED_CODES else item), [])
+    return history.get((server, code, ALL_ITEMS if is_per_collection(code, rules) else item), [])
 
 
-def rejudged_row(row: Any, history: list[Any]) -> dict[str, Any]:
+def rejudged_row(row: Any, history: list[Any], rules: dict[str, Any]) -> dict[str, Any]:
     """A current-snapshot row judged on its history - its value, its status, and its message
     opened by the summary - for a page whose findings are built from rows, not from series.
 
@@ -579,10 +549,10 @@ def rejudged_row(row: Any, history: list[Any]) -> dict[str, Any]:
     """
     copy = dict(row)
     code, item = str(copy.get("metric_code") or ""), str(copy.get("metric_item") or "")
-    judged = rejudge(code, history or [row], item=item)
+    judged = rejudge(code, history or [row], item=item, rules=rules)
     if judged is None:
         return copy
-    if code not in SAMPLED_CODES:
+    if not is_per_collection(code, rules):
         value = judged["value"]
         copy["metric_value"] = "" if value is None else f"{value:.2f}".rstrip("0").rstrip(".")
         copy["metric_unit"] = judged["unit"] or copy.get("metric_unit")

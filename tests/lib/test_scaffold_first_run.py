@@ -250,3 +250,11 @@ def test_the_next_steps_name_real_commands(root: Path) -> None:
         line = line.strip()
         if line.startswith("dbabrain "):
             assert line.split()[1] in words, line
+
+
+def test_the_logins_file_says_where_a_password_really_goes(root: Path) -> None:
+    """ORD 535 P10 (2026-12-15): users.json said a password lives in secrets/secret_text.json and named a command
+    that is not one (`encrypt-secret-text`); `instance-add` writes it to the encrypted store only."""
+    notes = " ".join(json.loads((root / "data" / "users.json").read_text(encoding="utf-8"))["notes"])
+    assert "encrypt-secret-text" not in notes and "lives in secrets/secret_text.json" not in notes
+    assert "instance-add" in notes and "encrypted_secret_text.json" in notes

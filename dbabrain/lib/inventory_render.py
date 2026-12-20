@@ -229,6 +229,9 @@ HEALTH_BLOCKS = ["instance_health", "metric_severity", "metric_problems", "metri
                  # Who can take the server's files (0.38.0): data-file encryption, the host's
                  # administrators, the edition against the environment.
                  "protection",
+                 # The damaged backup files inside their restore window and whether the OS is watched (2.4.0.2): the
+                 # server page's verdict counts both, and so must the fleet page that renders from this file.
+                 "damaged_backups", "os_unwatched",
                  # When the blocks above were collected. A server the overlay does not reach
                  # keeps its previous blocks *and* its previous stamp, so the report can say
                  # "last known 20/06" instead of presenting stale values as current.

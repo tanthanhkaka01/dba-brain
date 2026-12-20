@@ -48,6 +48,8 @@ def test_each_operation_of_a_tool_of_several_has_its_own_line_of_the_description
 def test_a_tool_is_what_a_client_is_sent(document, tmp_path):
     data = tmp_path / "data"
     data.mkdir()
+    shipped = Path(server.__file__).resolve().parent / "catalogue" / M.FILE_NAME
+    (data / M.FILE_NAME).write_text(shipped.read_text(encoding="utf-8"), encoding="utf-8")
     sent = server.build_server(server.load_node(tool_root=tmp_path, data_dir=data))
     for tool in document["tools"]:
         registered = sent._tool_manager.get_tool(tool["name"])

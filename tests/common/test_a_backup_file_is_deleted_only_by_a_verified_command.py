@@ -25,7 +25,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from dbabrain.backup_restore import delete_backup, prune, restore_script, verified_cleanup
+from dbabrain.backup_restore import prune, restore_script, verified_cleanup
 from dbabrain.common import cli_backup_copy, cli_backup_files, cli_delete_files, deleteverified, listfiles, smb
 from dbabrain.db.backup_catalog import BackupCatalogStore
 from dbabrain.lib import verified_cleanup as rules
@@ -348,10 +348,11 @@ def test_a_file_that_is_not_what_was_recorded_is_reported_never_forced(common):
 # ---------------------------------------------------------------------------- a backup entry's prune
 def test_the_catalog_answers_only_for_a_file_at_the_path_it_was_recorded_at():
     rows = {"APP_FULL_1.bak": {"file_path": "/bk/APP/FULL/APP_FULL_1.bak", "host_path": "/srv/bk/APP/FULL/APP_FULL_1.bak",
-                               "size_bytes": 9, "checksum_after_backup": SHA}}
+                               "size_bytes": 9, "checksum_after_backup": SHA, "file_id": 7}}
     catalog = SimpleNamespace(stored_files=lambda **_kwargs: rows)
     here = prune.catalog_facts(catalog, server_id="SRV-01", paths=["/bk/APP/FULL/APP_FULL_1.bak"])
-    assert here == {"/bk/APP/FULL/APP_FULL_1.bak": {"size_bytes": 9, "sha256": SHA}}
+    # Its file_id rides along, for the signature check (2.4.0.1, R61); the delete itself takes the size and sha256.
+    assert here == {"/bk/APP/FULL/APP_FULL_1.bak": {"size_bytes": 9, "sha256": SHA, "file_id": 7}}
     assert list(prune.catalog_facts(catalog, server_id="SRV-01", paths=["/srv/bk/APP/FULL/APP_FULL_1.bak"])) == [
         "/srv/bk/APP/FULL/APP_FULL_1.bak"]
     # The same name lying somewhere else is not that row's file.
@@ -445,7 +446,9 @@ def test_half_a_listing_deletes_nothing(common, monkeypatch):
 def test_no_retention_means_no_cleanup_and_no_call(common, monkeypatch):
     _staging(common, monkeypatch, [MARKER])
     result = restore_script.prune_staged_backups(_job(cleanup_retention=0), target=None, catalog=None, now=NOW)
-    assert result == {"pruned": 0, "retention_seconds": 0, "skipped": "retention disabled"} and common.calls == []
+    # Whether it ran is its own fact, and why not its reason (2.2, 1.617): "skipped" held this sentence.
+    assert result == {"ran": False, "reason": "retention disabled", "pruned": 0, "retention_seconds": 0}
+    assert common.calls == []
 
 
 def test_a_staged_file_that_changed_is_an_error_named_not_a_silent_skip(common, monkeypatch):
@@ -497,31 +500,6 @@ def test_a_file_a_run_copied_fresh_gives_its_facts_too(tmp_path, verdict):
 
     assert catalog.staged_file_facts(target_server_id="TGT-01", paths=["/st/fresh.bkp"]) == {
         "/st/fresh.bkp": {"size_bytes": 5, "sha256": SHA}}
-
-
-# ---------------------------------------------------------------------------- the target import folder
-def _restore_config(**values):
-    base = {"restore_id": "R1", "source_id": "SRC-01", "target_id": "TGT-01", "hash_timeout_seconds": 3600}
-    return SimpleNamespace(**{**base, **values})
-
-
-def test_an_import_folder_reachable_only_as_a_share_keeps_its_files_and_says_why(common):
-    results = delete_backup._delete_selected(
-        _restore_config(), [("\\\\192.0.2.50\\import\\APP\\a.bak", 9)], host=None,
-        why_no_host="TGT-01 cannot be reached as a host (no cmd_access)", host_path_of=str,
-        must_be_under="D:\\Import", windows=True, dry_run=False, force=True, catalog=None)
-    assert [(row.status, row.bytes) for row in results] == [(delete_backup.KEPT, 9)]
-    assert "cannot be reached as a host" in results[0].reason and common.calls == []
-
-
-def test_the_import_cleanup_reports_each_file_in_its_own_word(common):
-    catalog = SimpleNamespace(staged_file_facts=lambda **_k: {"/imp/APP/a.bak": {"size_bytes": 9, "sha256": SHA}})
-    results = delete_backup._delete_selected(
-        _restore_config(), [("/imp/APP/a.bak", 9), ("/imp/APP/stray.bak", 4)], host=HOST, host_path_of=str,
-        must_be_under="/imp", windows=False, dry_run=False, force=False, catalog=catalog)
-    assert sorted((str(row.target_file).replace("\\", "/"), row.status) for row in results) == [
-        ("/imp/APP/a.bak", "DELETED"), ("/imp/APP/stray.bak", delete_backup.KEPT)]
-    assert common.named("delete-verified-files")[0]["files"][0]["must_be_under"] == "/imp"
 
 
 # ---------------------------------------------------------------------------- the copy no longer mirrors

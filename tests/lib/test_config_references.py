@@ -22,6 +22,7 @@ import json
 from pathlib import Path
 
 import pytest
+from conftest import whole
 
 from dbabrain.lib import config_references
 
@@ -30,6 +31,30 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 def _write(directory: Path, name: str, payload: dict) -> None:
     (directory / name).write_text(json.dumps(payload, indent=4), encoding="utf-8")
+
+
+# Whole records (P4): a partial one is left out by the reader, so a pointer in it would never be followed - and a
+# pointer to it would dangle. Each states only what its test is about; the rest is the shipped example's.
+def _instance(server_id: str, **fields) -> dict:
+    return whole("db_instance", {"server_id": server_id, "active": True, **fields})
+
+
+#: A sql target's notify levels, at the level the fixture's groups route - so only the test's own pointer is followed
+#: to nowhere.
+LOGGING = {"logging_on_run": {"enabled": True, "telegram_chat": "logging"},
+           "alert_on_warning": {"enabled": True, "telegram_chat": "logging"}, "alert_on_error": {"enabled": True, "telegram_chat": "logging"}}
+
+
+def _sql_target(**fields) -> dict:
+    return whole("sql_target", {"notify": LOGGING, **fields})
+
+
+def _sql_command(sql_id: int) -> dict:
+    return whole("sql_command", {"sql_id": sql_id})
+
+
+def _group(**fields) -> dict:
+    return whole("telegram_group", fields)
 
 
 def _rules_file() -> Path:
@@ -52,14 +77,14 @@ def data_dir(tmp_path: Path) -> Path:
     directory.mkdir()
     (directory / config_references.FILENAME).write_bytes(_rules_file().read_bytes())
     _write(directory, "db_instances.json", {"db_instances": [
-        {"server_id": "ACME-192-0-2-115-MSSQL25-1433", "enabled": True},
+        _instance("ACME-192-0-2-115-MSSQL25-1433"),
     ]})
     _write(directory, "restore_config.json", {"backup_restore": {"backups": [], "restores": []}})
     _write(directory, "sql_targets.json", {"sql_targets": []})
     _write(directory, "sql_commands.json", {"sql_commands": []})
     _write(directory, "users.json", {"database_credentials": [], "remote_credentials": []})
     _write(directory, "telegram_groups.json", {"telegram_groups": [
-        {"notify_level": "logging", "source_notify_level": "logging"},
+        _group(notify_level="logging", source_notify_level="logging"),
     ]})
     _write(directory, "telegram_config.json", {"level_chat_map": {"private": "100200300"}})
     return directory
@@ -67,8 +92,9 @@ def data_dir(tmp_path: Path) -> Path:
 
 def _backup(directory: Path, *, server_id: str, active: bool = True) -> None:
     _write(directory, "restore_config.json", {"backup_restore": {"backups": [
-        {"backup_id": "ACME_STORE_PG_115", "active": active, "server_id": server_id,
-         "jobs": [{"job": "wal", "active": True, "cleanup_retention": 691200}]},
+        whole("backup_entry", {"backup_id": "ACME_STORE_PG_115", "active": active, "server_id": server_id,
+                               "cleanup_retention": 691200,
+                               "jobs": [whole("backup_job", {"job": "wal", "active": True})]}),
     ], "restores": []}})
 
 
@@ -95,7 +121,7 @@ def test_the_same_backup_is_fine_once_the_instance_is_in_the_inventory(data_dir)
     on the master and the worker still failed. The node that runs the job is the node to check."""
     _backup(data_dir, server_id="ACME-192-0-2-115-PG-5433")
     _write(data_dir, "db_instances.json", {"db_instances": [
-        {"server_id": "ACME-192-0-2-115-PG-5433", "enabled": True},
+        _instance("ACME-192-0-2-115-PG-5433"),
     ]})
 
     assert config_references.check(data_dir)["ok"]
@@ -118,14 +144,14 @@ def test_an_inactive_backup_is_listed_but_does_not_fail_the_check(data_dir):
 # --------------------------------------------------------------------------- #
 def test_a_sql_target_pointing_at_a_credential_that_does_not_exist_is_reported(data_dir):
     _write(data_dir, "sql_targets.json", {"sql_targets": [
-        {"sql_id": 1, "target_no": 1, "active": True,
-         "server_id": "ACME-192-0-2-115-MSSQL25-1433",
-         "credential_name": "sqlserver_typo_dba"},
+        _sql_target(sql_id=1, target_no=1, active=True, server_id="ACME-192-0-2-115-MSSQL25-1433",
+                    credential_name="sqlserver_typo_dba"),
     ]})
-    _write(data_dir, "sql_commands.json", {"sql_commands": [{"sql_id": 1}]})
+    _write(data_dir, "sql_commands.json", {"sql_commands": [_sql_command(1)]})
     _write(data_dir, "users.json", {"database_credentials": [
-        {"server_id": "ACME-192-0-2-115-MSSQL25-1433",
-         "credentials": [{"credential_name": "sqlserver_real_dba"}]},
+        whole("database_credential_group", {
+            "server_id": "ACME-192-0-2-115-MSSQL25-1433",
+            "credentials": [whole("database_credential", {"credential_name": "sqlserver_real_dba"})]}),
     ], "remote_credentials": []})
 
     dangling = config_references.check(data_dir)["dangling"]
@@ -137,10 +163,9 @@ def test_a_sql_target_whose_command_id_does_not_exist_is_reported(data_dir):
     """It fails silently otherwise: the scan skips the pair, so the task simply never runs and
     reads as a schedule that has not come round yet."""
     _write(data_dir, "sql_targets.json", {"sql_targets": [
-        {"sql_id": 99, "target_no": 1, "active": True,
-         "server_id": "ACME-192-0-2-115-MSSQL25-1433"},
+        _sql_target(sql_id=99, target_no=1, active=True, server_id="ACME-192-0-2-115-MSSQL25-1433"),
     ]})
-    _write(data_dir, "sql_commands.json", {"sql_commands": [{"sql_id": 1}]})
+    _write(data_dir, "sql_commands.json", {"sql_commands": [_sql_command(1)]})
 
     dangling = config_references.check(data_dir)["dangling"]
 
@@ -151,12 +176,12 @@ def test_a_cmd_access_credential_is_followed_into_the_remote_logins(data_dir):
     """`cmd_access.credential_name` is read from inside a nested object, which is why the rule's
     field is dotted. Dangling, every OS metric for that host fails on every scan."""
     _write(data_dir, "db_instances.json", {"db_instances": [
-        {"server_id": "ACME-1", "enabled": True,
-         "cmd_access": {"enabled": True, "method": "ssh", "auth_type": "password",
-                        "credential_name": "remote_gone"}},
+        _instance("ACME-1", cmd_access={"enabled": True, "method": "ssh", "auth_type": "password",
+                                        "credential_name": "remote_gone"}),
     ]})
     _write(data_dir, "users.json", {"database_credentials": [], "remote_credentials": [
-        {"server_id": "ACME-1", "credentials": [{"credential_name": "remote_acme_dev"}]},
+        whole("remote_credential_group", {
+            "server_id": "ACME-1", "credentials": [whole("remote_credential", {"credential_name": "remote_acme_dev"})]}),
     ]})
 
     dangling = config_references.check(data_dir)["dangling"]
@@ -169,30 +194,37 @@ def test_a_notify_level_may_live_in_either_file_and_both_count(data_dir):
     telegram_groups.json. The first run of this rule reported it as dangling; a checker whose first
     finding is a false positive does not get read a second time."""
     _write(data_dir, "sql_targets.json", {"sql_targets": [
-        {"sql_id": 1, "target_no": 1, "active": True, "server_id": "ACME-192-0-2-115-MSSQL25-1433",
-         "notify": {"logging_on_run": {"enabled": True, "telegram_chat": "logging"},
-                    "alert_on_error": {"enabled": True, "telegram_chat": "private"}}},
+        _sql_target(sql_id=1, target_no=1, active=True, server_id="ACME-192-0-2-115-MSSQL25-1433",
+                    notify={"logging_on_run": {"enabled": True, "telegram_chat": "logging"},
+                            "alert_on_warning": {"enabled": True, "telegram_chat": "private"}, "alert_on_error": {"enabled": True, "telegram_chat": "private"}}),
     ]})
-    _write(data_dir, "sql_commands.json", {"sql_commands": [{"sql_id": 1}]})
+    _write(data_dir, "sql_commands.json", {"sql_commands": [_sql_command(1)]})
 
     assert config_references.check(data_dir)["ok"]
 
 
 def test_a_notify_level_that_is_in_neither_file_is_reported(data_dir):
     _write(data_dir, "sql_targets.json", {"sql_targets": [
-        {"sql_id": 1, "target_no": 1, "active": True, "server_id": "ACME-192-0-2-115-MSSQL25-1433",
-         "notify": {"alert_on_error": {"enabled": True, "telegram_chat": "renamed_level"}}},
+        _sql_target(sql_id=1, target_no=1, active=True, server_id="ACME-192-0-2-115-MSSQL25-1433",
+                    notify={**LOGGING, "alert_on_error": {"enabled": True, "telegram_chat": "renamed_level"}}),
     ]})
-    _write(data_dir, "sql_commands.json", {"sql_commands": [{"sql_id": 1}]})
+    _write(data_dir, "sql_commands.json", {"sql_commands": [_sql_command(1)]})
 
     dangling = config_references.check(data_dir)["dangling"]
 
     assert [item["value"] for item in dangling] == ["renamed_level"]
 
 
+def _assistant_naming(chat: str) -> dict:
+    """The shipped settings - the file is one record, read whole or refused (P4) - naming ``chat``."""
+    from dbabrain.lib import ai_assist
+
+    return {**ai_assist.shipped_document(), "enabled": True, "telegram_chat": [chat]}
+
+
 def test_an_assistant_naming_its_chat_before_any_chat_exists_is_not_configured_not_dangling(data_dir):
     """A new install ships the assistant on and no chat at all (1.1.0, 1.423): not configured is a state."""
-    _write(data_dir, "ai_assist.json", {"enabled": True, "telegram_chat": "ai_assist"})
+    _write(data_dir, "ai_assist.json", _assistant_naming("ai_assist"))
     _write(data_dir, "telegram_groups.json", {"telegram_groups": []})
     _write(data_dir, "telegram_config.json", {"level_chat_map": {}})
 
@@ -202,11 +234,26 @@ def test_an_assistant_naming_its_chat_before_any_chat_exists_is_not_configured_n
 
 
 def test_once_any_chat_exists_a_chat_the_assistant_names_and_nobody_has_is_dangling(data_dir):
-    _write(data_dir, "ai_assist.json", {"enabled": True, "telegram_chat": "ai_assist"})
+    _write(data_dir, "ai_assist.json", _assistant_naming("ai_assist"))
 
     result = config_references.check(data_dir)
 
     assert [item["value"] for item in result["dangling"]] == ["ai_assist"] and result["not_configured"] == []
+
+
+def test_a_new_install_whose_groups_are_for_alerts_only_names_no_assistant_chat_and_is_clean(data_dir):
+    """ORD 535 G01 (2026-12-14): init wrote `telegram_chat: "ai_assist"`, an example pointer to a level no group had,
+    so a node whose groups were all made for alerts failed `check-references`. The shipped file names no chat now -
+    no fallback in the check, nothing to follow until the node gives a group the level and names it."""
+    from dbabrain.lib import ai_assist
+
+    shipped = ai_assist.shipped_document()
+    assert shipped["telegram_chat"] == []
+    _write(data_dir, "ai_assist.json", shipped)
+
+    result = config_references.check(data_dir)
+
+    assert result["ok"] and result["dangling"] == [] and result["not_configured"] == []
 
 
 # --------------------------------------------------------------------------- #

@@ -22,6 +22,7 @@ import json
 from pathlib import Path
 
 import pytest
+from conftest import run_locally_as_an_admin
 
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib import shared_objects
@@ -43,8 +44,10 @@ def _catalogue():
 def node(tmp_path_factory):
     from dbabrain.mcp import server as S
 
-    return S.Node(data_dir=tmp_path_factory.mktemp("node"), config_path=None, settings=M.parse_mcp_tools(M.DEFAULTS),
+    node = S.Node(data_dir=tmp_path_factory.mktemp("node"), config_path=None, settings=M.parse_mcp_tools(M.DEFAULTS),
                   reference=shared_objects.load(), operations=M.operation_commands(_catalogue()))
+    run_locally_as_an_admin(node)
+    return node
 
 
 @pytest.fixture

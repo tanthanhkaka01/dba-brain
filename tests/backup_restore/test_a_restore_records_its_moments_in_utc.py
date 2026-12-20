@@ -71,7 +71,8 @@ def test_set_latest_keeps_the_moment_the_run_was_asked_and_a_moment_clears_lates
 
 
 def test_a_moment_in_the_sources_clock_waits_for_the_chain_that_shows_the_clock():
-    assert restore_by_id.storable_moment("") == {"point_in_time": "LATEST"}
+    # Null, not the word LATEST (2.2, 1.617): the store records the newest as latest, at the moment it was asked.
+    assert restore_by_id.storable_moment("") == {"point_in_time": None}
     assert restore_by_id.storable_moment("2026-11-13 13:10:00 +07:00") == {"point_in_time": "2026-11-13 13:10:00 +07:00"}
     assert restore_by_id.storable_moment("2026-11-13 13:10:00") == {}, "SQL Server's STOPAT clock: recorded later"
 
@@ -156,3 +157,13 @@ def test_the_moment_helpers_keep_one_form():
     assert stored_moment("2026-12-03T03:42:22.514536Z") == "2026-12-03T03:42:22Z"
     assert source_moment_to_utc("2026-11-11 11:17:06", None) is None
     assert source_moment_to_utc("2026-11-11 11:17:06", -180) == "2026-11-11T14:17:06Z"
+
+
+@pytest.mark.parametrize("asked, answer", [
+    ("", {"point_in_time": None, "latest": True}),
+    (None, {"point_in_time": None, "latest": True}),
+    ("2026-11-13 13:10:00 +07:00", {"point_in_time": "2026-11-13 13:10:00 +07:00", "latest": False}),
+])
+def test_a_dry_run_says_the_moment_or_null_and_whether_it_is_the_newest(asked, answer):
+    # 2.2, 1.617: a dry run answered "point_in_time": "LATEST" - a word in the moment's place.
+    assert restore_by_id.asked_moment(asked) == answer

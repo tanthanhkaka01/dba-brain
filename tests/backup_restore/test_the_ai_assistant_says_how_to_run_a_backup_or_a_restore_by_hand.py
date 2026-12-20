@@ -6,15 +6,17 @@ must answer how to run one by hand, from the CLI and from a Telegram command, fo
 a restore - thoroughly.* A line written from memory is how a person ends up typing a command that
 refuses their entry, or one that does more than they meant:
 
-* ``restore-latest`` does not run a script-driven entry and ``restore-by-id`` does not run a
-  share-driven one - each kind is given only the commands that run it;
+* an SMB entry (``source.backup_share``) is not run since 2.2.0 (1.596) - it is named as such and
+  given no line, since every line would be refused;
 * ``/spbot_backup`` names no job, so on an entry with two jobs it runs both - said, beside the CLI
   line that runs one;
 * ``backup --force`` never runs an inactive job - said before the line, not found out after it;
 * a line is written for the node it is typed on, and for the master that reaches the worker.
 
 So the lines are built by ``lib.backup_runbook`` from what the entry states, and held here to the
-parsers that will read them: ``backup_restore.cli`` for the command, ``control.cli`` for the
+parsers that will read them (the assistant's ``backup_runbook`` tool that answered them went with its own
+tools in 2.6.0.5 - the operator, 2026-12-19: *drop the separate tools, keep the common MCP*; its guide now has
+it read the entry and AGENTS.md): ``backup_restore.cli`` for the command, ``control.cli`` for the
 master's ``worker-run`` form, and the bot's own parameter patterns for the Telegram command.
 The estate below is made up (documentation addresses); it has one entry of every kind the sheet
 names: the store's FULL, a SQL Server FULL, DIFF and LOG, a Windows server read over SSH and over
@@ -30,15 +32,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from conftest import whole
 
+from dbabrain.lib import json_io
 from dbabrain.backup_restore import cli as backup_cli
 from dbabrain.backup_restore import config as backup_config
 from dbabrain.control import cli as control_cli
-from dbabrain.db.backend import StoreTarget
-from dbabrain.lib import ai_assist as A
 from dbabrain.lib import backup_runbook as R
 from dbabrain.lib.restore import kind as restore_kind
-from dbabrain.telegram import ai_tools as T
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 #: The bot commands every node is seeded with: the runbook finds the ones that run a backup or a
@@ -56,7 +57,7 @@ NOW = datetime(2026, 11, 11, 14, 20, tzinfo=timezone(timedelta(hours=7)))
 
 NIGHT = {"from_hour": 1, "to_hour": 5, "repeat_interval": 72000, "retry_interval": 3600, "timeout": 7200}
 NOTIFY = {"logging_on_run": {"enabled": True, "telegram_chat": "backup", "chat_id": ""},
-          "alert_on_error": {"enabled": True, "telegram_chat": "backup", "chat_id": ""}}
+          "alert_on_warning": {"enabled": True, "telegram_chat": "backup", "chat_id": ""}, "alert_on_error": {"enabled": True, "telegram_chat": "backup", "chat_id": ""}}
 NO_REPOSITORY = {"offload_enabled": False, "offload_server_id": "", "offload_folder": ""}
 
 
@@ -69,12 +70,18 @@ def _repository(**changes) -> dict:
 
 
 def _job(name: str, level: str = "", *, script: str, window: dict | None = None, **more) -> dict:
-    return {"job": name, "active": True, "script": script, "time_window": window or NIGHT, "notify": NOTIFY,
-            "databases": [], "all_databases": True, **({"env": {"BACKUP_LEVEL": level}} if level else {}), **more}
+    return whole("backup_job", {
+        "job": name, "active": True, "script": script, "time_window": window or NIGHT, "notify": NOTIFY,
+        "databases": [], "all_databases": True, **({"env": {"BACKUP_LEVEL": level}} if level else {}), **more})
+
+
+def _whole(object_name: str, records: list[dict]) -> list[dict]:
+    """Each record whole, as the node's reader keeps it (P4) - the test's own fields kept."""
+    return [whole(object_name, record) for record in records]
 
 
 ESTATE = {"backup_restore": {
-    "backups": [
+    "backups": _whole("backup_entry", [
         # The store's FULL: a weekly baseline and a daily incremental in one entry, encrypted on its
         # way to the repository and released at the source.
         {"backup_id": "ACME_STORE_PG", "active": True, "db_type": "postgresql", "server_id": STORE,
@@ -108,21 +115,21 @@ ESTATE = {"backup_restore": {
         {"backup_id": "ACME_OLD_ORA", "active": False, "db_type": "oracle", "server_id": OTHER_PROD,
          "backup_dir": "/opt/orabackup", "cleanup_retention": 691200,
          "jobs": [_job("database", "0", script="assets/backup/oracle/rman_database.sh")], **NO_REPOSITORY},
-    ],
+    ]),
     "restores": [
         # Script-driven, from the server's own folder.
-        {"restore_id": "ACME_STORE_TO_LAB", "db_type": "postgresql", "active": True, "server_id": STORE,
+        whole("restore_entry", {"restore_id": "ACME_STORE_TO_LAB", "db_type": "postgresql", "active": True, "server_id": STORE,
          "target_server_id": LAB, "target_container": "PG_LAB", "backup_dir": "/opt/pgbackup/dbops",
          "target_backup_dir": "/opt/restore/acme_store", "script": "assets/backup/postgresql/pg_restore_drill.sh",
          "cleanup_retention": 691200, "time_window": NIGHT, "notify": NOTIFY, "action": "restore",
-         "restore_from": "server"},
+         "restore_from": "server", "overwrite_existing": False}),
         # Script-driven, from the repository's proven copies.
-        {"restore_id": "ACME_STORE_FROM_REPO", "db_type": "postgresql", "active": True, "server_id": STORE,
+        whole("restore_entry", {"restore_id": "ACME_STORE_FROM_REPO", "db_type": "postgresql", "active": True, "server_id": STORE,
          "target_server_id": LAB, "target_container": "PG_LAB2", "backup_dir": "/opt/pgbackup/dbops",
          "target_backup_dir": "/opt/restore/acme_store_repo", "script": "assets/backup/postgresql/pg_restore_drill.sh",
          "cleanup_retention": 691200, "time_window": NIGHT, "notify": NOTIFY, "action": "restore",
-         "restore_from": "repository"},
-        # Share-driven: SQL Server from the backup share, database by database.
+         "restore_from": "repository", "overwrite_existing": False}),
+        # An SMB entry, not run since 2.2.0 (1.596): named, never given a line.
         {"restore_id": "ACME_APPDB_TO_DRILL", "active": True, "server_id": WINDOWS, "target_server_id": LAB,
          "overwrite_existing": True, "cleanup_retention": 86400, "time_window": NIGHT, "notify": NOTIFY,
          "source": {"backup_share": "\\\\192.0.2.10\\SQLBK\\APPDB"},
@@ -130,16 +137,17 @@ ESTATE = {"backup_restore": {
          "database_mappings": [{"source_database": "APPDB", "target_database": "APPDB_DRILL"}],
          "action": "restore", "restore_from": "server"},
         # Mis-aimed: its target is a production instance and the entry does not allow one.
-        {"restore_id": "ACME_APPDB_ONTO_PROD", "db_type": "sqlserver", "active": True, "server_id": WINDOWS,
+        whole("restore_entry", {"restore_id": "ACME_APPDB_ONTO_PROD", "db_type": "sqlserver", "active": True, "server_id": WINDOWS,
          "target_server_id": OTHER_PROD, "target_container": "MSSQL_PROD", "backup_dir": "/var/opt/mssql/backup",
          "target_backup_dir": "/opt/restore/appdb", "script": "assets/backup/sqlserver/mssql_restore_drill.sh",
          "cleanup_retention": 86400, "time_window": NIGHT, "notify": NOTIFY, "action": "restore",
-         "restore_from": "server"},
+         "restore_from": "server", "overwrite_existing": False}),
         # In place: the target is a second container on the source's own host.
-        {"restore_id": "ACME_ORA_IN_PLACE", "db_type": "oracle", "active": False, "server_id": OTHER_PROD,
+        whole("restore_entry", {"restore_id": "ACME_ORA_IN_PLACE", "db_type": "oracle", "active": False, "server_id": OTHER_PROD,
          "target_server_id": OTHER_PROD, "target_container": "ORA_DRILL", "backup_dir": "/opt/orabackup",
          "script": "assets/backup/oracle/rman_restore_drill.sh", "cleanup_retention": 691200,
-         "time_window": NIGHT, "notify": NOTIFY, "action": "restore", "restore_from": "server"},
+         "time_window": NIGHT, "notify": NOTIFY, "action": "restore", "restore_from": "server",
+         "overwrite_existing": False}),
     ],
 }}
 
@@ -243,7 +251,7 @@ def test_every_line_of_a_restore_entry_is_one_the_cli_takes_and_names_that_entry
                 assert request["restore_id"] == restore_id
                 assert bool(request.get("dry_run")) is (step["kind"] == "dry_run")
             else:
-                assert args.command in ("restore-workflow", "restore-latest") and args.restore_id == restore_id
+                assert args.command == "restore-workflow" and args.restore_id == restore_id
                 assert args.dry_run is (step["kind"] == "dry_run")
             assert args.config == "config.json"
         assert parsed or "cli_not_written" in step, step["step"]
@@ -255,9 +263,9 @@ def test_the_point_in_time_line_carries_the_moment_as_one_argument():
     assert _parsed(step["cli"], WORKER).point_in_time == R.MOMENT_PLACEHOLDER
     assert R.MOMENT_PLACEHOLDER in step["fill_in"], "the one thing the reader fills in is named"
     # ... and the form asked for is the one the CLI reads a moment in.
-    from dbabrain.backup_restore.restore_database import parse_point_in_time
+    from dbabrain.lib.restore.moment import stored_moment
 
-    assert parse_point_in_time("2026-11-11 02:30:00 +07:00") is not None
+    assert stored_moment("2026-11-11 02:30:00 +07:00")
     assert re.fullmatch(r"YYYY-MM-DD HH:MM:SS \+HH:MM", R.MOMENT_PLACEHOLDER)
 
 
@@ -306,15 +314,18 @@ def test_each_kind_of_restore_entry_is_given_only_the_commands_that_run_it():
         return {_parsed(step["cli"], WORKER).command for step in _restore(restore_id)["steps"] if "cli" in step}
 
     assert commands("ACME_STORE_TO_LAB") == {"restore-by-id", "restore-workflow"}
-    assert commands("ACME_APPDB_TO_DRILL") == {"restore-workflow", "restore-latest"}
-    assert "restore-latest refuses it" in _restore("ACME_STORE_TO_LAB")["entry_kind"]
-    assert "restore-by-id refuses it" in _restore("ACME_APPDB_TO_DRILL")["entry_kind"]
+    assert commands("ACME_APPDB_TO_DRILL") == set(), "an SMB entry is not run: no line would run it"
+    assert _restore("ACME_STORE_TO_LAB")["entry_kind"].startswith("script-driven")
+    retired = _restore("ACME_APPDB_TO_DRILL")
+    assert "not run since 2.2" in retired["entry_kind"] and "ACME_APPDB_TO_DRILL" in retired["not_run"]
     # The rule that tells the two apart is the app's own, in one place.
     assert backup_config.is_script_restore is restore_kind.is_script_restore
 
 
 def test_the_dry_run_comes_before_the_run_it_rehearses():
     for runbook in [_backup(item) for item in BACKUP_IDS] + [_restore(item) for item in RESTORE_IDS]:
+        if not runbook["steps"]:  # an SMB entry: not run, so nothing to rehearse
+            continue
         kinds = [step["kind"] for step in runbook["steps"]]
         assert kinds[0] == "dry_run", runbook.get("backup_id") or runbook.get("restore_id")
         assert kinds.index("dry_run") < kinds.index("run")
@@ -415,7 +426,7 @@ def test_a_restore_says_where_it_reads_what_it_replaces_and_what_can_refuse_it()
     assert server["reads"] == f"the backup folder of {STORE}" and server["restore_from"] == "server"
     run = _step(server, "Restore to the newest backup")
     assert f"RESTORES the whole cluster onto {LAB} (container PG_LAB)" in run["touches"]
-    # A whole-instance restore whose entry does not state the word (0.39.0, 1.362): it replaces nothing
+    # A whole-instance restore whose entry does not say yes (0.39.0, 1.362): it replaces nothing
     # that holds user data - it said REPLACED whatever the entry stated, and the step never asked.
     assert "refused when the target instance already holds user data (overwrite_existing is not true)" in run["touches"]
     assert "/opt/restore/acme_store" in run["touches"]
@@ -425,12 +436,9 @@ def test_a_restore_says_where_it_reads_what_it_replaces_and_what_can_refuse_it()
     repository = _restore("ACME_STORE_FROM_REPO")
     assert repository["restore_from"] == "repository" and "repository's proven copies" in repository["reads"]
     assert any("only the copies an offload proved" in guard for guard in repository["guards"])
-    share = _restore("ACME_APPDB_TO_DRILL")
-    assert share["reads"] == "the share \\\\192.0.2.10\\SQLBK\\APPDB" and share["databases"] == "APPDB -> APPDB_DRILL"
-    assert "in any state, is REPLACED (overwrite_existing is true)" in _step(share, "Restore to the newest backup")["touches"]
+    onto = _restore("ACME_APPDB_ONTO_PROD")
     assert any("a database in any state - is refused unless the entry states overwrite_existing" in guard
-               for guard in share["guards"])
-    assert any("takes no run claim" in guard for guard in share["guards"])
+               for guard in onto["guards"])
 
 
 def test_a_restore_aimed_at_production_is_said_to_be_refused():
@@ -493,22 +501,18 @@ def test_the_answer_says_how_to_read_its_lines_on_this_node():
     assert "was not read" in unknown["cli"]
 
 
-def test_no_line_carries_the_passphrase_or_a_placeholder_for_it(tmp_path):
-    """Every tool result passes through the secret redactor, which takes whatever follows a key
-    flag for a key. A placeholder there came out as `--key-base64 *** passphrase>"` - a line that
-    could not be typed. So no line names a key: each reads `DBABRAIN_SECRET_KEY`, and what the
-    model is given is, character for character, what was built."""
-    context = _context(tmp_path, node_role="master")
-    (tmp_path / "config.json").write_text(json.dumps({"worker": [{"host": "192.0.2.115"}]}), encoding="utf-8")
+def test_no_line_carries_the_passphrase_or_a_placeholder_for_it():
+    """A secret redactor takes whatever follows a key flag for a key: a placeholder there came out as
+    `--key-base64 *** passphrase>"` - a line that could not be typed. So no line names a key: each reads
+    `DBABRAIN_SECRET_KEY`, and redacting what was built changes nothing."""
+    from dbabrain.lib.redaction import Redactor
+
+    master = R.node_form({"install": "pip", "shell": "bash", "runtime": "docker", "python": "/usr/local/bin/python"},
+                         node_role="master", has_worker=True)
     for asked in ([{"backup_id": item} for item in BACKUP_IDS] + [{"restore_id": item} for item in RESTORE_IDS]):
-        output = T.run_tool(context, "backup_runbook", asked)
-        assert "***" not in output.content and "--key" not in output.content, asked
-        given = json.loads(output.content)
-        node = R.node_form(context.environment, node_role="master", has_worker=True)
-        built = R.for_asker(R.build(ESTATE, node=node, twins=TWINS, environments=ENVIRONMENTS, now=NOW,
-                                    report_base="http://192.0.2.115:8080/report_dba/", **asked), asker_level=100,
-                            may_run=lambda level: level <= 100 and level >= 0)
-        assert given == built, "the redactor changed nothing: there was nothing secret-shaped to change"
+        built = json.dumps(R.build(ESTATE, node=master, twins=TWINS, environments=ENVIRONMENTS, now=NOW, **asked))
+        assert "--key" not in built, asked
+        assert Redactor({"STORE_REF": "stored-value-kept-out-41"})(built) == built, asked
 
 
 def test_inline_json_is_written_for_bash_only():
@@ -561,85 +565,13 @@ def test_a_name_nothing_carries_is_answered_with_the_names_that_are_close():
 # --------------------------------------------------------------------------- #
 # The tool the model calls
 # --------------------------------------------------------------------------- #
-def _context(tmp_path: Path, *, level: int = 100, operator: bool = False, node_role: str = "worker",
-             **settings) -> T.ToolContext:
-    data = tmp_path / "data"
-    data.mkdir(exist_ok=True)
-    (data / "restore_config.json").write_text(json.dumps(ESTATE), encoding="utf-8")
-    (data / "telegram_support_commands.json").write_text(json.dumps(SHIPPED_COMMANDS), encoding="utf-8")
-    (data / "telegram_users.json").write_text(json.dumps({"telegram_users": [
-        {"user_id": "1", "user_type": level, "active": True}]}), encoding="utf-8")
-    (data / "db_instances.json").write_text(json.dumps({"db_instances": [
-        {"server_id": server_id, "environment": environment} for server_id, environment in ENVIRONMENTS.items()]}),
-        encoding="utf-8")
-    (data / "reports_config.json").write_text(json.dumps({"report_base_url": "http://192.0.2.115:8080/report_dba"}),
-                                              encoding="utf-8")
-    parsed = A.parse_ai_assist({**A.shipped_document(), **settings})
-    return T.ToolContext(
-        settings=parsed, store_target=StoreTarget.coerce(str(tmp_path / "store.sqlite")), tool_root=tmp_path,
-        commands_path=data / "telegram_support_commands.json", users_path=data / "telegram_users.json",
-        asker_user_id="1", data_dir=data, node_role=node_role, now_local=NOW, asker_is_operator=operator,
-        environment={"install": "pip", "shell": "bash", "runtime": "docker", "python": "/usr/local/bin/python"},
-        redact=T.Redactor({"STORE_REF": "stored-value-kept-out-41"}))
-
-
-def test_the_tool_reads_this_nodes_files_and_answers_the_runbook(tmp_path):
-    context = _context(tmp_path)
-    assert "backup_runbook" in [tool["name"] for tool in T.tool_definitions(context.settings)]
-    output = T.run_tool(context, "backup_runbook", {"backup_id": "ACME_STORE_PG"})
-    assert not output.is_error and output.row_count == 1
-    answer = json.loads(output.content)
-    runbook = answer["backups"][0]
-    assert runbook["server_environment"] == "production", "the inventory's word for the server"
-    assert answer["asker"]["telegram_level"] == 100
-    assert _step(runbook, "Run job database now")["cli"].startswith("dbabrain backup-restore backup")
-    assert "http://192.0.2.115:8080/report_dba/backup.html" in " ".join(runbook["watch"])
-    index = json.loads(T.run_tool(context, "backup_runbook", {}).content)
-    assert len(index["backups"]) == 5 and len(index["restores"]) == 5
-
-
-def test_the_tool_is_switched_off_by_its_own_field(tmp_path):
-    context = _context(tmp_path, backup_runbook_enabled=False)
-    assert "backup_runbook" not in [tool["name"] for tool in T.tool_definitions(context.settings)]
-    assert T.run_tool(context, "backup_runbook", {"backup_id": "ACME_STORE_PG"}).is_error
-
-
-def test_a_node_with_nothing_configured_answers_that_and_does_not_fail(tmp_path):
-    context = _context(tmp_path)
-    (tmp_path / "data" / "restore_config.json").unlink()
-    (tmp_path / "data" / "telegram_support_commands.json").unlink()
-    answer = json.loads(T.run_tool(context, "backup_runbook", {}).content)
-    assert answer["backups"] == [] and answer["restores"] == []
-    missing = json.loads(T.run_tool(context, "backup_runbook", {"backup_id": "ACME_STORE_PG"}).content)
-    assert missing["backups"] == [] and "backup_id" in missing["not_found"]
-
-
-def test_a_server_with_more_entries_than_one_answer_holds_is_listed_by_id(tmp_path):
-    """Cut in the middle, a runbook is a line without its warning."""
-    context = _context(tmp_path, tool_result_max_chars=4000)
-    answer = json.loads(T.run_tool(context, "backup_runbook", {"server_id": WINDOWS}).content)
-    assert [item["backup_id"] for item in answer["backups"]] == ["ACME_APPDB_FULL", "ACME_APPDB_DIFF", "ACME_APPDB_LOG"]
-    assert "steps" not in json.dumps(answer) and "name one backup_id or restore_id" in answer["next"]
-    # One entry is given whole whatever its size: there is nothing shorter to say.
-    assert "steps" in T.run_tool(context, "backup_runbook", {"backup_id": "ACME_APPDB_FULL"}).content
-
-
-def test_the_master_is_told_the_worker_form_when_its_config_names_a_worker(tmp_path):
-    context = _context(tmp_path, node_role="master")
-    single = json.loads(T.run_tool(context, "backup_runbook", {"backup_id": "ACME_APPDB_LOG"}).content)
-    assert "from_master" not in single["node"], "no worker in config.json: one machine does everything"
-    (tmp_path / "config.json").write_text(json.dumps({"worker": [{"host": "192.0.2.115", "user": "dba_user"}]}),
-                                          encoding="utf-8")
-    master = json.loads(T.run_tool(context, "backup_runbook", {"backup_id": "ACME_APPDB_LOG"}).content)
-    assert "from_master" in master["node"] and "from_master" in master["backups"][0]["steps"][0]
-
-
-def test_the_guide_tells_the_model_to_answer_from_the_runbook():
+def test_the_guide_has_the_model_read_the_entry_and_never_write_a_line_from_memory():
+    """2.6.0.5: no tool builds the runbook for the assistant now - its guide sends it to the entry and AGENTS.md."""
     from dbabrain.telegram import ai_assist as job
 
     guide = job.GUIDE_PATH.read_text(encoding="utf-8")
     section = guide[guide.index("## Running a backup or a restore by hand"):guide.index("## A new install")]
-    for needed in ("call `backup_runbook`", "a line written from memory is a guess", "the dry run, then",
-                   "backup, copy to the repository,", "verify, encrypt, verify, delete at the source",
-                   "Copy a line character for character", "Never write the", "where to watch it"):
+    for needed in ("read the entry first", "`data/restore_config.json`", "`read-config-reference`", "`read-guide`",
+                   "A line written from memory is a guess", "The dry run", "where to watch it"):
         assert needed in section, needed
+    assert "backup_runbook" not in guide

@@ -52,12 +52,14 @@ def test_both_use_the_same_directory_layout(scripts, flavour):
 
 @pytest.mark.parametrize("flavour", ["bash", "ps1"])
 def test_both_print_the_same_receipt(scripts, flavour):
-    """`RESULT=ok` is what dbabrain.common.backup checks for. A script that exits 0 without it is
-    reported as a failure, so a script that never prints it can never succeed."""
+    """A `{"result": {"status": "ok" ...}}` line is what dbabrain.common.backup checks for (a JSON line
+    since 2.2, 1.620). A script that exits 0 without it is reported as a failure, so a script that never
+    prints it can never succeed."""
     text = scripts[flavour]
 
-    assert "RESULT=ok" in text
-    assert "RESULT=error" in text, "a refusal says so in the same vocabulary"
+    assert '{"result":{"status":"ok","level":' in text
+    assert '{"result":{"status":"error","reason":' in text, "a refusal says so in the same object"
+    assert '"databases":[' in text and '"encrypted":' in text
 
 
 @pytest.mark.parametrize("flavour", ["bash", "ps1"])

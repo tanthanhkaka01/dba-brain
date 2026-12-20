@@ -71,9 +71,17 @@ def test_a_withheld_test_names_something_real_and_says_why(name: str):
         pytest.skip(f"{name} is withheld and absent - this is the exported tree, not the source")
 
 
-def test_the_only_withheld_test_is_the_one_for_a_payload_that_never_ships():
-    """A tripwire, not a rule: withhold another and this fails, which is the moment to explain it."""
-    assert sorted(PRIVATE_TESTS) == ["test_legacy_oracle_tool_is_python2_safe.py"], (
+def test_the_only_withheld_tests_are_the_ones_for_code_that_never_ships():
+    """A tripwire, not a rule: withhold another and this fails, which is the moment to explain it.
+
+    The second one tests ``connector/compare_builds.py`` (2.4.0.1): the export drops a test by the
+    private ``dbabrain`` package it imports, and ``connector`` is a private top-level folder, not a
+    package of ``dbabrain`` - so without its name here the public tree would fail to collect it.
+    """
+    assert sorted(PRIVATE_TESTS) == [
+        "test_legacy_oracle_tool_is_python2_safe.py",
+        "test_the_master_compares_each_stated_build_with_pypi.py",
+    ], (
         "the withheld-test list changed. If that is deliberate, say why here — a test that does "
         "not ship is a check the public tree cannot re-run.")
 

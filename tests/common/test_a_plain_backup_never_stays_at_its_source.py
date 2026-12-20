@@ -215,8 +215,11 @@ def _estate_entries() -> list[dict]:
     return [e for e in json.loads(path.read_text(encoding="utf-8"))["backup_restore"]["backups"] if e.get("active")]
 
 
-def _not_stating(field: str) -> list[str]:
-    return [f"{e['backup_id']}: {field} is {e.get(field)!r}" for e in _estate_entries() if e.get(field) is not True]
+def _not_stating(field: str, *, every: bool = False) -> list[str]:
+    """Each active entry whose ``field`` is not true; ``every``: one line per entry, empty where it is."""
+    lines = [f"{e['backup_id']}: {field} is {e.get(field)!r}" if e.get(field) is not True else ""
+             for e in _estate_entries()]
+    return lines if every else [line for line in lines if line]
 
 
 def test_every_active_backup_entry_offloads_its_files_to_the_repository():
@@ -229,9 +232,25 @@ def test_every_active_backup_entry_encrypts_its_repository_copies():
     assert not broken, "a backup kept plain on the repository:\n" + "\n".join(broken)
 
 
+def _rman(entry: dict) -> bool:
+    """An Oracle entry RMAN backs up - any but an export (exp / expdp): RMAN owns its pieces, so they are
+    released by RMAN's own DELETE OBSOLETE, never by file (lib.offload refuses offload_delete_source there)."""
+    method = str(entry.get("oracle_backup_method") or "").strip().lower()
+    return str(entry.get("db_type") or "").lower() == "oracle" and method not in O.EXPORT_METHODS
+
+
 def test_every_active_backup_entry_releases_its_catalogued_files_at_the_source():
-    broken = _not_stating("offload_delete_source")
+    # Every entry but RMAN's (2.2, 1.621): asked of A1A_ORA_RAC01_PRIDB_DB, true there was refused by the
+    # loader, and every backup pass on the worker failed on it from 2026-12-15 14:40Z until it was set back.
+    broken = [line for line, entry in zip(_not_stating("offload_delete_source", every=True), _estate_entries())
+              if line and not _rman(entry)]
     assert not broken, "a plain backup would stay where anyone on its server can read it:\n" + "\n".join(broken)
+
+
+def test_no_active_rman_entry_releases_its_pieces_by_file():
+    broken = [e["backup_id"] for e in _estate_entries() if _rman(e) and e.get("offload_delete_source") is True]
+    assert not broken, "RMAN owns these pieces - the loader refuses the entry, and every backup pass with it:\n" + \
+        "\n".join(broken)
 
 
 def test_every_active_entry_is_reached_where_its_release_can_run():

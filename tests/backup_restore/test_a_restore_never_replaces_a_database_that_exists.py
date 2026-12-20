@@ -27,7 +27,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import landing_of, patch_restore
+from conftest import landing_of, whole
 
 from dbabrain.backup_restore import restore_by_id
 from dbabrain.backup_restore.restore_script import load_script_restores
@@ -98,18 +98,6 @@ def test_only_a_full_is_guarded_and_whatever_replace_says():
     assert "@dbabrainFoundState" in _full(replace=False)
 
 
-def test_the_drill_entry_s_word_reaches_the_restore(monkeypatch):
-    from dbabrain.backup_restore import restore_database
-
-    config = SimpleNamespace(overwrite_existing=True)
-    candidate = SimpleNamespace(restore_database_name="HR", restore_data_file_on_vm="d", restore_log_file_on_vm="l")
-    patch_restore(monkeypatch, "_target_path_str", lambda path, cfg: str(path))
-
-    fields = restore_database._restore_step("full", candidate, config, path="/in/hr.bak")
-
-    assert fields["overwrite_existing"] is True
-
-
 def _entry(**over) -> dict:
     entry = {"restore_id": "LAB_TO_LAB", "db_type": "sqlserver", "server_id": "SRC",
              "target_server_id": "TGT", "backup_dir": "/out", "script": "sqlserver",
@@ -117,22 +105,30 @@ def _entry(**over) -> dict:
              "cleanup_retention": 86400, "time_window": {"from_hour": 0, "to_hour": 23},
              "env": {"MSSQL_USER": "sa"}}   # stated: an entry without it is refused (rules R50)
     entry.update(over)
+    entry = whole("restore_entry", entry)
+    if "overwrite_existing" not in over:
+        entry.pop("overwrite_existing")   # the example's true is not this test's word
     return entry
 
 
-def _load(tmp_path, entry: dict):
+def _jobs(tmp_path, entry: dict):
     path = tmp_path / "restore_config.json"
     path.write_text(json.dumps({"backup_restore": {"restores": [entry]}}), encoding="utf-8")
-    return load_script_restores(path)[0]
+    return load_script_restores(path)
+
+
+def _load(tmp_path, entry: dict):
+    return _jobs(tmp_path, entry)[0]
 
 
 def test_a_script_entry_reads_the_field_and_defaults_to_refusing(tmp_path):
     assert _load(tmp_path, _entry(overwrite_existing=True)).overwrite_existing is True
-    # Stating none - or something that is not true or false - is no statement (0.39.0, 1.362): the
-    # entry is refused inside its own run (test_overwriting_a_database_is_stated_on_every_entry.py).
     assert _load(tmp_path, _entry(overwrite_existing=False)).overwrite_existing is False
-    assert _load(tmp_path, _entry()).overwrite_existing is None
-    assert _load(tmp_path, _entry(overwrite_existing="yes")).overwrite_existing is None
+    # Stating none - or something that is not true or false - is no statement (0.39.0, 1.362). It was
+    # loaded and refused inside its own run; since P4 the entry's model leaves it out of the file, by name.
+    assert "overwrite_existing: Field required" in _jobs(tmp_path, _entry()).unusable["LAB_TO_LAB"]
+    assert "overwrite_existing: Input should be a valid boolean" in _jobs(
+        tmp_path, _entry(overwrite_existing="yes")).unusable["LAB_TO_LAB"]
 
 
 @pytest.fixture
@@ -144,7 +140,8 @@ def planned(monkeypatch):
         monkeypatch.setattr(restore_by_id, "_sqlserver_port", lambda j, **_: 1433)
         monkeypatch.setattr(restore_by_id, "_secret", lambda ref, secrets, where: "pw")
         monkeypatch.setattr(restore_by_id, "_list_backup_files", lambda request: {
-            "files": [{"path": "/in/DB/FULL/f.bak", "database_name": "DB", "kind": "full"}]
+            "files": [{"path": "/in/DB/FULL/f.bak", "database_name": "DB", "kind": "full", "first_lsn": 100,
+                       "last_lsn": 200, "checkpoint_lsn": 150}]
             if "full" in request.get("kinds", []) else [], "newest_finished_at": "2026-10-01T00:00:00Z"})
         return restore_by_id._plan_sqlserver(job, {}, point_in_time="", host={"host": "h"}, data_dir=None)
     return plan

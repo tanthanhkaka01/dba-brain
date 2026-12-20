@@ -17,9 +17,15 @@ it.
 ## Install with pip
 
 ```bash
-python -m venv .venv
+python -m venv .venv                             # Windows: py -m venv .venv
 .venv/bin/pip install 'dbabrain[postgres]'       # Windows: .venv\Scripts\pip
+. .venv/bin/activate                             # Windows PowerShell: .venv\Scripts\Activate.ps1
 ```
+
+The `dbabrain` commands below run in that activated venv. Without it `dbabrain` is not on the PATH -
+or another install's is, and runs instead: `dbabrain --version` (and `where dbabrain` / `which
+dbabrain`) says which one answers. A venv's full path works too: `.venv/bin/dbabrain`,
+`.venv\Scripts\dbabrain.exe`.
 
 From a checkout:
 
@@ -33,6 +39,7 @@ python -m venv .venv
 Check it:
 
 ```bash
+dbabrain --version
 .venv/bin/python -m dbabrain.db.cli --help
 ```
 
@@ -217,51 +224,73 @@ file works in both.
 The five-minute version, against a throwaway PostgreSQL container, is
 [`examples/postgres-quickstart/`](../examples/postgres-quickstart). Against your own estate:
 
-0. **First, a dbabrain key for this node** (1.0.0) - free, an email sign-in on dbabrain.dev.
-   Reports, backup / restore, the SRE commands, `dbabrain mcp connect` and the AI assistant need
-   one; metrics, alerts, SLA and SQL tasks run without it. The assistant then answers through
-   dbabrain.dev (no Anthropic key of yours), walks you through every step below and answers
-   questions about this install; it only reads, and proposes each command for you to run. After
-   step 1 and the passphrase:
+1. **Create a tool root.** In an empty directory, `dbabrain` on its own proves the venv's install runs
+   - it says there is no tool root here yet and names `init` - then `dbabrain init` writes the root — `config.json`,
+   `AGENTS.md`, `secrets/secret_text.json` and every `data/*.json` the toolkit reads — and prints the
+   next steps. Four files arrive
+   complete because they are product data rather than your estate: the whole metric catalogue, the
+   report definitions, the bot commands, and the daemon's schedule. A directory holding `data/` or
+   `config.json` *is* a tool root: stand in it, or point `DBABRAIN_HOME` at it. Do not build one by
+   hand.
 
    ```bash
-   pip install "dbabrain[ai]"
+   dbabrain
+   dbabrain init
+   ```
+2. **Then a dbabrain key for this node, and the assistant** (1.0.0) - free, an email sign-in on
+   dbabrain.dev. The key links the node (`dbabrain mcp connect`); since 2.3 reports, backup / restore, the SRE
+   commands, the MCP tools that change something and the AI assistant need the node's **registration
+   certificate** - its admin runs `dbabrain mcp register` once linked, and again before each certificate ends
+   (14 days at most). Metrics, alerts, SLA and SQL tasks run without either. The assistant then answers
+   through dbabrain.dev (no Anthropic key of yours) and walks you through every step below on this
+   install; it only reads, and proposes each command for you to run:
+
+   ```bash
    export DBABRAIN_SECRET_KEY='<passphrase>'          # PowerShell: $env:DBABRAIN_SECRET_KEY = '<passphrase>'
-   dbabrain key-request                               # open the link it prints, sign in, approve
+   dbabrain key-request '{"server": "https://mcp.dbabrain.dev"}'   # dbabrain.dev's address - no default;
+                                                      # open the link it prints, sign in, approve
+   dbabrain mcp connect                               # link the node with that key
+   dbabrain mcp register @admin.json                  # the certificate: the node and its admin, 14 days
    dbabrain telegram ai-ask "What do I set up next?"
    ```
 
-   `key-request` stores the key in the encrypted store; `dbabrain key-status` says how long it has
-   left and `dbabrain key-renew` gets the next. To answer on your own Anthropic key instead,
-   `dbabrain ai-key` (paste the key; it is not shown) stores it and sets `provider: anthropic` in
-   `data/ai_assist.json` - the dbabrain key is still needed. A script pipes `{"value": "<key>"}` to
-   `dbabrain common ai-key -` instead.
-1. **Create a tool root.** `dbabrain init` writes one — `config.json`, `AGENTS.md`,
-   `secrets/secret_text.json` and every `data/*.json` the toolkit reads — and it prints the next
-   steps. Four of them arrive complete because they are product data rather than your estate:
-   the 108-metric catalogue, the report definitions, the bot commands, and the daemon's schedule. A directory holding `data/` or `config.json` *is* a tool root: stand in it, or point
-   `DBABRAIN_HOME` at it. Do not build one by hand.
-2. **Declare one target and one credential.** `data/db_instances.json` and `data/users.json`.
-3. **Put the password in the secret store.** Write `secrets/secret_text.json`, then
-   `dbabrain encrypt-secret --key-base64 <base64-passphrase>`.
-4. **Check it resolves before it connects.** `dbabrain check-credentials`, then
-   `dbabrain metrics collect --dry-run`.
-5. **Collect.** `dbabrain metrics --key-base64 <base64-passphrase> collect` — the key goes *before*
-   the subcommand.
-6. **Only then schedule anything.** `data/app_commands.json` is already written; trim it to the
+   The passphrase is yours to choose and keep - it opens the encrypted store, and nothing can recover
+   it. `key-request` stores the key there; `dbabrain key-status` says how long it has left and
+   `dbabrain key-renew` gets the next. **One key per email:** a second node asking with the same
+   email replaces the first node's key - copy `DBABRAIN_KEY` across with `secret-set` instead. To
+   answer on your own Anthropic key, `dbabrain ai-key` (paste the key; it is not shown) stores it and
+   sets `provider: anthropic` in `data/ai_assist.json` - the node's registration certificate is still needed.
+3. **Set the clock, before anything is scheduled.** `init` writes UTC:
+   `dbabrain db --config config.json timezone --set <Area/City>`.
+4. **Add one database - one command.** `dbabrain common instance-add @instance.json` writes the
+   inventory record, the login and the encrypted password together (`dbabrain common instance-add
+   --help` lists every field, per engine); delete `instance.json` after, it holds a password. Do not
+   hand-edit `data/db_instances.json`, `data/users.json` and `secrets/secret_text.json` and then run
+   `encrypt-secret`: that command replaces the whole store with the plaintext file, so once
+   `key-request`, `instance-add` or `secret-set` has put a secret in the store it refuses - the file
+   does not hold that secret.
+5. **Check it before trusting it.** `dbabrain check-credentials` (every target has a login; connects
+   to nothing), `dbabrain common check-secret '{}'` (each login really signs in), then
+   `dbabrain metrics collect --dry-run` (what would run; connects to nothing).
+6. **Collect, and read the result.** `dbabrain metrics collect`, then `dbabrain metrics
+   summary-latest` - both read the passphrase from `DBABRAIN_SECRET_KEY`, never from the command line.
+7. **Only then schedule anything.** `data/app_commands.json` is already written; trim it to the
    apps you actually run, then start the daemon. It runs the same commands you just ran by hand,
    with its own interpreter — so a venv install schedules the Python it was installed into.
 
 **Step by step, with what to assert after each one: [`first_run.md`](./first_run.md).**
 
-Steps 3 to 5 are the loop worth repeating per target. A scheduler started before a manual run has
+Steps 4 to 6 are the loop worth repeating per target. A scheduler started before a manual run has
 succeeded turns a configuration mistake into an intermittent one.
 
 ### If another machine already runs this estate
 
-Do not repeat steps 1 to 3 by hand. On the machine that already works, `dbabrain export-data
-prod-bundle.json` writes its whole configuration to one file; here, `dbabrain import-data
-prod-bundle.json` applies it, and this machine runs the same estate. The secret store crosses as
+Do not repeat steps 3 and 4 by hand. On the machine that already works,
+`dbabrain export-data '{"bundle": "prod-bundle.json"}'` writes its whole configuration to one file;
+here, `dbabrain import-data '{"bundle": "prod-bundle.json", "plan_only": true}'` says what would change,
+and `dbabrain import-data '{"bundle": "prod-bundle.json", "force": true}'` applies it, and this machine
+runs the same estate (both take one JSON object since 0.24.0 - in PowerShell, put it in a file and pass
+`@request.json`). The secret store crosses as
 ciphertext, so the only thing you still have to supply is the passphrase — set `DBABRAIN_SECRET_KEY`
 and confirm with `dbabrain check-credentials`. Full detail, and what import refuses to do, in
 [`docs/configuration.md` §9](./configuration.md#9-moving-a-whole-estate-to-another-machine).

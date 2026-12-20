@@ -116,5 +116,32 @@ def emit(result: dict[str, Any]) -> int:
     ``json.loads``, so the whitespace costs nothing; ``indent=1`` is what those commands and
     ``cli_catalog`` already printed before they shared this one.
     """
+    result = held_to_its_answer(result)
     print(json.dumps(result, ensure_ascii=False, default=str, indent=1))
     return exit_code(result)
+
+
+def held_to_its_answer(result: dict[str, Any]) -> dict[str, Any]:
+    """``result``, or - when its ``data`` breaks the answer object its command declares - the failure of that command.
+
+    Since 2.2 (plan ``audits/20261216_plan_pydantic_models_in_out.md`` P2; the operator, 2026-12-16: *every output a
+    model, no fallback*): a successful answer is printed only as its command's strict model (``lib.models``). One
+    that breaks it - a count where a list is declared, an undeclared key - is a defect of the command, answered as
+    ``internal`` with every field named, never handed to a caller that would read it. A failure's ``data`` is what
+    the command got to, and is not held to the answer of a success.
+    """
+    if not result.get("success"):
+        return result
+    operation = str(result.get("operation") or "")
+    from dbabrain.lib import models
+
+    name = models.COMMAND_ANSWERS.get(operation)
+    if not name:
+        return result
+    from dbabrain.lib import model_rules
+
+    found = model_rules.problems(name, result.get("data"), where=f"{operation} answer")
+    if not found:
+        return result
+    return fail(operation, f"{operation}'s answer does not match {name}: " + "; ".join(
+        f"{finding['field']}: {finding['detail']}" for finding in found), kind=errors.KIND_INTERNAL)

@@ -153,3 +153,208 @@ def render_transport_stub(reference: list[dict[str, Any]]) -> str:
         parts.append(f"@overload\ndef {function}(command: str, request: dict[str, Any], {keywords}) "
                      f"-> {fallback}: ...")
     return "\n\n".join(parts) + "\n"
+
+
+# --- The run-time half (2.2): one strict pydantic model per object -------------------------------------------------
+
+MODELS_HEADER = '''# A field names the model of its child object, which is built later by its own factory: the name is found in this
+# module's namespace when the class builds (model_rules.Models), never at import - so it is undefined to a linter.
+# ruff: noqa: F821
+"""Every shared object as a strict pydantic model - GENERATED, do not edit.
+
+Rendered from ``shared_config_objects.json`` by ``dbabrain.lib.request_types.render_models`` and held to it by
+``tests/lib/test_the_models_are_the_reference_rendered.py``. Change the reference, then write this file again with
+``python -m dbabrain.control.cli request-types --write``. What the models share - strict, closed, failing by
+name, and the readings they deliberately leave out - is ``dbabrain.lib.model_rules``.
+
+``MODELS`` maps each object's name in the reference to its class, built the first time it is asked for;
+``COMMAND_REQUESTS`` / ``COMMAND_ANSWERS`` name each ``common.cli`` command's request and answer objects.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from typing import Annotated, Any, Literal
+
+from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr
+
+from dbabrain.lib.model_rules import NOT_BLANK, UNIQUE, Declared, Models, checked_by, map_of
+'''
+
+#: Names a field cannot have as a Python attribute of a model: it is renamed and keeps its name as the alias.
+_RESERVED = {"schema", "json", "copy", "dict", "construct", "validate", "fields", "parse_obj", "parse_raw",
+             "parse_file", "from_orm", "update_forward_refs", "object_name", "as_json"}
+
+#: The module-level names the rendered annotations use: a field of one of these names would hide it too.
+_MODULE_NAMES = {"Annotated", "Any", "Literal", "Field", "Callable", "Mapping", "Models", "StrictBool", "StrictFloat", "StrictInt", "StrictStr",
+                 "NOT_BLANK", "UNIQUE", "Declared", "checked_by", "map_of", "MODELS"}
+
+_STRICT = {"string": "StrictStr", "integer": "StrictInt", "number": "StrictFloat", "boolean": "StrictBool"}
+
+
+def model_name(object_name: str) -> str:
+    """``input_run_sql`` -> ``RunSqlRequest``, ``output_run_sql`` -> ``RunSqlAnswer``, ``time_window`` ->
+    ``TimeWindow``."""
+    if object_name.startswith(("input_", "output_")):
+        return type_name(object_name)
+    return "".join(part.capitalize() for part in re.split(r"[^A-Za-z0-9]+", object_name) if part)
+
+
+def _attribute(field: str) -> str:
+    import keyword
+
+    import builtins
+
+    name = re.sub(r"\W", "_", field)
+    # A builtin's name in the class namespace (a field called ``list``) hides it from every annotation after it.
+    if (not name.isidentifier() or keyword.iskeyword(name) or name in _RESERVED or name.startswith(("model_", "_"))
+            or hasattr(builtins, name) or name in _MODULE_NAMES):
+        name = "f_" + name.lstrip("_")
+    return name
+
+
+def _scalar(kind: str, constraint: dict[str, Any], *, item: bool = False) -> str:
+    """The annotation of one value of ``kind`` under ``constraint`` (an array item when ``item``)."""
+    enum = constraint.get("item_enum" if item else "enum")
+    if kind == "string" or (enum and kind in ("", "string")):
+        if enum and not constraint.get("open_enum"):
+            values = [str(v) for v in enum] + ([""] if constraint.get("allow_empty") and not item else [])
+            return "Literal[" + ", ".join(repr(v) for v in values) + "]"
+        if not item and not constraint.get("allow_empty", False):
+            extra = [f"min_length={int(constraint['min_length'])}"] if constraint.get("min_length") else []
+            return "Annotated[StrictStr, NOT_BLANK" + (", Field(" + ", ".join(extra) + ")" if extra else "") + "]"
+        return "StrictStr"
+    if kind in ("integer", "number"):
+        bounds = []
+        if not item and constraint.get("min") is not None:
+            bounds.append(f"ge={constraint['min']!r}")
+        if not item and constraint.get("max") is not None:
+            bounds.append(f"le={constraint['max']!r}")
+        if enum:
+            return "Literal[" + ", ".join(repr(v) for v in enum) + "]"
+        base = _STRICT[kind]
+        return f"Annotated[{base}, Field({', '.join(bounds)})]" if bounds else base
+    if kind == "boolean":
+        return "StrictBool"
+    if kind == "object":
+        return "dict[str, Any]"
+    return "Any"
+
+
+def _annotation(constraint: dict[str, Any], names: set[str]) -> str:
+    kind = str(constraint.get("kind") or "")
+    if kind == "array":
+        item_object = str(constraint.get("item_object") or "")
+        if item_object and item_object in names:
+            inner = model_name(item_object)
+        else:
+            inner = _scalar(str(constraint.get("item_kind") or ""), constraint, item=True)
+        text = f"list[{inner}]"
+        if constraint.get("unique_items"):
+            text = f"Annotated[{text}, UNIQUE]"
+    elif kind == "object":
+        target = str(constraint.get("object") or constraint.get("checked_by") or "")
+        if constraint.get("map_of") and target in names:
+            # A map of the object (P4, Q3: a backup policy's `{FULL|DIFF|LOG: backup_type_rule}`), its keys the
+            # estate's own; a key that documents the map (`note`) is text, named in `map_document_keys`.
+            document_keys = tuple(str(key) for key in constraint.get("map_document_keys") or ())
+            text = (f"Annotated[dict[str, Any], map_of({target!r}, {document_keys!r})]" if document_keys
+                    else f"dict[str, {model_name(target)}]")
+        elif constraint.get("object_checked_by"):
+            text = f"Annotated[dict[str, Any], checked_by({str(constraint['object_checked_by'])!r})]"
+        elif target in names and not constraint.get("free_form"):
+            text = model_name(target)
+        else:
+            # free_form: the keys are the estate's own (a job's env, server_metadata) - a map, not an object.
+            text = "dict[str, Any]"
+    else:
+        text = _scalar(kind, constraint)
+    # A declared second form (``also_accepts``): one window or a window per type, one chat or a list of them.
+    for other in constraint.get("also_accepts") or []:
+        if other == "object" and constraint.get("object_checked_by") and kind != "object":
+            text = (f"{text} | Annotated[dict[str, Any], "
+                    f"checked_by({str(constraint['object_checked_by'])!r})]")
+        elif other == "array":
+            text = f"{text} | list[{text}]"
+        else:
+            # The second form's own closed list (``confirm``: true, or the typed word "yes").
+            text = f"{text} | {_scalar(str(other), {'item_enum': constraint.get('enum')}, item=True)}"
+    if constraint.get("nullable", True):
+        text += " | None"
+    return text
+
+
+def _children(constraint: dict[str, Any], names: set[str]) -> list[str]:
+    """The objects a field's model refers to: built with its parent, before it validates."""
+    found = [str(constraint.get(key) or "") for key in ("object", "item_object", "checked_by")]
+    return [name for name in found if name in names and not constraint.get("free_form")]
+
+
+def render_models(reference: list[dict[str, Any]]) -> str:
+    """The module text of ``lib/models.py``: one class per object, each built the first time it is asked for.
+
+    319 classes built at import cost a ``common.cli`` process (155 ms) another 400 ms; a command asks for two -
+    its request's and its answer's - and each class is made by a factory of its own, with the objects it refers
+    to, when :data:`MODELS` is first asked for it."""
+    names = {str(entry.get("object") or "") for entry in reference}
+    classes: dict[str, str] = {}
+    blocks = [MODELS_HEADER]
+    table: list[str] = []
+    requests: dict[str, str] = {}
+    answers: dict[str, str] = {}
+    for entry in reference:
+        name = str(entry.get("object") or "")
+        cls = model_name(name)
+        if cls in classes.values():
+            raise ValueError(f"two objects render as one class {cls}: {name} and "
+                             f"{next(k for k, v in classes.items() if v == cls)}")
+        classes[name] = cls
+        for command in entry.get("commands") or []:
+            if command != "*" and entry.get("kind") == "input" and name.startswith("input_"):
+                requests[str(command)] = name
+            elif command != "*" and entry.get("kind") == "output" and name.startswith("output_"):
+                answers[str(command)] = name
+        # ``extends``: the object IS another one plus its own fields (instance-add's request is a db_instance
+        # record and a login) - the child named, never its fields copied.
+        base = f"MODELS[{str(entry['extends'])!r}]" if entry.get("extends") else "Declared"
+        lines = [f"def _{cls}() -> type[Declared]:",
+                 f"    class {cls}({base}):" + ("  # type: ignore[misc]" if entry.get("extends") else ""),
+                 f"        {(str(entry.get('one_line') or name).strip() or name)!r}",
+                 "",
+                 f"        object_name = {name!r}"]
+        children: list[str] = []
+        for field in entry.get("fields") or []:
+            field_name = str(field["field"])
+            constraint = field.get("constraint") or {}
+            annotation = _annotation(constraint, names)
+            children += [child for child in _children(constraint, names) if child not in children]
+            attribute = _attribute(field_name)
+            options = [] if attribute == field_name else [f"alias={field_name!r}"]
+            if not field.get("required"):
+                options.insert(0, "default=None")
+            if options == ["default=None"]:
+                lines.append(f"        {attribute}: {annotation} = None")
+            elif options:
+                lines.append(f"        {attribute}: {annotation} = Field({', '.join(options)})")
+            else:
+                lines.append(f"        {attribute}: {annotation}")
+        for key in entry.get("document_keys") or []:
+            # A settings file's own documentation at its root (``notes``, ``schema_version``).
+            if not any(str(f["field"]) == key for f in entry.get("fields") or []):
+                attribute = _attribute(str(key))
+                alias = "" if attribute == key else f", alias={str(key)!r}"
+                lines.append(f"        {attribute}: Any = Field(default=None{alias})")
+        lines.append(f"    return {cls}")
+        blocks.append("\n".join(lines))
+        table.append(f"    {name!r}: ({cls!r}, _{cls}, {tuple(children)!r}),")
+    blocks.append(
+        "#: object name -> (class name, its factory, the objects its fields refer to).\n"
+        "_FACTORIES: dict[str, tuple[str, Callable[[], type[Declared]], tuple[str, ...]]] = {\n"
+        + "\n".join(table) + "\n}\n\n"
+        "#: A command's request object and its answer object - what ``common.cli`` holds each call to.\n"
+        "COMMAND_REQUESTS: dict[str, str] = {\n"
+        + "".join(f"    {command!r}: {requests[command]!r},\n" for command in sorted(requests)) + "}\n"
+        "COMMAND_ANSWERS: dict[str, str] = {\n"
+        + "".join(f"    {command!r}: {answers[command]!r},\n" for command in sorted(answers)) + "}\n\n"
+        "MODELS: Mapping[str, type[Declared]] = Models(_FACTORIES, globals())")
+    return "\n\n\n".join(blocks) + "\n"

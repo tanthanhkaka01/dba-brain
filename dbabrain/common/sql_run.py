@@ -9,9 +9,9 @@ Telegram command, or the CLI into the API untranslated, and the result is JSON-s
       "connection": {...},              // REQUIRED since 0.24.0: the login, complete - db_type,
                                         // host, port, username, password (lib.connection_spec)
       "target": "ACME-192-0-2-115",     // the label the answer carries; nothing is looked up
-      "sql_text": "SELECT TOP 10 * FROM sys.objects",   // or "sql_file": "path/to/query.sql";
-                                        // "sql" is still read, never written
-      "database_name": "SALESDB",       // optional ("database" still read). SQL Server: default is always `master`
+      "sql_text": "SELECT TOP 10 * FROM sys.objects",   // or "sql_file": "path/to/query.sql"
+                                        // (2.2: "sql" and "database" are no longer read - one name each)
+      "database_name": "SALESDB",       // optional. SQL Server: default is always `master`
                                         // (say USE, or name it here). Other engines: default is
                                         // the connection's database.
       "max_rows": 50000,
@@ -260,7 +260,7 @@ class SqlRunRequest:
             # read (rules R09) - the caller states it (dbabrain.lib.data_sources.request_fill).
             raise SqlRunError(NO_CONNECTION.format(what="run-sql"))
 
-        sql = str(payload.get("sql_text") or payload.get("sql") or "").strip()
+        sql = str(payload.get("sql_text") or "").strip()
         sql_file = str(payload.get("sql_file") or "").strip()
         if sql and sql_file:
             raise SqlRunError("Pass either sql or sql_file, not both.")
@@ -287,7 +287,7 @@ class SqlRunRequest:
         return cls(
             target=target,
             sql=sql,
-            database=str(payload.get("database_name") or payload.get("database") or "").strip(),
+            database=str(payload.get("database_name") or "").strip(),
             max_rows=_positive_int(payload.get("max_rows"), DEFAULT_MAX_ROWS, "max_rows"),
             timeout_seconds=_positive_int(
                 payload.get("timeout_seconds"), DEFAULT_TIMEOUT_SECONDS, "timeout_seconds"
@@ -371,7 +371,7 @@ def run_sql(request: Any) -> dict[str, Any]:
     ``request`` is the JSON object documented at the top of this module (a dict, JSON text, or
     an already-parsed :class:`SqlRunRequest`). Returns::
 
-        {"ok": True, "server_id", "database", "credential_name", "username", "columns",
+        {"ok": True, "server_id", "database_name", "credential_name", "username", "columns",
          "rows", "row_count", "affected_rows", "truncated", "committed"}
 
     The login is echoed back (``credential_name`` / ``username``) because *which user ran this*

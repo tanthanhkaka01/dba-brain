@@ -1,0 +1,9 @@
+{
+    "note": "The command line run-restore entry and check-instance restore start: backup_restore's restore-workflow for one entry, the line the schedule and the CLI run. It is configuration, as the bot's restore command is (rules R42): the MCP code builds no other app's command line.",
+    "command_argv": ["{python}", "-m", "dbabrain.backup_restore.cli", "restore-workflow", "--config", "{config_path}",
+                     "--restore-id", "{restore_id}"],
+    "conditional_args": [
+        {"parameter": "point_in_time", "argv": ["--point-in-time", "{point_in_time}"]},
+        {"parameter": "dry_run", "argv": ["--dry-run"]}
+    ]
+}

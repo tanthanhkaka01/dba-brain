@@ -71,8 +71,8 @@
       "working_dir": "tools/dbabrain",
       "command_text": "python -m dbabrain.reports.cli --config config.json run-scheduled --summary-limit 150 --backup-days 7",
       "active": true,
-      "run_mode": "sync",
-      "max_parallel": 1,
+      "run_mode": "async",
+      "max_parallel": 3,
       "time_window": {
         "from_year": null,
         "to_year": null,
@@ -88,7 +88,7 @@
         "retry_interval": 60,
         "timeout": 1800
       },
-      "note": "Generates scheduled report summaries every 30 seconds. Runs synchronously so one report generation pass completes before the next begins."
+      "note": "Evaluates the scheduled reports every 30 seconds. Async, at most 3 passes (the inventory build, the alerts, one spare): each pass claims a report before it evaluates it and leaves one another pass holds, so a page build of ~20 minutes never holds the alerts due every 3 minutes. The timeout is the budget of the longest report."
     },
     {
       "node_role": "all",

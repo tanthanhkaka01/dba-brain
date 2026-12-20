@@ -143,6 +143,12 @@ def _lib_imports(path: Path) -> set[str]:
     return names
 
 
+def _is_config_parser(name: str) -> bool:
+    """`dbabrain.lib.config` and what it holds - not every module whose name begins with it (`config_check`, 2.2:
+    the models' judge of a record, which reads the packaged reference and no data folder)."""
+    return name == "dbabrain.lib.config" or name.startswith("dbabrain.lib.config.")
+
+
 def _lib_reads(dotted: str, seen: frozenset[str] = frozenset()) -> bool:
     """Whether a `lib` module reads the data folder or the config - itself, or through another
     `lib` module it imports. 0.24.0: `remote_exec`'s secret resolution moved to `lib.secret_value`
@@ -153,7 +159,7 @@ def _lib_reads(dotted: str, seen: frozenset[str] = frozenset()) -> bool:
         return False
     imported = _lib_imports(path)
     if any(name.split(".")[-1] == "data_sources" or name.startswith("dbabrain.lib.data_sources")
-           or name.startswith("dbabrain.lib.config")
+           or _is_config_parser(name)
            for name in imported):
         return True
     return any(_lib_reads(name, seen | {dotted}) for name in imported
@@ -195,7 +201,7 @@ def _reads_local_state(path: Path) -> list[str]:
             found.add("defaults an argument to this repo's data/ folder (DEFAULT_DATA_DIR)")
     # One import away: a `lib` module that reads is a read by whoever imports it.
     for name in sorted(_lib_imports(path)):
-        named_above = name.startswith(("dbabrain.lib.data_sources", "dbabrain.lib.config"))
+        named_above = name.startswith("dbabrain.lib.data_sources") or _is_config_parser(name)
         if not named_above and name.split(".")[-1] != "data_sources" and _lib_reads(name):
             found.add(f"imports {name}, which reads the data folder or the config")
     return sorted(found)

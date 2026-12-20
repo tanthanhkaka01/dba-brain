@@ -28,11 +28,12 @@ COLLECTORS = ROOT / "dbabrain" / "metrics" / "collectors"
 
 
 def test_six_statuses_are_stored_and_the_definitions_and_severity_maps_name_the_same_six():
-    from dbabrain.metrics import collector, definitions
+    from dbabrain.lib import severity_map
+    from dbabrain.metrics import definitions
 
     assert metric_status.RESULT_STATUSES == ("OK", "LOGGING", "WARNING", "CRITICAL", "ERROR", "NO_DATA")
     assert definitions.SUPPORTED_ERROR_SEVERITIES == set(metric_status.RESULT_STATUSES)
-    assert collector._OVERRIDE_STATUSES == set(metric_status.RESULT_STATUSES)
+    assert severity_map.STATUSES == set(metric_status.RESULT_STATUSES)
 
 
 def test_warn_is_read_as_warning_and_case_and_spaces_do_not_matter():
@@ -145,6 +146,7 @@ class _FakePostgres:
         self.statuses, self.constraint, self.lock_fails = dict(statuses), constraint, lock_fails
         self.ran: list[str] = []
         self._rows: list[dict] = []
+        self.rowcount = 0
 
     def execute(self, sql, params=()):
         self.ran.append(sql)
@@ -155,8 +157,11 @@ class _FakePostgres:
             self._rows = [{"status": s} for s in sorted(s for s in self.statuses if s is not None)]
         elif "WHERE status IS NULL LIMIT 1" in sql:
             self._rows = [{"present": 1}] if None in self.statuses else []
+        elif sql.startswith("SELECT COUNT(*) AS n FROM metric_results"):
+            self._rows = [{"n": self.statuses.get(None if "IS NULL" in sql else params[0], 0)}]
         elif sql.startswith("UPDATE metric_results"):
             source = None if "IS NULL" in sql else params[1]
+            self.rowcount = self.statuses.get(source, 0)
             self.statuses[params[0]] = self.statuses.get(params[0], 0) + self.statuses.pop(source)
         elif sql.startswith("ALTER TABLE metric_results ADD CONSTRAINT"):
             if self.lock_fails:
@@ -175,18 +180,45 @@ def _fake(statuses, **kwargs):
     return _FakePostgres(statuses, **kwargs)
 
 
-def test_the_live_table_is_rewritten_through_its_index_then_held_not_valid():
+def test_a_store_holding_old_status_words_is_refused_at_start_and_nothing_is_rewritten():
+    """F5 of the 2026-12-17 audit: until 2.3 the start rewrote the old words itself (WARN -> WARNING, none ->
+    NO_DATA, any other -> ERROR) before it added the CHECK - a change to stored rows nobody asked for. The operator:
+    *the code never changes, drops or deletes by itself*. The start now refuses, naming each word, its rows, what it
+    would become and the command that rewrites them; no UPDATE and no ALTER is sent."""
     from dbabrain.db.metric_store import hold_results_to_the_stored_statuses
+    from dbabrain.db.store_schema import StoreTableNotAsBuilt
+
+    fake = _fake({"OK": 24358723, "WARNING": 66697, "WARN": 4072, "UNKNOWN": 3, "ok": 1, None: 2})
+    with pytest.raises(StoreTableNotAsBuilt) as refused:
+        hold_results_to_the_stored_statuses(fake)
+
+    said = str(refused.value)
+    for part in ("4072 row(s) WARN -> WARNING", "3 row(s) UNKNOWN -> WARNING", "1 row(s) ok -> OK",
+                 "2 row(s) with no status -> NO_DATA", "db.cli metric-statuses"):
+        assert part in said, said
+    assert not any(sql.startswith(("UPDATE", "ALTER")) for sql in fake.ran)
+    assert fake.statuses["WARN"] == 4072
+
+
+def test_the_operators_command_rewrites_through_the_index_and_the_next_start_holds_the_check():
+    from dbabrain.db.metric_store import hold_results_to_the_stored_statuses, rewrite_statuses, status_rewrites
 
     fake = _fake({"OK": 24358723, "WARNING": 66697, "WARN": 4072, "UNKNOWN": 3, "ok": 1})
-    assert hold_results_to_the_stored_statuses(fake) is True
+    plan = status_rewrites(fake)
+    assert not any(sql.startswith("UPDATE") for sql in fake.ran), "the plan only reads"
+    assert {(item["from"], item["to"], item["rows"]) for item in plan} == {
+        ("WARN", "WARNING", 4072), ("UNKNOWN", "WARNING", 3), ("ok", "OK", 1)}
+
+    done = rewrite_statuses(fake, plan)
+
+    assert {item["from"]: item["changed"] for item in done} == {"WARN": 4072, "UNKNOWN": 3, "ok": 1}
     assert fake.statuses == {"OK": 24358724, "WARNING": 66697 + 4072 + 3}
-    alter = next(sql for sql in fake.ran if sql.startswith("ALTER TABLE"))
-    assert alter.endswith("NOT VALID") and metric_status.check_sql() in alter
     # Every rewrite is by one status value - the index, never a scan of the whole table.
     assert all("WHERE status = ?" in sql or "WHERE status IS NULL" in sql
                for sql in fake.ran if sql.startswith("UPDATE"))
-    assert fake.ran.index(alter) > max(i for i, sql in enumerate(fake.ran) if sql.startswith("UPDATE"))
+    assert hold_results_to_the_stored_statuses(fake) is True
+    alter = next(sql for sql in fake.ran if sql.startswith("ALTER TABLE"))
+    assert alter.endswith("NOT VALID") and metric_status.check_sql() in alter
 
 
 def test_a_store_already_held_is_left_alone():
@@ -200,7 +232,7 @@ def test_a_store_already_held_is_left_alone():
 def test_a_lock_not_had_in_five_seconds_gives_up_in_its_savepoint_rather_than_stall_collection():
     from dbabrain.db.metric_store import hold_results_to_the_stored_statuses
 
-    fake = _fake({"WARN": 2}, lock_fails=True)
+    fake = _fake({"WARNING": 2}, lock_fails=True)
     assert hold_results_to_the_stored_statuses(fake) is False
     assert "SET LOCAL lock_timeout = '5s'" in fake.ran
     assert fake.ran[-1] == "ROLLBACK TO SAVEPOINT metric_status_check"

@@ -93,3 +93,34 @@ id = "generic-api-key"
   Scoped to the policy id itself, so a real secret in the same file is still found.
   """
   regexes = ['''INSTANCE_AVAILABILITY_30D''']
+
+  [[rules.allowlists]]
+  description = """
+  Two test values found by the whole-tree scan of the v2.6.0 release (2026-12-20), each listed alone:
+  - the `key_hex` of `tests/fixtures/data_key_wrap_vector.json`: the 32 bytes that vector wraps for a throwaway age
+    identity made for that file alone (its identities are allowed under `age-secret-key` below, which says more);
+  - `pw-0123456789`, the made-up password `tests/mcp/test_claude_reaches_dbabrain_through_mcp.py` hands the Redactor,
+    whose whole subject is that this string must NOT survive into an answer.
+  `generic-api-key` reads both as keys because they are high-entropy values next to `key_hex` / `password`.
+  """
+  regexes = [
+    '''94430b339ecba4178b9b8b09bb6cbbdf838657cb12312d350b877cdabb92123c''',
+    '''pw-0123456789''',
+  ]
+
+[[rules]]
+id = "age-secret-key"
+
+  [[rules.allowlists]]
+  description = """
+  Two age identities made by pyrage for `tests/fixtures/data_key_wrap_vector.json` (2.4.0.1, 2026-12-18) and for
+  nothing else: the vector proves that a data key the Worker wraps with typage is unwrapped by pyrage on a node, and
+  that test needs the private half of the recipient it was wrapped for. They open that vector's 32 bytes, which are
+  SHA-256 of a sentence saying they are not a real key; no node, no backup and no store was ever sealed for them.
+
+  Listed one literal at a time, as the entries above: a real identity anywhere else is still found.
+  """
+  regexes = [
+    '''AGE-SECRET-KEY-1AE86P2VK4Q7C3G4UK7NEW3W03YV8K93N5ADFYY4KARV2TZW2PSXQE35NUQ''',
+    '''AGE-SECRET-KEY-1VFJ33NDTAS939KAJ0U4ZTST88XNEDZEUMFCQMSWMADQ7PW7M47AQXMSV8L''',
+  ]

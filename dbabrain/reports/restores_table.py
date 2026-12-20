@@ -22,9 +22,13 @@ from html import escape
 
 from dbabrain.lib.timezone import format_display_text
 from dbabrain.reports import backup_catalog_sections
+from dbabrain.reports.page_texts import page_rules
 
-#: How many of the newest restores a page lists - the fleet's, or one server's.
-RESTORE_ROWS = 60
+
+def restore_rows() -> int:
+    """How many of the newest restores a page lists - the fleet's, or one server's (``page_rules.table_rows.restores``)."""
+    return page_rules()["table_rows"]["restores"]
+
 
 NOT_RECORDED = "<span class='rs-none'>not recorded</span>"
 
@@ -113,6 +117,38 @@ def _chain_row(row: dict) -> str:
             f"<td>{last}</td></tr>")
 
 
+#: How a failed step is recovered, by its row's ``recoverable`` (2.5.0): a restore recovers by its ``restore_id`` again.
+RECOVERS = {"yes": "recoverable - run the same restore again", "no": "not recoverable - fix its cause, then run it again"}
+
+
+def _failed_step(item: dict) -> str:
+    """The step the run failed at, and whether running its ``restore_id`` again carries it on (2.2.0.5 S7)."""
+    step = item.get("failedStep")
+    if not step:
+        return ""
+    how = RECOVERS.get(step["recoverable"], step["recoverable"] or NOT_RECORDED)
+    again = f" - recovered by run {escape(str(step['recoveredBy']))}" if step.get("recoveredBy") else ""
+    return (f"<div class='rs-why'>at step {escape(str(step['number']))} {escape(step['name'])}</div>"
+            f"<div class='rs-run'>{escape(how)}{again}</div>")
+
+
+def _steps_row(item: dict) -> str:
+    """The run's steps in a row of their own, folded - each as its list ran it."""
+    steps = item.get("runSteps") or []
+    if not steps:
+        return ""
+    lines = "".join(
+        f"<tr><td>{escape(str(step['number']))}</td><td>{escape(step['name'])}</td>"
+        f"<td class='st-{escape(step['state'])}'>{escape(step['state'])}"
+        + (" - " + escape(step["error"][:200]) if step["error"] else "") + "</td>"
+        f"<td>{escape(step['recoverable'])}</td>"
+        f"<td>{when_text(step['started']) if step['started'] else '-'}</td>"
+        f"<td>{when_text(step['ended']) if step['ended'] else '-'}</td></tr>" for step in steps)
+    return ("<tr class='chain-row'><td colspan='7'><details><summary>the steps of its list, as they ran</summary>"
+            "<table class='chain'><thead><tr><th>#</th><th>Step</th><th>State</th><th>Recoverable</th>"
+            f"<th>Started</th><th>Ended</th></tr></thead><tbody>{lines}</tbody></table></details></td></tr>")
+
+
 def _restored_to(item: dict) -> str:
     """*Restored to*: the moment asked, or *latest* and when the newest was asked for (1.504)."""
     if item.get("latest"):
@@ -151,8 +187,9 @@ def restores_table(restores: list[dict], *, empty: str) -> str:
             # The reason's first 160 characters, the whole of it on hover (1.394): 400 in that column
             # stood a failed run ~20 lines high.
             + (f"<div class='rs-why' title='{escape(item['error'][:2000])}'>{escape(item['error'][:160])}"
-               f"{'...' if len(item['error']) > 160 else ''}</div>" if item["error"] else "") + "</td>"
-            f"<td>{_restored_to(item)}</td><td>{landed}</td><td>{counts}</td></tr>{chain_row_html}")
+               f"{'...' if len(item['error']) > 160 else ''}</div>" if item["error"] else "")
+            + _failed_step(item) + "</td>"
+            f"<td>{_restored_to(item)}</td><td>{landed}</td><td>{counts}</td></tr>{_steps_row(item)}{chain_row_html}")
     body = "".join(rows) or f"<tr><td colspan='7'>{escape(empty)}</td></tr>"
     return ("<table><thead><tr><th>Restore</th><th>From &rarr; onto</th><th>Started</th><th>Ended</th>"
             "<th>Restored to</th><th>Where each database stopped</th><th>Files applied</th></tr></thead>"
@@ -168,7 +205,7 @@ def for_server(runs: list[dict]) -> dict:
     restores = backup_catalog_sections.build_restores(runs)
     if not restores:
         return {}
-    return {"shown": len(restores), "limit": RESTORE_ROWS,
+    return {"shown": len(restores), "limit": restore_rows(),
             "failed": sum(1 for item in restores if item["phase"] == "error"),
             "refused": sum(1 for item in restores if item["phase"] == "refused"),
             "html": "<section class='recover restores'>"

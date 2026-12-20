@@ -1,9 +1,9 @@
 """SQL Server: one `RESTORE` per file, and the recovery flag is the caller's decision.
 
 **The one place a SQL Server RESTORE is written** (rules R43, the operator's choice, 0.24.0). The
-nightly SMB restore (`backup_restore restore-latest`) composed its own statements and ran them
-through `run-sqlcmd`, while the drills (`restore-by-id`) came here: two texts for one job. The
-nightly's shapes live here now, and it asks for its steps like every other caller.
+nightly SMB restore (`restore-latest`, gone in 2.2.0) once composed its own statements and ran them
+through `run-sqlcmd`, while the drills (`restore-by-id`) came here: two texts for one job. Its shapes
+moved here; every caller asks for its steps.
 
 The two rules that make a chain work, and that this enforces rather than trusts:
 

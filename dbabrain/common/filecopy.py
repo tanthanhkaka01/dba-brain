@@ -78,6 +78,7 @@ from dbabrain.lib.integrity import SHA256_HEX as _SHA256
 from dbabrain.lib.restore import windows as windows_target
 from dbabrain.lib.restore.copy_mode import TRANSFERS
 from dbabrain.lib.verified_cleanup import last_part as _last_part
+from dbabrain.lib.declared import declared
 
 #: The suffix a file carries on the target while it is being written - relay-file's, one name for
 #: "not whole yet" wherever this tool writes a file.
@@ -865,6 +866,7 @@ def copy_one_encrypted(reader: Any, target_sftp, target: str, *, size_bytes: int
             "key_id": encrypt["key_id"], "age_version": f"pyrage {metadata.version('pyrage')}"}
 
 
+@declared(answers="output_copy_files")
 def copy_files(request: dict[str, Any], *, clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
     """Copy each named file; answer one line per file (``ok``, ``bytes_copied``, ``error``).
 

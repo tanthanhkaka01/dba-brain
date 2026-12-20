@@ -6,7 +6,9 @@ tables - `CREATE TABLE IF NOT EXISTS` changes nothing that exists - and on this 
 14 million rows, so adding the key is not something an app starting may do on its own: it is
 `db.cli archive-keys`, which reports first and adds a key only to a table it found clean. These run
 it against a store built the old way. 2.0.0 adds the third archive, `app_command_requests_history`,
-made keyless on purpose until the operator's word (2026-12-03): every table has a primary key.
+made keyless on purpose until the operator's word (2026-12-03): every table has a primary key. A SQLite
+store's start keyed its archives itself from 2.0.0; from 2.3 it only reads the plan and stops on an archive
+without its key - the start never rebuilds a table or deletes a row (the operator, 2026-12-17).
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from dbabrain.db import DbaBrainStore, archive_keys
 from dbabrain.db.metric_store import SCHEMA_SQL as METRIC_SCHEMA_SQL, MetricStore
 from dbabrain.db.run_requests import APP_COMMAND_REQUESTS_HISTORY_SQL, RunRequestStore
 from dbabrain.db.store import SCHEMA_SQL as STORE_SCHEMA_SQL
+from dbabrain.db.store_schema import StoreTableNotAsBuilt
 
 SCHEMAS = {"job_runs_history": STORE_SCHEMA_SQL, "metric_results_archive": METRIC_SCHEMA_SQL,
            "app_command_requests_history": APP_COMMAND_REQUESTS_HISTORY_SQL}
@@ -55,8 +58,10 @@ def _apply(path):
     store = DbaBrainStore(path)
     with store.connect() as conn:
         report = archive_keys.apply(conn, backend="sqlite", schema_sql=SCHEMAS)
-    DbaBrainStore(path).initialize(force=True)
-    MetricStore(path).initialize(force=True)
+    # The start makes the indexes again - only once every archive has its key: one without stops it (2.3).
+    if all(entry["state"] in ("keyed", "keyed-now") for entry in report):
+        DbaBrainStore(path).initialize(force=True)
+        MetricStore(path).initialize(force=True)
     return {entry["table"]: entry for entry in report}
 
 
@@ -103,6 +108,8 @@ def test_a_duplicated_id_leaves_that_table_alone_and_names_it(old_store):
     assert report["job_runs_history"]["duplicate_ids"] == 1
     assert not _keyed(old_store, "job_runs_history")
     assert report["metric_results_archive"]["state"] == "keyed-now", "one blocked table stops no other"
+    with pytest.raises(StoreTableNotAsBuilt, match="job_runs_history"):
+        DbaBrainStore(old_store).initialize(force=True)
 
 
 def test_an_id_held_twice_by_the_same_row_is_kept_once_and_the_table_keyed(old_store):
@@ -115,15 +122,70 @@ def test_an_id_held_twice_by_the_same_row_is_kept_once_and_the_table_keyed(old_s
 
     report = _apply(old_store)
 
-    assert report["job_runs_history"]["state"] == "keyed-now"
-    assert report["job_runs_history"]["same_rows_removed"] == 1
+    entry = report["job_runs_history"]
+    assert entry["state"] == "keyed-now"
+    assert entry["kept"]["same_rows"] == 1
     with sqlite3.connect(old_store) as conn:
         assert [row[0] for row in conn.execute("SELECT log_id FROM job_runs_history ORDER BY 1")] == [1, 2, 3]
+        assert [row[0] for row in conn.execute(f"SELECT log_id FROM {entry['kept']['same_rows_table']}")] == [2]
 
 
-def test_a_sqlite_store_made_before_is_keyed_when_it_is_initialized(old_store):
-    """A SQLite store is one node's file: its archives are keyed by the store itself, not left to a
-    command. A PostgreSQL store is keyed by db migrate-types - tens of millions of rows, never on a start."""
+def test_apply_deletes_nothing_it_moves_the_extra_copies_and_keeps_the_old_table(old_store):
+    """F3 of the 2026-12-17 audit: ``archive-keys --apply`` deleted the extra copies of an id held twice and, on
+    SQLite, dropped the table's old copy once the keyed one was filled - and neither is in the command's name. The
+    code never deletes by itself (the operator, 2026-12-17): the extra copies move into
+    ``<table>_same_rows_<stamp>``, the old copy stays as ``<table>_before_key_<stamp>``, the plan names both before
+    and the answer after, and every row read before is still in the store after."""
+    with sqlite3.connect(old_store) as conn:
+        conn.execute("INSERT INTO job_runs_history (log_id, archived_at) VALUES (2, '2026-09-01T00:00:00Z')")
+        conn.execute("CREATE INDEX ix_job_runs_history_by_hand ON job_runs_history (archived_at)")
+
+    planned = _plan(old_store, stamp="20261217_120000")["job_runs_history"]
+    assert planned["keeps"] == {"same_rows_table": "job_runs_history_same_rows_20261217_120000",
+                                "old_copy_table": "job_runs_history_before_key_20261217_120000"}
+
+    store = DbaBrainStore(old_store)
+    with store.connect() as conn:
+        report = {e["table"]: e for e in archive_keys.apply(conn, backend="sqlite", schema_sql=SCHEMAS,
+                                                             stamp="20261217_120000")}
+
+    kept = report["job_runs_history"]["kept"]
+    assert kept == {"same_rows_table": "job_runs_history_same_rows_20261217_120000", "same_rows": 1,
+                    "old_copy_table": "job_runs_history_before_key_20261217_120000", "old_copy_rows": 3,
+                    "indexes_moved": ["ix_job_runs_history_by_hand"]}
+    with sqlite3.connect(old_store) as conn:
+        live = conn.execute("SELECT COUNT(*) FROM job_runs_history").fetchone()[0]
+        moved = conn.execute("SELECT COUNT(*) FROM job_runs_history_same_rows_20261217_120000").fetchone()[0]
+        old_copy = conn.execute("SELECT COUNT(*) FROM job_runs_history_before_key_20261217_120000").fetchone()[0]
+        on_keyed = conn.execute("SELECT tbl_name FROM sqlite_master WHERE name = 'ix_job_runs_history_by_hand'"
+                                ).fetchone()[0]
+    assert (live, moved, old_copy) == (3, 1, 3), "four rows read before: three in the table, the copy kept"
+    assert on_keyed == "job_runs_history", "the index is made on the keyed table, not left on the old copy"
+    assert _keyed(old_store, "job_runs_history")
+
+
+def test_a_sqlite_store_made_before_is_refused_at_start_and_never_rebuilt(old_store):
+    """From 2.0.0 to 2.3 a SQLite store's start keyed its archives itself - a rename, a copy, a DROP of the old
+    copy, and a delete of the rows an id held twice. The operator, 2026-12-17: *never drop anything, and the code
+    must never drop or delete on its own.* The start now reads the plan and stops, naming the command that keys
+    them; every row stays where it was."""
+    from dbabrain.db import backend
+
+    backend.reset_schema_ready()
+    with sqlite3.connect(old_store) as conn:
+        conn.execute("DELETE FROM schema_meta")
+    with pytest.raises(StoreTableNotAsBuilt, match="archive-keys"):
+        DbaBrainStore(old_store).initialize()
+
+    assert not any(_keyed(old_store, table) for table in archive_keys.ARCHIVE_KEYS)
+    with sqlite3.connect(old_store) as conn:
+        for table, key in archive_keys.ARCHIVE_KEYS.items():
+            assert [row[0] for row in conn.execute(f"SELECT {key} FROM {table} ORDER BY 1")] == [1, 2, 3]
+        assert conn.execute("SELECT name FROM sqlite_master WHERE name LIKE '%before_key'").fetchall() == []
+
+
+def test_a_sqlite_store_with_its_archives_keyed_starts(old_store):
+    _apply(old_store)
     from dbabrain.db import backend
 
     backend.reset_schema_ready()
@@ -132,10 +194,8 @@ def test_a_sqlite_store_made_before_is_keyed_when_it_is_initialized(old_store):
     DbaBrainStore(old_store).initialize()
     MetricStore(old_store).initialize()
     RunRequestStore(old_store).initialize()
-
-    assert all(_keyed(old_store, table) for table in archive_keys.ARCHIVE_KEYS)
     with sqlite3.connect(old_store) as conn:
-        assert conn.execute("SELECT COUNT(*) FROM metric_results_all").fetchone()[0] == 3, "the view reads the rebuilt archive"
+        assert conn.execute("SELECT COUNT(*) FROM metric_results_all").fetchone()[0] == 3, "the view reads the keyed archive"
 
 
 def test_running_it_again_changes_nothing(old_store):

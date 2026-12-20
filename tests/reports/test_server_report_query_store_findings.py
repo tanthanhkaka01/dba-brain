@@ -11,7 +11,8 @@ had happened. The operator asked for the findings to be kept for a day so that t
 
 from __future__ import annotations
 
-from dbabrain.reports.server_report import QUERY_STORE_FINDINGS_HOURS, build_query_store_findings
+from dbabrain.reports.page_texts import page_rules
+from dbabrain.reports.server_report import build_query_store_findings
 
 CODE = "QUERY_STORE_QUERY_ISSUES"
 
@@ -83,8 +84,11 @@ def test_a_server_without_the_metric_has_no_section():
     assert build_query_store_findings([])["summary"]["collected"] is False
 
 
-def test_the_window_is_a_day():
-    assert QUERY_STORE_FINDINGS_HOURS == 24
+def test_the_window_is_a_day_as_shipped_and_the_section_says_the_one_configured(monkeypatch):
+    assert page_rules()["read_back_seconds"]["query_store_findings"] == 86400
+    assert build_query_store_findings([])["summary"]["window"] == "24 h"
+    monkeypatch.setitem(page_rules()["read_back_seconds"], "query_store_findings", 6 * 3600)
+    assert build_query_store_findings([])["summary"]["window"] == "6 h"
 
 
 def test_a_finding_judged_on_its_querys_bad_plans_carries_their_sum():

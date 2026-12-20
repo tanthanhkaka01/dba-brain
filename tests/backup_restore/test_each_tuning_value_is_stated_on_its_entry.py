@@ -11,12 +11,10 @@ session to a Linux restore target took 30 s from the code when its stated limit 
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 
 import pytest
+from conftest import whole
 
-from dbabrain.backup_restore import copy_backup
-from dbabrain.lib import errors
 from dbabrain.lib import integrity as I
 from dbabrain.lib.restore import stated as S
 
@@ -65,48 +63,16 @@ def test_a_malformed_tuning_value_is_refused_by_name(value):
                        label="ACME_PG", whole=False)
 
 
-def test_a_linux_target_whose_command_limit_is_zero_is_refused_not_given_thirty_seconds():
-    config = SimpleNamespace(is_linux=True, remote_command_timeout_seconds=0, restore_id="ACME_TO_DRILL",
-                             vm_credential_target="10.0.0.9", vm_password_env="", vm_username="u")
-    with pytest.raises(errors.Refused, match="remote_command_timeout_seconds must be 1 or more"):
-        copy_backup.open_ssh_connection(config)
-
-
-def test_a_script_restore_states_its_sid_or_its_postgresql_folders_never_the_codes():
-    """restore-by-id read FREE and two PostgreSQL folders when the env said nothing (1.518 phase 4)."""
+def test_a_script_restore_states_its_staging_and_never_its_targets_sid_or_folders():
+    """restore-by-id read FREE and two PostgreSQL folders when the env said nothing (1.518 phase 4). The staging stays
+    the entry's choice; the SID and the data directory are the target instance's since 2.2 (1.604, rules R59), so
+    no entry is asked for them and none is written one."""
     oracle = {"restore_id": "ACME_ORA_DRILL", "script": "s", "db_type": "oracle", "server_id": "A", "env": {}}
     postgresql = {**oracle, "restore_id": "ACME_PG_DRILL", "db_type": "postgresql"}
-    assert "env.ORACLE_SID" in S.unstated(oracle)
-    assert {"env.PGDATA", "env.PG_STAGING"} <= set(S.unstated(postgresql))
-    assert "env.PGDATA" not in S.unstated(oracle) and "env.ORACLE_SID" not in S.unstated(postgresql)
+    assert "env.PG_STAGING" in S.unstated(postgresql) and "env.PG_STAGING" not in S.unstated(oracle)
+    assert not {"env.ORACLE_SID", "env.PGDATA"} & set(S.unstated(oracle) + S.unstated(postgresql))
     S.state_record(postgresql)
-    assert postgresql["env"] == {"PGDATA": "/var/lib/postgresql/18/docker",
-                                 "PG_STAGING": "/var/lib/postgresql/dbabrain_staging"}
-
-
-@pytest.mark.parametrize("over", [
-    {"database_mappings": ["APPDB"]},
-    {"database_mappings": [{"source": "APPDB", "target_database": "APPDB_DR"}]},
-    {"database_mappings": [{"source_database": "APPDB", "restore_database": "APPDB_DR"}]},
-])
-def test_a_mapping_is_source_database_and_target_database_and_nothing_else(over):
-    """1.518 phase 4: a bare name or another key was a second way to say the same thing."""
-    from dbabrain.backup_restore import config as share
-
-    with pytest.raises(ValueError, match="database mapping"):
-        share._parse_database_mappings(over["database_mappings"])
-
-
-@pytest.mark.parametrize("raw", [
-    {"restore_id": "ACME_DRILL", "source_database_name": "APPDB"},
-    {"restore_id": "ACME_DRILL", "target": {"restore_database": "APPDB_DR"}},
-    {"restore_id": "ACME_DRILL", "target": {"data_file": "D:/x.mdf"}},
-])
-def test_a_single_database_spelling_is_refused_by_name(raw):
-    from dbabrain.backup_restore import config as share
-
-    with pytest.raises(ValueError, match="single-database spelling is not read"):
-        share.parse_restore_config(raw)
+    assert postgresql["env"] == {"PG_STAGING": "/var/lib/postgresql/dbabrain_staging"}
 
 
 @pytest.mark.parametrize("engine,what", [("oracle", "RMAN's report"), ("postgresql", "the directory walk")])
@@ -157,7 +123,8 @@ def test_a_sql_server_prune_never_lists_an_instance_on_a_port_it_does_not_state(
 
     def inventory(**port):
         (tmp_path / "db_instances.json").write_text(json.dumps({"db_instances": [
-            {"server_id": "ACME-SQL", "db_type": "sqlserver", "ip": "192.0.2.40", **port}]}), encoding="utf-8")
+            whole("db_instance", {"server_id": "ACME-SQL", "db_type": "sqlserver", "ip": "192.0.2.40", **port})]}),
+            encoding="utf-8")
 
     job = SimpleNamespace(db_type="sqlserver", server_id="ACME-SQL", env={"MSSQL_USER": "backup_svc"},
                           env_secrets={"MSSQL_PASSWORD": "ACME_SQL_PW"})

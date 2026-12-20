@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dbabrain.lib.json_io import load_json_file
 import argparse
 import json
 import sys
@@ -9,7 +10,7 @@ from datetime import datetime, timezone
 
 from dbabrain.lib.config import load_config, resolve_config_path
 from dbabrain.db import DbaBrainStore
-from dbabrain.logging_ops import log_event, log_function_call, log_function_error, setup_app_logger
+from dbabrain.logging_ops import log_command_failure, log_event, log_function_call, setup_app_logger
 from dbabrain.logging_ops.runtime_stdout import patch_stdout
 from dbabrain.sla.compliance import validate_sla_policies
 from dbabrain.sla.policies import DEFAULT_POLICIES_PATH, load_sla_policies, load_sla_tiers
@@ -82,7 +83,7 @@ def main(argv: list[str]) -> int:
         raise ValueError(f"Unknown command: {args.command}")
     except Exception as exc:  # noqa: BLE001 - command-line failure path.
         if logger:
-            log_function_error(logger, function_name=f"sla.{getattr(args, 'command', 'cli')}", error_text=str(exc))
+            log_command_failure(logger, function_name=f"sla.{getattr(args, 'command', 'cli')}", exc=exc)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
@@ -252,9 +253,7 @@ def _reminder_seconds(config) -> int:
     from dbabrain.lib.state_transition import DEFAULT_REMINDER_SECONDS
 
     try:
-        document = json.loads(
-            (Path(getattr(config, "data_dir", None) or "data") / "sla_policies.json").read_bytes().decode("utf-8-sig")
-        )
+        document = load_json_file((Path(getattr(config, "data_dir", None) or "data") / "sla_policies.json"))
     except (OSError, ValueError):
         return DEFAULT_REMINDER_SECONDS
     settings = document.get("notification") if isinstance(document, dict) else None

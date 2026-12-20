@@ -9,10 +9,16 @@
 --
 -- Rows:
 -- * low_memory_notifications - RESOURCE_MEMPHYSICAL_LOW / RESOURCE_MEMVIRTUAL_LOW records inside the
---   window: any is WARNING (a past event; the flags graded CRITICAL now are SYSTEM_CPU_MEMORY's). The
---   message splits them by who raised it - the OS (IndicatorsSystem, external pressure) or the engine
---   (IndicatorsProcess, internal) - and says how far back the ring buffer reaches, because it is
---   bounded: a window older than the oldest record kept was not seen, and the row says so.
+--   window (a past event; the flags graded CRITICAL now are SYSTEM_CPU_MEMORY's), graded by who raised
+--   them. Raised by the OS (IndicatorsSystem, external pressure): WARNING. Raised by the engine alone
+--   (IndicatorsProcess, internal): WARNING only while the buffer pool is at its target
+--   (@engine_at_target_pct of Target Server Memory) - SQL Server short inside its own max server memory;
+--   below it the notification is the engine trimming its caches (a plan cache at its limit, a large grant)
+--   with memory still to grow into, and the row is LOGGING. Until 2.2 every one was a WARNING: a failover
+--   cluster instance with 264 GB of max server memory had 76 in 4 hours, every one IndicatorsSystem=0 and
+--   IndicatorsPool=2, at 142 GB used, 177 GB free on the host and a page life expectancy of 7.9 days.
+--   The message says how far back the ring buffer reaches, because it is bounded: a window older than
+--   the oldest record kept was not seen, and the row says so.
 -- * total_vs_target - Memory Manager's Total Server Memory against Target Server Memory. Microsoft:
 --   Total significantly below Target after the instance warmed up indicates pressure ("Monitor memory
 --   usage"); no source gives a number, so this is LOGGING, not paging, below @total_below_target_pct
@@ -24,6 +30,7 @@ SET NOCOUNT ON;
 DECLARE @lookback_hours int = 4;
 DECLARE @warmup_hours int = 24;
 DECLARE @total_below_target_pct int = 80;
+DECLARE @engine_at_target_pct int = 95;
 
 DECLARE @now datetime = GETDATE();
 DECLARE @offset_minutes int = DATEDIFF(minute, GETDATE(), GETUTCDATE());
@@ -65,14 +72,29 @@ DECLARE @uptime_hours int = DATEDIFF(hour, @start, @now);
 DECLARE @total_pct decimal(10,2);
 SET @total_pct = CAST(@total_kb * 100.0 / NULLIF(@target_kb, 0) AS decimal(10,2));
 
+DECLARE @low_status varchar(16), @graded_on varchar(200);
+SELECT @low_status = CASE
+           WHEN ISNULL(@low, 0) = 0 THEN 'OK'
+           WHEN ISNULL(@low_system, 0) > 0 THEN 'WARNING'
+           WHEN @total_pct >= @engine_at_target_pct THEN 'WARNING'
+           ELSE 'LOGGING' END,
+       @graded_on = CASE
+           WHEN ISNULL(@low, 0) = 0 THEN 'none'
+           WHEN ISNULL(@low_system, 0) > 0 THEN 'raised by the OS - the host is short of memory'
+           WHEN @total_pct >= @engine_at_target_pct THEN 'raised by the engine at its target - short inside max server memory'
+           ELSE 'raised by the engine below its target - caches trimmed, not a shortage' END;
+
 SELECT
     CAST('low_memory_notifications' AS varchar(256)) AS metric_item,
     CAST(ISNULL(@low, 0) AS varchar(32)) AS metric_value,
     CAST('events' AS varchar(32)) AS metric_unit,
-    CAST(CASE WHEN ISNULL(@low, 0) > 0 THEN 'WARNING' ELSE 'OK' END AS varchar(16)) AS status,
+    CAST(@low_status AS varchar(16)) AS status,
     CAST('low_memory_notifications=' + CAST(ISNULL(@low, 0) AS varchar(10))
         + ', raised_by_os=' + CAST(ISNULL(@low_system, 0) AS varchar(10))
         + ', raised_by_engine=' + CAST(ISNULL(@low_process, 0) AS varchar(10))
+        + ', graded_on=' + @graded_on
+        + ', total_of_target_pct=' + ISNULL(CAST(@total_pct AS varchar(32)), 'N/A')
+        + ', engine_warn_at_target_pct=' + CAST(@engine_at_target_pct AS varchar(10))
         + ', last_utc=' + ISNULL(CONVERT(varchar(19), DATEADD(minute, @offset_minutes, @last_low), 120), 'none')
         + ', lookback_hours=' + CAST(@lookback_hours AS varchar(10))
         + ', ring_buffer_records=' + CAST(ISNULL(@kept, 0) AS varchar(10))

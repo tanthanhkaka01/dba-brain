@@ -33,6 +33,7 @@ import sys
 import types
 
 import pytest
+from conftest import whole
 
 from dbabrain.common import remote_exec, ssh_relay
 from dbabrain.lib.integrity import RestoreIntegrity
@@ -154,14 +155,15 @@ def test_an_entry_still_pinning_tar_is_refused_by_its_id(tmp_path):
     from dbabrain.backup_restore import restore_script
 
     config = tmp_path / "restore_config.json"
-    config.write_text(json.dumps({"backup_restore": {"restores": [{
+    config.write_text(json.dumps({"backup_restore": {"restores": [whole("restore_entry", {
         "restore_id": "PG_DRILL", "db_type": "postgresql", "server_id": "SRC",
         "target_server_id": "DST", "backup_dir": "/backup", "script": "restore.sh",
         "target_backup_dir": "/opt/db_ops/backup/pg_restore/stage",
-        "source_backup_host_dir": "/opt/backup/pg", "copy_mode": "tar"}]}}), encoding="utf-8")
+        "source_backup_host_dir": "/opt/backup/pg", "copy_mode": "tar"})]}}), encoding="utf-8")
 
-    with pytest.raises(ValueError, match='PG_DRILL: copy_mode "tar" went with the tar stream'):
-        restore_script.load_script_restores(str(config))
+    # Since P4 the entry's own model refuses the word before the loader reads it: still an error, never ``cat``.
+    with pytest.raises(ValueError, match="restores\\[0\\] \\(PG_DRILL\\) it breaks restore_entry: copy_mode: .*got 'tar'"):
+        restore_script.load_script_restores(str(config), strict=True)
 
 
 def test_an_entry_with_a_misspelled_copy_mode_is_refused_by_name(tmp_path):
@@ -170,14 +172,14 @@ def test_an_entry_with_a_misspelled_copy_mode_is_refused_by_name(tmp_path):
     from dbabrain.backup_restore import restore_script
 
     config = tmp_path / "restore_config.json"
-    config.write_text(json.dumps({"backup_restore": {"restores": [{
+    config.write_text(json.dumps({"backup_restore": {"restores": [whole("restore_entry", {
         "restore_id": "PG_DRILL", "db_type": "postgresql", "server_id": "SRC",
         "target_server_id": "DST", "backup_dir": "/backup", "script": "restore.sh",
         "target_backup_dir": "/opt/db_ops/backup/pg_restore/stage",
-        "source_backup_host_dir": "/opt/backup/pg", "copy_mode": "fast"}]}}), encoding="utf-8")
+        "source_backup_host_dir": "/opt/backup/pg", "copy_mode": "fast"})]}}), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="PG_DRILL: copy_mode must be one of"):
-        restore_script.load_script_restores(str(config))
+    with pytest.raises(ValueError, match="restores\\[0\\] \\(PG_DRILL\\) it breaks restore_entry: copy_mode: .*got 'fast'"):
+        restore_script.load_script_restores(str(config), strict=True)
 
 
 # --------------------------------------------------------------------------- #

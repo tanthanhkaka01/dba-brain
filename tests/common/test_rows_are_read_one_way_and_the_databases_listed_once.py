@@ -159,8 +159,9 @@ _ONE_ROW_OR_A_JOIN = {
     "common/sqlserver_emergency.py": 1,   # the database the connection is in (DB_NAME())
     "common/sqlserver_instance.py": 1,    # `model`'s row, in the replay script
     "common/sqlserver_patch.py": 1,       # joined to msdb.dbo.backupset: each last full backup
-    "common/verifyrestore.py": 1,         # psql on the host counts them: the server answers
+    "lib/pg_recovery.py": 1,              # the recovery object counts them: the server answers (1.614)
     "db/postgres_store.py": 1,            # whether the store's own database exists
+    "backup_restore/lost_full.py": 1,     # each database's differential base LSN, joined to sys.master_files
 }
 
 

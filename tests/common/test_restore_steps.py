@@ -207,12 +207,20 @@ def test_duplicate_connects_as_the_auxiliary():
     assert "rman auxiliary /" in _dup()["scripts"]["duplicate"]
 
 
-def test_success_is_the_banner_not_the_exit_code():
-    """RMAN prints error stacks and still exits 0."""
-    from dbabrain.common.restorestep.oracle import _failed
+def test_a_duplicate_is_judged_by_the_database_it_leaves_not_by_its_banner():
+    """2.2, 1.615: RMAN prints error stacks and still exits 0, and its "Finished Duplicate Db" banner is hidden
+    by a localised NLS_LANG. The instance's own JSON state decides: open READ WRITE as the SID asked for."""
+    from dbabrain.common.restorestep.oracle import _state_wrong
 
-    assert _failed("duplicate", "RMAN-06136: ...", 0) is True
-    assert _failed("duplicate", "Finished Duplicate Db at 07-AUG-26", 0) is False
+    instance = {"instance_name": "FREE", "status": "OPEN"}
+    opened = {"name": "FREE", "open_mode": "READ WRITE", "database_role": "PRIMARY", "dbid": 1}
+    assert _state_wrong("duplicate", {"instance": instance, "database": opened}, "FREE") == ""
+    assert "MOUNTED, not READ WRITE" in _state_wrong(
+        "duplicate", {"instance": instance, "database": {**opened, "open_mode": "MOUNTED"}}, "FREE")
+    assert "PRIDB, not FREE" in _state_wrong("duplicate", {"instance": instance, "database": {**opened, "name": "PRIDB"}}, "FREE")
+    assert "gave no state" in _state_wrong("duplicate", {"instance": None, "database": None}, "FREE")
+    assert "STARTED, not MOUNTED" in _state_wrong(
+        "mount", {"instance": {**instance, "status": "STARTED"}, "database": None}, "FREE")
 
 
 def test_oracle_catalogs_the_piece_before_asking_rman_to_restore():
@@ -234,9 +242,9 @@ def test_oracle_stopat_becomes_set_until_time():
 
 def test_only_a_recovering_step_opens_the_database():
     """`with_recovery` means the same as it does for SQL Server: this is the last step."""
-    assert "open" not in _ora("diff")["steps"]
+    assert "open" not in [step["step"] for step in _ora("diff")["steps"]]
     result = _ora("log", with_recovery=True)
-    assert result["steps"][-1] == "open"
+    assert result["steps"][-1] == {"step": "open"}
     assert "OPEN RESETLOGS" in _script(result, "open")
 
 

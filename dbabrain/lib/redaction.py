@@ -21,7 +21,9 @@ def mask_sensitive_text(text: str) -> str:
     # On one line (1.5.0, 1.481): `\s*` crossed line breaks, so the assistant's "it holds the password:"
     # followed by a blank line and `Remove-Item instance.json` came out "the password=*** instance.json" -
     # the command to delete the file with the password in it was what got masked.
-    masked = re.sub(r"(?i)(password|token|secret|pwd)[ \t]*[:=][ \t]*[^,\s]+", r"\1=***", str(text))
+    masked = re.sub(r"(?i)(password|token|secret|pwd)[ \t]*[:=][ \t]*([^,\s]+)",
+                    lambda found: found.group(0) if found.group(2).lower() in _PROSE_WORDS else f"{found.group(1)}=***",
+                    str(text))
     masked = re.sub(r"(?i)(-P\s+)(\"[^\"]+\"|'[^']+'|\S+)", r"\1***", masked)
     masked = re.sub(r"(?i)(--key(?:-base64|_base64)?[=\s]+)(\"[^\"]+\"|'[^']+'|\S+)", r"\1***", masked)
     # Oracle/SQL shapes a DB tool echoes back on failure, which the key=value rules above
@@ -31,10 +33,19 @@ def mask_sensitive_text(text: str) -> str:
     return masked
 
 
+#: Words that follow "password:" in a sentence, never as the password: the assistant's "username and password: the
+#: monitoring login" came out "password=*** monitoring login" (ORD 535 P15, 2026-12-15). A secret the store holds is
+#: still taken out by its value, whatever word it is.
+_PROSE_WORDS = frozenset({"the", "a", "an", "your", "its", "their", "this", "that", "these", "those", "each", "every",
+                          "one", "any", "some", "both", "no", "not", "and", "or", "it", "is", "are"})
+
+
 class Redactor:
     """Every value of the encrypted secret store, taken out of a text wherever it appears."""
 
     def __init__(self, secrets: dict[str, str] | None = None) -> None:
+        # The account a node was linked for is no secret of this file since 2.3 (it lives in the runtime store beside
+        # the node's token), so it is no longer taken out of `asked_by` (ORD 535 P14) - and no ref is let through here.
         values = {str(value) for value in (secrets or {}).values() if len(str(value or "").strip()) >= 4}
         spellings: set[str] = set()
         for value in values:

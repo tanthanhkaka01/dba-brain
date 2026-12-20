@@ -143,19 +143,18 @@ def test_a_target_level_map_takes_no_metric_item(tmp_path):
     assert (data / "db_instances.json").read_bytes() == before
 
 
-def test_the_collector_reads_the_map_the_command_writes(tmp_path):
-    # The two halves were written months apart; this holds them to the same key.
-    from types import SimpleNamespace
-
-    from dbabrain.metrics.collector import _resolve_severity_map
+def test_the_alerts_read_the_map_the_command_writes(tmp_path):
+    # The two halves were written months apart; this holds them to the same key. The map's one reader is
+    # lib.severity_map since 2.4.0.3 (the alerts and the pages, never the collector).
+    from dbabrain.lib import severity_map
 
     data = _seed(tmp_path)
     set_metric_severity_map(server_id="ACME-192-0-2-10", metric_code="*",
                             severity_map={"CRITICAL": "LOGGING", "WARNING": "LOGGING"}, data_dir=data)
-    target = SimpleNamespace(metrics_config=_instances(data)["ACME-192-0-2-10"]["metrics"])
-    assert _resolve_severity_map({}, None, target=target) == {"CRITICAL": "LOGGING", "WARNING": "LOGGING"}
-    assert _resolve_severity_map({"severity_map": {"WARNING": "OK"}}, None, target=target) == {
-        "CRITICAL": "LOGGING", "WARNING": "OK"}
+    metrics = _instances(data)["ACME-192-0-2-10"]["metrics"]
+    assert severity_map.resolve(metrics, "ANY_METRIC", None) == {"CRITICAL": "LOGGING", "WARNING": "LOGGING"}
+    metrics = {**metrics, "metric_overrides": {"ANY_METRIC": {"severity_map": {"WARNING": "OK"}}}}
+    assert severity_map.resolve(metrics, "ANY_METRIC", None) == {"CRITICAL": "LOGGING", "WARNING": "OK"}
 
 
 def test_an_instance_is_switched_on_by_its_active_flag_alone(tmp_path):

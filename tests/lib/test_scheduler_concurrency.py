@@ -103,6 +103,13 @@ def app_command(app_command_id, *, log_scope=None, working_dir="."):
             "timeout": 60,
         },
         "active": True,
+        # Every field stated (P4): the reader leaves out a record that leaves one to a default.
+        "sort_order": 1,
+        "app_code": app_command_id,
+        "node_role": "all",
+        "run_mode": "sync",
+        "max_parallel": 1,
+        "note": f"{app_command_id} as a test schedules it.",
     }
 
 

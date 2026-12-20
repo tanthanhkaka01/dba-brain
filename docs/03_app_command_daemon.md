@@ -69,7 +69,7 @@ The shipped commands and their `run_mode`:
 - `APP-SQL_TASKS` (`run_mode: "async"`, `max_parallel: 4`): long tasks do not block other due tasks;
 - `APP-BACKUP-RESTORE` (`run_mode: "async"`, `max_parallel: 4`): restores do not block subsequent backups;
 - `APP-CONTROL` (`run_mode: "sync"`, `max_parallel: 1`);
-- `APP-REPORTS-CREATE` (`run_mode: "sync"`, `max_parallel: 1`);
+- `APP-REPORTS-CREATE` (`run_mode: "async"`, `max_parallel: 3`, 2.2): a pass claims each report, so a page build does not hold the alerts (docs/06);
 - `APP-SLA-VALIDATE` (`run_mode: "sync"`, `max_parallel: 1`);
 - `APP-TELEGRAM` (`run_mode: "sync"`, `max_parallel: 1`);
 - `APP-TELEGRAM-AI` (`run_mode: "sync"`, `max_parallel: 1`): the assistant's answers;
@@ -118,7 +118,9 @@ disk (item 1.409, plan `audits/20261120_plan_worker_secret_exposure.md`). `dbabr
   `stopped`. It is how the master sees a locked node: a locked daemon cannot reach Telegram (the
   token is in the store).
 - The master writes the file: `control unlock-worker` ([11](./11_control_app.md#the-worker-starts-locked-unlock-worker)).
-  A restart or a reboot loses the passphrase by design, and the daemon waits again.
+  A restart or a reboot loses the passphrase by design, and the daemon waits again. It writes into
+  a container only: a daemon run natively (Windows, no Docker) is started with `--key` /
+  `DBABRAIN_SECRET_KEY` after each boot instead (2.2.0).
 - Without `DBABRAIN_UNLOCK_FILE`, or with `DBABRAIN_SECRET_KEY` / `--key` already given, nothing
   changes: no wait.
 
@@ -230,34 +232,66 @@ under `/var/lib/docker` for the container's life; capped it is the last hours, l
 `deploy-code` adds the tmpfs and the cap to a compose file sealed before; a `logging:` already there is left
 as it is.
 
-## The dbabrain key: what starts without one, and the warnings (1.0.0)
+## The gate: what starts without the node's certificate, and the warnings (2.3)
 
-Reports, backup / restore, SRE and the MCP connector need a **dbabrain key** - free, from
-dbabrain.dev after an email sign-in (`dbabrain key-request`, [13](./13_common.md#a-dbabrain-key-key-request-key-renew-key-status-100));
-metrics, instant alerts, SLA, SQL tasks, the console, the MCP tools that only read (1.1.0,
-[16](./16_mcp_app.md)) and everything else do not (plan
-`audits/20261121_plan_dbabrain_key_and_ai_relay.md`). The rules are `lib.dbabrain_key`'s; the daemon
-asks them once a scan:
+Reports, backup / restore, SRE, the MCP tools that change something and the assistant need the node's
+**registration certificate** (2.3, the operator 2026-12-17: *a node not registered does not run them at all*) -
+whatever dbabrain key the node holds. The node's admin gets it with `dbabrain mcp register`
+([16](./16_mcp_app.md#the-certificate-opens-the-premium-features-23)) once the node is linked, and
+**again before each certificate's term ends - 14 days at most** (dbabrain.dev's policy; nothing renews it by itself).
+The **dbabrain key** (free, `dbabrain key-request`, [13](./13_common.md#a-dbabrain-key-key-request-key-renew-key-status-100))
+now decides only the link to dbabrain.dev - `dbabrain mcp connect` and the scheduled `mcp connect --wait-for-link` -
+since a node is linked before it can register. Metrics, SLA, SQL tasks, the console, the MCP tools that only read
+and everything else need neither - **the metric alerts are reports, and need the certificate** (2.3, the operator
+2026-12-17: *no exceptions, no fallback*) (plans `audits/20261121_plan_dbabrain_key_and_ai_relay.md`,
+`audits/20261217_plan_mcp_users_levels_grants.md` 0b item 10). The rules are `lib.node_registration`'s (the
+certificate) and `lib.dbabrain_key`'s (the link); `db.node_certificate` reads what they decide from; the daemon asks
+them once a scan:
 
+- **What the certificate must be** (`lib.node_registration.certificate_standing`): signed by dbabrain.dev, for this
+  node's node_id (the store's, shared by the master and the worker) and the node token it holds now (a relink makes
+  it another token's), before its `valid_until`, its admin the account the node is linked for **and** an active
+  admin user of the store (`level` at the tool table's `admin_level`, `active`) - **and confirmed by dbabrain.dev
+  within N seconds**: the node keeps dbabrain.dev's signed `GET /node/status` answer (`dbbs1`), and it must be about
+  **this** certificate (its `cert_id`), say `active`, and have been signed no more than N seconds ago. N is
+  dbabrain.dev's, signed into the certificate (`contact_seconds`, plan 0b item 16 - the `mcp contact-set` command, which
+  let the node's admin set it, is gone; a new N comes in a new certificate, `dbabrain mcp register`); a certificate without it, or with one that is not a whole number of seconds,
+  1 or more, is invalid, naming `dbabrain mcp register`. Since 2.3 all of it - the node token, the linked account,
+  dbabrain.dev's server record, the certificate and the signed status - is **one row of the runtime store** (`mcp_node_registration`, sealed with the store's passphrase, beside the
+  node_id; `db.node_certificate`), never refs of the secret file - so the master and the worker read the same, and a
+  deploy carries nothing ([01](./01_runtime_store.md), [16](./16_mcp_app.md#the-certificate-opens-the-premium-features-23)). Each failure is refused naming why - absent, expired at a moment, another node or token, the admin not
+  active, revoked, superseded, a state this release does not know, no signed answer, an answer older than N, no N in
+  the certificate - and `dbabrain mcp register`. There is no grace and no carve-out.
 - **The gate** (`jobs/key_gate.py`): a due command whose module needs a feature
-  (`lib.dbabrain_key.COMMAND_FEATURES`) is not started while the key does not allow it - logged
-  `app.daemon.command.skip_key`, like a closed window, and said on Telegram **once per process** per
-  reason - only what it refuses; the term and the grace are the watch's, said once for the node. A run a person requested of backup / restore is work already asked for and runs after the
-  key's grace too, said CRITICAL; a requested report is new work. A request refused is closed with
-  the reason, not put back.
-- **The instant alerts are reports** (1.5.0, 1.478): the metric WARNING / CRITICAL pushes are the scheduled
-  reports `rp_metric_hourly_warning` and `rp_metric_hourly_critical` (`lib.dbabrain_key.ALERT_REPORTS`),
-  run by `reports run-scheduled`. That command (`carries_the_alerts`) is started with no key -
-  logged `app.daemon.command.alerts_only`, the refusal for the other reports said once ("its metric
-  alerts still run") - and runs those two alone. Until 1.5.0 the whole command was held back, and a
-  node with no key collected CRITICAL metrics and sent nothing.
-- **The watch** (`jobs/key_watch.py`): once a day the key is checked online (`common.cli key-status`;
-  one try a day, a failed check is not a revocation), and the end is said - 14, 7, 3 and 1 day(s)
-  before (WARNING, the last CRITICAL; only the steps shorter than the key's own term, so a 14-day key's
-  first warning is at 7 - not on the day it arrives), CRITICAL every day of the 3-day grace, CRITICAL every day after
-  it or after a revocation (new reports and backups have stopped; a restore asked for still runs).
-  No key at all is not repeated: a metrics-only install is a correct one. What was said is kept in
-  `runtime/dbabrain_key_said.json`, so a restart does not say a step twice.
+  (`lib.dbabrain_key.COMMAND_FEATURES`) is not started while the certificate (the key, for `mcp connect`) does not
+  allow it - logged `app.daemon.command.skip_key` with `reason=node_certificate` (`reason=dbabrain_key` for the link;
+  every skip said `dbabrain_key` until 2026-12-17), like a closed window, and said on Telegram **once per process**
+  per reason - only what it refuses; the certificate's end, coming or come, is the watch's. A run a person requested
+  is refused as a scheduled one is (a restore included) and closed with the reason, not put back. **A gate that
+  cannot be built** (the store or the node's facts unreadable) is `KeyGate.unreadable(why)`: it refuses every
+  gated command with that why - until 2.3 it was None, and None started everything. A run by hand asks the same door
+  (`db.node_certificate.gate_here`): no certificate exits 0 (a state), one that no longer holds exits 3.
+- **The metric alerts wait with the other reports** (2.3): `rp_metric_hourly_warning` and
+  `rp_metric_hourly_critical` are scheduled reports run by `reports run-scheduled`, and that command needs the
+  certificate as every report does. From 1.5.0 (1.478) to 2.2 it was started with no key for those two alone
+  (`alerts_only`); the operator ended that carve-out on 2026-12-17.
+- **The watch** (`jobs/key_watch.py`): **every N/4 seconds** (N stated; nothing is asked while it is not) dbabrain.dev
+  is asked (`db.node_certificate.keep_status_on` - `GET /node/status` with the node token, at the address of the
+  node's server record, verified on every read; its signed answer kept in the node's row when the signature is
+  dbabrain.dev's and it is about this node token - stored, read back, compared). No record, or one that does not
+  hold, asks nothing and names `dbabrain mcp connect --relink` - never a default address (2.3). A check
+  that fails keeps nothing - a 503 with no `signed` field included - and **is never "the last answer"**: the kept
+  signed status ages out N seconds after dbabrain.dev made it, and the features stop, said. Four tries fit in each
+  window, so one lost try does not stop them. The admin is warned on Telegram **once a day inside
+  `certificate_warn_days`** of `data/mcp_tools.json` before `valid_until` (WARNING, CRITICAL on the last day; nothing
+  before the window), and CRITICAL every day once it no longer holds (new reports, backups and restores have stopped,
+  a restore you ask for included). A `certificate_warn_days` that cannot be read is said CRITICAL once a day, naming
+  the file - never the shipped file's days in its place. No certificate at all is not repeated: a metrics-only install
+  is a correct one. What was said and when dbabrain.dev was last tried are kept in
+  `runtime/node_certificate_said.json`, so a restart does not say a day twice; a record that cannot be read is moved
+  aside whole (`.unreadable-<moment>`) and that is said CRITICAL - never read as "nothing said" (2.3) - and one that
+  cannot even be moved aside stops the gate, naming it. The dbabrain key's own term is said by
+  `dbabrain key-status`.
 
 ## How to Run
 

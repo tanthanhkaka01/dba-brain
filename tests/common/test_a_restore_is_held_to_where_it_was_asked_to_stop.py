@@ -29,6 +29,7 @@ from conftest import landing_of
 from dbabrain.backup_restore import restore_by_id, restore_script
 from dbabrain.common import verifyrestore
 from dbabrain.db.backup_catalog import BackupCatalogStore
+from dbabrain.lib.integrity import RestoreIntegrity
 
 # Its restore targets are lab machines the tests do not list in an inventory; a target whose
 # environment nothing states is refused since 0.39.0 (D-39.6) - see tests/conftest.py.
@@ -136,10 +137,12 @@ def test_the_end_message_says_where_each_database_stopped():
 # --------------------------------------------------------------------------- #
 # The plan says what it asked
 # --------------------------------------------------------------------------- #
+# With their header LSNs: the chain is read by them (2.2.0, 1.592).
 FULL = {"path": "/s/APP/FULL/APP_FULL_20261112_043500Z.bak", "database_name": "APP", "kind": "full",
-        "finished_at": "2026-11-12 04:35:50"}
+        "finished_at": "2026-11-12 04:35:50", "first_lsn": 300, "last_lsn": 500, "checkpoint_lsn": 400}
 LOGS = [{"path": f"/s/APP/LOG/APP_LOG_20261112_0{hour}0000Z.trn", "database_name": "APP", "kind": "log",
-         "finished_at": f"2026-11-12 0{hour}:00:05"} for hour in (5, 6, 7)]
+         "finished_at": f"2026-11-12 0{hour}:00:05", "first_lsn": hour * 100, "last_lsn": hour * 100 + 100}
+        for hour in (5, 6, 7)]
 
 
 def _plan(monkeypatch, moment, logs=LOGS):
@@ -225,10 +228,13 @@ def restored(monkeypatch, tmp_path):
     catalog.initialize()
 
     def run(recorded: dict):
+        # Its action and its kind's match choose its list of steps; its integrity states the copy's retries (2.5.0,
+        # 2.2.0.5).
         job = SimpleNamespace(checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="R", db_type="sqlserver", server_id="SRC", target_server_id="TGT",
                               env_secrets={}, is_remote=False, label="R (sqlserver)", landing=landing_of("APP"),
-                              overwrite_existing=False, integrity=None, tier=None, target_backup_dir="/s",
-                              server_metadata=SimpleNamespace(enabled=False))
+                              overwrite_existing=False, integrity=RestoreIntegrity(), tier=None, target_backup_dir="/s",
+                              server_metadata=SimpleNamespace(enabled=False), action="restore",
+                              oracle_restore_method="")
         monkeypatch.setattr(restore_script, "load_script_restores", lambda _p=None: [job])
         monkeypatch.setattr(restore_by_id, "_host_block", lambda j, **_: {"host": "h"})
         monkeypatch.setattr(restore_by_id, "assert_target_is_not_source", lambda *a, **k: None)

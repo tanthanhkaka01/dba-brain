@@ -21,8 +21,9 @@
 #      PG_OS_USER (OS user inside the container, default postgres),
 #      CATALOG_AFTER (0.34.0, from dbabrain: the newest segment its catalog holds), CATALOG_MAX_FILES
 #      (default 200: segments hashed in one run).
-# Exit: 0 on success, non-zero on failure. Prints RESULT=ok only on a completed run.
-# Receipt (0.34.0): one `FILE` line per archived segment after CATALOG_AFTER - its sha256 and size.
+# Exit: 0 on success, non-zero on failure. Prints {"result":{"status":"ok",...}} only on a completed run.
+# Receipt (0.34.0; JSON lines since 2.2, 1.620 - output_script_line): one {"backup_file": ...} line per
+# archived segment after CATALOG_AFTER - its sha256 and size - then {"result": ...} as the last line.
 set -u
 
 container="${DOCKER_CONTAINER:-}"
@@ -32,7 +33,17 @@ retention_seconds="${RETENTION_SECONDS:-}"
 pg_user="${PG_USER:-postgres}"
 pg_os_user="${PG_OS_USER:-postgres}"
 
-die() { printf 'RESULT=error reason=%s\n' "$1" >&2; exit 1; }
+# The receipt is JSON, one compact object per line (2.2, 1.620; dbabrain.lib.script_receipt): bash builds no
+# JSON, so these print its pieces - a text quoted and escaped, a whole number or null, true / false / null.
+json_text() {
+    local s="$1"
+    s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/}"; s="${s//$'\n'/\\n}"
+    printf '"%s"' "$s"
+}
+json_int() { case "$1" in ''|*[!0-9]*) printf 'null' ;; *) printf '%s' "$1" | sed 's/^0*\([0-9]\)/\1/' ;; esac; }
+json_bool() { case "$1" in yes|true) printf 'true' ;; no|false) printf 'false' ;; *) printf 'null' ;; esac; }
+
+die() { printf '{"result":{"status":"error","reason":%s}}\n' "$(json_text "$1")" >&2; exit 1; }
 
 # Where a stop finds this run (0.34.0, 1.238): this shell's pid, under the run's tag, removed on exit.
 # backup-stop ends the tree under it - killing the engine session alone left the script to start the
@@ -214,7 +225,7 @@ HOSTPATHS
     return 0
 }
 
-# --- 2b. The receipt (0.34.0): one FILE line per archived segment not yet catalogued ------------
+# --- 2b. The receipt (0.34.0): one backup_file line per archived segment not yet catalogued -----
 # PostgreSQL's archive_command writes the segments, not this job, so the job is told where the
 # catalog left off - CATALOG_AFTER, the newest segment dbabrain already holds for this entry - and
 # lists every full segment after it, in name order (a segment's name sorts by time within a
@@ -243,18 +254,17 @@ wal_names="$(run_db "ls -1 '${wal_dir}' 2>/dev/null" | tr -d '\r' \
 if [ -n "$wal_names" ]; then
     # One call for the whole batch: a docker exec per segment would cost more than the hashing.
     # The names are 24 hex characters, checked above, so they need no quoting.
-    # The lines are printed inside the container; each gets its path on this server out here,
-    # where the container's mounts can be read.
+    # Each name, size and sha256 is listed inside the container (a hex name, a number, a hex hash - no tab or
+    # quote can be in them); the receipt line is printed out here, where its path on this server is read
+    # through the container's mounts.
     tab="$(printf '\t')"
-    run_db "cd '${wal_dir}' && for f in ${wal_names}; do s=\$(stat -c %s \"\$f\" 2>/dev/null); h=\$(sha256sum \"\$f\" 2>/dev/null | cut -d' ' -f1); printf 'FILE\tdb=cluster\ttype=WAL\tsize=%s\tsha256=%s\tverify=not_run\tencrypted=no\tnote=checked when it is replayed\tpath=%s/%s\n' \"\$s\" \"\$h\" '${wal_dir}' \"\$f\"; done" \
-        | while IFS= read -r line; do
-            case "$line" in
-                "FILE${tab}"*)
-                    p="${line##*${tab}path=}"
-                    printf '%s\thost_path=%s\tcontainer=%s\tpath=%s\n' \
-                        "${line%${tab}path=*}" "$(host_path_of "$p")" "$container" "$p" ;;
-                *) printf '%s\n' "$line" ;;
-            esac
+    run_db "cd '${wal_dir}' && for f in ${wal_names}; do s=\$(stat -c %s \"\$f\" 2>/dev/null); h=\$(sha256sum \"\$f\" 2>/dev/null | cut -d' ' -f1); printf 'SEG\t%s\t%s\t%s\n' \"\$f\" \"\$s\" \"\$h\"; done" \
+        | while IFS="$tab" read -r mark f s h; do
+            [ "$mark" = "SEG" ] || { printf '%s\n' "$mark${f:+$tab$f}"; continue; }
+            p="${wal_dir}/${f}"
+            printf '{"backup_file":{"db":"cluster","type":"WAL","size":%s,"sha256":%s,"verify":"not_run","encrypted":false,"start":"","note":"checked when it is replayed","host_path":%s,"container":%s,"path":%s}}\n' \
+                "$(json_int "$s")" "$(json_text "$h")" "$(json_text "$(host_path_of "$p")")" "$(json_text "$container")" \
+                "$(json_text "$p")"
         done \
         || printf 'warning: hashing the archived WAL reported an error\n' >&2
 fi
@@ -342,5 +352,7 @@ run_db "chmod -R a+rX '${backup_dir}'"     || printf 'warning: could not relax p
 ' "${backup_dir}" >&2
 
 wal_count="$(run_db "ls -1 '${wal_dir}' 2>/dev/null | wc -l" | tr -d '\r')"
-printf 'RESULT=ok archived_wal=%s wal_files_kept=%s retention_days=%s\n' \
-    "${archived:-none}" "${wal_count:-0}" "$retention_days"
+# archived_wal is the last segment the server archived (pg_stat_archiver), null for none yet.
+if [ -n "${archived:-}" ]; then archived_json="$(json_text "$archived")"; else archived_json=null; fi
+printf '{"result":{"status":"ok","archived_wal":%s,"wal_files_kept":%s,"retention_days":%s}}\n' \
+    "$archived_json" "$(json_int "${wal_count:-0}")" "$(json_int "$retention_days")"

@@ -220,7 +220,7 @@ names its chat before any Telegram chat exists. Said, not failed.
 Exit code is 0 when nothing active dangles, 1 when something does.
 
 This is the check that would have caught, a day early:
-  backup_restore.backup ERROR: .../wal: server_id not found in db_instances.json: A1A-...-PG-5433
+  backup_restore.backup ERROR: .../wal: server_id not found in db_instances.json: <server_id>
 """
 
 

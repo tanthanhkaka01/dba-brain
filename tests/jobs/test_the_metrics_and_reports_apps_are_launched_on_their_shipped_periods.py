@@ -3,7 +3,8 @@
 At 120 s a metric declaring 150 s was collected about every 230 s: the daemon relaunches the app on
 the app's own period, a metric becomes due on its own, and a pass that finds it a few seconds early
 leaves it to the next launch. 30 s bounded that lateness at half a minute (the operator, 2026-10-03),
-and the reports app keeps it.
+and the reports app keeps it - async since 2.2 (1.594), as the metrics app below, for the same reason: the
+inventory build (~20 minutes) held every alert due every 3 minutes.
 
 The metrics app goes further since 0.30.0 (the operator, 2026-10-16): every second, `async`, at most
 four passes alive. A `sync` command starts no pass while one runs, and the nightly
@@ -37,9 +38,10 @@ def test_the_reports_app_is_launched_every_30_seconds(copy: str) -> None:
     window = app["time_window"]
 
     assert window["repeat_interval"] == 30
-    assert app["run_mode"] == "sync"
-    # The timeout is how long ONE run may take, not how often it starts: a pass longer than the
-    # period delays the next launch (the daemon never starts a second copy), it is not cut short.
+    # 2.2 (1.594): async, three passes at most - the inventory build, the alerts, one spare. A pass claims each
+    # report (reports/metrics_reports.py), so a ~20-minute page build no longer holds the 3-minute alerts.
+    assert (app["run_mode"], app["max_parallel"]) == ("async", 3)
+    # The timeout is how long ONE pass may take, not how often it starts: the budget of the longest report.
     assert window["timeout"] > window["repeat_interval"]
 
 

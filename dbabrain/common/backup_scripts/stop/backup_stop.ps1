@@ -15,14 +15,45 @@
 #
 # Env: DBABRAIN_RUN_TAG (required), DB_TYPE, and for sqlserver MSSQL_SERVER, MSSQL_USER,
 # MSSQL_PASSWORD (Windows authentication when MSSQL_USER is empty) - the run's own login.
-# Prints STOP<TAB>key=value lines, then RESULT=ok.
+# Prints one {"stop_step": ...} JSON line per step (output_receipt_stop_step), then {"result": {"status": "ok"}}
+# - STOP<TAB>key=value lines and RESULT=ok until 2.2 (1.624). A refusal is a JSON error result on stderr.
+
+# Compact JSON, one object per line (2.2, 1.624; dbabrain.lib.script_receipt): PowerShell 2.0 has no
+# ConvertTo-Json, so a text is quoted and escaped here, a whole number or null.
+function Get-JsonText([string]$text) {
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('"')
+    foreach ($c in $text.ToCharArray()) {
+        $code = [int]$c
+        if ($c -eq [char]34) { [void]$sb.Append('\"') }
+        elseif ($c -eq [char]92) { [void]$sb.Append('\\') }
+        elseif ($code -lt 32) { [void]$sb.Append(('\u{0:x4}' -f $code)) }
+        else { [void]$sb.Append($c) }
+    }
+    [void]$sb.Append('"')
+    $sb.ToString()
+}
+function Get-JsonInt([string]$text) { if ($text -match '^\d+$') { [string][long]$text } else { 'null' } }
 
 function Die($reason) {
     # Off the console (WinRM) WriteErrorLine goes nowhere and `exit 2` arrives as 0: the refusal is
     # an error record there, which the caller reads as stderr (see mssql_backup_database.ps1).
-    if ($Host.Name -eq 'ConsoleHost') { $Host.UI.WriteErrorLine("RESULT=error reason=$reason") }
-    else { Write-Error -Message "RESULT=error reason=$reason" -ErrorAction Continue }
+    $line = '{"result":{"status":"error","reason":' + (Get-JsonText $reason) + '}}'
+    if ($Host.Name -eq 'ConsoleHost') { $Host.UI.WriteErrorLine($line) }
+    else { Write-Error -Message $line -ErrorAction Continue }
     exit 2
+}
+
+# One step of the stop: its name, then pid / found / alive (a process step) or session_id / database (a
+# session step); what does not apply is null. $found and $alive are $true, $false or $null.
+function Get-JsonBool($value) { if ($value -eq $null) { 'null' } elseif ($value) { 'true' } else { 'false' } }
+function Write-ProcessStep($step, $processId, $found, $alive) {
+    '{"stop_step":{"step":' + (Get-JsonText $step) + ',"pid":' + (Get-JsonInt "$processId") + ',"found":' +
+        (Get-JsonBool $found) + ',"alive":' + (Get-JsonBool $alive) + ',"session_id":null,"database":null}}'
+}
+function Write-SessionStep($step, $sessionId, $database) {
+    '{"stop_step":{"step":' + (Get-JsonText $step) + ',"pid":null,"found":null,"alive":null,"session_id":' +
+        (Get-JsonInt "$sessionId") + ',"database":' + (Get-JsonText "$database") + '}}'
 }
 
 $tag = "$($env:DBABRAIN_RUN_TAG)"
@@ -44,7 +75,7 @@ if (Test-Path -LiteralPath $runFile) {
     $text = "$(Get-Content -LiteralPath $runFile | Select-Object -First 1)".Trim()
     $runPid = 0
     [void][int]::TryParse($text, [ref]$runPid)
-    "STOP`tpid=$runPid"
+    Write-ProcessStep 'pid_file' $(if ($runPid -gt 0) { $runPid } else { '' }) $true $null
     $written = (Get-Item -LiteralPath $runFile).LastWriteTime
     $proc = if ($runPid -gt 0 -and $runPid -ne $PID) { Get-Process -Id $runPid -ErrorAction SilentlyContinue } else { $null }
     # A start time that cannot be read is not "before": PowerShell holds $null -le <date> true, and
@@ -53,17 +84,18 @@ if (Test-Path -LiteralPath $runFile) {
         foreach ($p in (Get-Tree $runPid)) {
             if ($p -eq $PID) { continue }
             & taskkill.exe /PID $p /F > $null 2>&1
-            if ($LASTEXITCODE -eq 0) { "STOP`tkilled=$p" }
+            if ($LASTEXITCODE -eq 0) { Write-ProcessStep 'process_killed' $p $null $null }
         }
         Start-Sleep -Seconds 2
-        if (Get-Process -Id $runPid -ErrorAction SilentlyContinue) { "STOP`talive=1" } else { "STOP`talive=0" }
+        $alive = [bool](Get-Process -Id $runPid -ErrorAction SilentlyContinue)
+        Write-ProcessStep 'process_checked' $runPid $null $alive
     } else {
         # Not running, or the number belongs to another process now.
-        "STOP`talive=0"
+        Write-ProcessStep 'process_checked' $runPid $null $false
     }
     Remove-Item -LiteralPath $runFile -Force -ErrorAction SilentlyContinue
 } else {
-    "STOP`tpid_file=missing"
+    Write-ProcessStep 'pid_file' '' $false $null
 }
 
 if ("$($env:DB_TYPE)" -eq 'sqlserver') {
@@ -98,14 +130,14 @@ if ("$($env:DB_TYPE)" -eq 'sqlserver') {
         $spid, $db = $row.Split('|', 2)
         if ($spid -notmatch '^\d+$') { continue }
         [void](Invoke-Rows "KILL $spid;")
-        "STOP`tsession_killed=$spid`tdb=$db"
+        Write-SessionStep 'session_killed' $spid $db
     }
     Start-Sleep -Seconds 3
     foreach ($row in (Invoke-Rows $find)) {
         $spid, $db = $row.Split('|', 2)
         if ($spid -notmatch '^\d+$') { continue }
-        "STOP`tsession_left=$spid`tdb=$db"
+        Write-SessionStep 'session_left' $spid $db
     }
 }
 
-'RESULT=ok'
+'{"result":{"status":"ok"}}'

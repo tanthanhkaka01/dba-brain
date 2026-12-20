@@ -28,7 +28,7 @@ from dbabrain.metrics.storage import MetricStore
 from dbabrain.sla.compliance import validate_sla_policies
 from dbabrain.sla.models import SlaPolicy
 from dbabrain.sla.policies import parse_sla_policy
-from conftest import metric_run
+from conftest import metric_run, whole
 
 
 def _inventory(tmp_path: Path, *targets: tuple[str, str]) -> Path:
@@ -36,14 +36,14 @@ def _inventory(tmp_path: Path, *targets: tuple[str, str]) -> Path:
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     instances = [
-        {
+        whole("db_instance", {
             "server_id": server_id,
             "db_type": db_type,
             "service_name": "app_db",
             "ip": "192.0.2.10",
-            "enabled": True,
+            "active": True,
             "metrics": {"enabled": True},
-        }
+        })
         for server_id, db_type in targets
     ]
     (data_dir / "db_instances.json").write_text(

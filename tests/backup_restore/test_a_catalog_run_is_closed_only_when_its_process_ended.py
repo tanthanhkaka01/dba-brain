@@ -102,12 +102,16 @@ def test_the_sweep_closes_the_ended_and_leaves_the_living(catalog):
     master = _run(catalog, node_host="the-master", claim_pid=9, claim_node="master-node")
     alive = _run(catalog, claim_pid=os.getpid(), claim_node=NODE)
     asked = []
-    store = SimpleNamespace(hosts_claimed_by_node=lambda node, hosts: asked.append((node, set(hosts))) or {"worker-older"})
+    store = SimpleNamespace(hosts_claimed_by_node=lambda node, hosts, since, until:
+                            asked.append((node, set(hosts), since, until)) or {"worker-older"})
 
     closed = schedule.close_ended_restore_runs(catalog=catalog, store=store, this_host="worker-new", this_node=NODE)
 
     assert sorted(item["restore_run_id"] for item in closed) == [replaced, legacy]
-    assert asked == [(NODE, {"worker-older"})], "only a row with no node of its own is looked up"
+    [(node, hosts, since, until)] = asked
+    assert (node, hosts) == (NODE, {"worker-older"}), "only a row with no node of its own is looked up"
+    assert since.startswith("2026-12-02T") and until.startswith("2026-12-04T"), \
+        "the claims are read around the open run's start only, never the whole history"
     still_open = {row["restore_run_id"] for row in catalog.open_restore_runs()}
     assert still_open == {master, alive}
     files = {row["restore_run_id"]: row for run in (replaced, alive) for row in catalog.run_files(run)}
@@ -117,6 +121,50 @@ def test_the_sweep_closes_the_ended_and_leaves_the_living(catalog):
         row = conn.execute("SELECT phase, ended_at, error_text FROM restore_runs WHERE restore_run_id = ?",
                            (replaced,)).fetchone()
     assert row["phase"] == "error" and row["ended_at"] and "container worker-old" in row["error_text"]
+
+
+def test_the_claim_window_is_the_open_runs_starts_and_a_day_either_side():
+    rows = [{"started_at": "2026-12-14T01:59:30Z"}, {"started_at": "2026-12-14 02:19:55+00:00"}, {"started_at": ""}]
+    assert schedule.claim_lookup_window(rows) == ("2026-12-13T01:59:30Z", "2026-12-15T02:19:55Z")
+    assert schedule.claim_lookup_window([{"started_at": None}]) is None
+
+
+def test_a_run_with_no_readable_start_is_not_looked_up_and_stays_open(catalog):
+    legacy = _run(catalog, node_host="worker-older", claim_pid=8, claim_node="")
+    with catalog.connect() as conn:
+        conn.execute("UPDATE restore_runs SET started_at = '' WHERE restore_run_id = ?", (legacy,))
+        conn.commit()
+    asked = []
+    store = SimpleNamespace(hosts_claimed_by_node=lambda *a, **k: asked.append(a) or {"worker-older"})
+    assert schedule.close_ended_restore_runs(catalog=catalog, store=store, this_host="worker-new", this_node=NODE) == []
+    assert asked == []
+
+
+def test_the_store_reads_a_hosts_claims_only_inside_the_window(tmp_path):
+    """ORD 559: the lookup read all of job_runs_history (9.3 M rows) on every restore scan and offload
+    pass while two runs of another node stayed open - the worker's CPU and disk were saturated for days."""
+    from dbabrain.db.store import DbaBrainStore
+
+    store = DbaBrainStore(tmp_path / "store.sqlite")
+    store.initialize()
+    claim = '{"claim_node": "%s", "claim_host": "%s"}'
+    with store.connect() as conn:
+        for table, created, host in (("job_runs", "2026-12-14T03:00:00Z", "worker-in"),
+                                     ("job_runs", "2026-11-01T03:00:00Z", "worker-out"),
+                                     ("job_runs_history", "2026-12-13T05:00:00Z", "worker-old-in"),
+                                     ("job_runs_history", "2026-10-01T05:00:00Z", "worker-old-out")):
+            extra = ", archived_at" if table == "job_runs_history" else ""
+            conn.execute(f"INSERT INTO {table} (created_at, job_code, level, status, message, host_name, "
+                         f"metadata_json{extra}) VALUES (?, 'x', 'logging', 'done', 'm', '', ?"
+                         f"{', ?' if extra else ''})",
+                         (created, claim % (NODE, host), *(["2026-12-15T00:00:00Z"] if extra else [])))
+        conn.commit()
+    hosts = {"worker-in", "worker-out", "worker-old-in", "worker-old-out"}
+
+    found = store.hosts_claimed_by_node(NODE, hosts, since="2026-12-13T00:00:00Z", until="2026-12-15T00:00:00Z")
+
+    assert found == {"worker-in", "worker-old-in"}
+    assert store.hosts_claimed_by_node(NODE, hosts, since="", until="") == set(), "no window, no read"
 
 
 def test_a_run_that_finished_meanwhile_keeps_its_own_end(catalog):

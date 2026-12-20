@@ -200,10 +200,14 @@ def test_a_failed_replay_is_summarized_with_each_distinct_error_once_and_what_it
     assert summary["replayed"] == ["server_roles: 21 ok, 0 failed"]
 
 
+# Step 3 of an SQL Server restore's list, as step 0 named it (2.5.0, 2.2.0.5).
+BEFORE = {"number": 3, "name": "Instance metadata before the restore", "step": "restore_metadata_before"}
+
+
 def test_step_3_of_a_failed_replay_says_the_failure_the_replayed_and_the_evidence():
     report = {"target": "LAB-2025", **sm.summarize(_FAILED)}
 
-    said = restore_messages.metadata_step("DRILL", number=3, report=report)
+    said = restore_messages.metadata_step("DRILL", BEFORE, report=report)
     lines = "\n".join(said["flow_lines"])
 
     assert said["flow_title"].endswith("3. Instance metadata before the restore FAILED")
@@ -219,7 +223,7 @@ def test_step_3_of_a_replay_that_worked_names_what_it_replayed():
               "replayed": ["logins: 36 ok, 0 failed"],
               "warnings": ["replay.logins.default_database: 9 login(s) created with default database master"]}
 
-    lines = restore_messages.metadata_step("DRILL", number=3, report=report)["flow_lines"]
+    lines = restore_messages.metadata_step("DRILL", BEFORE, report=report)["flow_lines"]
 
     assert lines[0] == "✅ replayed onto LAB-2025 · WARN"
     assert "- logins: 36 ok, 0 failed" in lines
@@ -230,25 +234,45 @@ def test_step_3_of_a_replay_that_worked_names_what_it_replayed():
 # 1.489 - the dry run names the metadata steps
 # --------------------------------------------------------------------------- #
 
-def test_the_dry_run_names_the_metadata_steps_where_they_run():
-    from dbabrain.backup_restore.restore_by_id import _with_metadata_steps
+def _dry_run(tmp_path, plan):
+    """A restore's dry run - step 0 alone, its steps the rows of its kind's list (2.5.0, 2.2.0.5) - onto a target that
+    reads the source's folder, with ``plan`` as its ``server_metadata``."""
+    from conftest import restore_entry
 
+    from dbabrain.backup_restore import restore_by_id, restore_flow
+    from dbabrain.db.backup_catalog import BackupCatalogStore
+
+    catalog = BackupCatalogStore(tmp_path / "catalog.sqlite")
+    catalog.initialize()
+    prep = restore_by_id.Prepared(
+        restore_id="DRILL", job=restore_entry(is_remote=False, server_metadata=plan), engine="sqlserver",
+        planner=None, secrets={}, host={}, point_in_time="", copy_only=False, dry_run=True, skip_transfer=False,
+        data_dir=tmp_path, key=None, key_base64=None)
+    chain = [{"op": "restore-full", "database": "APP", "files": [{"name": "APP_FULL.bak", "file_type": "FULL"}]}]
+    return restore_flow.steps_said(restore_flow.dry_rows(prep, catalog=catalog, chain=chain))
+
+
+def test_the_dry_run_names_the_metadata_steps_where_they_run(tmp_path):
     plan = sm.parse_server_metadata(
         {"enabled": True, "source": "repository", "path": "/mnt/nas/SRC/_instance",
          "artifacts": ["logins", "server_roles", "permissions"], "phases": ["pre-database"]},
         label="DRILL", for_restore=True)
-    steps = _with_metadata_steps(SimpleNamespace(server_metadata=plan),
-                                 ["restore-full per database", "verify-restore", "delete - staged files"])
+    steps = _dry_run(tmp_path, plan)
 
-    assert steps[0].startswith("metadata-pre-database - logins, server_roles, permissions replayed from "
-                               "the repository's sealed bundle /mnt/nas/SRC/_instance")
-    assert steps[1:] == ["restore-full per database", "verify-restore", "delete - staged files"]
+    assert "3 Instance metadata before the restore - logins, server_roles, permissions replayed from the " \
+           "repository's sealed bundle /mnt/nas/SRC/_instance (decrypted on this node), before the databases " \
+           "(logins with their SIDs, so the restored users are not orphaned)" in steps
+    # The phase the entry does not list is switched off by the field that lists them.
+    assert any(step.startswith("9 Instance metadata after the restore (off: server_metadata.phases is ")
+               for step in steps), steps
 
 
-def test_an_entry_with_metadata_off_plans_no_metadata_step():
-    from dbabrain.backup_restore.restore_by_id import _with_metadata_steps
+def test_an_entry_with_metadata_off_plans_no_metadata_step(tmp_path):
+    steps = _dry_run(tmp_path, sm.ServerMetadataPlan())
 
-    assert _with_metadata_steps(SimpleNamespace(server_metadata=sm.ServerMetadataPlan()), ["a"]) == ["a"]
+    assert [step for step in steps if "metadata" in step] == [
+        "3 Instance metadata before the restore (off: server_metadata.enabled is false)",
+        "9 Instance metadata after the restore (off: server_metadata.enabled is false)"]
 
 
 # --------------------------------------------------------------------------- #

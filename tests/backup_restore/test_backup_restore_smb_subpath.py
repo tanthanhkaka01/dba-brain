@@ -20,11 +20,8 @@ and the app hands it the sub-path exactly as before; these hold the parser where
 
 from __future__ import annotations
 
-from pathlib import Path
 
-import pytest
 
-from dbabrain.backup_restore import copy_backup
 from dbabrain.common import smb
 
 
@@ -67,10 +64,3 @@ def test_the_separator_the_caller_used_does_not_matter():
 def test_a_share_root_with_no_subpath_is_unchanged():
     assert _relative("\\Globex_Prod\\LOG", "") == "Globex_Prod\\LOG\\f_LOG_20260813_021500.trn"
 
-
-def test_the_parser_still_splits_the_unc_into_host_share_and_subpath():
-    host, share, subpath = copy_backup._parse_unc_share(
-        Path("\\\\192.0.2.248\\D$\\DBA\\SqlBK\\EXAMPLE-SQL$SQLEXPRESS"))
-
-    assert (host, share) == ("192.0.2.248", "D$")
-    assert subpath == "DBA/SqlBK/EXAMPLE-SQL$SQLEXPRESS"

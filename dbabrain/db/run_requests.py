@@ -119,11 +119,11 @@ class RunRequestStore:
         with self.connect() as conn:
             backend_mod.acquire_schema_lock(conn)
             conn.executescript(SCHEMA_SQL)
-            # 2.0.0: every table has its primary key - a SQLite store's archives keyed here, once.
+            # 2.0.0: every table has its primary key - a SQLite store's archives held to it here (2.3: read, never rebuilt).
             if self.target.is_sqlite:
-                from dbabrain.db.archive_keys import key_sqlite_archives
+                from dbabrain.db.archive_keys import require_keyed_sqlite_archives
 
-                key_sqlite_archives(conn)
+                require_keyed_sqlite_archives(conn)
             backend_mod.record_schema_version(conn, "RunRequestStore", RUN_REQUEST_SCHEMA_VERSION)
         backend_mod.mark_schema_ready("RunRequestStore", self.target)
 

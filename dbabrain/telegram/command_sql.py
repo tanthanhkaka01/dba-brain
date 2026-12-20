@@ -448,7 +448,7 @@ def execute_add_sql_task_command(*, command: SupportCommand, args: list[str]) ->
         "script_path": result["script_path"],
         "server_id": result["server_id"],
         "schedule": MANUAL_SCHEDULE_WORD if result["manual_only"] else "scheduled",
-        "output": result["output"],
+        "output": result["output"]["format"],
         "error": "",
         "_queued_reply_count": 0,
     }

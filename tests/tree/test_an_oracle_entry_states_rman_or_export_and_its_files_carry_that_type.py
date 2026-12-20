@@ -38,7 +38,7 @@ def _load(tmp_path, *, job_env=None, **fields):
     document["backup_restore"]["backups"] = [entry]
     path = tmp_path / "restore_config.json"
     path.write_text(json.dumps(document), encoding="utf-8")
-    return B.load_backup_jobs(path)
+    return B.load_backup_jobs(path, strict=True)
 
 
 def _oracle(tmp_path, method, **fields):
@@ -57,8 +57,11 @@ def test_each_method_reaches_every_job_and_its_script_as_oracle_backup_method(tm
 
 
 @pytest.mark.parametrize("fields, words", [
-    ({"db_type": "oracle", "record_chain": False, "oracle_backup_method": "datapump"}, "must be one of rman, exp, expdp"),
-    ({"db_type": "oracle", "record_chain": False, "oracle_backup_method": 1}, "must be one of"),
+    # A value outside the enum is the entry's model's to refuse since P4, in its own words.
+    ({"db_type": "oracle", "record_chain": False, "oracle_backup_method": "datapump"},
+     "oracle_backup_method: Input should be 'rman', 'exp' or 'expdp'; got 'datapump'"),
+    ({"db_type": "oracle", "record_chain": False, "oracle_backup_method": 1},
+     "oracle_backup_method: Input should be 'rman', 'exp' or 'expdp'; got 1"),
     ({"oracle_backup_method": "rman"}, "oracle_backup_method is Oracle's"),
     ({"db_type": "oracle", "record_chain": True, "oracle_backup_method": "exp"}, "writes none"),
 ])
@@ -92,7 +95,8 @@ def test_an_rman_script_runs_only_for_an_entry_whose_method_is_rman(script):
 
 def test_the_export_script_runs_only_for_an_entry_whose_method_is_exp():
     text = (SCRIPTS / "oracle_exp_windows.cmd").read_text(encoding="ascii")
-    assert 'if /i not "%ORACLE_BACKUP_METHOD%"=="exp" (' in text and "type=EXP_DUMP" in text
+    # Its receipt is a JSON line since 2.2 (1.620): the JScript helper writes the dump's type.
+    assert 'if /i not "%ORACLE_BACKUP_METHOD%"=="exp" (' in text and "kv('type',jt('EXP_DUMP'))" in text
 
 
 # --------------------------------------------------------------------------- #

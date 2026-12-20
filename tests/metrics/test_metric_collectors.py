@@ -5,10 +5,10 @@ from pathlib import Path
 
 import pytest
 
+from dbabrain.lib import severity_map
 from dbabrain.lib.config import DbaBrainConfig
 from dbabrain.metrics.collector import (
     CommandExecution,
-    _apply_metric_result_overrides,
     _collect_one_metric,
     _metric_enabled_for_target,
     _resolve_metric_file_path,
@@ -17,6 +17,7 @@ from dbabrain.metrics.collector import (
 from conftest import answer_metric_items, shipped_config
 from dbabrain.metrics.definitions import DEFAULT_SQL_DIR, load_metric_definitions
 from dbabrain.metrics.models import MetricDefinition, MetricTarget, MetricVariant
+from tests.common.test_common_remote_exec import FakeChannel
 
 
 def _target(db_type="sqlserver", *, platform="windows", method="local"):
@@ -57,16 +58,9 @@ def test_metric_overrides_still_disable_collection():
     assert not _metric_enabled_for_target(_definition(metric_code="OS_CPU_USAGE"), target)
 
 
-def _remap(target, *, metric_code="BACKUP_AGE", metric_item=None, status="CRITICAL", metric_value=None):
-    out_status, _ = _apply_metric_result_overrides(
-        metric=_definition(metric_code=metric_code),
-        target=target,
-        metric_item=metric_item,
-        metric_value=metric_value,
-        status=status,
-        message=None,
-    )
-    return out_status
+def _remap(target, *, metric_code="BACKUP_AGE", metric_item=None, status="CRITICAL"):
+    """The level a row is told at - the map's resolution, read where alerts are decided since 2.4.0.3."""
+    return severity_map.alert_level(target.metrics_config, metric_code, metric_item, status)
 
 
 def test_severity_map_metric_level_remaps_only_matching_status():
@@ -214,7 +208,9 @@ def test_load_metric_definitions_reads_new_variants(tmp_path):
     assert definitions[0].variants[0].file == "metric.sql"
 
 
-def test_load_metric_definitions_converts_sql_variants_with_warning(tmp_path):
+def test_a_metric_still_stating_sql_variants_is_left_out(tmp_path, capsys):
+    """``sql_variants`` was the older spelling of ``variants`` and was converted with a warning. Since P4 the
+    catalog is read through its model, strict: a metric stating it is left out and said on stderr."""
     sql_dir = tmp_path / "sql"
     sql_dir.mkdir()
     (sql_dir / "metric.sql").write_text("select 1", encoding="utf-8")
@@ -241,14 +237,15 @@ def test_load_metric_definitions_converts_sql_variants_with_warning(tmp_path):
         },
     )
 
-    with pytest.warns(DeprecationWarning, match="sql_variants is deprecated"):
-        definitions = load_metric_definitions(catalog, sql_dir=sql_dir)
+    definitions = load_metric_definitions(catalog, sql_dir=sql_dir)
 
-    assert definitions[0].collector_type == "sql"
-    assert definitions[0].variants[0].file == "metric.sql"
+    assert [item.metric_code for item in definitions] == []
+    assert "sql_variants: Extra inputs are not permitted" in capsys.readouterr().err
 
 
-def test_unsupported_collector_type_rejected(tmp_path):
+def test_unsupported_collector_type_rejected(tmp_path, capsys):
+    """A collector type the model does not declare: since P4 the metric is left out, said on stderr, and the
+    rest of the catalog loads."""
     sql_dir = tmp_path / "sql"
     sql_dir.mkdir()
     catalog = tmp_path / "metric_definitions.json"
@@ -269,8 +266,8 @@ def test_unsupported_collector_type_rejected(tmp_path):
         },
     )
 
-    with pytest.raises(RuntimeError, match="collector_type"):
-        load_metric_definitions(catalog, sql_dir=sql_dir)
+    assert load_metric_definitions(catalog, sql_dir=sql_dir) == []
+    assert "metrics[0] is left out - it breaks metric_definition: collector_type" in capsys.readouterr().err
 
 
 def test_extension_validation_by_collector_type(tmp_path):
@@ -682,20 +679,9 @@ def _make_fake_paramiko(monkeypatch, *, stdout_data: bytes = b"", exit_code: int
     """Register a fake paramiko in sys.modules and return a captured-calls dict."""
     captured: dict = {}
 
-    class _FakeChannel:
-        def recv_exit_status(self):
-            return exit_code
-
-        def shutdown_write(self):
-            pass
-
     class _FakeFile:
-        def __init__(self, data: bytes = b""):
-            self._data = data
-            self.channel = _FakeChannel()
-
-        def read(self) -> bytes:
-            return self._data
+        def __init__(self, channel):
+            self.channel = channel
 
         def write(self, data: bytes) -> None:
             captured.setdefault("stdin_written", b"")
@@ -714,7 +700,8 @@ def _make_fake_paramiko(monkeypatch, *, stdout_data: bytes = b"", exit_code: int
         def exec_command(self, command, **kwargs):
             captured["command"] = command
             captured["placed"] = dict(placed)
-            return _FakeFile(), _FakeFile(stdout_data), _FakeFile()
+            channel = FakeChannel(stdout_data, b"", exit_code)
+            return _FakeFile(channel), _FakeFile(channel), _FakeFile(channel)
 
         def open_sftp(self):
             return _FakeSftp()
@@ -933,24 +920,24 @@ def _fail_collection(monkeypatch, message):
 ORA_01033 = "ORA-01033: ORACLE initialization or shutdown in progress"
 
 
-def test_target_severity_map_applies_to_a_failed_metric(monkeypatch):
-    """Regression: the map only reached results that had already succeeded.
-
-    A mounted Data Guard standby refuses every connect, so every metric took the exception
-    path — which built its result directly and skipped the overrides. The standby kept
-    alerting at full severity however its severity_map was configured.
-    """
+def test_a_failed_metric_is_stored_at_its_grade_and_the_map_lowers_only_its_alert(monkeypatch):
+    """2.4.0.3: a mounted Data Guard standby refuses every connect; its rows say so at the metric's own grade, and its
+    target's severity_map tells them at LOGGING where an alert is decided (``severity_map.told_rows``)."""
     _fail_collection(monkeypatch, ORA_01033)
     target = _target(db_type="oracle")
     target.metrics_config["severity_map"] = {"WARNING": "LOGGING", "CRITICAL": "LOGGING"}
+    plain = _collect_one_metric(
+        metric=_definition(metric_code="INSTANCE_STATUS", db_type="oracle"),
+        target=_target(db_type="oracle"), importance=5, secrets={}, collected_at="2026-07-25T00:00:00Z")
 
     results = _collect_one_metric(
         metric=_definition(metric_code="INSTANCE_STATUS", db_type="oracle"),
         target=target, importance=5, secrets={}, collected_at="2026-07-25T00:00:00Z",
     )
 
-    assert [item.status for item in results] == ["LOGGING"]
-    assert ORA_01033 in (results[0].message or "")
+    assert [item.status for item in results] == [plain[0].status] and results[0].status != "LOGGING"
+    assert ORA_01033 in (results[0].message or "") and "severity remapped" not in (results[0].message or "")
+    assert _remap(target, metric_code="INSTANCE_STATUS", status=results[0].status) == "LOGGING"
 
 
 def test_a_failed_metric_without_a_map_keeps_its_severity(monkeypatch):
@@ -978,4 +965,33 @@ def test_metric_level_map_still_wins_on_the_failure_path(monkeypatch):
         target=target, importance=5, secrets={}, collected_at="2026-07-25T00:00:00Z",
     )
 
-    assert results[0].status == "CRITICAL"
+    assert _remap(target, metric_code="INSTANCE_STATUS", status="WARNING") == "CRITICAL"
+    assert "severity remapped" not in (results[0].message or "")
+
+
+def test_a_returned_row_is_stored_at_the_metric_s_grade_whatever_its_target_s_map(monkeypatch):
+    """2.4.0.3 (the operator: *a result graded CRITICAL stays CRITICAL; only the alert is lowered*)."""
+    from dbabrain.metrics.collector import _row_to_result
+
+    target = _target()
+    target.metrics_config["severity_map"] = {"CRITICAL": "LOGGING"}
+    result = _row_to_result({"metric_item": "app_db", "status": "CRITICAL", "message": "Offline."},
+                            _definition(), target, 5, "2026-12-18T00:00:00Z")
+
+    assert result.status == "CRITICAL" and result.message == "Offline."
+
+
+def test_the_alert_summary_tells_each_row_at_its_target_s_level(monkeypatch):
+    from types import SimpleNamespace
+
+    from dbabrain.metrics import cli
+
+    lab = SimpleNamespace(target_id="T1", metrics_config={"severity_map": {"CRITICAL": "LOGGING"}})
+    monkeypatch.setattr(cli, "load_metric_targets", lambda **_: [lab, SimpleNamespace(target_id="T2", metrics_config={})])
+    rows = [{"target_id": target, "metric_code": "INSTANCE_STATUS", "metric_item": None, "status": "CRITICAL",
+             "importance": 1, "message": "Down."} for target in ("T1", "T2")]
+    args = SimpleNamespace(include_warning=True, include_ok="false", importance_min=5)
+
+    # T1's row is told at LOGGING, below every level asked for, and leaves the summary as it did when the collector
+    # lowered it; T2's stays at its grade.
+    assert [row["target_id"] for row in cli._told_at_alert_level(rows, args)] == ["T2"]

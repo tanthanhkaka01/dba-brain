@@ -125,10 +125,11 @@ def test_restore_add_refuses_a_type_its_engine_never_writes(tmp_path):
     from dbabrain.backup_restore import registration
     from tests.backup_restore.test_registering_a_backup_a_restore_and_an_os_login import KEY, _restore
 
-    registration.add_restore(_with_retention(_restore(), {"FULL": DAY, "LOG": DAY, "default": DAY},
+    # The fixture is a PostgreSQL entry (one restore kind since 2.2.0, 1.596): its files are bases and WAL.
+    registration.add_restore(_with_retention(_restore(), {"FULL_BASE": DAY, "WAL": DAY, "default": DAY},
                                              on_job=False), data_dir=tmp_path, key=KEY)
-    with pytest.raises(registration.RegistrationError, match="WAL"):
-        registration.add_restore(_with_retention(_restore(restore_id="SECOND"), {"WAL": DAY, "default": DAY},
+    with pytest.raises(registration.RegistrationError, match="LOG"):
+        registration.add_restore(_with_retention(_restore(restore_id="SECOND"), {"LOG": DAY, "default": DAY},
                                                  on_job=False), data_dir=tmp_path, key=KEY)
 
 

@@ -289,7 +289,7 @@ def test_the_fleet_linked_server_table_tags_each_row_with_its_instance(tmp_path)
 
     class _Store:
         def __init__(self, *a, **kw): pass
-        def fetch_health_metrics(self, **_kw): return rows_by_server
+        def fetch_newest_collections(self, **_kw): return rows_by_server
 
     original = inventory_report.__dict__.get("MetricStore")
     import dbabrain.db.metric_store as ms

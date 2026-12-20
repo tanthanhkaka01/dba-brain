@@ -107,6 +107,9 @@ def _run_python_source(
     logger: Any,
     connection: dict[str, Any] | None = None,
     source_connection: dict[str, Any] | None = None,
+    host_connection: dict[str, Any] | None = None,
+    sql_secrets: dict[str, str] | None = None,
+    rows_out: list[Any] | None = None,
 ) -> list[str]:
     """Run the task's ``input_type: "python"`` step and return its rows, batched as JSON.
 
@@ -118,6 +121,9 @@ def _run_python_source(
 
     The tool root, not ``data_dir``: a script is addressed the way ``assets/`` is everywhere else
     in this tree, and ``data/`` is the folder beside it rather than the root.
+
+    ``rows_out`` receives the program's rows as they are, for a command whose rows are the run's
+    result (``input.rows_as_result``) rather than its SQL's input.
     """
     source = command.python_source
     assert source is not None  # only called when input_type == python
@@ -132,12 +138,20 @@ def _run_python_source(
         input_type=command.input_type,
         script=source.script_path,
     )
+    # A declared parameter's default fills its {name} in input.args when the run gives none - so a
+    # scheduled run (which gives none) and a manual one with --param read the same declaration, and
+    # a value the program needs lives once, in the command's parameters (2.2.0).
+    defaults = {str(item.get("name") or "").strip(): item["default"]
+                for item in command.parameters or () if "default" in item and str(item.get("name") or "").strip()}
+    given = {name: value for name, value in (parameter_values or {}).items()
+             if value is not None and str(value).strip()}
     try:
         produced = python_source_module.run(
-            source, tool_root=tool_root, parameter_values=parameter_values,
+            source, tool_root=tool_root, parameter_values={**defaults, **given},
             target={"target_server_id": target.server_id,
                     "target_database": target.database_name},
-            connection=connection, source_connection=source_connection)
+            connection=connection, source_connection=source_connection,
+            host_connection=host_connection, sql_secrets=sql_secrets)
     except PythonSourceError as exc:
         metadata["input"] = {"type": command.input_type, "script": source.script_path,
                              "status": "failed", "error": str(exc)}
@@ -151,6 +165,8 @@ def _run_python_source(
         )
         raise errors.OperationFailed(str(exc)) from exc
 
+    if rows_out is not None:
+        rows_out.extend(produced.rows)
     try:
         payloads = batches(produced.rows, source.batch_rows, source.payload_format)
     except PythonSourceError as exc:
@@ -288,8 +304,11 @@ def execute_on_target(
             request["named_params"] = named
     else:
         prelude, bound = build_parameter_prelude(command.parameters, parameter_values or {})
-        request["prelude"] = prelude
-        request["params"] = bound
+        if prelude:
+            # A task without parameters has no prelude: the field is left out, never sent blank (2.2: a blank
+            # string is a value the request model refuses, not a way to say "none").
+            request["prelude"] = prelude
+            request["params"] = bound
 
     success, result, error = common_cli.run_allowing_failure(
         "run-sql", request, timeout_seconds=run_deadline_seconds(target.timeout_seconds))
@@ -515,6 +534,35 @@ def source_connection_for(source: SourceRef, *, inventory: list[dict[str, Any]],
         raise errors.NotConfigured(f"{exc} (input.source_connection)") from exc
     return request_fill.connection_from(instance, credential, resolve_password(credential, secrets),
                                         server_id=source.server_id)
+
+
+def host_connection_for(target: SqlTarget, *, data_dir: Path,
+                        secrets: dict[str, str]) -> dict[str, Any]:
+    """The target host's login for a program's ``input.host_connection``: the ``access`` block
+    ``run-cmd`` takes - the server's ``cmd_access`` with its password resolved, and the machine's
+    facts. Raises ``NotConfigured`` naming what is missing, before the program starts."""
+    try:
+        return request_fill.host_access(target.server_id, data_dir=data_dir, secrets=secrets)
+    except request_fill.RequestFillError as exc:
+        raise errors.NotConfigured(f"{exc} (input.host_connection)") from exc
+
+
+def program_result(rows: list[Any], *, script: str, duration_ms: int = 0) -> dict[str, Any]:
+    """A program's rows as the run's first file result (``input.rows_as_result``).
+
+    Columns are every key the rows carry, in the order first seen, so a row that lacks one reads
+    empty there instead of shifting the rest; a row that is not an object is one ``value`` cell.
+    """
+    columns: list[str] = []
+    for row in rows:
+        for key in (row if isinstance(row, dict) else {"value": row}):
+            if key not in columns:
+                columns.append(str(key))
+    table = [[(row if isinstance(row, dict) else {"value": row}).get(column) for column in columns]
+             for row in rows]
+    return {"file_no": 0, "file_name": script, "sql_file": script, "batch": "", "status": "done",
+            "duration_ms": duration_ms, "row_count": len(table),
+            "result_sets": [{"columns": columns, "rows": table, "truncated": False}]}
 
 
 def find_database_credential(target: SqlTarget, credential_groups: list[dict[str, Any]]) -> dict[str, Any] | None:

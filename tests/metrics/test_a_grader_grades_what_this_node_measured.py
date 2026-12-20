@@ -67,7 +67,7 @@ def test_every_key_is_stated_none_is_defaulted():
 
 def test_a_grader_follows_a_sql_statement_or_a_script_only():
     _grader, errors = _parsed(GOOD, collector_type="store")
-    assert errors and "follows a sql or cmd collector" in errors[0]
+    assert errors and "follows a sql, cmd or docker collector" in errors[0]
 
 
 def test_a_sql_metric_takes_collector_env_and_store_reads_only_for_its_grader():

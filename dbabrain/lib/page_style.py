@@ -21,15 +21,17 @@ from __future__ import annotations
 
 #: Colours, type and the status palette: ok / warn / crit / idle, the four every page speaks in.
 #: Since 2026-10-30 every token is Tabler's own variable (``lib.page_kit`` puts the library on the
-#: page): the pages keep their names for the four states, and Tabler says what they look like.
+#: page): the pages keep their names for the four states, and Tabler says what they look like - all but the three
+#: states, which are the site kit's ``--k-ok`` / ``--k-warn`` / ``--k-bad`` since kit 1.22.0 (the operator,
+#: 2026-12-16: one set of colours, not two nearly alike); each has its light and its dark value.
 TOKENS = """
 :root{
   --bg:var(--tblr-bg-surface-secondary); --surface:var(--tblr-bg-surface); --surface-2:var(--tblr-bg-surface-tertiary);
   --ink:var(--tblr-body-color); --muted:var(--tblr-secondary); --faint:var(--tblr-gray-400); --line:var(--tblr-border-color);
   --brand:var(--tblr-primary); --brand-2:var(--tblr-primary-darken); --link:var(--tblr-link-color);
-  --crit:var(--tblr-red); --crit-bg:var(--tblr-red-lt); --crit-line:color-mix(in oklab,var(--tblr-red) 30%,transparent);
-  --warn:var(--tblr-orange); --warn-bg:var(--tblr-orange-lt); --warn-line:color-mix(in oklab,var(--tblr-orange) 30%,transparent);
-  --ok:var(--tblr-green); --ok-bg:var(--tblr-green-lt); --ok-line:color-mix(in oklab,var(--tblr-green) 30%,transparent);
+  --crit:var(--k-bad); --crit-bg:color-mix(in oklab,var(--k-bad) 12%,var(--k-surface)); --crit-line:color-mix(in oklab,var(--k-bad) 30%,transparent);
+  --warn:var(--k-warn); --warn-bg:color-mix(in oklab,var(--k-warn) 12%,var(--k-surface)); --warn-line:color-mix(in oklab,var(--k-warn) 30%,transparent);
+  --ok:var(--k-ok); --ok-bg:color-mix(in oklab,var(--k-ok) 12%,var(--k-surface)); --ok-line:color-mix(in oklab,var(--k-ok) 30%,transparent);
   --idle-bg:var(--tblr-secondary-lt);
   --mono:var(--tblr-font-monospace);
   --sans:var(--tblr-font-sans-serif);

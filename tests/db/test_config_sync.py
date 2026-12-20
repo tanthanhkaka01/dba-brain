@@ -200,6 +200,21 @@ def test_an_edited_record_is_updated_and_keeps_its_previous_text(store: ConfigSt
         "the first revision must still hold the text as it was before the edit")
 
 
+def test_each_card_of_the_server_page_is_a_row_of_its_own(store: ConfigStore, data_copy: Path) -> None:
+    """A card changed in the console or the file is one revision of one row, not of every card at once."""
+    config_sync.sync(store, data_dir=data_copy, files=["reports_config.json"])
+    path = data_copy / "reports_config.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    cards = [card["key"] for card in payload["health_areas"]]
+    rows = store.list_items(source_file="reports_config.json", collection="health_areas")
+    assert sorted(row["item_key"] for row in rows) == sorted(cards)
+
+    payload["health_areas"].insert(0, {"key": "added", "selectors": [{"code": "OS_DISK_USAGE"}]})
+    _write(path, payload)
+    again = config_sync.sync(store, data_dir=data_copy, files=["reports_config.json"])
+    assert (again["totals"]["inserted"], again["totals"]["deactivated"]) == (1, 0)
+
+
 # --------------------------------------------------------------------------- #
 # Never forgetting
 # --------------------------------------------------------------------------- #

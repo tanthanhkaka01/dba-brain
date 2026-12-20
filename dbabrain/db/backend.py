@@ -332,6 +332,15 @@ _PRAGMA_TABLE_INFO = re.compile(
     r"^\s*PRAGMA\s+table_info\s*\(\s*[\"']?(?P<table>[A-Za-z_][A-Za-z0-9_]*)[\"']?\s*\)\s*;?\s*$",
     re.IGNORECASE,
 )
+# PRAGMA foreign_key_list is how two start-up checks (store_schema: telegram_command_messages, reports) ask "has this
+# table its foreign key?" - skipped like a tuning pragma it answered "no" on PostgreSQL every time, and the table was
+# rebuilt (copy, DROP TABLE, rename) at each schema bump, until 2.89.91's drop was refused and the daemon could not
+# start (the worker, 2026-12-17 09:23Z). Projected as SQLite names them: `table` (the table referred to) and `from`
+# (the column holding the reference) - all the two checks read.
+_PRAGMA_FOREIGN_KEY_LIST = re.compile(
+    r"^\s*PRAGMA\s+foreign_key_list\s*\(\s*[\"']?(?P<table>[A-Za-z_][A-Za-z0-9_]*)[\"']?\s*\)\s*;?\s*$",
+    re.IGNORECASE,
+)
 _TYPE_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     # An autoincrement primary key becomes an identity column. BY DEFAULT (not ALWAYS) so an
     # explicit id can still be inserted - the migration tool copies original ids in.
@@ -371,6 +380,19 @@ def translate_statement(sql: str) -> str | None:
         return (
             "SELECT column_name AS name FROM information_schema.columns "
             f"WHERE table_schema = current_schema() AND table_name = '{table}'"
+        )
+    foreign_keys = _PRAGMA_FOREIGN_KEY_LIST.match(sql)
+    if foreign_keys:
+        table = foreign_keys.group("table").replace("'", "''")
+        return (
+            'SELECT ccu.table_name AS "table", kcu.column_name AS "from" '
+            "FROM information_schema.table_constraints tc "
+            "JOIN information_schema.key_column_usage kcu "
+            "ON kcu.constraint_name = tc.constraint_name AND kcu.constraint_schema = tc.constraint_schema "
+            "JOIN information_schema.constraint_column_usage ccu "
+            "ON ccu.constraint_name = tc.constraint_name AND ccu.constraint_schema = tc.constraint_schema "
+            "WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = current_schema() "
+            f"AND tc.table_name = '{table}'"
         )
     if _PRAGMA.match(sql):
         return None

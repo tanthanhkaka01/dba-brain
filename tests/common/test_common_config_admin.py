@@ -34,7 +34,7 @@ def _seed(tmp_path: Path) -> Path:
 
 
 def test_slugify_is_file_safe():
-    assert slugify("TANS Employee mapping!!") == "TANS_Employee_mapping"
+    assert slugify("Payroll Employee mapping!!") == "Payroll_Employee_mapping"
     assert slugify("   ") == "sql"
     assert slugify("a/b\\c:d") == "a_b_c_d"
 
@@ -172,17 +172,24 @@ def test_the_display_name_the_bot_sends_is_the_tasks_name(tmp_path, monkeypatch,
     assert answer["data"]["script_path"].endswith("_nightly.sql")
 
 
-def test_a_fresh_install_registers_a_task_at_the_levels_it_has(monkeypatch):
-    """`sql` is a level only while a Telegram group defines it, and a fresh install defines none:
-    defaulting to it regardless made `add-sql` and `sql-target-add` refuse their own default there,
-    so no task could be registered on a new install (0.25.0, 1.67)."""
-    from dbabrain.lib.notify import NOTIFY_CHAT_LEVELS
+def test_a_fresh_install_registers_a_task_that_names_no_chat_and_is_told_so(tmp_path, monkeypatch, capsys):
+    """A fresh install has no Telegram group, so it has no level to send to. Defaulting to `sql` made `add-sql`
+    refuse its own default there (0.25.0, 1.67); defaulting to `logging` / `error` instead wrote pointers to
+    levels nobody had, which `check-references` then failed (ORD 535 F14, 2026-12-14). A request that names no
+    chat registers with none, and the answer says which stream is therefore not sent."""
+    data = _seed(tmp_path)
+    code, answer = _run_cli(monkeypatch, capsys, [
+        "add-sql",
+        json.dumps({"db_type": "sqlserver", "server_id": "s1", "display_name": "nightly",
+                    "sql_text": "SELECT 1;", "data_dir": str(data)}),
+    ], data_dir=data)
 
-    monkeypatch.setattr(config_admin, "known_chat_levels", lambda: NOTIFY_CHAT_LEVELS)
-    assert config_admin.default_sql_task_chats() == ("logging", "error")
-
-    monkeypatch.setattr(config_admin, "known_chat_levels", lambda: (*NOTIFY_CHAT_LEVELS, "sql"))
-    assert config_admin.default_sql_task_chats() == ("sql", "sql")
+    assert code == 0 and answer["success"] is True, answer["error"]
+    target = json.loads((data / "sql_targets.json").read_text(encoding="utf-8"))["sql_targets"][-1]
+    assert {rule["telegram_chat"] for rule in target["notify"].values()} == {""}
+    assert target["output"]["telegram_chat"] == ""
+    assert [w.split(" is on")[0] for w in answer["data"]["warnings"]] == ["logging_on_run", "alert_on_error"]
+    assert "WARNING: alert_on_error is on but names no chat" in answer["message"]
 
 
 def test_a_refused_add_sql_is_a_response_not_an_exit_code(tmp_path, monkeypatch, capsys):

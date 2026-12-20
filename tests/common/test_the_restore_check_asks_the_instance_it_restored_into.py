@@ -23,68 +23,11 @@ from __future__ import annotations
 
 import pytest
 
-from dbabrain.backup_restore.cli import _verify_request
-from dbabrain.backup_restore.config import DatabaseRestoreMapping
 from dbabrain.lib import sql_instance
-
-
-def Mapping(name):  # noqa: N802 - reads as the class it stands for, and now IS that class
-    """The real mapping class. A hand-written stand-in here carried the attribute names the code
-    asked for rather than the ones the parser produces, and hid that verification never ran."""
-    return DatabaseRestoreMapping(source_database=name, target_database=name)
-
-
-class Entry:
-    """The estate's own drill, as `_verify_request` sees it."""
-
-    vm_credential_target = "192.0.2.115"
-    restore_sql_username = "sa"
-    restore_sql_password_env = "MSSQL_LAB_1453_SA"
-    restore_sql_instance_on_vm = "localhost,1453"
-    databases = (Mapping("SALES_Stg"), Mapping("PAYROLL_Stg"), Mapping("ORDERS_Stg"))
+from tests.conftest import ORACLE_MOUNTED, ORACLE_OPEN
 
 
 SECRETS = {"MSSQL_LAB_1453_SA": "…"}
-
-
-# --------------------------------------------------------------------------- #
-# The request
-# --------------------------------------------------------------------------- #
-def test_the_port_comes_from_the_entry_and_not_from_a_default():
-    request = _verify_request(Entry(), SECRETS)
-
-    assert request["target"]["port"] == 1453, "1433 is a different container on this host"
-
-
-def test_the_host_stays_this_node_s_route_and_is_not_taken_from_the_instance_string():
-    """`sql_instance` reads `localhost` on most entries — localhost *on the target*, which is not
-    where this process runs. Taking the host from there would check the wrong machine entirely."""
-    request = _verify_request(Entry(), SECRETS)
-
-    assert request["target"]["host"] == "192.0.2.115"
-
-
-def test_an_entry_with_no_port_in_its_instance_string_still_gets_the_default():
-    class Plain(Entry):
-        restore_sql_instance_on_vm = "localhost"
-
-    assert _verify_request(Plain(), SECRETS)["target"]["port"] == 1433
-
-
-def test_a_named_instance_is_skipped_rather_than_asked_on_a_guessed_port():
-    """A named instance is resolved by the SQL Server Browser at connect time. Substituting 1433
-    would ask a different server and report its answer as this drill's verdict — which is the whole
-    failure above, with different numbers."""
-    class Named(Entry):
-        restore_sql_instance_on_vm = "SQLHOST\\SQLEXPRESS"
-
-    assert _verify_request(Named(), SECRETS) is None
-
-
-def test_the_databases_asked_about_are_the_target_names():
-    request = _verify_request(Entry(), SECRETS)
-
-    assert request["database_names"] == ["SALES_Stg", "PAYROLL_Stg", "ORDERS_Stg"]
 
 
 # --------------------------------------------------------------------------- #
@@ -124,7 +67,7 @@ def test_oracle_is_told_which_instance_to_look_at(monkeypatch):
 
     def fake_run(host, command, timeout):
         seen["command"] = command
-        return {"stdout": "READ WRITE 1", "exit_code": 0}
+        return {"stdout": ORACLE_OPEN, "exit_code": 0}
 
     monkeypatch.setattr(verifyrestore, "run", fake_run)
     answer = verifyrestore.verify({"timeout_seconds": 300, "db_type": "oracle", "host": {}, "oracle_sid": "LTR"})
@@ -140,7 +83,7 @@ def test_oracle_without_a_sid_behaves_exactly_as_before(monkeypatch):
     seen = {}
     monkeypatch.setattr(verifyrestore, "run",
                         lambda host, command, timeout: (seen.update(command=command)
-                                                        or {"stdout": "READ WRITE 1",
+                                                        or {"stdout": ORACLE_OPEN,
                                                             "exit_code": 0}))
     verifyrestore.verify({"timeout_seconds": 300, "db_type": "oracle", "host": {}})
 
@@ -155,7 +98,7 @@ def test_postgres_is_told_which_cluster_when_the_job_names_one(monkeypatch):
     seen = {}
     monkeypatch.setattr(verifyrestore, "run",
                         lambda host, command, timeout: (seen.update(command=command)
-                                                        or {"stdout": "f 4", "exit_code": 0}))
+                                                        or {"stdout": "{\"in_recovery\" : false, \"replay_paused\" : false, \"databases\" : 4}\n4", "exit_code": 0}))
     verifyrestore.verify({"timeout_seconds": 300, "db_type": "postgresql", "host": {}, "port": 5433})
 
     assert "-p 5433" in seen["command"]
@@ -167,7 +110,7 @@ def test_postgres_without_a_port_is_unchanged(monkeypatch):
     seen = {}
     monkeypatch.setattr(verifyrestore, "run",
                         lambda host, command, timeout: (seen.update(command=command)
-                                                        or {"stdout": "f 4", "exit_code": 0}))
+                                                        or {"stdout": "{\"in_recovery\" : false, \"replay_paused\" : false, \"databases\" : 4}\n4", "exit_code": 0}))
     verifyrestore.verify({"timeout_seconds": 300, "db_type": "postgresql", "host": {}})
 
     assert "-p " not in seen["command"]
@@ -184,4 +127,5 @@ def test_the_restore_plan_hands_the_check_what_it_hands_the_restore():
     postgres = inspect.getsource(restore_by_id._plan_postgresql)
 
     assert '"oracle_sid": request["oracle_sid"]' in oracle
-    assert '"port": job.env["PGPORT"]' in postgres
+    # The target instance's port, as the rebuild is handed it (1.604).
+    assert '"port": facts["port"]' in postgres

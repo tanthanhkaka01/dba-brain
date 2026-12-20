@@ -173,13 +173,14 @@ def test_the_web_host_serves_a_sealed_page_opened(node):
         httpd.server_close()
 
 
-def test_the_assistant_reads_a_sealed_log(node):
-    from dbabrain.telegram import ai_tools
+def test_a_sealed_log_is_opened_in_memory(node):
+    """The assistant read a sealed log this way until 2.6.0.5 took its own file tools away; what opens one stays."""
+    from dbabrain.lib import sealed_tree
 
     log = node["root"] / "logs" / "jobs_20261201.log"
     log.write_bytes(b"line one\nline two\n")
     T.seal_in_place(log, relative="logs/jobs_20261201.log", recipients=node["recipients"])
-    assert ai_tools._text_of(log) == "line one\nline two\n"
+    assert sealed_tree.read_opened(log) == b"line one\nline two\n"
 
 
 def test_the_migration_needs_only_the_public_keys_and_is_resumable(node, capsys):

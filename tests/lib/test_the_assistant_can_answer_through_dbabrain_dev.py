@@ -9,7 +9,9 @@ the node's dbabrain key - and three things are held here:
 * a refusal from dbabrain.dev - this month's dollar spent, a key ended - reaches the asker in its own
   words, not as an HTTP error's repr;
 * without a valid dbabrain key every question is answered with how to get one (D3: the own-key
-  assistant needs a free key too) - never a queue left unread, never a skip nobody sees.
+  assistant needs a free key too) - never a queue left unread, never a skip nobody sees. Since 2.3 that
+  is the node's registration certificate (the operator, 2026-12-17), whatever key it holds; the relay
+  still sends the dbabrain key to dbabrain.dev, which checks it there.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from dbabrain.lib import dbabrain_key as dk
 from dbabrain.lib import secret_text
 from dbabrain.telegram import ai_assist as assistant
 
+from tests.lib.test_a_node_certificate_opens_the_premium_features import registered_node
 from tests.lib.test_dbabrain_key import Signer
 
 NOW = datetime(2026, 11, 21, tzinfo=timezone.utc)
@@ -95,13 +98,25 @@ def fake_sdk(monkeypatch):
     return anthropic
 
 
+#: dbabrain.dev's address as the node's server record names it (2.3: never a constant of the code).
+RELAY_URL = "https://dbabrain-dev.example" + A.RELAY_PATH
+
+
 def test_the_relay_provider_talks_to_dbabrain_dev_with_the_dbabrain_key(fake_sdk):
-    call = assistant.sdk_call(A.parse_ai_assist(_relay_document()), "dbbk1.the.key")
+    call = assistant.sdk_call(A.parse_ai_assist(_relay_document()), "dbbk1.the.key", relay_url=RELAY_URL)
 
     call({"model": A.RELAY_MODEL, "max_tokens": 100, "messages": []})
 
-    assert _FakeClient.built["base_url"] == A.RELAY_BASE_URL
+    assert _FakeClient.built["base_url"] == RELAY_URL
     assert _FakeClient.built["api_key"] == "dbbk1.the.key"
+
+
+def test_the_relay_is_never_called_at_an_address_nobody_gave(fake_sdk):
+    """The operator, 2026-12-17 (plan 0b.15): dbabrain.dev's address is the node's signed server record - the code
+    holds none to fall back on."""
+    assert not hasattr(A, "RELAY_BASE_URL")
+    with pytest.raises(ValueError, match="server record"):
+        assistant.sdk_call(A.parse_ai_assist(_relay_document()), "dbbk1.the.key")
 
 
 def test_a_node_set_to_opus_at_high_on_the_relay_is_refused_both_named():
@@ -122,7 +137,7 @@ def test_the_own_key_provider_talks_to_anthropic(fake_sdk):
 def _status_error(anthropic, status, message):
     import httpx2 as httpx
 
-    response = httpx.Response(status, request=httpx.Request("POST", "https://mcp.dbabrain.dev/ai/v1/messages"),
+    response = httpx.Response(status, request=httpx.Request("POST", f"{RELAY_URL}/v1/messages"),
                               json={"type": "error", "error": {"type": "permission_error", "message": message}})
     return anthropic.APIStatusError(message, response=response,
                                     body={"type": "error", "error": {"type": "permission_error", "message": message}})
@@ -131,7 +146,7 @@ def _status_error(anthropic, status, message):
 def test_a_refusal_from_dbabrain_dev_is_said_in_its_own_words(fake_sdk):
     said = "this month's $1.00 of free AI is spent ($1.02) - it resets on the 1st (UTC)"
     _FakeClient.raise_with = _status_error(fake_sdk, 403, said)
-    call = assistant.sdk_call(A.parse_ai_assist(_relay_document()), "dbbk1.the.key")
+    call = assistant.sdk_call(A.parse_ai_assist(_relay_document()), "dbbk1.the.key", relay_url=RELAY_URL)
 
     with pytest.raises(assistant.FromDbabrainDev) as caught:
         call({"model": A.RELAY_MODEL, "max_tokens": 100, "messages": []})
@@ -148,19 +163,30 @@ def node(tmp_path, monkeypatch):
 
 
 @pytest.mark.real_key_gate
-def test_without_a_key_each_question_is_answered_with_how_to_get_one(node):
+def test_without_a_certificate_each_question_is_answered_with_how_to_get_one(node):
     key, call, missing = assistant._key_and_call(A.parse_ai_assist(_document(api_key_ref="OWN")), {"OWN": "sk"}, None)
 
     assert missing == "" and key == ""
-    with pytest.raises(assistant.NeedsAKey, match="dbabrain key-request"):
+    with pytest.raises(assistant.NeedsAKey, match="dbabrain mcp register"):
         call({})
 
 
 @pytest.mark.real_key_gate
-def test_with_a_key_the_own_anthropic_key_is_used(node, monkeypatch):
+def test_a_valid_dbabrain_key_alone_answers_no_question(node, monkeypatch):
     signer = Signer()
     monkeypatch.setattr(dk, "SIGNING_PUBLIC_KEYS", signer.keys)
     secret_text.set_secret_text(node, dk.KEY_REF, signer.token(issued=datetime.now(timezone.utc)), key=PASSPHRASE)
+
+    _key, call, _missing = assistant._key_and_call(A.parse_ai_assist(_document(api_key_ref="OWN")), {"OWN": "sk"},
+                                                   None)
+
+    with pytest.raises(assistant.NeedsAKey, match="registration certificate"):
+        call({})
+
+
+@pytest.mark.real_key_gate
+def test_with_a_certificate_the_own_anthropic_key_is_used(node, monkeypatch):
+    registered_node(node, monkeypatch, passphrase=PASSPHRASE, issued=datetime.now(timezone.utc))
 
     key, call, missing = assistant._key_and_call(A.parse_ai_assist(_document(api_key_ref="OWN")), {"OWN": "sk-own"}, None)
 
@@ -168,27 +194,51 @@ def test_with_a_key_the_own_anthropic_key_is_used(node, monkeypatch):
 
 
 @pytest.mark.real_key_gate
-def test_the_relay_provider_takes_the_dbabrain_key_from_the_store(node, monkeypatch):
+def test_the_relay_provider_takes_the_dbabrain_key_from_the_store_and_the_address_from_the_record(
+        node, monkeypatch, fake_sdk):
+    from dbabrain.db import node_certificate
+
+    registered_node(node, monkeypatch, passphrase=PASSPHRASE, issued=datetime.now(timezone.utc))
     signer = Signer()
     monkeypatch.setattr(dk, "SIGNING_PUBLIC_KEYS", signer.keys)
     token = signer.token(issued=datetime.now(timezone.utc))
     secret_text.set_secret_text(node, dk.KEY_REF, token, key=PASSPHRASE)
+    monkeypatch.setattr(node_certificate, "server_for_data_dir", lambda *_a, **_k: "https://dbabrain-dev.example")
 
     key, call, missing = assistant._key_and_call(A.parse_ai_assist(_relay_document()), {dk.KEY_REF: token}, None)
+    call({"model": A.RELAY_MODEL, "max_tokens": 100, "messages": []})
 
-    assert key == token and call is None and missing == ""
+    assert key == token and missing == "" and _FakeClient.built["base_url"] == RELAY_URL
 
 
 @pytest.mark.real_key_gate
-def test_an_ended_key_answers_with_renew(node, monkeypatch):
+def test_a_node_whose_server_record_does_not_hold_asks_the_relay_nothing_and_names_the_relink(node, monkeypatch):
+    from dbabrain.db import node_certificate
+    from dbabrain.lib import node_registration as nr
+
+    registered_node(node, monkeypatch, passphrase=PASSPHRASE, issued=datetime.now(timezone.utc))
     signer = Signer()
     monkeypatch.setattr(dk, "SIGNING_PUBLIC_KEYS", signer.keys)
-    token = signer.token(issued=datetime.now(timezone.utc) - timedelta(days=40))
-    secret_text.set_secret_text(node, dk.KEY_REF, token, key=PASSPHRASE)
+    token = signer.token(issued=datetime.now(timezone.utc))
 
-    _key, call, _missing = assistant._key_and_call(A.parse_ai_assist(_relay_document()), {dk.KEY_REF: token}, None)
+    def no_record(*_a, **_k):
+        raise nr.RegistrationInvalid(f"this node holds no server record from dbabrain.dev - link it again with "
+                                     f"{nr.RELINK}")
 
-    with pytest.raises(assistant.NeedsAKey, match="key-renew"):
+    monkeypatch.setattr(node_certificate, "server_for_data_dir", no_record)
+
+    _key, call, missing = assistant._key_and_call(A.parse_ai_assist(_relay_document()), {dk.KEY_REF: token}, None)
+
+    assert call is None and "dbabrain mcp connect --relink" in missing
+
+
+@pytest.mark.real_key_gate
+def test_an_expired_certificate_answers_with_register(node, monkeypatch):
+    registered_node(node, monkeypatch, passphrase=PASSPHRASE, issued=datetime.now(timezone.utc) - timedelta(days=40))
+
+    _key, call, _missing = assistant._key_and_call(A.parse_ai_assist(_relay_document()), {}, None)
+
+    with pytest.raises(assistant.NeedsAKey, match="expired at .*`dbabrain mcp register`"):
         call({})
 
 
@@ -231,11 +281,12 @@ def test_the_relays_sentence_ends_a_question_in_its_own_words():
 def test_a_refusal_made_on_the_node_is_not_said_as_dbabrain_devs():
     # 1.471: with no key nothing reaches dbabrain.dev, yet a new install's walk read "dbabrain.dev says: the AI
     # through dbabrain.dev need a dbabrain key" - the node's own gate, in the relay's words and wrong English.
-    from dbabrain.lib import dbabrain_key as key
+    from dbabrain.lib import node_registration
     from dbabrain.telegram import ai_agent
 
-    sentence = key.may_run(key.standing(None, now=datetime.now(timezone.utc)), "ai_relay").sentence
-    assert sentence.startswith("the AI through dbabrain.dev needs a dbabrain key")
+    none = node_registration.CertificateStanding("none", "no registration certificate on this node")
+    sentence = node_registration.may_run(none, "ai_relay").sentence
+    assert sentence.startswith("the AI through dbabrain.dev needs this node's registration certificate")
     holder = types.SimpleNamespace(name="Phanes")
     result = ai_agent.AgentResult(added=[])
     result.stopped = "error"

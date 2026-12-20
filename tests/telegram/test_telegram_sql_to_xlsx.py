@@ -6,7 +6,7 @@ from html import unescape
 
 import pytest
 
-from conftest import patch_telegram
+from conftest import patch_telegram, whole
 
 from dbabrain.common.sql_run import execute_capture_first
 from dbabrain.db import DbaBrainStore
@@ -420,7 +420,7 @@ def test_sql_to_xlsx_command_queues_document_and_summary(tmp_path, monkeypatch):
     commands_path = tmp_path / "telegram_support_commands.json"
     write_sql_to_xlsx_command(commands_path)
     write_json(tmp_path / "telegram_users.json", "telegram_users",
-               [{"user_id": "100", "user_type": 50, "status": "active"}])
+               [{"user_id": "100", "user_type": 50, "active": True}])
     write_json(tmp_path / "telegram_groups.json", "telegram_groups", [])
 
     def fake_run_sql_to_xlsx(*, target, sql_text, **_kwargs):
@@ -469,7 +469,7 @@ def test_sql_to_xlsx_error_is_reported_to_user(tmp_path, monkeypatch):
     commands_path = tmp_path / "telegram_support_commands.json"
     write_sql_to_xlsx_command(commands_path)
     write_json(tmp_path / "telegram_users.json", "telegram_users",
-               [{"user_id": "100", "user_type": 50, "status": "active"}])
+               [{"user_id": "100", "user_type": 50, "active": True}])
     write_json(tmp_path / "telegram_groups.json", "telegram_groups", [])
 
     def boom(*, target, sql_text, **_kwargs):
@@ -633,7 +633,7 @@ def test_public_command_type_zero_runs_for_unknown_user(tmp_path):
     write_status_command(commands_path, command_type=0)
     # user_type 0 (unknown) and no group clearance: a public command must still run.
     write_json(tmp_path / "telegram_users.json", "telegram_users",
-               [{"user_id": "100", "user_type": 0, "status": "active"}])
+               [{"user_id": "100", "user_type": 0, "active": True}])
     write_json(tmp_path / "telegram_groups.json", "telegram_groups", [])
 
     command_message_id = insert_command_message(sqlite_path, "/spbot_status")
@@ -652,7 +652,7 @@ def test_negative_command_type_is_disabled(tmp_path):
     commands_path = tmp_path / "telegram_support_commands.json"
     write_status_command(commands_path, command_type=-1)
     write_json(tmp_path / "telegram_users.json", "telegram_users",
-               [{"user_id": "100", "user_type": 2, "status": "active"}])
+               [{"user_id": "100", "user_type": 2, "active": True}])
     write_json(tmp_path / "telegram_groups.json", "telegram_groups", [])
 
     command_message_id = insert_command_message(sqlite_path, "/spbot_status")
@@ -688,12 +688,12 @@ def test_list_server_id_command_replies_with_targets(tmp_path, monkeypatch):
         ],
     )
     write_json(tmp_path / "telegram_users.json", "telegram_users",
-               [{"user_id": "100", "user_type": 2, "status": "active"}])
+               [{"user_id": "100", "user_type": 2, "active": True}])
     write_json(tmp_path / "telegram_groups.json", "telegram_groups", [])
     write_json(tmp_path / "db_instances.json", "db_instances", [
-        {"server_id": "ACME-192-0-2-10", "db_instance_name": "sqlserver_192.0.2.10",
-         "ip": "192.0.2.10", "port": 1433, "db_type": "sqlserver",
-         "instance_name": "MSSQLSERVER", "service_name": "SALESDB", "enabled": True},
+        whole("db_instance", {"server_id": "ACME-192-0-2-10", "db_instance_name": "sqlserver_192.0.2.10",
+                              "ip": "192.0.2.10", "port": 1433, "db_type": "sqlserver",
+                              "instance_name": "MSSQLSERVER", "service_name": "SALESDB", "active": True}),
     ])
     monkeypatch.setattr("dbabrain.lib.data_sources.DEFAULT_DATA_DIR", tmp_path)
 
@@ -719,7 +719,7 @@ def test_sql_to_xlsx_denied_for_underprivileged_user(tmp_path):
     write_sql_to_xlsx_command(commands_path)
     # command_type=2 but the user is only level 1 -> denied by the level gate.
     write_json(tmp_path / "telegram_users.json", "telegram_users",
-               [{"user_id": "100", "user_type": 1, "status": "active"}])
+               [{"user_id": "100", "user_type": 1, "active": True}])
     write_json(tmp_path / "telegram_groups.json", "telegram_groups", [])
 
     command_message_id = insert_command_message(

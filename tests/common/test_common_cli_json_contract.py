@@ -62,6 +62,8 @@ ALL_COMMANDS = [
     "pack-backup", "pull-file", "push-file",
     # 0.34.0 (1.210): hash files where they are - a backup, a restore's copy, the scrub.
     "file-checksum",
+    # 2.4.0.1: which build this is - the package's files measured, what a node states to dbabrain.dev.
+    "build-digest",
     # 0.34.0 (1.240): copy named files host to host, removing nothing - the repository copy.
     "copy-files",
     # 0.34.0 (1.238): stop a running backup - its process tree on the host first, then its sessions.

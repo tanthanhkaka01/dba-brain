@@ -9,7 +9,7 @@ from typing import Any
 
 from dbabrain.lib.telegram_route import telegram_groups
 from dbabrain.lib.config import DEFAULT_CONFIG_PATH, DbaBrainConfig, load_config, resolve_config_path
-from dbabrain.logging_ops import log_function_call, log_function_error, setup_app_logger
+from dbabrain.logging_ops import log_command_failure, log_function_call, log_function_error, setup_app_logger
 from dbabrain.logging_ops.runtime_stdout import patch_stdout
 from dbabrain.reports.metrics_reports import (
     create_backup_health_report,
@@ -339,19 +339,14 @@ def main(argv: list[str]) -> int:
         # needs the passphrase already in the environment.
         from dbabrain.lib.secret_text import set_key_env
         set_key_env(getattr(args, "key", None), getattr(args, "key_base64", None))
-        # 1.0.0 (K4): reports need a dbabrain key - by hand and by the bot as by the scheduler.
+        # 1.0.0 (K4): reports need a dbabrain key - by hand and by the bot as by the scheduler. 2.3: the node's
+        # registration certificate, not the key (db.node_certificate) - the metric alerts too, which are reports
+        # (the operator, 2026-12-17: no exceptions; until 2.3 run-scheduled ran the two alert reports without one).
+        from dbabrain.db import node_certificate
         from dbabrain.lib import dbabrain_key
-        decision = dbabrain_key.gate_here("reports")
-        args.only_report_codes = None
-        if not decision.allowed and args.command == "run-scheduled":
-            # 1.478: the instant alerts are two of these reports, and they run with no key.
-            args.only_report_codes = dbabrain_key.ALERT_REPORTS
-            print(f"reports: {decision.sentence} - only the metric alerts run "
-                  f"({', '.join(sorted(dbabrain_key.ALERT_REPORTS))})", file=sys.stderr)
-        else:
-            refused = dbabrain_key.said_at_the_door(decision, app="reports")
-            if refused is not None:
-                return refused
+        refused = dbabrain_key.said_at_the_door(node_certificate.gate_here("reports"), app="reports")
+        if refused is not None:
+            return refused
 
         config_path = str(resolve_config_path("reports", args.config))
         config = load_config(config_path)
@@ -371,7 +366,7 @@ def main(argv: list[str]) -> int:
         return int(exc.exit_code)
     except Exception as exc:  # noqa: BLE001 - command-line failure path.
         if logger:
-            log_function_error(logger, function_name=f"reports.{args.command}", error_text=str(exc))
+            log_command_failure(logger, function_name=f"reports.{args.command}", exc=exc)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

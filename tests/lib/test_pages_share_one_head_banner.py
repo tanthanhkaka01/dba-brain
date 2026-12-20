@@ -19,6 +19,8 @@ Two properties are load-bearing rather than cosmetic, and both were learned the 
 
 from __future__ import annotations
 
+from conftest import whole
+
 from dbabrain.lib import page_banner
 
 
@@ -228,9 +230,10 @@ def test_the_console_link_follows_this_nodes_web_host(tmp_path):
     from dbabrain.lib import data_sources
 
     assert data_sources.console_href(tmp_path) == "", "no web host command: no console"
-    (tmp_path / "app_commands.json").write_text(json.dumps({"app_commands": [{
-        "app_code": "APP-WEBHOST", "active": True,
-        "command_text": "python -m dbabrain.webhost.cli serve --port 8080 --mount report_dba"}]}), encoding="utf-8")
+    # A whole record (P4): the reader leaves out a web host command that states only these three.
+    (tmp_path / "app_commands.json").write_text(json.dumps({"app_commands": [whole("app_command", {
+        "app_command_id": "APP-WEBHOST", "app_code": "APP-WEBHOST", "active": True,
+        "command_text": "python -m dbabrain.webhost.cli serve --port 8080 --mount report_dba"})]}), encoding="utf-8")
     (tmp_path / "webhost_config.json").write_text(json.dumps({"web": {"mount": "console"}}), encoding="utf-8")
     assert data_sources.console_href(tmp_path) == "../console/"
 

@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import present_copies
+from conftest import present_copies, whole
 
 from dbabrain.backup_restore import backup as backup_module
 from dbabrain.backup_restore import registration
@@ -115,13 +115,13 @@ def test_restore_add_states_restore_from(tmp_path):
 # --------------------------------------------------------------------------- #
 def test_every_job_of_an_entry_carries_its_offload(tmp_path):
     path = tmp_path / "restore_config.json"
-    path.write_text(json.dumps({"backup_restore": {"backups": [{
+    path.write_text(json.dumps({"backup_restore": {"backups": [whole("backup_entry", {
         "backup_id": "B", "server_id": "S", "db_type": "sqlserver", "backup_dir": "/b", **ON,
         "cleanup_retention": 86400,
-        "jobs": [{"job": "full", "script": "x.sh",
-                  "time_window": {"repeat_interval": 3600, "timeout": 3600}},
-                 {"job": "log", "script": "x.sh",
-                  "time_window": {"repeat_interval": 900, "timeout": 3600}}]}]}}),
+        "jobs": [whole("backup_job", {"job": "full", "script": "x.sh",
+                                      "time_window": {"repeat_interval": 3600, "timeout": 3600}}),
+                 whole("backup_job", {"job": "log", "script": "x.sh",
+                                      "time_window": {"repeat_interval": 900, "timeout": 3600}})]})]}}),
         encoding="utf-8")
     jobs = backup_module.load_backup_jobs(path)
     assert [(j.job, j.offload.server_id, j.offload.folder) for j in jobs] == [

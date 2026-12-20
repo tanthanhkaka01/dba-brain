@@ -6,6 +6,7 @@ name, so no import changes.
 """
 
 from __future__ import annotations
+from dbabrain.lib.json_io import load_json_file
 import json
 import re
 import sys
@@ -43,8 +44,7 @@ from dbabrain.telegram.command_cli import safe_error_summary
 def load_json_object(path: Path, root_key: str) -> list[dict[str, Any]]:
     if not path.exists():
         return []
-    with path.open("r", encoding="utf-8-sig") as file:
-        data = json.load(file)
+    data = load_json_file(path)
     return list(data.get(root_key, []))
 
 

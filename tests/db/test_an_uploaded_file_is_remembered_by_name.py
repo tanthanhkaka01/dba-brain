@@ -46,7 +46,7 @@ def test_the_file_name_is_recorded_and_the_listing_shows_it(tmp_path, monkeypatc
     commands_path = tmp_path / "telegram_support_commands.json"
     _write(commands_path, "telegram_support_commands", [COMMAND])
     _write(tmp_path / "telegram_users.json", "telegram_users",
-           [{"user_id": USER, "user_type": 2, "status": "active"}])
+           [{"user_id": USER, "user_type": 2, "active": True}])
     _write(tmp_path / "telegram_groups.json", "telegram_groups", [])
     # The bot that takes the upload is the worker's (APP-TELEGRAM runs there); the suite's default role
     # is master, which leaves a worker command for the other node.

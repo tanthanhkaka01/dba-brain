@@ -43,13 +43,15 @@ from dbabrain.lib.paths import resolve_tool_path
 #: The env var a script reads its level from, when one is forced.
 LEVEL_ENV = "BACKUP_LEVEL"
 
-#: The receipt every backup script prints as its last line.
+#: The receipt every backup script prints as its last line - the start of its declared
+#: ``{"result": {"status": "ok", ...}}`` (2.2, 1.620: it was the text ``RESULT=ok``), read by
+#: :func:`dbabrain.lib.script_receipt.ended_ok`.
 #:
 #: Exit 0 alone is not proof a backup ran. A script fed to ``bash -s`` can end early with a clean
 #: status and no output — a ``docker exec -i`` swallowing the rest of the script did exactly that —
 #: and "silently reported success" is the worst failure a backup can have. So success is a positive
 #: statement by the script, not the absence of an error from the shell.
-RECEIPT = "RESULT=ok"
+RECEIPT = '{"result":{"status":"ok"'
 
 
 @dataclass(frozen=True)

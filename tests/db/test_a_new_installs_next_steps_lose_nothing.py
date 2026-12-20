@@ -108,7 +108,7 @@ def test_a_list_is_not_held_at_the_keys_door(root: Path) -> None:
 def test_a_backup_run_still_is(root: Path) -> None:
     result = _run(root, "-m", "dbabrain.backup_restore.cli", "backup")
 
-    assert "need a dbabrain key" in result.stderr
+    assert "need this node's registration certificate" in result.stderr  # 2.3: the certificate, not the key
 
 
 # --------------------------------------------------------------------------- check-secret (1.479)
@@ -125,7 +125,7 @@ def test_backup_add_with_no_request_prints_its_help_with_no_key(root: Path) -> N
     for command in ("backup-add", "restore-add"):
         result = _run(root, "-m", "dbabrain.backup_restore.cli", command)
 
-        assert "need a dbabrain key" not in result.stderr, command
+        assert "registration certificate" not in result.stderr, command
         assert "cleanup_retention" in result.stdout + result.stderr, command
 
 
@@ -167,9 +167,50 @@ def test_ops_status_answers_with_no_telegram_group(root: Path) -> None:
     assert answer["data"]["reason"] == "telegram_not_configured"
     assert answer["data"]["queued"] == []
     assert isinstance(answer["data"]["failing"], list)
-    # 1.467: the apps the key holds back are waiting for it, not overdue (the walk got "2 overdue").
+    # 1.467: the apps the key holds back are waiting for it, not overdue (the walk got "2 overdue"). 2.3: the node's
+    # registration certificate holds them back now, the key only the link.
     assert {"APP-BACKUP-RESTORE", "APP-REPORTS-CREATE"} <= set(answer["data"]["waiting_for_key"])
     assert not {"APP-BACKUP-RESTORE", "APP-REPORTS-CREATE"} & set(answer["data"]["overdue"])
-    assert "waiting for a dbabrain key" in answer["message"]
+    assert "waiting for the node's registration certificate or dbabrain key" in answer["message"]
     # 1.478: the reports command runs its alerts all the same, and the answer says so beside its name.
-    assert "APP-REPORTS-CREATE - its metric alerts run" in answer["message"]
+    # 2.3 (the operator, 2026-12-17): the metric alerts need the certificate too - no alerts-only pass is said
+    assert "its metric alerts run" not in answer["message"]
+    # ORD 535 F12 (2026-12-14): the way in is the command every guide uses, never a hand-edit of the file.
+    assert "dbabrain telegram group-add --group-id <chat id> --level control" in answer["message"]
+    assert "data/telegram_groups.json" not in answer["message"]
+
+
+def test_a_command_refused_for_what_it_asks_leaves_errors_log_at_its_header(root: Path) -> None:
+    """ORD 535 F13 (2026-12-14): `run-sql-id` without `--force` - and dbabrain02's `telegram user-level` below 0 -
+    wrote an ERROR line, so every guide's check "logs/errors.log holds only its header" failed on a node whose
+    only fault was a mistyped command. The refusal still reaches the person (stderr, exit 1) and the app log;
+    errors.log keeps what broke."""
+    refused = _run(root, "-m", "dbabrain.sql_tasks.cli", "--config", "config.json", "run-sql-id", "--sql-id", "101")
+
+    assert refused.returncode == 1 and "run-sql-id requires --force" in refused.stderr
+    errors_log = root / "logs" / "errors.log"
+    lines = errors_log.read_text(encoding="utf-8").splitlines() if errors_log.is_file() else []
+    assert [line for line in lines if "requires --force" in line] == [], lines
+
+
+def test_a_command_that_breaks_is_still_an_error_in_errors_log(tmp_path: Path) -> None:
+    """The other half: only a request's own fault is kept out - anything else is an ERROR as it was."""
+    import logging
+
+    from dbabrain.lib import errors
+    from dbabrain.logging_ops import log_command_failure
+
+    records: list[logging.LogRecord] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    logger = logging.getLogger("test.log_command_failure")
+    logger.setLevel(logging.DEBUG)
+    logger.addHandler(Keep())
+
+    log_command_failure(logger, function_name="x", exc=errors.InvalidRequest("asked wrong"))
+    log_command_failure(logger, function_name="x", exc=RuntimeError("disk gone"))
+
+    assert [(r.logtype, "disk gone" in r.getMessage()) for r in records] == [("LOGGING", False), ("ERROR", True)]

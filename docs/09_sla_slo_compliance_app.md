@@ -6,7 +6,7 @@ The SLA/SLO Compliance App turns the metric history already collected by the Met
 
 ## Package / Files
 
-- `dbabrain/sla/` — `models.py`, `policies.py`, `compliance.py` (SLI/SLO compute), `availability.py` (which minutes were down, 2.1.0), `months.py` (availability by calendar month), `publish.py` (Telegram + web), `cli.py`; `storage.py` only re-exports `SlaStore`, which lives in `dbabrain/db/sla_store.py`.
+- `dbabrain/sla/` — `models.py`, `policies.py`, `compliance.py` (SLI/SLO compute), `availability.py` (which minutes were down, 2.1.0), `sql_run_sli.py` (a policy graded from SQL task runs, 2.2), `months.py` (availability by calendar month), `publish.py` (Telegram + web), `cli.py`; `storage.py` only re-exports `SlaStore`, which lives in `dbabrain/db/sla_store.py`.
 - `dbabrain/lib/sla_tiers.py` — the service tiers and the rule that makes an unreachable minute downtime (2.1.0); read by the SLA app, `upgrade-config` and `data_sources.sla_tier_of_server`.
 - `data/sla_policies.json` — policy definitions (`init` seeds it from `dbabrain/sla/catalogue/sla_policies.json`).
 - the runtime store declared in `data/store_config.json` — reads `metric_results`; writes `sla_runs` / `sla_results`.
@@ -24,6 +24,7 @@ The SLA/SLO Compliance App turns the metric history already collected by the Met
 ## Runtime Tables
 
 - Reads `metric_results` (written by the Metrics Engine). Intentional data dependency, not a code import — the SLA app imports no domain logic from metrics/reports/telegram.
+- Reads `sql_runs` (written by the SQL task runner) for a policy with `sli_source: "sql_runs"` (2.2), and the task configuration through `lib.sql_task_catalog`.
 - Writes `sla_runs` (one header row per validation) and `sla_results` (one row per policy **per instance**). Lazy column migration adds `sla_runs.result_count`, `sla_results.target_id` and `sla_results.details_json` to stores created by earlier versions.
 - With `--notify`, queues a row in `telegram_send_messages` (the Telegram app's send queue).
 - When launched by the App Command Daemon, daemon-level execution is tracked in `job_runs`.
@@ -45,7 +46,9 @@ The SLA/SLO Compliance App turns the metric history already collected by the Met
 | `aggregate` | `true` = one fleet-wide result instead of per-instance (default `false`). |
 | `category` | Free-form grouping label (e.g. `availability`, `backup`). |
 | `objective_from_tier` | 2.1.0, **required** on a `minutes` policy and a `restore_drill` policy: `true` grades each unit against its tier (see *Service tiers and downtime*), `false` against the policy's own objective. |
-| `unreachable_is_down` | 2.1.0, **required** on a `minutes` policy: `true` counts a minute the instance refused every connection in as down when the collector was working; `false` leaves it unobserved, as before. |
+| `sli_source` | 2.2: `metric_results` (default, every policy before 2.2) or `sql_runs` - graded from the runs of SQL tasks (see *A policy graded from SQL task runs*). |
+| `sql_codes`, `server_ids` | 2.2, with `sli_source: sql_runs` only: the tasks by `sql_code`, and optionally only their targets on these servers. They are its scope: `metric_codes`, `target_ids` and `db_types` are refused on it. |
+| `unreachable_is_down` | 2.1.0, **required** on a metric `minutes` policy (refused as `true` on a `sql_runs` one): `true` counts a minute the instance refused every connection in as down when the collector was working; `false` leaves it unobserved, as before. |
 
 The same file holds `tiers` (`{name: tier}`) and `tier_assignments` (`[{server_id, tier, note}]`), and an
 `_error_budget_policy` note (2.1.0).
@@ -290,6 +293,40 @@ A group configured for the `sla` level receives every SLA run, pass or fail. Wit
 
 **Web (`--publish-web`)** — renders a self-contained themed page to `<runtime>/reports/sla.html` (plus the day's `YYYYMMDD_sla.html` archive) and refreshes `<runtime>/reports/index.html`, a landing hub linking to the SLA page and the inventory report. Served by the Web host app at `http://<worker>:8080/report_dba/sla.html` and `/report_dba/`. The page is only rewritten when `validate --publish-web` runs (every 5 minutes in the shipped schedule), so a browser hard-refresh may be needed to see a new run.
 
+### A policy graded from SQL task runs (2.2)
+
+The engine read `metric_results` only, so a check only a SQL task can make - a sign-in probe through a web front, a
+cluster's health read from its own tables, a queue of stuck batch jobs - could hold no objective without a metric
+built for one server. A policy with `sli_source: "sql_runs"` names the tasks by `sql_code` and is graded like any
+other time SLO: objective, error budget, tier, burn rate, NO_DATA, STALE, the page and Telegram
+(`dbabrain/sla/sql_run_sli.py`). Nothing in the code names an application: the task's SQL decides what is checked.
+
+```json
+{"policy_id": "APP_SIGNIN", "display_name": "Sign-in works", "category": "availability",
+ "sli_source": "sql_runs", "sql_codes": ["SQLSERVER-071-SIGNIN-PROBE"], "server_ids": ["ACME-192-0-2-31"],
+ "policy_model": "time_slo", "aggregation": "minutes", "objective_percent": 99.5, "window_hours": 720,
+ "objective_from_tier": true,
+ "burn_rate_alerts": [{"severity": "page", "factor": 14.4, "long_window_minutes": 60, "short_window_minutes": 5}]}
+```
+
+- **Units**: one per task target, `<server_id>/sql_task/<sql_code>/<target_no>` - every active target of the tasks in
+  `sql_targets.json`, or those on `server_ids`. The population is the configuration's: a target with no run reads
+  NO_DATA instead of vanishing; an inactive task or target is out of scope; a `sql_code` no task carries is named on
+  the policy's row. The tier is the `server_id`'s.
+- **A run**: `done` is good; `error` is bad - a task that THROWs when what it checks is wrong is how it says *bad*.
+  A run the stale sweep closed for passing its timeout is bad. Not counted: a run still `running`; a **forced** run
+  (`run-sql-id --force`, `/spbot_run_sql_task` - the runner writes `trigger: forced` / `scheduled` into
+  `sql_runs.metadata_json` since 2.2; an older row has none and counts as scheduled); a run the sweep closed because
+  the node running it was gone, or one closed by hand (`close-run`) - a monitoring failure, shown as
+  `COLLECTION_FAILED`, the split a metric policy makes. A run after a failure (`retry_interval`) counts like any other.
+- **`aggregation: "success_ratio"`**: each counted run in the window is one sample (`runs` on the page).
+  **`aggregation: "minutes"`**: each run's verdict holds from its finish until the next counted run's, at most the
+  target's `repeat_interval` + `timeout`; a minute nobody covers is unobserved (lower coverage, not a failure). A
+  probe every five minutes that fails once is five bad minutes. Tiers and burn rate pairs work as on a metric
+  minutes policy; `unreachable_is_down` and `calendar_month_report` are metric-only and refused.
+- **Freshness**: the newest counted run older than `freshness_threshold_seconds` - by default the unit's hold - is
+  STALE; no counted run in the window is NO_DATA.
+
 ## Useful Manual Queries
 
 ```sql
@@ -347,7 +384,7 @@ samples; expected collection interval; freshness threshold; maintenance exclusio
 required/optional SLIs; and the missing-data policies `unknown`, `bad`, `good`, `ignore`.
 
 **Availability counted in minutes (`minutes` aggregation).** The cloud SLA rule for uptime: a minute is considered good as long as at least one check within that UTC minute succeeded (`OK` or `LOGGING`), and bad only when every attempt within that minute failed. A minute with no observations is not judged as up or down — it forms the coverage gap (`expected_count = window_hours * 60`, `coverage = observed_minutes / expected * 100`).
-Minutes are counted directly in the database store (`SlaStore.minute_counts` and `SlaStore.minute_details`), rather than retrieving raw rows into Python memory. This allows 30-day windows (~1.4 million samples) and closed previous months to be evaluated efficiently in standard SQL. Collection failures (`COLLECTION_FAILURE_TYPES`) and scheduled maintenance windows are excluded inside the query.
+Minutes are counted directly in the database store (`SlaStore.minute_counts` and `SlaStore.minute_details`), rather than retrieving raw rows into Python memory. This allows 30-day windows (~1.4 million samples) and closed previous months to be evaluated efficiently in standard SQL. Collection failures (`COLLECTION_FAILURE_TYPES`) and scheduled maintenance windows are excluded inside the query. Both read only `ix_metric_results_server_metric_time_status` - `(server_id, metric_code, collected_at, target_id, status, error_type)`, every column they use - so PostgreSQL never visits the table (2.2, ORD 559): through the three-column index it fetched each row from the heap, 22.6 s for one 30-day policy over 8 servers, and the five-minute pass took 211 s on average. Build it on a live store with `db build-index --name ix_metric_results_server_metric_time_status --apply` before the code that declares it starts.
 
 **Multi-window multi-burn-rate alerts (Google SRE Workbook, ch. 5).** Policies with `time_slo` and `minutes` aggregation can opt into `burn_rate_alerts`, specifying pairs of short and long windows:
 - A pair fires when **both** its short and long windows burn at or above its factor (`error_rate / error_budget >= factor`).

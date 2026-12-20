@@ -1,10 +1,11 @@
 """A PostgreSQL staging folder that holds several chains restores the one asked for.
 
-A latest restore copies only the newest chain; a point-in-time restore copies everything, so the
-staging folder then holds every chain the source kept - on the 0.26 lab, a full every hour at :00
-with its incremental at :10. The plan must still take exactly one chain: the newest full at or
-before the moment, and only the incrementals of THAT full - an incremental named after it but
-belonging to a later full would make pg_combinebackup build a directory that is not the database.
+A staging folder can hold every chain the source kept - on the 0.26 lab, a full every hour at :00 with its
+incremental at :10, and an earlier restore's chain may still be there. The plan must take exactly one chain - an
+incremental named after the full but belonging to a later one would make pg_combinebackup build a directory that is
+not the database. Since 2.2.0 (1.592) that chain is the one the copy read by position from the catalog (LSN -
+``lib.restore.position_chain``), in its order; the plan never chooses again from names or times, and a member of it
+that is not staged refuses the restore (never a fallback - the operator, 2026-12-14).
 
 The plan reads each backup's finish from its ``backup_manifest`` mtime, so the copy must keep that
 mtime. The tar stream did (read on the node, 2026-10-03: every staged manifest to the second of its
@@ -23,6 +24,8 @@ import posixpath
 import stat as st
 from types import SimpleNamespace
 
+from conftest import target_instance
+
 from dbabrain.backup_restore import restore_by_id as rbi
 from dbabrain.common import backup_copy
 from dbabrain.common.backupfiles import list_backup_files
@@ -40,13 +43,15 @@ STAGED = (
 )
 
 
-def _plan(monkeypatch, staged: str, *, point_in_time: str = "") -> list[str]:
-    """The backups the real plan restores, over the real listing of ``staged``."""
+def _plan(monkeypatch, staged: str, *, chosen: list[str], point_in_time: str = "") -> list[str]:
+    """The backups the real plan restores, over the real listing of ``staged``, for the chain the copy chose."""
+    monkeypatch.setattr(rbi, "_position_members", lambda job, **kw: list(chosen))
     monkeypatch.setattr("dbabrain.common.backupfiles.postgresql.run",
                         lambda *a, **k: {"exit_code": 0, "stdout": staged, "stderr": ""})
     monkeypatch.setattr(rbi, "_list_backup_files", lambda request: list_backup_files(request))
     monkeypatch.setattr(rbi, "_visible_dir", lambda job: "/s")
-    job = SimpleNamespace(restore_timeout_seconds=7200, listing_timeout_seconds=300, recovery_timeout_seconds=1800, verify_timeout_seconds=300, checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="LAB251_PG_TO_LAB252", env={"PGDATA": "/var/lib/postgresql/18/docker", "PG_STAGING": "/var/lib/postgresql/dbabrain_staging"})
+    target_instance(monkeypatch, "postgresql", container_name="c", pg_data_dir="/var/lib/postgresql/18/docker")
+    job = SimpleNamespace(restore_timeout_seconds=7200, listing_timeout_seconds=300, recovery_timeout_seconds=1800, verify_timeout_seconds=300, checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="LAB251_PG_TO_LAB252", env={"PG_STAGING": "/var/lib/postgresql/dbabrain_staging"})
     step = rbi._plan_postgresql(job, {}, point_in_time=point_in_time,
                                 host={"runtime": "docker", "container": "c"}, data_dir=None)[0]
     request = step["request"]
@@ -54,21 +59,21 @@ def _plan(monkeypatch, staged: str, *, point_in_time: str = "") -> list[str]:
     return [posixpath.basename(p) for p in paths]
 
 
-def test_latest_takes_the_newest_full_and_only_its_incremental(monkeypatch):
-    assert _plan(monkeypatch, STAGED) == ["20261003T050007Z_FULL", "20261003T051015Z_INCR"]
+def test_the_plan_combines_the_chain_read_by_position_whatever_else_is_staged(monkeypatch):
+    chosen = ["20261003T040018Z_FULL", "20261003T041026Z_INCR"]
+    assert _plan(monkeypatch, STAGED, chosen=chosen, point_in_time="2026-10-03 04:30:00 +00:00") == chosen
 
 
-def test_a_moment_between_two_chains_takes_the_older_chain_whole(monkeypatch):
-    """11:30 +07 = 04:30Z: the 04:00Z full and its 04:10Z incremental - not the 03:10Z one, which
-    belongs to the full before, and not the 05:00Z chain, which is after the moment."""
-    assert _plan(monkeypatch, STAGED, point_in_time="2026-10-03 04:30:00 +00:00") == [
-        "20261003T040018Z_FULL", "20261003T041026Z_INCR"]
+def test_the_plan_keeps_the_order_the_positions_gave(monkeypatch):
+    chosen = ["20261003T050007Z_FULL", "20261003T051015Z_INCR"]
+    assert _plan(monkeypatch, STAGED, chosen=chosen) == chosen
 
 
-def test_a_moment_between_a_full_and_its_incremental_takes_the_full_alone(monkeypatch):
-    """04:05Z: the 04:10Z incremental finished after the moment; WAL replay reaches it instead."""
-    assert _plan(monkeypatch, STAGED, point_in_time="2026-10-03 04:05:00 +00:00") == [
-        "20261003T040018Z_FULL"]
+def test_a_member_of_the_chain_that_is_not_staged_refuses_the_restore(monkeypatch):
+    import pytest
+
+    with pytest.raises(rbi.RestoreByIdError, match="20261003T061000Z_INCR, not staged"):
+        _plan(monkeypatch, STAGED, chosen=["20261003T050007Z_FULL", "20261003T061000Z_INCR"])
 
 
 class _Sftp:
@@ -226,7 +231,7 @@ def test_a_piece_given_its_sources_time_does_not_travel_again_and_an_older_one_d
 
 
 # --------------------------------------------------------------------------- #
-# Which files actually travel: the newest chain for latest, everything for a point in time
+# Which files actually travel: exactly the chain the restore states, read by LSN (2.2.0)
 # --------------------------------------------------------------------------- #
 CHAINS = ("20261003T030018Z_FULL", "20261003T031022Z_INCR", "20261003T040018Z_FULL",
           "20261003T041026Z_INCR", "20261003T050007Z_FULL", "20261003T051015Z_INCR")
@@ -266,9 +271,11 @@ class _Source:
         return self._sftp
 
 
-def _transferred(*, point_in_time: str) -> list[str]:
+def _transferred(*, include: tuple[str, ...]) -> list[str]:
     """What still has to travel when the staging already holds the 03:00Z chain and one segment -
-    the files ``prepare_staging`` answers as pending, which ``copy-files`` is then handed."""
+    the files ``prepare_staging`` answers as pending, which ``copy-files`` is then handed. ``include`` is
+    what the restore states: the bases and segments the catalog's LSNs name (never read from the names
+    here - ``common`` refuses that since 2.2.0)."""
     source_files = {**_backup_files("/src", CHAINS),
                     **{f"/src/{w}": (16, 1_759_467_000) for w in WAL}}
     source = _Sftp(source_files, _dirs("/src", CHAINS))
@@ -277,30 +284,29 @@ def _transferred(*, point_in_time: str) -> list[str]:
     staged["/dst/" + backup_copy.STAGING_MARKER] = (1, 1)
     target = _Sftp(staged, _dirs("/dst", CHAINS[:2]))
     session = _Source(source, "/src")
-    include = backup_copy.chain_include("postgresql", session, source_dir="/src",
-                                        point_in_time=point_in_time)
     prepared = backup_copy.prepare_staging(source_session=session, source_dir="/src",
                                            target_session=_Source(target, "/dst"), target_dir="/dst",
                                            include=include)
     return sorted(rel for rel, _size, _mtime in prepared.pending)
 
 
-def test_latest_moves_the_newest_chain_and_the_new_wal_only():
-    assert _transferred(point_in_time="") == [
+def test_latest_moves_the_chain_its_positions_name_and_only_its_segments():
+    assert _transferred(include=("base/20261003T050007Z_FULL/", "base/20261003T051015Z_INCR/",
+                                 "wal/000000010000000000000043")) == [
         "base/20261003T050007Z_FULL/backup_manifest",
         "base/20261003T050007Z_FULL/global/pg_control",
         "base/20261003T051015Z_INCR/backup_manifest",
         "base/20261003T051015Z_INCR/global/pg_control",
-        "wal/000000010000000000000042",
         "wal/000000010000000000000043",
-    ]
+    ], "segment 42 is not in the chain - wal/ never travels whole"
 
 
-def test_a_point_in_time_moves_the_chain_that_reaches_the_moment():
-    """A moment before the newest full needs an older chain: the newest full at or before the moment
-    (04:00Z) and its incremental, with wal/ - not the 05:00Z chain after it (0.39.0, 1.360; it used to
-    copy the whole directory) - and still skips what is already staged (segment 41)."""
-    assert _transferred(point_in_time="2026-10-03 04:30:00 +00:00") == [
+def test_a_point_in_time_moves_the_older_chain_its_positions_name():
+    """A moment before the newest full needs an older chain (0.39.0, 1.360) - the 04:00Z one, not the
+    05:00Z chain after it - and the copy still skips what is already staged (segment 41)."""
+    assert _transferred(include=("base/20261003T040018Z_FULL/", "base/20261003T041026Z_INCR/",
+                                 "wal/000000010000000000000041", "wal/000000010000000000000042",
+                                 "wal/000000010000000000000043")) == [
         "base/20261003T040018Z_FULL/backup_manifest",
         "base/20261003T040018Z_FULL/global/pg_control",
         "base/20261003T041026Z_INCR/backup_manifest",

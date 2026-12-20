@@ -88,6 +88,8 @@
   .area .cap{font-size:11.5px; font-family:var(--mono); margin-top:4px; color:var(--text)}
   .area .why{font-size:11.5px; color:var(--muted); margin-top:5px}
   .area .src{font-size:10.5px; color:var(--faint); margin-top:4px}
+  .area .also{font-size:11.5px; margin-top:6px; padding-top:6px; border-top:1px solid var(--line); overflow-wrap:anywhere}
+  .area .also .said{color:var(--muted); margin-top:3px}
   /* A tile whose value crossed the rule printed on it, and whose alert config removed. Dashed in
      the severity it WOULD have been, so it reads as neither "fine" (plain green, which is what it
      used to look like) nor "broken" (solid red, which would re-raise what somebody deliberately
@@ -469,11 +471,18 @@ function clockFact(c){
     + (small.length ? `<div class="vsub" style="font-size:11px">${esc(small.join(" · "))}</div>` : "") + `</div>`;
 }
 
+/* The colour of a percentage, by the limits of reports_config.json page_rules.meters. */
+let METERS = {};
+const meterClass = (name, v) => {
+  const m = METERS[name], past = limit => limit != null && (m.lowest_is_worst ? v < limit : v >= limit);
+  return v == null ? "" : past(m.critical) ? "crit" : past(m.warning) ? "warn" : "";
+};
+
 function verdict(h, server, clock){
   const c = cls(h.status);
-  const bar = h.score >= 80 ? COLOR.ok : h.score >= 50 ? COLOR.warn : COLOR.crit;
+  const bar = COLOR[meterClass("score", h.score) || "ok"];
   const staleTxt = h.stale
-    ? `<span class="stale">stale — nothing collected for ${Math.round((h.staleAfterSeconds||10800)/3600)} h+</span>`
+    ? `<span class="stale">stale — nothing collected for ${Math.round(h.staleAfterSeconds/3600)} h+</span>`
     : "fresh";
   return `<div class="verdict">
     <div class="vcard ${c}">
@@ -497,8 +506,18 @@ function verdict(h, server, clock){
       <div class="vsub" style="margin-top:10px">${h.stale
         ? "The newest sample is older than the collection interval: this page describes the past, not the present. Fix collection before trusting anything below."
         : "Collection is current, so the values below are what the server looks like now."}</div>
+      ${verdictFindings(h.findings)}
     </div>
   </div>`;
+}
+
+/* What the verdict counts that no metric carries (2.4.0.2): a damaged backup inside its restore window (CRITICAL) and
+   an OS nobody watches (WARNING) - said where the verdict is, not in a card under it (a server read HEALTHY
+   with a broken LOG chain and its OS collector off). */
+function verdictFindings(findings){
+  if (!findings || !findings.length) return "";
+  return findings.map(f => `<div class="vsub" style="margin-top:6px"><span class="sev ${cls(f.severity)}">${
+    esc(f.severity)}</span> ${esc(f.text)}</div>`).join("");
 }
 
 /* Store timestamps are UTC (docs/14); this shows them on the configured clock and names it.
@@ -526,9 +545,12 @@ function areaGrid(areas){
        90.67% reading sit green under a tile that printed "CRITICAL >= 90%". */
     const down = a.downgradedFrom || "";
     const dc = down ? cls(down) : "";
+    /* 2.4.0.3: since the collector stores the grade, a row whose alert a severity_map lowers keeps its colour and
+       says what it is told at - the operator: *a result graded CRITICAL stays CRITICAL; only the alert is lowered*. */
+    const to = a.silencedTo || "";
     return `<div class="area ${c}${down?` sil sil-${dc}`:""}">
       <div class="top"><span class="name">${esc(a.label)}${
-        down?`<span class="sil-tag ${dc}">silenced</span>`:""}</span><span class="val ${c}">${esc(a.value)}</span></div>
+        down||to?`<span class="sil-tag ${down?dc:c}">silenced</span>`:""}</span><span class="val ${c}">${esc(a.value)}</span></div>
       ${a.capacity?`<div class="cap">${esc(a.capacity)}</div>`:""}
       ${a.capacityNote?`<div class="why">${esc(a.capacityNote)}</div>`:""}
       <div class="thr">${esc(a.threshold)}</div>
@@ -536,9 +558,17 @@ function areaGrid(areas){
       ${down?`<div class="sil-why ${dc}">This reading grades <b>${esc(down)}</b> against the rule above.
         It is not alerting because a severity_map for this server lowers it in
         <span class="mono">data/db_instances.json</span> — the value is real, the silence is a decision.</div>`:""}
+      ${to?`<div class="sil-why ${c}">Graded <b>${esc(a.status)}</b> against the rule above; its alert is told at
+        <b>${esc(to)}</b> by a severity_map for this server in <span class="mono">data/db_instances.json</span> —
+        the grade is real, the silence is a decision about who is told.</div>`:""}
+      ${(a.notOk||[]).map(n=>`<div class="also"><span class="sev ${cls(n.severity)}">${esc(n.severity)}</span> <b>${esc(n.label)}</b> · ${
+        esc(n.item)} · ${esc(n.value)}${n.more?` (+${n.more} more)`:""}${n.silencedTo?` <span class="sil-tag ${cls(n.severity)}">silenced → ${
+        esc(n.silencedTo)}</span>`:""}${n.message?`<div class="said">${esc(n.message)}</div>`:""}${
+        n.collectedAt?`<div class="src">sampled ${when(n.collectedAt)}</div>`:""}</div>`).join("")}
       ${a.detail?`<div class="src">${esc(a.detail)}</div>`:""}
       ${src?`<div class="src">source: ${esc(src)}${a.collectedAt?" · "+when(a.collectedAt):""}</div>`:""}
       ${a.stale?`<div class="src" style="color:var(--warn)">its metric is late or failing — not a current reading</div>`:""}
+      ${a.unwatched?`<div class="src" style="color:var(--warn)">${esc(a.unwatched)}</div>`:""}
       ${a.reportJudged?`<div class="src">status judged by this report — the collector logs this metric without alerting</div>`:""}
     </div>`;
   }).join("")}</div>`;
@@ -1005,7 +1035,7 @@ function queryStoreBlock(q){
   };
   const storage = r => {
     if (r.storagePct == null) return "—";
-    const cls = r.storagePct >= 90 ? "crit" : r.storagePct >= 75 ? "warn" : "";
+    const cls = meterClass("query_store_storage", r.storagePct);
     return `<span class="${cls}">${r.storagePct}%</span> <span class="code">${esc(mb(r.storageMB))} / ${esc(mb(r.maxStorageMB))}</span>`;
   };
   const rows = q.databases.map(r=>{
@@ -1068,10 +1098,10 @@ function queryStoreFindingsBlock(q){
   const kind = k => String(k||"").replace(/^QUERY_/, "").replace(/_/g, " ").toLowerCase();
   const sev = v => v==="CRITICAL" ? "crit" : v==="WARNING" ? "warn" : "";
   if (!q.findings.length){
-    return `<details class="fold"><summary>Query Store findings — none in the last ${s.windowHours} h</summary>
+    return `<details class="fold"><summary>Query Store findings — none in the last ${esc(s.window)}</summary>
       <div class="in"><p class="sec-note">QUERY_STORE_QUERY_ISSUES last ran at ${when(s.asOf)} and has
       reported no query on a worse plan, and no heavy, long or blocked execution, in the last
-      ${s.windowHours} hours.</p></div></details>`;
+      ${esc(s.window)}.</p></div></details>`;
   }
   const rows = q.findings.map(f=>`<tr class="${f.now ? sev(f.severity) : ""}">
       <td>${f.now ? `<span class="sev ${sev(f.severity)}">NOW</span>` : `<span class="sev">cleared</span>`}</td>
@@ -1090,11 +1120,11 @@ function queryStoreFindingsBlock(q){
     </tr>`).join("");
   const head = (s.now ? `${s.now} happening now` + (s.criticalNow ? ` (${s.criticalNow} critical)` : "")
                       : "nothing happening now")
-    + (s.cleared ? ` · ${s.cleared} cleared` : "") + ` · last ${s.windowHours} h`;
+    + (s.cleared ? ` · ${s.cleared} cleared` : "") + ` · last ${s.window}`;
   return `<details class="fold" open>
     <summary>Query Store findings — ${esc(head)}</summary>
     <div class="in">
-    <p class="sec-note">One row per query on one plan over the last ${s.windowHours} hours.
+    <p class="sec-note">One row per query on one plan over the last ${esc(s.window)}.
       <b>NOW</b> is still reported by the newest collection (${when(s.asOf)}); <b>cleared</b> was
       reported earlier and no longer is. <b>Reports</b> counts the runs that reported it, every
       15 minutes while it lasted. <b>Plan regressed, frequent</b> is a small statement on a worse
@@ -1138,14 +1168,14 @@ function latencyBlock(l){
         <td class="nowrap mono">${ms(t.p99_ms)}</td>
         <td class="nowrap mono">${ms(t.max_ms)}</td>
       </tr>`).join("");
-      blocks.push(`<h3 class="sub">Connection probe (last 24 h)</h3>
+      blocks.push(`<h3 class="sub">Connection probe (last ${esc(pr.window)})</h3>
         <p class="sec-note">${esc(pr.nature)}</p>
         <div class="tbl-wrap"><table class="rpt">
           <thead><tr><th>Instance</th><th>Probes</th><th>Failed</th><th>p50 (ms)</th><th>p95 (ms)</th>
             <th>p99 (ms)</th><th>Max (ms)</th></tr></thead>
           <tbody>${rows}</tbody></table></div>`);
     } else {
-      blocks.push(`<h3 class="sub">Connection probe (last 24 h)</h3>
+      blocks.push(`<h3 class="sub">Connection probe (last ${esc(pr.window)})</h3>
         <p class="sec-note">${esc(pr.reason || "No timed probe yet.")}</p>`);
     }
   }
@@ -1309,7 +1339,7 @@ function tablespaceBlock(t){
     : v >= 1024 ? (v/1024).toFixed(v >= 10240 ? 0 : 1) + " GB" : Math.round(v) + " MB";
   const pctCell = r => {
     if (r.usedPct == null) return `<span class="muted">—</span>`;
-    const cls = r.usedPct >= 95 ? "crit" : r.usedPct >= 85 ? "warn" : "";
+    const cls = meterClass("tablespace_used", r.usedPct);
     return `<span class="${cls}">${r.usedPct.toFixed(1)}%</span>`;
   };
   /* Headroom counted from files that cannot grow is a promise the database will not keep, so the
@@ -1413,7 +1443,7 @@ function oracleInstanceBlock(o){
      and ORA-00020 is what the column is read to avoid. The peak is carried because the ceiling
      is hit at the peak, never at the moment the collector happened to look. */
   const limitRows = o.limits.map(l=>{
-    const c = l.usedPct == null ? "" : l.usedPct >= 90 ? "crit" : l.usedPct >= 75 ? "warn" : "";
+    const c = meterClass("process_limit_used", l.usedPct);
     return `<tr>
       <td class="metric">${esc(l.resource)}</td>
       <td class="nowrap mono">${l.current == null ? "—" : l.current}</td>
@@ -1427,7 +1457,7 @@ function oracleInstanceBlock(o){
      the untouched namespaces as the worst on the instance. Reloads are the number that matters —
      a reload is a statement that had to be parsed again because it was aged out of the pool. */
   const cacheRows = o.libraryCache.map(c=>{
-    const hit = c.hitPct == null ? "" : c.hitPct < 90 ? "crit" : c.hitPct < 95 ? "warn" : "";
+    const hit = meterClass("cache_hit", c.hitPct);
     return `<tr>
       <td class="metric">${esc(c.namespace)}</td>
       <td class="nowrap mono">${esc(oraCount(c.gets))}</td>
@@ -1439,7 +1469,7 @@ function oracleInstanceBlock(o){
   const bc = o.bufferCache;
   const bcBlock = !bc ? "" : `<h3 class="sub">Buffer cache</h3>
     <p class="sec-note">Hit ratio since instance start —
-      <b class="${bc.hitPct == null ? "" : bc.hitPct < 90 ? "crit" : bc.hitPct < 95 ? "warn" : ""}">${
+      <b class="${meterClass("cache_hit", bc.hitPct)}">${
         bc.hitPct == null ? "—" : bc.hitPct + "%"}</b>
       from ${esc(oraCount(bc.consistentGets))} consistent gets and
       ${esc(oraCount(bc.dbBlockGets))} block gets against
@@ -1566,7 +1596,7 @@ function oracleObjectsBlock(o){
       <thead><tr><th>Segment</th><th>Waits</th><th>Gets</th><th>Wait ratio</th><th>Active tx</th>
         <th>Extents</th><th>Shrinks / extends</th><th>Size</th></tr></thead>
       <tbody>${o.rollbackSegments.map(r=>{
-        const c = r.waitPct == null ? "" : r.waitPct >= 2 ? "crit" : r.waitPct >= 1 ? "warn" : "";
+        const c = meterClass("rollback_wait", r.waitPct);
         return `<tr>
         <td class="metric mono">${esc(r.name)}</td>
         <td class="nowrap mono">${esc(oraCount(r.waits))}</td>
@@ -1628,7 +1658,7 @@ function oracleRedoBlock(o){
         <td class="metric mono">${esc(fra.name)}</td>
         <td class="nowrap mono">${fra.usedPct == null ? "—" : fra.usedPct + "%"}</td>
         <td class="nowrap mono">${fra.reclaimablePct == null ? "—" : fra.reclaimablePct + "%"}</td>
-        <td class="nowrap"><span class="${fra.unreclaimablePct >= 85 ? "crit" : ""}">${
+        <td class="nowrap"><span class="${meterClass("recovery_area_unreclaimable", fra.unreclaimablePct)}">${
           fra.unreclaimablePct == null ? "—" : fra.unreclaimablePct + "%"}</span></td>
         <td class="nowrap mono">${esc(oraMB(fra.spaceUsedMB))} / ${esc(oraMB(fra.spaceLimitMB))}</td>
         <td class="nowrap mono">${fra.files == null ? "—" : fra.files}</td>
@@ -1727,7 +1757,11 @@ function serverDetailBlock(s){
       n.speed_mbps?` · ${esc(n.speed_mbps)} Mb/s`:""}${n.send_mbps!=null?` · send ${esc(n.send_mbps)} Mb/s`:""}${
       n.receive_mbps!=null?` · receive ${esc(n.receive_mbps)} Mb/s`:""}${n.errors?` · <span class="crit">${esc(n.errors)} errors</span>`:""}${
       n.dropped?` · ${esc(n.dropped)} dropped`:""}</span>`);
-  const events = (s.events||[]).map(e=>`<span class="chip warn"><b>${esc(e.log)}</b> ${esc(e.count)} error events${
+  // Coloured by the row's own status: a signal row is graded (CRITICAL / WARNING / OK), a log row is context (2.5.0.2).
+  const eventTone = e => { const st = String(e.status||"").toUpperCase();
+    return st==="CRITICAL" ? " crit" : st==="WARNING" || (!e.signal && e.count) ? " warn" : ""; };
+  const events = (s.events||[]).map(e=>`<span class="chip${eventTone(e)}"><b>${esc(e.log)}</b> ${esc(e.count)} ${
+      e.signal ? "event(s) " + esc(e.status||"") : "error events"}${
       e.detail?` <span class="c">${esc(e.detail)}</span>`:""}</span>`);
   const hostBlock = (s.host||[]).length || services.length || (s.topCpu||[]).length || network.length || events.length
     ? `<h3 class="sub">Host</h3>${(s.host||[]).length ? kv(s.host) : ""}
@@ -1875,7 +1909,7 @@ function jobsBlock(j){
     if (r.runs == null && r.failed == null) return "—";
     const failed = r.failed || 0, runs = r.runs || 0;
     const cls = failed > 0 ? (failed >= runs && runs > 0 ? "crit" : "warn") : "";
-    const win = r.window === "total" ? "lifetime" : "7d";
+    const win = r.window === "total" ? "lifetime" : esc(r.window);
     return `<span class="${cls}">${(r.succeeded == null ? runs - failed : r.succeeded)} ok / ${failed} failed</span>`
          + ` <span class="code">of ${runs} run(s), ${win}</span>`;
   };
@@ -1888,7 +1922,7 @@ function jobsBlock(j){
      readable content of it. */
   const duration = r => {
     if (r.maxDurationSeconds != null)
-      return `${secs(r.maxDurationSeconds)}<span class="code">longest, 7d</span>`;
+      return `${secs(r.maxDurationSeconds)}<span class="code">longest, ${r.window === "total" ? "lifetime" : esc(r.window)}</span>`;
     if (r.lastDuration) {
       const clock = /(\d+:\d\d:\d\d)/.exec(r.lastDuration);
       return `${esc(clock ? clock[1] : r.lastDuration)}<span class="code">last run</span>`;
@@ -1939,7 +1973,7 @@ function jobsBlock(j){
       this table. <b>Command</b> is the first step only, truncated — enough to recognise the job,
       not to review its code. The engines disagree about what their counters mean and this table
       does not paper over it: <b>History</b> and <b>Duration</b> each state the window they cover,
-      7 days on SQL Server against the lifetime of the job on Oracle's scheduler. Disabled jobs are
+      days on SQL Server against the lifetime of the job on Oracle's scheduler. Disabled jobs are
       counted in the header but not listed; a job that is switched off is not a schedule.</p>
     <div class="tbl-wrap"><table class="rpt">
       <thead><tr><th>Last outcome</th><th>Job</th><th>Command</th><th>Schedule</th><th>Next run</th>
@@ -2187,21 +2221,25 @@ function volumesBlock(v){
   const s = v.summary;
   const gb = n => n == null ? "—"
     : n >= 1024 ? (n/1024).toFixed(n >= 10240 ? 0 : 2) + " TB" : n.toFixed(n >= 100 ? 0 : 1) + " GB";
+  const failing = s.disk && s.disk.status === "CRITICAL" ? "disk failing" : "disk errors";
   const body = v.volumes.map(r=>{
     const c = cls(sev(r.status));
+    /* The bar and the percentage are about room: their own verdict, never the disk's (2.5.0.6). */
+    const room = cls(sev(r.spaceStatus));
     const pct = r.usedPct == null ? null : Math.max(0, Math.min(100, r.usedPct));
     /* The bar is the column that makes the table scannable: 14% of 200 GB and 28% of 2 TB are
        the same word "low" and very different amounts of room, and the eye reads the pair
        faster than it reads two numbers. */
     const bar = pct == null ? "" :
-      `<span class="vbar"><i style="width:${pct.toFixed(1)}%;background:${COLOR[c] || COLOR.unk}"></i></span>`;
+      `<span class="vbar"><i style="width:${pct.toFixed(1)}%;background:${COLOR[room] || COLOR.unk}"></i></span>`;
     const where = [r.filesystem, r.device].filter(Boolean).join(" · ");
     return `<tr class="${c === "ok" || c === "unk" ? "" : c}">
-      <td class="metric">${esc(r.name)}${where?`<span class="code">${esc(where)}</span>`:""}</td>
+      <td class="metric">${esc(r.name)}${where?`<span class="code">${esc(where)}</span>`:""}${
+        r.failingDisk?`<span class="code ${cls(sev(s.disk.status))}"><b>${esc(failing)} · ${esc(r.failingDisk)}</b></span>`:""}</td>
       <td class="mono nowrap">${esc(gb(r.totalGB))}</td>
       <td class="mono nowrap">${esc(gb(r.usedGB))}</td>
       <td class="mono nowrap"><b>${esc(gb(r.freeGB))}</b></td>
-      <td class="nowrap">${bar}<span class="mono ${c === "ok" || c === "unk" ? "" : c}">${
+      <td class="nowrap">${bar}<span class="mono ${room === "ok" || room === "unk" ? "" : room}">${
         r.usedPct == null ? "—" : r.usedPct.toFixed(1) + "%"}</span></td>
       <td class="mono nowrap muted">${r.source === "os" ? "OS" : "engine"}</td>
     </tr>`;
@@ -2212,11 +2250,14 @@ function volumesBlock(v){
     + (s.totalGB == null ? "" : ` of ${gb(s.totalGB)}`)
     + (s.unsized ? ` · ${s.unsized} with no size reported` : "")
     + (s.fullestPct == null ? "" : ` · fullest ${s.fullest} at ${s.fullestPct.toFixed(1)}%`)
+    + (s.disk ? ` · ${failing}${s.failing.length ? " under " + s.failing.join(", ") : ""}` : "")
     + (s.critical ? ` · ${s.critical} critical` : "")
     + (s.warning ? ` · ${s.warning} warning` : "");
-  return `<details class="fold"${(s.critical || s.warning) ? " open" : ""}>
+  return `<details class="fold"${(s.critical || s.warning || s.disk) ? " open" : ""}>
     <summary>Volumes — ${esc(head)}</summary>
     <div class="in">
+    ${s.disk ? `<p class="sec-note"><b class="${cls(sev(s.disk.status))}">${esc(failing)}</b> — the host's own log,
+      read at <span class="mono">${esc(s.disk.at)}</span>: ${esc(s.disk.said)}</p>` : ""}
     <p class="sec-note">Every fixed volume on the host, fullest first: how large it is, how much
       is used, and how much room is left. <b>Free</b> is the column that decides anything — a
       volume at 90% has 20 GB left if it is 200 GB and 200 GB left if it is 2 TB, and only one of
@@ -2225,7 +2266,8 @@ function volumesBlock(v){
       (Windows <span class="mono">DriveInfo</span> / Linux <span class="mono">df</span>, which is
       also where the file system and device come from), <i>engine</i> is the database's own view
       of the same volume, used where the OS metric cannot run. How fast each one is draining is
-      the Capacity forecast below.</p>
+      the Capacity forecast below. A volume on a disk the host's log reports errors of is listed
+      first, with that signal's severity: how full it is says nothing of the disk under it.</p>
     <div class="tbl-wrap"><table class="rpt">
       <thead><tr><th>Volume</th><th>Size</th><th>Used</th><th>Free</th><th>Used %</th>
         <th>Source</th></tr></thead>
@@ -2279,6 +2321,7 @@ function capacityBlock(rows){
 function problemList(problems){
   if (!problems.length) return '<div class="all-ok">Nothing is failing right now — every collected metric is OK.</div>';
   const itemLine = it => `${esc(it.item)} · <span class="mono">${esc(it.value)}</span>`
+    + (it.silencedTo?` <span class="sil-tag ${cls(it.severity)}" title="a severity_map tells its alert at ${esc(it.silencedTo)}">silenced → ${esc(it.silencedTo)}</span>`:"")
     + (it.age?` <span class="muted">(${esc(it.age)})</span>`:"")
     + (it.detail?`<br><span class="detail">${esc(it.detail)}</span>`:"");
   return `<div class="tbl-wrap"><table class="rpt">
@@ -2296,7 +2339,7 @@ function problemList(problems){
       return `<tr class="${c}">
         <td><span class="sev ${c}">${esc(p.severity)}</span></td>
         <td class="metric">${esc(p.label)}<span class="code">${esc(p.code)}</span></td>
-        <td>${esc(p.headline)}${stamp}${more}</td>
+        <td>${esc(p.headline)}${worst.silencedTo&&p.count<=1?` <span class="sil-tag ${c}" title="a severity_map tells its alert at ${esc(worst.silencedTo)}">silenced → ${esc(worst.silencedTo)}</span>`:""}${stamp}${more}</td>
         <td class="muted">${esc(p.action)}</td>
       </tr>`;
     }).join("")}</tbody></table></div>`;
@@ -2443,10 +2486,7 @@ async function select(slug){
        SNAPSHOT_DATE ? `snapshot ${SNAPSHOT_DATE}` : ""].filter(Boolean).join(" · ");
   }
 
-  /* The severity a chart is coloured by is the one the analysis decided (which is the
-     collector's, except for the two metrics the collector logs without judging). */
-  for (const s of d.series) s.severity = seriesSeverity(s, d);
-  for (const s of d.cards) s.severity = seriesSeverity(s, d);
+  METERS = d.meters;
 
   const tier = t => d.series.filter(s=>s.tier===t);
   const primary = tier("primary"), dbSize = tier("database_size"),
@@ -2563,17 +2603,6 @@ function showBackupFilesLink(b){
     section.open = true;
     section.scrollIntoView({behavior: "smooth", block: "start"});
   };
-}
-
-/* Mirrors the Python: the collector's status, except for the two metrics whose SQL returns OK
-   on every branch (they are logging-only) — those are judged on their value. */
-function seriesSeverity(s){
-  if (s.code === "PERFORMANCE_IO_LATENCY")
-    return s.last == null ? "OK" : s.last >= 50 ? "CRITICAL" : s.last >= 20 ? "WARNING" : "OK";
-  if (s.code === "PAGE_LIFE_EXPECTANCY")
-    return s.last == null ? "OK" : (s.last > 0 && s.last < 300) ? "CRITICAL"
-         : (s.last > 0 && s.last < 2000) ? "WARNING" : "OK";
-  return sev(s.status);
 }
 
 /* Every link off this page keeps the date, including the one back to the fleet. */

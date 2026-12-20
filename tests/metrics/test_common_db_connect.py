@@ -215,7 +215,7 @@ def test_sql_run_no_longer_refuses_a_non_sqlserver_target(monkeypatch, tmp_path)
     monkeypatch.setattr(sql_run, "execute_capture", lambda cursor, sql, **_kwargs: (
         [{"columns": ["n"], "rows": [[1]], "row_count": 1, "truncated": False}], 0, False))
 
-    result = sql_run.run_sql({"target": "PGLAB", "sql": "SELECT 1 AS n", "connection": {
+    result = sql_run.run_sql({"target": "PGLAB", "sql_text": "SELECT 1 AS n", "connection": {
         "db_type": "postgresql", "host": "10.0.0.9", "port": 5432, "username": "postgres",
         "password": "x", "database": "postgres", "server_id": "PGLAB"}})
 

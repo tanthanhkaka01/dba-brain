@@ -51,6 +51,18 @@ def test_a_short_calendars_day_opens_its_text_to_the_right():
     assert ".k-cal__day:nth-last-child(-n+56)[aria-label]:hover::after" not in css, "the old rule opened every short one left"
 
 
+def test_a_days_text_is_placed_clear_of_the_parts_of_the_page_over_it():
+    """The operator, 2026-12-16: on restore.html a day's text ran under the side menu - *it is a part of the page
+    that covers it, not the screen; think of top, bottom, left and right*. Kit 1.22.0's kit.js places the text
+    where nothing fixed or sticky lies over it, above the day or below it; the page carries that script, and the
+    rule that opens it below survives the stylesheet's filter."""
+    page = page_kit.inline("<html><head><meta charset='utf-8'></head><body>"
+                           + page_banner.render(title="Restores", here="restore.html") + PAGE[12:-14]
+                           + '<div class="k-cal"><span class="k-cal__day" aria-label="a day"></span></div></body></html>')
+    assert "position === 'fixed' || position === 'sticky'" in page
+    assert "data-k-tip=\"below\"" in page[page.index("<style>"):page.index("</style>")]
+
+
 def test_the_kits_theme_drives_tablers_and_kit_js_comes_inline_with_the_frame():
     """2.1 (1.523): the kit's kit.js sets the theme (its ``data-theme``, the family's ``theme`` key); one small
     script keeps Tabler's ``data-bs-theme`` equal to it. kit.js runs inline - a page fetches nothing - and the

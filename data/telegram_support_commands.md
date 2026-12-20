@@ -441,14 +441,14 @@ Starts a restore workflow in the background. The bot will prompt for parameters 
 
 **Inline (all args at once):**
 ```
-/spbot_restore ACME_TO_SQLSERVER_192_168_18_31 2026-06-13 21:00:00 +07:00
+/spbot_restore ACME_APPDB_TO_DRILL 2026-06-13 21:00:00 +07:00
 ```
 
 **Interactive (bot prompts each parameter):**
 ```
 /spbot_restore
 > Please input restore_id
-ACME_TO_SQLSERVER_192_168_18_31
+ACME_APPDB_TO_DRILL
 > Please input point_in_time (example: 2026-05-30 18:00:00 +07:00) or send LATEST
 LATEST
 ```
@@ -466,8 +466,8 @@ and the staged files are kept. The catalog records the run as `copy_only`; it ne
 restore drill.
 
 ```
-/spbot_copy_backup ACME_TO_SQLSERVER_192_168_18_31 LATEST
-/spbot_copy_backup ACME_TO_SQLSERVER_192_168_18_31 2026-06-13 21:00:00 +07:00
+/spbot_copy_backup ACME_APPDB_TO_DRILL LATEST
+/spbot_copy_backup ACME_APPDB_TO_DRILL 2026-06-13 21:00:00 +07:00
 ```
 
 `point_in_time` is read as for `/spbot_restore`: `LATEST` copies the newest chain, a moment copies

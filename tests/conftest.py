@@ -25,10 +25,12 @@ wearing a different hat.
 
 from __future__ import annotations
 
+import copy
 import importlib
 import io
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -73,8 +75,9 @@ class Estate:
             "instance_name": "MSSQLSERVER",
             "service_name": "SALESDB",
             "site": "ACME",
-            "env": "test",
-            "enabled": True,
+            # The declared names (P4: an older spelling - env, enabled - leaves the record out of every reader).
+            "environment": "test",
+            "active": True,
         }
         record.update(overrides)
         return record
@@ -313,8 +316,8 @@ def write_catalogued_data(data: Path) -> Path:
         }
 ]})
     write("db_instances.json", {"db_instances": [
-        {"db_instance_name": "sqlserver_192.0.2.10", "server_id": "ACME-192-0-2-10",
-         "ip": "192.0.2.10", "port": 1433, "db_type": "sqlserver", "enabled": True},
+        {"db_instance_name": "sqlserver_192.0.2.10", "server_id": "ACME-192-0-2-10", "site": "ACME",
+         "environment": "test", "ip": "192.0.2.10", "port": 1433, "db_type": "sqlserver", "active": True},
     ]})
     write("metric_definitions.json", {"metric_definitions": [
         {"metric_code": "DATABASE_STATUS", "db_type": "sqlserver", "active": True},
@@ -883,7 +886,11 @@ def shipped_metric_catalog(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
 #: `level_chat_map`, and `known_chat_levels()` reads that from the ambient config at parse time.
 #: The example configs beside `data/` route backups to `backup` and SQL tasks to `sql`, and so do
 #: the fixtures modelled on them.
-SUITE_NOTIFY_LEVELS: tuple[str, ...] = ("backup", "sql", "restore", "sla", "control")
+#: error_backup / error_restore: the operator's own groups for backup and restore errors (2026-12-14), named by
+#: the entries in his data/restore_config.json that tests read through shipped_config.
+#: warning_backup / warning_restore: his groups for backup and restore warnings (alert_on_warning, 2026-12-18).
+SUITE_NOTIFY_LEVELS: tuple[str, ...] = ("backup", "sql", "restore", "sla", "control", "error_backup", "error_restore",
+                                         "warning_backup", "warning_restore")
 
 
 @pytest.fixture(autouse=True)
@@ -1142,6 +1149,37 @@ def landing_of(*names: str):
     return Landing(names=tuple((name, name) for name in names), all_databases=not names)
 
 
+#: The rows :func:`sequenced` numbered, by ``id`` - with the number it gave, so a row a test numbered itself is told
+#: from one numbered here, which a later call over more rows numbers again.
+_SEQUENCED: dict[int, Any] = {}
+
+
+def sequenced(rows):
+    """Oracle archivelog rows given the sequences an RMAN receipt carries since 2.6.0.4, read off their SCNs: in each
+    thread (``chain_base``) and incarnation, in SCN order, one sequence after the other - a set beginning where the one
+    before ended is the next sequence, one beginning later is a log missing between them (a sequence skipped), one
+    with the same range is another piece of the same set. A row that states its own sequences, or carries no range,
+    is left as it is; one numbered by an earlier call is numbered again with the rows it is given now. The rows are
+    changed in place and returned, so a test's own dicts keep their identity."""
+    lines: dict[tuple[Any, Any], list[dict[str, Any]]] = {}
+    for row in rows:
+        own = row.get("chain_sequence_first") is not None and _SEQUENCED.get(id(row)) != row["chain_sequence_first"]
+        if (str(row.get("file_type") or "").upper() == "ARCHIVELOG" and row.get("chain_first") is not None
+                and row.get("chain_last") is not None and not own):
+            lines.setdefault((row.get("chain_base") or 1, row.get("chain_timeline")), []).append(row)
+    for line in lines.values():
+        line.sort(key=lambda row: (int(row["chain_first"]), int(row["chain_last"])))
+        sequence, before = 0, None
+        for row in line:
+            here = (int(row["chain_first"]), int(row["chain_last"]))
+            if before is None or here != before:
+                sequence += 1 if before is None or here[0] <= before[1] else 2
+            row["chain_sequence_first"] = row["chain_sequence_last"] = sequence
+            _SEQUENCED[id(row)] = sequence
+            before = here
+    return rows
+
+
 def stated(record: dict[str, Any], **where: Any) -> dict[str, Any]:
     """``record`` - a restore entry, a backup entry or a backup job a test builds - with every field
     that decides its run stated, at the value a record that said nothing had been running on.
@@ -1158,6 +1196,83 @@ def stated(record: dict[str, Any], **where: Any) -> dict[str, Any]:
     from dbabrain.lib.restore import stated as record_stated
 
     record_stated.state_record(record, **where)
+    return record
+
+
+#: A test machine's facts, per engine: what a db_instances record or an instance-add request a test builds
+#: states when the test is about something else (2.2, item 1.604; rules R59).
+_MACHINE = {
+    "sqlserver": {"major_version": 16, "instance_name": "MSSQLSERVER", "default_credential_name": "test_login"},
+    "postgresql": {"major_version": 18, "database_name": "postgres", "pg_data_dir": "/var/lib/postgresql/18/main",
+                   "default_credential_name": "test_login"},
+    "oracle": {"major_version": 23, "instance_name": "FREE", "service_name": "FREEPDB1",
+               "default_credential_name": "test_login"},
+    "mysql": {"major_version": 8, "database_name": "mysql", "default_credential_name": "test_login"},
+    "host": {},
+}
+_ON_HOST = {"postgresql": {"pg_bin_dir": "/usr/lib/postgresql/18/bin"},
+            "oracle": {"oracle_home": "/opt/oracle/product/23ai/dbhomeFree"}}
+
+
+def machine(record: dict[str, Any], *, access: bool = False) -> dict[str, Any]:
+    """``record`` - a ``db_instances.json`` record or an ``instance-add`` request a test builds - with every
+    field its engine requires stated (``lib.instance_fields``), at a test value; what it states is kept.
+
+    Since 2.2 (1.604) each engine's fields are required: ``instance-add`` refuses an active record that leaves
+    one out and ``check-objects`` counts it. Most tests build a record for something else - a connection, a
+    login, a metric - and stated none of the machine's facts before; this states them, so the test still runs
+    what it is about. A test about a missing field builds its record without this. ``access`` adds a
+    ``cmd_access`` (required on a host; ``instance-add`` leaves it to ``remote-credential-add``). Changed in
+    place, and returned."""
+    from dbabrain.lib import instance_fields
+
+    engine = instance_fields.engine(record) or "host"
+    windows = engine == "sqlserver" or str((record.get("cmd_access") or {}).get("method") or "") == "winrm"
+    facts = {"os": "Windows Server 2022" if windows else "Ubuntu 24.04", "platform": "windows" if windows else "linux",
+             "owner": "DBA", "server_name": str(record.get("server_id") or "test-machine").lower(),
+             **_MACHINE[engine]}
+    if instance_fields.on_host(record):
+        facts.update(_ON_HOST.get(engine, {}))
+    if access:
+        facts["cmd_access"] = {"enabled": True, "method": "winrm" if windows else "ssh",
+                               "host": str(record.get("ip") or "192.0.2.1"), "port": 5985 if windows else 22,
+                               "shell": "powershell" if windows else "bash", "auth_type": "password",
+                               "credential_name": "test_os_login"}
+    for name, value in facts.items():
+        if not instance_fields.stated(instance_fields.value_of(record, name)) \
+                and instance_fields.term(name, record) != instance_fields.NOT_USED:
+            record[name] = value
+    return record
+
+
+def restore_target(data_dir: Path, server_id: str = "TGT", db_type: str = "oracle", **fields: Any) -> dict[str, Any]:
+    """Write ``data_dir/db_instances.json`` with the restore target ``server_id``, every field its engine requires
+    stated (:func:`machine`), ``fields`` over them - and return the record. Since 2.2 (1.604) a restore reads its
+    target machine's own facts - Oracle's SID and home, PostgreSQL's data directory, binaries and port - from the
+    target's record, never from the entry; a test that plans a restore says where it lands this way. A record
+    already in the file under another server_id is kept."""
+    path = Path(data_dir) / "db_instances.json"
+    document = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {"db_instances": []}
+    record = {"server_id": server_id, "db_type": db_type, "ip": "192.0.2.50", "site": "TEST", "environment": "lab",
+              "active": True, "port": {"oracle": 1521, "postgresql": 5432}.get(db_type, 1433), **fields}
+    machine(record)
+    document["db_instances"] = [item for item in document["db_instances"] if item.get("server_id") != server_id]
+    document["db_instances"].append(record)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document, indent=2), encoding="utf-8")
+    return record
+
+
+def target_instance(monkeypatch: pytest.MonkeyPatch, db_type: str = "oracle", **fields: Any) -> dict[str, Any]:
+    """The restore target ``restore_by_id`` reads its machine's facts from (1.604), without a file: a test that plans
+    a restore for something else - the chain, the check, the limits - names the facts here (``fields`` over a
+    :func:`machine` record) instead of in the entry's env, which a restore now refuses. Returns the record."""
+    from dbabrain.backup_restore import restore_by_id
+
+    record = machine({"server_id": "TGT", "db_type": db_type, "ip": "192.0.2.50", "site": "TEST",
+                      "environment": "lab", "active": True,
+                      "port": {"oracle": 1521, "postgresql": 5432}.get(db_type, 1433), **fields})
+    monkeypatch.setattr(restore_by_id, "_target_record", lambda job, *, data_dir: record)
     return record
 
 
@@ -1233,6 +1348,35 @@ def _no_lockdown_unless_the_test_is_about_it(request, monkeypatch):
     monkeypatch.setattr(lockdown_store, "refuse_if_locked", lambda app_config, action: None)
 
 
+#: The suite's data key (2.4.0.1): every catalog a test writes is signed with it, as a registered node's is with its own.
+TEST_DATA_KEY = bytes(range(32))
+TEST_NODE_ID = "00000000-0000-4000-8000-000000000001"
+
+
+def suite_signer():
+    """A signer holding the suite's data key - what a test hands a catalog it means to be this node's."""
+    from dbabrain.db import data_keys, data_signing
+
+    dkid = data_keys.dkid_of(TEST_DATA_KEY)
+    return data_signing.Signer(node_id=TEST_NODE_ID, keys={dkid: TEST_DATA_KEY}, signing=dkid)
+
+
+@pytest.fixture(autouse=True)
+def _the_catalog_signs_with_the_suites_data_key(request, monkeypatch):
+    """A catalog's writers sign with the node's data key (2.4.0.1), opened from the node's store and its certificate -
+    a test has neither, so every write would be refused. The suite's key stands in. A test about the real key is
+    marked ``real_data_key``."""
+    if request.node.get_closest_marker("real_data_key"):
+        return
+    from dbabrain.db import data_signing
+
+    signer = suite_signer()
+    monkeypatch.setattr(data_signing, "signer_here", lambda data_dir=None, *, key=None: signer)
+    # The rows written before signing (phase 2.4) are a node's once-only step; a test's catalog has none to sign, and
+    # the door would open the catalog its config names.
+    monkeypatch.setattr(data_signing, "require_signed", lambda open_catalog: None)
+
+
 @pytest.fixture(autouse=True)
 def _no_source_database_is_asked_its_clock(request, monkeypatch):
     """An Oracle / PostgreSQL point in time asks the source database its clock (1.385), through the
@@ -1246,27 +1390,76 @@ def _no_source_database_is_asked_its_clock(request, monkeypatch):
     monkeypatch.setattr(source_clock, "ask", lambda server_id, **_k: (None, "not asked in a test"))
 
 
-def run_restore_said(monkeypatch, request: dict[str, Any], said: list, *, engine: str = "sqlserver",
-                     target: str = "TGT", source: str = "SRC", **kwargs: Any) -> dict[str, Any]:
-    """A restore run the way the workflow runs it - each step called and said there (0.40.0, 1.375) - with
-    every message it says appended to ``said`` as ``(phase, message, metadata)``."""
+@pytest.fixture(autouse=True)
+def _a_restore_reads_its_chain_ahead_from_its_planner(request, monkeypatch):
+    """Step 0 of a restore onto another machine reads the chain its copy will bring where the copy reads it - on the
+    source or the repository host, through ``plan_transfer`` (2.5.0, item 2.2.0.5). A test of a restore fakes its copy
+    and its planner, never the hosts: here step 0 reads the chain from the test's own planner instead, as a restore in
+    place does. A test of the reading itself is marked ``real_chain_ahead``."""
+    if request.node.get_closest_marker("real_chain_ahead"):
+        return
+    from dbabrain.backup_restore import restore_flow
+    from dbabrain.backup_restore import steps as S
+
+    def from_the_planner(prep, catalog):
+        if prep.copy_only:
+            return None
+        return S.chain_of_planner(prep.planner(
+            prep.job, prep.secrets, point_in_time=prep.point_in_time, host=prep.host, data_dir=prep.data_dir,
+            dry_run=True, **({"catalog": catalog} if prep.engine in ("oracle", "postgresql", "postgres") else {})),
+            engine=prep.engine)
+
+    monkeypatch.setattr(restore_flow, "chain_ahead", from_the_planner)
+
+
+@pytest.fixture(autouse=True)
+def _a_restore_runs_on_a_backup_catalog(request, monkeypatch, tmp_path_factory):
+    """A restore runs its kind's list of steps from the backup catalog and records each step there (2.5.0, item
+    2.2.0.5): with none open it is refused by name. A test that drives a restore and gives no catalog - most predate
+    the rule - runs on a catalog of its own, empty but for the shipped lists, as a node's is on its first day. A test
+    of the refusal is marked ``real_catalog_rule``."""
+    if request.node.get_closest_marker("real_catalog_rule"):
+        return
+    from dbabrain.backup_restore import restore_flow
+    from dbabrain.db.backup_catalog import BackupCatalogStore
+
+    held: list[Any] = []
+    required = restore_flow.required_catalog
+
+    def the_tests_own(catalog, *, restore_id):
+        if catalog is not None:
+            return required(catalog, restore_id=restore_id)
+        if not held:
+            store = BackupCatalogStore(tmp_path_factory.mktemp("restore_catalog") / "catalog.sqlite")
+            store.initialize()
+            held.append(store)
+        return held[0]
+
+    monkeypatch.setattr(restore_flow, "required_catalog", the_tests_own)
+
+
+def run_restore_said(monkeypatch, request: dict[str, Any], said: list, *, target: str = "TGT", source: str = "SRC",
+                     **kwargs: Any) -> dict[str, Any]:
+    """A restore run the way the workflow runs it - each row of its kind's list called and said there (0.40.0, 1.375;
+    2.5.0, 2.2.0.5) - with every message it says appended to ``said`` as ``(phase, message, metadata)``."""
     from dbabrain.backup_restore import workflow
 
     monkeypatch.setattr(workflow, "emit_backup_restore_event",
                         lambda **k: said.append((k["phase"], k["message"], k["metadata"])))
     say = workflow._RestoreSay(app_config=None, logger=None, notify=None, metadata={},
-                               restore_id=str(request.get("restore_id") or ""), engine=engine, target=target,
-                               source=source)
+                               restore_id=str(request.get("restore_id") or ""), target=target, source=source)
     return workflow.run_restore_by_id(request, say=say, **kwargs)
 
 
 @pytest.fixture(autouse=True)
 def _a_node_holds_a_valid_dbabrain_key(request, monkeypatch):
-    """Every test's node holds a valid dbabrain key, unless it is about the key (1.0.0, K4).
+    """Every test's node holds a valid dbabrain key and (2.3) a valid registration certificate, unless it is about
+    the gate (1.0.0, K4).
 
-    Reports, backup / restore, SRE and the MCP server refuse to start without one; the suite tests
-    what they do, not that a test machine has no key. A test of the gate itself is marked
-    ``real_key_gate`` and reads the node's store the way a real run does.
+    Reports, backup / restore, SRE, the MCP tools that change something and the assistant refuse to start without
+    the certificate, and linking without the key; the suite tests what they do, not that a test machine is not
+    registered. A test of the gate itself is marked ``real_key_gate`` and reads the node's stores the way a real run
+    does.
     """
     if request.node.get_closest_marker("real_key_gate"):
         return
@@ -1277,9 +1470,18 @@ def _a_node_holds_a_valid_dbabrain_key(request, monkeypatch):
     now = datetime.now(timezone.utc)
     key = dbabrain_key.DbabrainKey(
         kid="test-suite", email="suite@example.com", plan="free", features=tuple(dbabrain_key.FEATURES),
-        issued_at=now - timedelta(days=1), expires_at=now + timedelta(days=300), node="suite", skid="")
+        issued_at=now - timedelta(days=1), expires_at=now + timedelta(days=300), node="suite", skid="",
+        server="https://dbabrain-dev.example")  # 2.3: a key names dbabrain.dev's address (srv), or it links nothing
     active = dbabrain_key.KeyStanding("active", key, "the test suite's key", 300.0)
     monkeypatch.setattr(dbabrain_key, "node_standing", lambda *_args, **_kwargs: active)
+    from dbabrain.db import node_certificate
+    from dbabrain.lib import node_registration
+
+    registered = node_registration.CertificateStanding(
+        "active", "the test suite's certificate",
+        {"cert_id": "test-suite", "admin_account": "suite@example.com", "node_id": "suite",
+         "valid_until": int((now + timedelta(days=13)).timestamp())}, 13.0)
+    monkeypatch.setattr(node_certificate, "node_standing", lambda *_args, **_kwargs: registered)
     # Nor does a scan check that key online once a day, or write what it said beside data/.
     from dbabrain.jobs import key_watch
 
@@ -1337,3 +1539,325 @@ def repository_key(store: Any, key_id: int = 1) -> int:
                          "VALUES (?, 'REPO', 'age-x25519', 'age1test', '{}', ?, ?, 90, 'test')",
                          (int(key_id), "2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z"))
     return int(key_id)
+
+
+def chain_read_by_position(monkeypatch, include, *, engine: str = "sqlserver"):
+    """The chain a restore reads by LSN from the backup catalog (2.2.0, 1.592), stated for a test that is about
+    something else: ``restore_script._position_chain`` answers these paths, the copy then takes exactly them."""
+    from dbabrain.backup_restore import restore_script
+    from dbabrain.lib.restore.position_chain import Chosen
+
+    paths = tuple(include)
+    monkeypatch.setattr(restore_script, "_position_chain", lambda job, **_k: Chosen(
+        engine=engine, include=paths, paths=paths, members=paths, logs=0, first_log="", last_log="", reached=False,
+        said="read by position (stated by the test)"))
+    return paths
+
+
+class OracleInstance:
+    """An Oracle instance as a restore step sees it (2.2, 1.615): each step's command moves it, and the state
+    question (``lib.oracle_state.SCRIPT``, run from ``_state.sql``) answers its declared JSON - what a real
+    instance says after that step. ``reply(command)`` answers the state question, ``None`` for anything else;
+    ``stuck`` names a step after which the instance stays where it was (a step that did not do its work)."""
+
+    def __init__(self, sid: str = "FREE", *, stuck: str = "") -> None:
+        self.sid, self.stuck = sid.upper(), stuck
+        self.status, self.open_mode = "OPEN", "READ WRITE"
+
+    def _script(self, command: str) -> str:
+        import base64
+        import re
+
+        found = re.search(r"printf %s '?([A-Za-z0-9+/=]+)'? \| base64 -d", command)
+        return base64.b64decode(found.group(1)).decode("utf-8", "replace") if found else command
+
+    def reply(self, command: str) -> dict[str, Any] | None:
+        if "_state.sql" in command:
+            lines = [json.dumps({"instance_name": self.sid, "status": self.status})]
+            if self.status != "STARTED":
+                lines.append(json.dumps({"name": self.sid, "open_mode": self.open_mode,
+                                         "database_role": "PRIMARY", "dbid": 1461960322}))
+            else:
+                lines.append("ORA-01507: database not mounted")
+            return {"exit_code": 0, "stdout": "\n".join(lines) + "\n", "stderr": ""}
+        script = self._script(command)
+        moves = [("STARTUP NOMOUNT", "nomount", "STARTED", "MOUNTED"), ("STARTUP MOUNT", "mount", "MOUNTED", "MOUNTED"),
+                 ("DUPLICATE DATABASE", "duplicate", "OPEN", "READ WRITE"),
+                 ("OPEN RESETLOGS", "open", "OPEN", "READ WRITE")]
+        for word, step, status, open_mode in moves:
+            if word in script and step != self.stuck:
+                self.status, self.open_mode = status, open_mode
+        return None
+
+
+def oracle_state_answer(open_mode: str, *, sid: str = "FREE") -> str:
+    """sqlplus's output for ``lib.oracle_state.SCRIPT`` on an instance whose database is ``open_mode`` (2.2, 1.615)."""
+    status = "OPEN" if open_mode.startswith("READ") else "MOUNTED"
+    return (json.dumps({"instance_name": sid, "status": status}) + "\n"
+            + json.dumps({"name": sid, "open_mode": open_mode, "database_role": "PRIMARY", "dbid": 1461960322}) + "\n")
+
+
+#: The two answers the verify tests ask for most.
+ORACLE_OPEN = oracle_state_answer("READ WRITE")
+ORACLE_MOUNTED = oracle_state_answer("MOUNTED")
+
+
+# --------------------------------------------------------------------------- #
+# A configuration record its strict model accepts (2.2, P4)
+# --------------------------------------------------------------------------- #
+#: The shipped examples: every record in them is its model's (``tests/lib/test_a_config_record_that_breaks_its_model_is_left_out.py``).
+EXAMPLES = Path(__file__).resolve().parents[1] / "data"
+
+
+def example_record(file_name: str, path: str, index: int = 0, **fields: Any) -> dict[str, Any]:
+    """Record ``index`` of ``path`` (``backup_restore.restores``) in ``data/<file_name>``'s example - a record the
+    node's reader keeps - with ``fields`` laid over it; a field given ``None`` is removed.
+
+    Since P4 a configuration file is read through its models and a record that breaks one is left out: a test's
+    own three-key entry is not read at all. So a test starts from a whole record and states what it is about."""
+    document = json.loads((EXAMPLES / file_name.replace(".json", ".example.json")).read_text(encoding="utf-8"))
+    node: Any = document
+    for part in path.split("."):
+        node = node[part]
+    record = copy.deepcopy(node[index])
+    for key, value in fields.items():
+        if value is None:
+            record.pop(key, None)
+        else:
+            record[key] = value
+    return record
+
+
+def _example_of(object_name: str) -> dict[str, Any]:
+    """The first record of ``object_name`` in the shipped examples, found at the reference's ``used_in`` sites."""
+    from dbabrain.lib import config_check
+
+    for sites in config_check._sites().values():
+        for entry, site in sites:
+            if entry["object"] != object_name:
+                continue
+            example = EXAMPLES / str(site["file"]).replace(".json", ".example.json")
+            if not example.is_file():
+                continue
+            document = json.loads(example.read_text(encoding="utf-8"))
+            for _container, _key, record, _label, _many in config_check._places(document, str(site.get("path") or "")):
+                if isinstance(record, dict) and entry.get("kind") != "field" and object_name in record:
+                    return record[object_name]
+                if isinstance(record, dict):
+                    return record
+    raise KeyError(f"no example record of {object_name} in data/*.example.json")
+
+
+def whole(object_name: str, record: dict[str, Any]) -> dict[str, Any]:
+    """``record`` completed with what its model requires and it does not state, from the shipped example - so a test
+    states only what it is about, and the node's reader (P4) still keeps it. Nothing the model leaves optional is
+    added: an engine's own fields stay the test's. A value the test states is never changed - one its model refuses
+    is the test's to correct."""
+    from dbabrain.lib import models
+
+    example = _example_of(object_name)
+    required = [name for name, field in models.MODELS[object_name].model_fields.items() if field.is_required()]
+    filled = {name: copy.deepcopy(example[name]) for name in required if name not in record and name in example}
+    if object_name == "db_instance" and "environment" in filled:
+        # The example's instance is production; a test's machine is not, unless it says so (a restore onto
+        # production is refused, 1.223).
+        filled["environment"] = "lab"
+    if object_name == "backup_job" and "level" not in record:
+        # A job's level is what its BACKUP_LEVEL or its script says (2.5.0, Q10) - the example's would contradict a
+        # log job's BACKUP_LEVEL, and the loader refuses that. The engine is its script's folder.
+        from dbabrain.lib.backup_level import level_of_job
+
+        said = level_of_job(Path(str(record.get("script") or "")).parent.name, record.get("env"), record.get("script"))
+        if said:
+            filled["level"] = said
+    return {**filled, **record}
+
+
+# --------------------------------------------------------------------------- #
+# A backup script's receipt, as the scripts print it (2.2, 1.620)
+# --------------------------------------------------------------------------- #
+def receipt_file(db: str, file_type: str, path: str, *, sha: str = "a" * 64, verify: str = "passed",
+                 size: Any = 1024, **more: Any) -> str:
+    """One ``{"backup_file": ...}`` line - the declared ``output_receipt_backup_file``, every required field
+    stated, as a script prints it; ``more`` adds or replaces fields (``note``, ``start``, ``chain``,
+    ``encrypted``, ``host_path``, ``container`` ...)."""
+    item = {"db": db, "type": file_type, "size": size, "sha256": sha, "verify": verify, "encrypted": False,
+            "start": "", "host_path": path, "container": "", "path": path, **more}
+    return json.dumps({"backup_file": item}, separators=(",", ":"))
+
+
+def step_row(function: str, number: int, name: str) -> dict[str, Any]:
+    """A run's step as step 0 wrote it (2.5.0, item 2.2.0.5): a backup message says the row's number and name, never
+    a title of its own."""
+    return {"function": function, "number": number, "name": name}
+
+
+def no_repository() -> Any:
+    """A backup entry's offload fields stating it has no repository - every entry states them (rule R50), and since
+    2.5.0 its run's repository steps are ``off`` by ``offload_enabled`` (item 2.2.0.5): an entry that states none is
+    refused at step 0."""
+    from dbabrain.lib.offload import BackupOffload
+
+    return BackupOffload(enabled=False, server_id="", folder="", copy_max_retry=0, scan="none", delete_source=False,
+                         source_share="", source_username="", source_password_ref="")
+
+
+def receipt_result(status: str = "ok", **fields: Any) -> str:
+    """The ``{"result": ...}`` line a script ends with - the declared ``output_script_result``."""
+    return json.dumps({"result": {"status": status, **fields}}, separators=(",", ":"))
+
+
+def script_json_helpers(script: Any) -> str:
+    """A bash backup script's own ``json_text`` / ``json_int`` / ``json_bool`` (2.2, 1.620): a block cut out of
+    the script prints its receipt through them, so a harness that runs the block carries them first."""
+    text = Path(script).read_text(encoding="utf-8")
+    return text[text.index("json_text() {"):text.index("die() {")]
+
+
+def stop_step(step: str, *, pid: Any = None, found: Any = None, alive: Any = None, session_id: Any = None,
+              database: Any = None) -> str:
+    """One ``{"stop_step": ...}`` line as a backup stop script prints it (``output_receipt_stop_step``, 2.2, 1.624)."""
+    return json.dumps({"stop_step": {"step": step, "pid": pid, "found": found, "alive": alive,
+                                     "session_id": session_id, "database": database}}, separators=(",", ":"))
+
+
+# --------------------------------------------------------------------------- #
+# A local MCP call runs as a stated user (2.3, the operator 2026-12-17)
+# --------------------------------------------------------------------------- #
+#: The admin user a test node's local (stdio) calls run as, and the email it is tied to.
+LOCAL_USER_ID, LOCAL_ACCOUNT = "local-admin", "local-admin@example.org"
+
+
+def run_locally_as_an_admin(node: Any) -> Any:
+    """Make ``node`` (an ``mcp.server.Node``) answer local calls as :data:`LOCAL_USER_ID`, an admin tied to an email -
+    since 2.3 a local call runs as the node's stated ``local_user_id``, checked and stored in ``mcp_requests`` like a
+    relayed one, and ``local_user_id`` null refuses it. Writes the node's ``mcp_tools.json`` (the shipped one, or the
+    test's own) with that field, and a SQLite store beside the data folder holding the user; answers the store. A test
+    of what a tool does starts from here; a test of who may call holds its own users."""
+    from dbabrain.db import mcp_requests as requests
+    from dbabrain.db.store import DbaBrainStore
+    from dbabrain.lib import mcp_tools as tools
+    from dbabrain.lib.json_io import load_json_file
+    from dbabrain.lib.mcp_rights import load_tool_levels
+    from dbabrain.mcp import users as node_users
+
+    data = Path(node.data_dir)
+    data.mkdir(parents=True, exist_ok=True)
+    own = data / tools.FILE_NAME
+    document = load_json_file(own if own.is_file() else
+                              Path(tools.__file__).resolve().parents[1] / "mcp" / "catalogue" / tools.FILE_NAME)
+    document["local_user_id"] = LOCAL_USER_ID
+    own.write_text(json.dumps(document), encoding="utf-8")
+    store = DbaBrainStore(data.parent / f"{data.name}_local_caller.sqlite")
+    store.initialize()
+    admin = {"user_id": LOCAL_USER_ID, "level": load_tool_levels(data_dir=data).admin_level, "roles": [], "grants": [],
+             "allowed_apps": ["claude.ai"], "tunnel_key_seconds": None, "active": True, "added_by": LOCAL_USER_ID,
+             "note": "the admin a test node's local calls run as"}
+    if requests.live_binding(store, LOCAL_USER_ID) is None:
+        requests.user_upsert_tied(store, admin, LOCAL_ACCOUNT, by="test")
+    node._users = node_users.NodeUsers(node, store_=store)
+    return store
+
+
+@pytest.fixture
+def restore_from_the_store(monkeypatch, tmp_path, restore_targets_are_lab):
+    """A restore run through its kind's rows (2.5.0, item 2.2.0.5) on a catalog of its own, every host faked: the
+    copy, the planner, each ``common.cli`` step and the metadata replay. ``run(job, plan=...)`` answers what the run
+    answered (or raises what it raised); ``run.catalog`` is the catalog it wrote its rows into, ``run.said`` the
+    ``(phase, title)`` of every message, ``run.ops`` the operations sent, ``run.copies`` the copies made."""
+    from dbabrain.backup_restore import restore_by_id, restore_script, workflow
+    from dbabrain.db.backup_catalog import BackupCatalogStore
+
+    catalog = BackupCatalogStore(tmp_path / "restore_steps.sqlite")
+    catalog.initialize()
+    said: list[tuple[str, str]] = []
+    ops: list[str] = []
+    copies: list[dict[str, Any]] = []
+
+    def run(job, *, plan, fail_op=None, verify=None, copy=None, request=None, copy_fails=None,
+            metadata=None, finish=True, execute=None, replay=None, prune=None):
+        """``execute``, ``replay``, ``prune``: a test's own stand-in for the step command, the metadata replay or the
+        staging cleanup, in place of the harness's."""
+        monkeypatch.setattr(restore_script, "load_script_restores", lambda _p=None: [job])
+        monkeypatch.setattr(restore_by_id, "_host_block", lambda j, **_: {"host": "h"})
+        monkeypatch.setattr(restore_by_id, "assert_target_is_not_source", lambda *a, **k: None)
+        monkeypatch.setitem(restore_by_id._PLANNERS, job.db_type, lambda *a, **k: [dict(step) for step in plan])
+        monkeypatch.setattr("dbabrain.backup_restore.backup.resolve_ssh_target",
+                            lambda *a, **k: SimpleNamespace(host="h", port=22, username="u", container_name="c",
+                                                            key_file=None, server_id=a[0] if a else ""))
+
+        def transfer(*_a, **k):
+            copies.append(k)
+            if copy_fails is not None:
+                raise copy_fails
+            return dict(copy or {"copied": 3, "skipped": 0, "bytes_copied": 300, "include": ["x"],
+                                 "restore_run_id": k.get("restore_run_id")})
+
+        def sent(op, _request):
+            ops.append(op)
+            if op == fail_op:
+                raise restore_by_id.RestoreByIdError(f"{op} failed: the engine refused it")
+            if op == "verify-restore":
+                return dict(verify or {"ok": True, "checked": 1, "failed": 0, "databases": []})
+            return {"ok": True}
+
+        monkeypatch.setattr(restore_script, "transfer_backup_to_target", transfer)
+        monkeypatch.setattr(restore_script, "prune_staged_backups",
+                            prune or (lambda *a, **k: {"ran": True, "pruned": 0, "retention_seconds": 259200}))
+        monkeypatch.setattr(restore_script, "replay_metadata_phase",
+                            replay or (lambda job, *, phase, data_dir=None, on_phase=None: (
+                                "", dict(metadata or {"ok": True, "target": "TGT"}))))
+        monkeypatch.setattr(restore_by_id, "_execute", (lambda op, request: (ops.append(op), execute(op, request))[1])
+                            if execute else sent)
+        monkeypatch.setattr(workflow, "emit_backup_restore_event",
+                            lambda **k: said.append((k["phase"], k["metadata"]["flow_title"])))
+        say = workflow._RestoreSay(app_config=None, logger=None, notify=None, metadata={}, restore_id=job.restore_id,
+                                   target=str(job.target_server_id), source=str(job.server_id))
+        try:
+            answer = workflow.run_restore_by_id({"restore_id": job.restore_id, **(request or {})}, say=say,
+                                                catalog=catalog)
+        except Exception as exc:
+            if finish:
+                say.finished(status="error", error=str(exc))
+            raise
+        if finish and not answer.get("dry_run"):
+            say.finished(status="done", copy_only=bool(answer.get("copy_only")))
+        return answer
+
+    run.catalog, run.said, run.ops, run.copies = catalog, said, ops, copies
+    return run
+
+
+def restore_entry(db_type: str = "sqlserver", **fields: Any) -> Any:
+    """A restore entry as the loader gives it, onto another machine (``is_remote``), stating what decides its run -
+    its action, its kind's match - and what its copy and check read. ``fields`` over the defaults. A dataclass, as the
+    loader's is: a copy-only run replaces its action."""
+    import dataclasses
+
+    from dbabrain.backup_restore.server_metadata import ServerMetadataPlan
+    from dbabrain.lib import restore_space
+    from dbabrain.lib.integrity import RestoreIntegrity
+
+    values = {
+        "restore_id": "APP_TO_LAB", "db_type": db_type, "label": f"APP_TO_LAB ({db_type})", "action": "restore",
+        "oracle_restore_method": "rman" if db_type == "oracle" else "", "server_id": "SRC-01",
+        "target_server_id": "LAB-01", "target_container": "", "is_remote": True, "env": {}, "env_secrets": {},
+        "backup_dir": "/b/APP", "source_backup_host_dir": "/b/APP", "target_backup_dir": "/stage/APP",
+        "target_visible_dir": "/stage/APP", "cleanup_retention": 259200, "copy_mode": "auto",
+        "space_check": restore_space.SpaceCheck(), "staging_copy_timeout_seconds": 86400,
+        "hash_timeout_seconds": 3600, "staging_listing_timeout_seconds": 600, "staging_stall_seconds": 300,
+        "copy_selection": "chain", "copy_recent_hours": 24, "staging_marker": "",
+        "integrity": RestoreIntegrity(copy_retry_interval_seconds=0), "landing": landing_of(), "checkdb": True,
+        "server_metadata": ServerMetadataPlan(enabled=False, phases=("pre-database", "post-database")),
+        **fields}
+    return dataclasses.make_dataclass("RestoreEntry", list(values))(**values)
+
+
+def run_rows(catalog, restore_id: str = "APP_TO_LAB") -> list[dict[str, Any]]:
+    """The ``run_steps`` rows of the restore's last run, in their order."""
+    from dbabrain.db import flow_steps as FS
+
+    with catalog.connect() as conn:
+        run_id = conn.execute("SELECT MAX(restore_run_id) AS id FROM restore_runs WHERE restore_id = ?",
+                              (restore_id,)).fetchone()["id"]
+        return FS.run_steps_of(conn, restore_run_id=int(run_id))

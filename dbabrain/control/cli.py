@@ -29,6 +29,7 @@ from dbabrain.control._support import (
     default_worker_password_ref,
     default_worker_user,
     resolve_password,
+    worker_port,
 )
 
 # Encrypt-secret-text defaults: read the gitignored plaintext source that now lives inside
@@ -63,7 +64,8 @@ def _add_target(parser, *, require_user: bool = True) -> None:
     parser.add_argument("--password", default=None,
                         help="SSH password. If omitted, resolved from the secret store via the worker "
                              "'password_ref' + --key/--key-base64, else prompted.")
-    parser.add_argument("--port", type=int, default=22, help="SSH port (default 22).")
+    parser.add_argument("--port", type=int, default=None,
+                        help="SSH port (default: the worker's 'port' in config.json, else 22).")
     parser.add_argument("--key-base64", dest="key_base64", default=None,
                         help="Base64 secret passphrase (decrypts the SSH password ref and, for the "
                              "daemon, the runtime secrets).")
@@ -78,6 +80,10 @@ def _resolve_host(args) -> str:
                          "configuration - is named in config.json's worker[] (docs/11_control_app.md, Part A).")
     if hasattr(args, "user") and not getattr(args, "user", None):
         raise SystemExit(f"--user: the SSH user on {host} (or worker[].user in config.json).")
+    if getattr(args, "port", None) is None:
+        # Read for the host the command reaches, not worker[0]: a --host naming another worker
+        # takes that node's port.
+        args.port = worker_port(host)
     return host
 
 
@@ -96,6 +102,48 @@ def _add_drift_argument(parser) -> None:
              "keep (ship data/ and re-sync the store from it), keep-own (keep only when the "
              "store equals the committed file - the drift is this master's own edit - else "
              "stop), abort.")
+
+
+def _gate_config_records(data_dir: Path, names: list[str] | tuple[str, ...] | None = None, *,
+                         report_only: bool = False) -> dict:
+    """Refuse to ship a configuration file a reader would leave an active record of out (2.2, 1.623; P4 since 1.637).
+
+    On 2026-12-15 14:40Z a push of an RMAN entry stating offload_delete_source true reached the worker,
+    whose loader refused it - and, before 1.622, every backup with it, for 18 minutes. A reader now leaves
+    only the broken record out (``lib.config_check``, the strict models), but a push that switches a record
+    off by mistake is still the push to stop. Each file is judged the way a reader on the node will read it -
+    ``config_check.refused``, in this process: the rule is lib's, so control asks no other app's CLI (rules
+    R42). ``names`` limits it to a partial push's files; every configuration file in ``data_dir`` when not given.
+    ``report_only`` (``--dry-run``) prints what would be refused and stops nothing."""
+    from dbabrain.lib import config_check
+
+    paths = [data_dir / name for name in names] if names is not None else sorted(data_dir.glob("*.json"))
+    answers = {path.name: config_check.refused(path) for path in paths
+               if path.is_file() and config_check.is_config_file(path)}
+    stopping = False
+    for name, answer in answers.items():
+        for why in answer["whole"]:
+            stopping = True
+            print(f"ERROR: {name} cannot be read by the node: {why}", file=sys.stderr)
+        for item in answer["left_out"]:
+            stopping = stopping or item["active"]
+            fields = "; ".join(f"{finding['field']}: {finding['detail']}" for finding in item["findings"])
+            print(f"{'ERROR' if item['active'] else 'NOTE'}: {name}: {item['record']}"
+                  f"{' (' + item['name'] + ')' if item.get('name') else ''} "
+                  f"({'ACTIVE' if item['active'] else 'inactive'}) is left out by the node's reader - "
+                  f"it breaks {item['object']}: {fields}", file=sys.stderr)
+    result = {"ok": not stopping, "files": answers}
+    if stopping:
+        if report_only:
+            print("DRY RUN: a real push would stop here - a file above loses an active record or cannot be read.",
+                  file=sys.stderr)
+            return result
+        print("ERROR: not shipped - fix or switch off each ACTIVE record above first.", file=sys.stderr)
+        raise SystemExit(2)
+    print(f"configuration: {len(answers)} file(s) load whole" + (
+        f", {sum(len(answer['left_out']) for answer in answers.values())} inactive record(s) left out"
+        if any(answer["left_out"] for answer in answers.values()) else "") + ".")
+    return result
 
 
 def _gate_config_drift(args, *, files: tuple[str, ...] | list[str] = (),
@@ -156,8 +204,50 @@ def _refresh_encrypted_secret_store(*, key: str | None, key_base64: str | None) 
         print(f"NOTE: plaintext secret source not found ({DEFAULT_PLAINTEXT_SECRET}); "
               "shipping the existing encrypted store as-is.")
         return
+    # 2.3: no ref is carried over any more - what the node itself wrote (its proof of contact with dbabrain.dev, its
+    # contact window, its token and certificate) lives in the runtime store the master and the worker share
+    # (db.node_certificate), never in this file.
+    _refuse_a_refresh_that_would_drop_refs(resolved)
     count = encrypt_secret_text_file(DEFAULT_PLAINTEXT_SECRET, DEFAULT_ENCRYPTED_SECRET, resolved)
     print(f"Refreshed encrypted secret store: {count} secrets -> {DEFAULT_ENCRYPTED_SECRET}")
+
+
+def _refuse_a_refresh_that_would_drop_refs(key: str, *, report_only: bool = False) -> None:
+    """Stop the deploy, before anything is written or shipped, when the refresh would lose a ref.
+
+    The refresh rebuilds the encrypted store from the plaintext source alone, so a ref set only into the
+    encrypted store (``secret-set``, a session) went with it - on 2026-12-14 six refs were gone for ~15 minutes,
+    said only by a WARNING after the fact. The code never removes a secret by itself (the operator, 2026-12-17):
+    each ref is named and the operator chooses - keep it by adding it to the plaintext source, or remove it on
+    purpose with ``secret-remove``. ``report_only`` is ``--dry-run``: the same names, nothing decided.
+    """
+    dropped = _refs_only_in_the_encrypted_store(key)
+    if not dropped:
+        return
+    print(f"ERROR: the secret refresh would drop {len(dropped)} ref(s) held only in {DEFAULT_ENCRYPTED_SECRET} "
+          f"(not in {DEFAULT_PLAINTEXT_SECRET}): {', '.join(dropped)}.", file=sys.stderr)
+    print(f"  To keep a ref: add it with its value to {DEFAULT_PLAINTEXT_SECRET}.\n"
+          "  To remove a ref: `python -m dbabrain.common.cli secret-remove -` with {\"ref\": ..., \"value\": ...} "
+          "on stdin.\n  Then run this again.", file=sys.stderr)
+    if report_only:
+        print("DRY RUN: a real push would stop here - nothing written, nothing shipped.", file=sys.stderr)
+        return
+    print("ERROR: not shipped - nothing was written or sent.", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def _refs_only_in_the_encrypted_store(key: str) -> list[str]:
+    """What the refresh would lose: every ref held only in the encrypted store, by name - said, never guessed at.
+    No plaintext source means there is no refresh (it ships the store as it is), so nothing to lose."""
+    if not DEFAULT_PLAINTEXT_SECRET.exists():
+        return []
+    if not DEFAULT_ENCRYPTED_SECRET.exists():
+        return []
+    from dbabrain.lib.secret_text import load_secret_text_file
+
+    held = load_secret_text_file(DEFAULT_ENCRYPTED_SECRET, key=key)
+    plain = {ref for ref in load_secret_text_file(DEFAULT_PLAINTEXT_SECRET) if not str(ref).startswith("_")}
+    return sorted(set(held) - plain)
 
 
 def _pull_node_config_command(args) -> int:
@@ -238,9 +328,16 @@ def _push_command(args) -> int:
     config_names = [Path(item.relative).name for item in selected
                     if item.relative.startswith("data/") and item.relative.count("/") == 1]
     if config_names:
+        _gate_config_records(DBABRAIN_ROOT / "data", config_names, report_only=args.dry_run)
+    if config_names:
         _gate_config_drift(args, files=config_names, report_only=args.dry_run)
         if DEFAULT_ENCRYPTED_SECRET.name in config_names and not args.dry_run:
             _refresh_encrypted_secret_store(key=args.key, key_base64=args.key_base64)
+        elif DEFAULT_ENCRYPTED_SECRET.name in config_names:
+            resolved = (resolve_cli_key(args.key, args.key_base64) if (args.key or args.key_base64)
+                        else _secret_key_from_env())
+            if resolved:
+                _refuse_a_refresh_that_would_drop_refs(resolved, report_only=True)
     else:
         print("No data/*.json in this push, so the store/data drift gate does not apply to it.")
 
@@ -273,12 +370,14 @@ def _request_types_command(args) -> int:
     targets = {
         package / "lib" / "cli_types.py": request_types.render(reference),
         package / "transport" / "common_cli.pyi": request_types.render_transport_stub(reference),
+        # The run-time half (2.2): every object a strict pydantic model.
+        package / "lib" / "models.py": request_types.render_models(reference),
     }
     stale = [path for path, text in targets.items()
              if not path.exists() or path.read_text(encoding="utf-8") != text]
     for path in stale:
         if args.write:
-            path.write_text(targets[path], encoding="utf-8")
+            path.write_text(targets[path], encoding="utf-8", newline="\n")
             print(f"wrote {path.relative_to(package.parent)}")
         else:
             print(f"stale: {path.relative_to(package.parent)} - run request-types --write")
@@ -355,6 +454,9 @@ def parse_args(argv):
                     help="With --image-tar: the image id it was built with (sha256:...); the worker's load is held to it.")
     dc.add_argument("--apply", action="store_true",
                     help="Do it. Without it the worker is read and the plan printed; nothing is built or changed.")
+    dc.add_argument("--apply-store-steps", action="store_true",
+                    help="Take the store's steps the new version asks for (db store-steps) before the container is "
+                         "stopped. Without it a step left stops the deploy there, the old container still running.")
 
     dep = sub.add_parser("deploy", help="build-image -> copy -> start-daemon in one shot.")
     _add_target(dep)
@@ -879,6 +981,7 @@ def _run(args) -> int:
     if args.command == "build-image":
         # Before the bundle is staged, not after: the bundle is a copy of data/, so a check that
         # ran later would be checking something already committed to.
+        _gate_config_records(DBABRAIN_ROOT / "data")
         _gate_config_drift(args)
         deploy_ops.build_image(platform=args.platform, no_cache=args.no_cache, skip_build=args.skip_build)
         return 0
@@ -940,10 +1043,12 @@ def _run(args) -> int:
                                     secret_key=secret_key, remote_dir=args.remote_dir,
                                     container=args.container, apply=args.apply,
                                     skip_build=args.skip_build, platform=args.platform,
-                                    image_tar=args.image_tar, image_id=args.image_id)
+                                    image_tar=args.image_tar, image_id=args.image_id,
+                                    apply_store_steps=args.apply_store_steps)
     elif args.command == "deploy":
         # Refresh the encrypted secret store from the plaintext source, then deploy. So
         # `deploy --key-base64 ...` ships the latest secrets without a separate encrypt step.
+        _gate_config_records(DBABRAIN_ROOT / "data")
         _gate_config_drift(args)
         _refresh_encrypted_secret_store(key=args.key, key_base64=args.key_base64)
         deploy_ops.deploy(host=host, user=args.user, password=password, port=args.port,

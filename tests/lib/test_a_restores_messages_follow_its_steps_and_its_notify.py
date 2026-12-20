@@ -1,11 +1,14 @@
-"""A restore says its eleven steps, in order, whatever its config - and each reaches the chat its notify says (1.375).
+"""A restore says the steps of its kind, in order, whatever its config - and each reaches the chat its notify says
+(1.375; the kind's list in the store since 2.5.0, 2.2.0.5).
 
 Why it matters: the operator, 2026-11-15 - *a restore's messages step by step, concrete, like the
 backup's*: full and diff a start and a done per database, each log its own message numbered under its
 step, the instance metadata and the certificate always said, also when there is none. Confirmed on
-2026-11-16: 1 started, 2 copy, 3 metadata before, 4 certificate, 5 full, 6 diff, 7 log, 8 check,
-9 metadata after, 10 plain files, 11 done - the same numbers for every engine, a step that does not
-apply said with why; the workflow calls each step and says it, the procs under it only answer.
+2026-11-16 for SQL Server: 1 started, 2 copy, 3 metadata before, 4 encryption key, 5-7 restore by the file types
+applied, 8 check, 9 metadata after, 10 plain files, 11 done. Since 2.5.0 each engine's numbers are its kind's rows:
+a PostgreSQL or Oracle restore applies its chain in one step, 4, and has no certificate step. A step that does not
+apply is said with why, one switched off with the field that does it; the workflow calls each step and says it, the
+procs under it only answer.
 
 And (the operator, the same day): *write the tests of the backup's and the restore's notify to catch
 every case - with a repository, without, with metadata, without, each switched on, switched off*. Each
@@ -22,6 +25,7 @@ import pytest
 
 from conftest import landing_of
 from dbabrain.backup_restore import restore_by_id, restore_script, workflow
+from dbabrain.backup_restore.server_metadata import ServerMetadataPlan
 from dbabrain.lib import restore_space
 from dbabrain.lib.integrity import RestoreIntegrity
 from dbabrain.lib.notify import NotifyConfig, NotifyRule
@@ -50,7 +54,8 @@ def _sqlserver_plan(*, diff=True, logs=2):
 PG_PLAN = [{"op": "restore-full", "request": {"db_type": "postgresql", "wal_dir": "/b/wal",
                                               "backup_paths": ["/b/base/F", "/b/base/I"]}},
            {"op": "verify-restore", "request": {"db_type": "postgresql"}}]
-ORA_PLAN = [{"op": "restore-full", "request": {"mode": "duplicate", "oracle_sid": "FREE", "backup_location": "/s"}},
+ORA_PLAN = [{"op": "restore-full", "request": {"mode": "duplicate", "oracle_sid": "FREE", "backup_location": "/s"},
+             "chain": [{"path": "/s/"}]},
             {"op": "verify-restore", "request": {}}]
 
 
@@ -68,7 +73,9 @@ class _World:
             copy_selection="chain", copy_recent_hours=24, staging_marker="", landing=landing_of("APP"),
             integrity=RestoreIntegrity(copy_retry_interval_seconds=0), overwrite_existing=False, tier=None,
             restore_from="repository" if repository else "server", action="restore",
-            server_metadata=SimpleNamespace(enabled=metadata))
+            # The kind's match (2.5.0, 2.2.0.5): an Oracle entry restores by RMAN duplicate.
+            oracle_restore_method="rman" if engine == "oracle" else "",
+            server_metadata=ServerMetadataPlan(enabled=metadata, phases=("pre-database", "post-database")))
         # A dataclass, as a loaded entry is: a copy-only run is the entry with its action replaced.
         job = dataclasses.make_dataclass("Job", list(values))(**values)
         self.job = job
@@ -101,7 +108,8 @@ class _World:
         monkeypatch.setattr(restore_script, "staged_copies_of_entry", lambda *a, **k: [])
         monkeypatch.setattr(restore_script, "delete_decrypted_staging", lambda job, **k: {
             "plain_files": len(k["files"]), "deleted": len(k["files"]), "already_gone": 0, "bytes_deleted": 1})
-        monkeypatch.setattr(restore_script, "prune_staged_backups", lambda *a, **k: {"pruned": 0})
+        monkeypatch.setattr(restore_script, "prune_staged_backups",
+                        lambda *a, **k: {"ran": True, "pruned": 0, "retention_seconds": 0})
         monkeypatch.setattr(restore_script, "replay_metadata_phase",
                             lambda job, *, phase, data_dir=None, on_phase=None: ("", {"ok": True, "target": "TGT"}))
 
@@ -117,9 +125,7 @@ class _World:
 
     def run(self, *, copy_only=False):
         say = workflow._RestoreSay(app_config=None, logger=None, notify=self.notify, metadata={}, restore_id="R",
-                                   engine=self.job.db_type, target="TGT", source="SRC")
-        say.started(source="SRC", moment="", copy_only=copy_only,
-                    from_repository=self.job.restore_from == "repository", remote=self.job.is_remote)
+                                   target="TGT", source="SRC")
         try:
             outcome = workflow.run_restore_by_id({"restore_id": "R", **({"copy_only": True} if copy_only else {})},
                                                  say=say)
@@ -178,12 +184,12 @@ def test_from_the_server_nothing_was_decrypted_and_step_10_says_so(world):
 
 def test_in_place_steps_2_and_10_are_said_as_not_applying(world):
     w = world(remote=False).run()
-    assert w.said("2. Copy: none").endswith("the target reads the source's own folder - nothing is copied")
-    assert w.said("10. Plain files cleared: none").endswith("nothing was staged on the target for this restore")
+    assert w.said("2. Copy to TGT: none").endswith("the target reads the source's own folder - nothing is copied")
+    assert w.said("10. Plain files cleared: none").endswith("nothing is staged on the target for this restore")
 
 
-@pytest.mark.parametrize("metadata, said", [(False, "not restored - server_metadata is off for this entry"),
-                                            (True, "done - ✅ replayed onto TGT")])
+@pytest.mark.parametrize("metadata, said", [(False, ": off - server_metadata.enabled is false on the entry"),
+                                            (True, " done - ✅ replayed onto TGT")])
 def test_the_metadata_is_said_before_and_after_whether_it_is_on_or_off(world, metadata, said):
     w = world(metadata=metadata).run()
     assert said in w.said("3. Instance metadata before the restore")
@@ -192,39 +198,42 @@ def test_the_metadata_is_said_before_and_after_whether_it_is_on_or_off(world, me
 
 @pytest.mark.parametrize("engine", ["postgresql", "oracle"])
 def test_postgresql_and_oracle_say_their_metadata_is_inside_the_physical_backup(world, engine):
-    w = world(engine=engine).run()
+    w = world(engine=engine, metadata=True).run()
     assert "logins, roles and grants are inside the physical backup" in w.said("3. Instance metadata before")
-    assert w.said("4. Certificate: none").endswith(f"{engine} has no certificate step")
+    # No certificate step in their kinds' lists: an encryption key is SQL Server's.
+    assert not [title for title in w.titles if "Encryption key" in title]
 
 
-@pytest.mark.parametrize("encrypted, said", [(True, "4. Certificate restored"),
-                                             (False, "4. Certificate: none - none needed - the backup is not encrypted")])
+@pytest.mark.parametrize("encrypted, said", [(True, "4. Encryption key restored"),
+                                             (False, "4. Encryption key: none - the backup is not encrypted - no "
+                                                     "certificate to import")])
 def test_the_certificate_is_said_whether_the_backup_is_encrypted_or_not(world, encrypted, said):
     w = world(encrypted=encrypted).run()
-    assert w.said("4. Certificate").startswith(said)
+    assert w.said("4. Encryption key").startswith(said)
 
 
-def test_a_postgresql_restore_says_its_diff_and_log_are_part_of_the_base_backup(world):
+def test_a_postgresql_restore_applies_its_base_incrementals_and_wal_in_one_step(world):
     w = world(engine="postgresql").run()
-    assert w.said("6. Restore diff: none").endswith("the incrementals are combined into the base backup")
-    assert w.said("7. Restore log: none").endswith("the WAL is replayed with the base backup")
+    assert w.numbers == ["1", "2", "2", "3", "4.1", "4.1", "5", "5", "6", "7", "8"]
+    assert "base backup F + 1 incremental(s), then WAL replay" in w.said("4.1 Restore FULL_BASE started")
+    assert w.titles[-1].startswith("8. Restore process done")
 
 
-def test_an_oracle_restore_says_its_diff_and_log_are_inside_the_duplicate(world):
+def test_an_oracle_restore_applies_its_chain_in_one_duplicate(world):
     w = world(engine="oracle").run()
-    assert w.said("6. Restore diff: none").endswith("inside the RMAN duplicate")
-    assert w.said("7. Restore log: none").endswith("the archived logs are applied inside the RMAN duplicate")
+    assert w.numbers == ["1", "2", "2", "3", "4.1", "4.1", "5", "5", "6", "7", "8"]
+    assert "RMAN DUPLICATE onto FREE from /s" in w.said("4.1 Restore RMAN_L0 started")
 
 
 def test_a_sql_server_restore_with_no_diff_says_so(world):
     w = world(plan=_sqlserver_plan(diff=False)).run()
-    assert w.said("6. Restore diff: none").endswith("no differential after the full")
+    assert w.said("6. Restore DIFF: none").endswith("the chain holds no DIFF - nothing to apply")
 
 
 def test_a_copy_only_run_says_its_copy_and_its_end_and_nothing_between(world):
     w = world().run(copy_only=True)
-    assert w.numbers == ["1", "2", "2", "11"]
-    assert w.titles[0] == "1. Copy only process started" and w.titles[-1] == "11. Copy only process done"
+    assert w.numbers == ["1", "2", "2", "3"]
+    assert w.titles[0] == "1. Copy only process started" and w.titles[-1] == "3. Copy only process done"
 
 
 # --------------------------------------------------------------------------- #
@@ -285,21 +294,6 @@ def test_a_metadata_phase_that_failed_is_a_warning_and_the_restore_still_ends_do
     assert pre["level"] == "warning" and "login failed" in pre["message"]
     assert w.titles[-1] == "11. Restore process done with a warning"
     assert "instance metadata (pre-database) was asked for and not replayed" in w.events[-1]["message"]
-
-
-# --------------------------------------------------------------------------- #
-# Who says the steps
-# --------------------------------------------------------------------------- #
-def test_no_proc_under_the_workflow_says_a_restore_step():
-    """*The workflow calls each step and says it* - restore_by_id and restore_database only answer."""
-    import inspect
-
-    from dbabrain.backup_restore import restore_database
-
-    for module in (restore_by_id, restore_database):
-        source = inspect.getsource(module)
-        assert "restore_messages" not in source and "flow_title" not in source, module.__name__
-        assert "announce(" not in source, module.__name__
 
 
 def test_a_decrypted_file_that_is_not_its_backup_ends_the_restore_at_step_2_with_its_facts(world, monkeypatch):

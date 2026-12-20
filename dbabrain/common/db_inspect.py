@@ -98,12 +98,12 @@ def _split_name(raw: str) -> list[str]:
 
 def _run(parsed: dict[str, Any], sql: str, *, database: str = "", max_rows: int = 0) -> list[list[dict[str, Any]]]:
     """Every result set of ``sql`` (its statements separated by GO lines), as lists of dicts, lower-case keys."""
-    request: dict[str, Any] = {"target": parsed["target"], "connection": parsed["connection"], "sql": sql,
+    request: dict[str, Any] = {"target": parsed["target"], "connection": parsed["connection"], "sql_text": sql,
                                "sql_access": parsed["sql_access"], "capture": "all", "max_result_sets": 0}
     if parsed.get("secrets"):
         request["secrets"] = parsed["secrets"]
     if database:
-        request["database"] = database
+        request["database_name"] = database
     if max_rows:
         request["max_rows"] = max_rows
     if parsed["timeout_seconds"]:

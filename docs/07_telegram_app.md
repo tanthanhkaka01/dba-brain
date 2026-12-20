@@ -419,7 +419,7 @@ This is how the Telegram app runs **other apps without coupling to them**: it sp
 
 | position | name | notes |
 |---|---|---|
-| 1 | `restore_id` | Key in `data/restore_config.json` — e.g. `ACME_TO_SQLSERVER_192_168_18_31` |
+| 1 | `restore_id` | Key in `data/restore_config.json` — e.g. `ACME_APPDB_TO_DRILL` |
 | 2 | `point_in_time` | Send `LATEST` for the newest backup, or `YYYY-MM-DD HH:MM:SS +HH:MM` for PITR |
 
 `reply_default` is `0`; the generic CLI action queues the configured messages. `spbot_restore` enables background execution. Its conditional arguments omit `--point-in-time` for `LATEST` and append it for a timestamp. `spbot_report_metric_history` remains synchronous because it does not enable background execution.
@@ -640,7 +640,7 @@ reliable form** and the inline form is for short, familiar commands.
 
 **Nothing in the config says "this step must be one word".** There is no such field and there is
 deliberately none: measured on this estate, **14 of 21** registered task names contain spaces
-(`TANS Employee mapping`, `Deploy Material WareHouse INT-185`), they are answered at a prompt every
+(`Payroll Employee mapping`, `Deploy Material WareHouse INT-185`), they are answered at a prompt every
 week, and they work. What decides is *where* the answer arrives and *which* field the step
 declares:
 
@@ -948,15 +948,15 @@ Claude, answered with dbabrain's own read-only tools.
 
 **What it is for: the DBA's and the DevOps engineer's daily work on databases and servers** (the
 operator, 2026-11-14). *Why is this alert firing, did last night's backups run, which jobs failed,
-what is slow on this server, which query regressed* - it reads the answer itself (the store's
-metrics, runs, backups and restores with `store_query`; the configuration and logs with the file
-tools; a read-only query on the server with `run_sql`). It analyses queries - the heaviest by CPU,
+what is slow on this server, which query regressed* - it reads the answer itself with the MCP
+server's tools that only read (the store's metrics, runs, backups and restores with `read-store`; the
+configuration and logs with `read-file` / `list-files`; a server with `read-instance` /
+`read-object`). It analyses queries - the heaviest by CPU,
 reads and duration, ad-hoc and single-use plans, plan regressions and plan changes (the metrics
 `PERFORMANCE_TOP_QUERIES`, `QUERY_STORE_QUERY_ISSUES`, and the server's own Query Store and DMVs) -
 and indexes (`MAINTENANCE_INDEX_USAGE`, fragmentation, PostgreSQL's invalid indexes). It explains
 what it found and what to do, and gives the exact command for
-the next step - a CLI line or a `/spbot_` command (`bot_commands`), a backup or a restore by hand
-(`backup_runbook`). It also walks a new install through its setup. It only reads and proposes; a
+the next step - a CLI line or a `/spbot_` command. It also walks a new install through its setup. It only reads and proposes; a
 person runs anything that changes something.
 
 **How it reaches the model, and how the model reaches the estate - no public IP, no inbound port**
@@ -994,12 +994,14 @@ A node renames its assistant by editing the field: the next question, and the ne
 use the new name. The worker and the PC read the same field of their own `data/ai_assist.json`.
 
 **Its chat is a level, as every app's is.** `data/ai_assist.json` `telegram_chat` (mandatory,
-shipped `ai_assist`) names a notify level, exactly as a SQL target's `notify.*.telegram_chat: "sql"`
+shipped empty - 2.2.0, ORD 535 G01: shipped `ai_assist`, a pointer to a level no group had) names a notify level, exactly as a SQL target's `notify.*.telegram_chat: "sql"`
 does; the chat is the **active** group in `telegram_groups.json` whose `notify_level` is that level,
 or `telegram_config.json` `level_chat_map`'s entry - resolved by `lib.config.chat_id_for_level`, the
 one resolver every app uses. No id is written in `ai_assist.json` (the operator, 2026-10-31: *a
 list of group ids is hard-coding*). Making a group the assistant's:
-`python -m dbabrain.telegram.cli group-level --group "System - AI assists" --level ai_assist`.
+`python -m dbabrain.telegram.cli group-level --group "System - AI assists" --level ai_assist`, then
+`"telegram_chat": "ai_assist"` in `data/ai_assist.json`. Until then the assistant answers in no group
+(the command line, the console's page and private chats still work).
 `check-references` reports an `ai_assist.json` level no group carries.
 
 **One level or several; and private chats** (2026-11-04, the operator: *one group only - let it take
@@ -1079,16 +1081,23 @@ leaves the guide and the tools alone keeps every conversation's thinking and its
 blocks in its answer to our request, the tool runs on the worker, and its result goes up in the
 next request. Telegram is long-polled. No MCP connector, no webhook.
 
-**The tools** (`dbabrain/telegram/ai_tools.py`), offered when `tools_mode` is `read_only` and each
-one's switch is on:
+**The tools: the MCP server's that only read, and nothing else** (`dbabrain/telegram/ai_tools.py`; 2.6.0.5 - the
+operator, 2026-12-19, on two doors to the store under two lists: *drop the separate tools, keep the common MCP*).
+Offered when `tools_mode` is `read_only` and `mcp_read_tools_enabled` is true: every tool this node's
+`data/mcp_tools.json` offers and marks read-only - `list-targets`, `list-objects`, `list-files`, `read-instance`,
+`read-object`, `read-query-plan`, `read-file`, `read-host`, `read-node`, `read-store`, `read-config-reference`,
+`read-guide`, `check-config`, `check-instance`, fourteen as shipped - in the server's order, each decided and run as
+the MCP server runs it (below). The assistant's own eight tools of 0.34.0 - 0.38.0 (`store_schema`, `store_query`,
+`list_files`, `read_file`, `grep_files`, `run_sql`, `bot_commands`, `backup_runbook`) are gone with their fields;
+`upgrade-config` takes the fields out of a node's file. What went with them: a SELECT the model writes on a server
+(MCP's `run-select` is marked destructive and not offered), the bot's command list as a tool (the guide sends the
+model to `data/telegram_support_commands.json`) and the backup runbook.
 
-| Tool | Reads | Held by |
-| --- | --- | --- |
-| `store_schema`, `store_query` | the runtime store | one `SELECT` / `WITH`, a refusal of every word and function that writes (`read_only_sql`), `store_query_blocked_tables`; PostgreSQL `SET TRANSACTION READ ONLY` + `statement_timeout`, SQLite `query_only`; always rolled back; `store_query_max_rows` |
-| `list_files`, `read_file`, `grep_files` | the tool root's `file_roots` (`data`, `assets`, `logs`, `runtime/output`, `dbabrain`, `config.json`) | `file_denied` (the encrypted store, `secrets/`, `ssh_keys/`, keys, sqlite files); no path outside the root |
-| `run_sql` | a monitored server, by `server_id` | the same read-only check, then `sql_commands.run_sql_to_xlsx` -> `common.cli run-sql` (never committed); `run_sql_server_ids`, `run_sql_credential_name`, `run_sql_max_rows`, `run_sql_timeout_seconds` |
-| `bot_commands` | `telegram_support_commands.json` and the BotFather menu | which `/spbot_*` command the asker may run, so an answer proposes one exactly - the user runs it |
-| `backup_runbook` (0.38.0) | `restore_config.json`, `telegram_support_commands.json`, the inventory's `environment`, this node's install | `backup_runbook_enabled`; builds lines and runs none; a step that changes something keeps its lines only for an asker whose Telegram level may run it (below) |
+**`read-store` is the store, as over MCP** (2.6.0.2): `mcp_tools.json`'s `store_blocked_tables`,
+`store_query_max_rows` and `store_query_timeout_seconds`, and below the admin level its `store_open_tables` only,
+without `store_rows_held_back`. The asker's level decides against `ai_assist.json` `store_admin_level` (shipped
+100): Telegram's level, the console's for the report pages' box; the node's operator at its command line reads
+as an admin.
 
 Every result is **redacted** of every value in the encrypted secret store (and of `password=`,
 `token=` shapes), cut to `tool_result_max_chars` with the cut said, and kept in `ai_tool_runs`. The
@@ -1102,9 +1111,9 @@ tools used and the user's month so far. `ack_message` queues *Working on it* fir
 `ai_assist_price` and `ai_assist_user` in `shared_config_objects.json`; `upgrade-config`'s
 `stated-ai-assist` step writes the shipped values (a user row's missing `active` is `false`).
 Shipped: the name `Phanes`, `provider: dbabrain`, `claude-haiku-5-5`, effort `medium`, $10 a month for the system, $5 for
-a user, $0.50 a question, every tool's switch on. 0.38.0 added `assistant_name` and
-`backup_runbook_enabled`: a file from before it is refused by the name of the missing field until
-`upgrade-config` has run. The SDK is the `anthropic` package (`requirements.txt`, extra `ai`); a node without it
+a user, $0.50 a question, the MCP tools on, `store_admin_level` 100. A file missing a field is refused by its
+name until `upgrade-config` has run, and so is one still stating a field of the dropped tools (2.6.0.5) - that
+step takes them out. The SDK is the `anthropic` package (`requirements.txt`, extra `ai`); a node without it
 skips with *not installed*.
 
 **Commands written for the node it runs on** (0.35.0, 1.267). The system prompt carries how the node
@@ -1114,9 +1123,14 @@ install or a source tree, and the tool root (`lib.node_environment`) - and the g
 CLI line for that shell and install, a `/spbot_` command and its chat, a console page, a file edit
 only where no command writes it, and what *another* machine needs apart from this node. Where the
 environment is not known, it asks. On a new install (nothing in the inventory) it guides the setup
-step by step in `agents_guide.md`'s order - passphrase, clock, store, the first database, the
-schedule, Telegram, backups, the assistant itself - and `dbabrain init`'s next steps say once that
-the assistant exists and what it needs.
+step by step in the order `dbabrain init` prints - passphrase, dbabrain key, the assistant (already
+answering), clock, the first database, its checks (`check-credentials`, `check-secret`,
+`collect --dry-run`), one collect and `summary-latest`, the daemon's `--once` and only then the
+daemon - and proposes no other command in a step's place (2.2, ORD 535 P08: `--test-run` and a bare
+`dbabrain daemon` were proposed). Telegram, backups and the store's move come after, as asked.
+`dbabrain init`'s next steps say once that the assistant exists and what it needs. On a Windows node
+its `read-file` with no host reads this machine as Windows (2.2, ORD 535 P06), and a relative path is read
+from the tool root.
 
 **On the node's own Anthropic key: `dbabrain ai-key`** (0.39.0; the operator, 2026-11-14: *a node just
 installed, the AI key added by a CLI command - written in the full guide, first*). Since 1.0.0 a new
@@ -1131,16 +1145,19 @@ holds another secret is refused unless `overwrite`. A settings file that cannot 
 nothing is stored. `init`'s next steps and `AGENTS.md` (section 2) give it first.
 
 **Or no Anthropic key at all: `provider: dbabrain`** (1.0.0, plan A2; D-36.1 - no Claude key is ever
-handed to a user). The same SDK client talks to dbabrain.dev's relay (`lib.ai_assist.RELAY_BASE_URL`,
-docs/16) with the node's dbabrain key (`DBABRAIN_KEY`, `dbabrain key-request`); `api_key_ref` is not
+handed to a user). The same SDK client talks to dbabrain.dev's relay - at the address of the node's server record
+(`dbbu1`, verified on each question; `lib.ai_assist.RELAY_PATH` after it; no record, or one that does not hold, skips
+the question naming `dbabrain mcp connect --relink` - never a default address, 2.3; docs/16) - with the node's dbabrain key (`DBABRAIN_KEY`, `dbabrain key-request`); `api_key_ref` is not
 read. The free plan is $1 a month per account, `claude-haiku-5-5` at effort `medium`, 8,000 tokens a
 turn - and the file states exactly that (`model`, `effort`, `max_output_tokens_turn`) or it is refused:
 the node never sends what dbabrain.dev would refuse, and nothing is changed quietly. A refusal from the
 relay (the month's dollar spent, a key ended) reaches the asker in its own words. **Either provider
-needs a valid dbabrain key** (D3 - `assistant` for the own key, `ai_relay` for the relay): without one
-each question is answered with how to get one, never a queue left unread. `provider` ships
+needs the node's registration certificate** (2.3; a valid dbabrain key 1.0.0 - 2.2 - D3: `assistant` for the own
+key, `ai_relay` for the relay; `dbabrain mcp register`, [16](./16_mcp_app.md#the-certificate-opens-the-premium-features-23)):
+without one each question is answered with how to get one, never a queue left unread. The relay still sends the
+node's dbabrain key to dbabrain.dev, which checks it there. `provider` ships
 **`dbabrain`, with the assistant on** (the operator, 2026-11-21: *anyone who wants it signs in and uses it
-through dbabrain.dev*) - a new install answers once it has a dbabrain key; `upgrade-config` writes
+through dbabrain.dev*) - a new install answers once it has a dbabrain key and is registered; `upgrade-config` writes
 `anthropic` into a file from before 1.0.0, which answered with its own key all along. `ai-key` sets
 `provider: anthropic`.
 
@@ -1175,106 +1192,28 @@ still hold. The question is kept under chat `cli` with its calls and tool runs, 
 question is, and is printed with its `ai_request_id`. The next question continues the same
 conversation within `conversation_idle_seconds`; `--new` starts another.
 
-The same test found two faults in the file tools, both fixed:
-- **A pip install's package was unreadable.** A wheel puts `dbabrain/` in site-packages, not in the
-  tool root, so the `dbabrain` readable root pointed at nothing and the guide the assistant is told
-  to follow could not be opened. `ai_tools` now reads `dbabrain/...` from the installed package when
-  the tool root has none, and never anything beside it.
-- **A missing path read as a negative answer.** `grep_files` on a path that does not exist answered
-  "no match", and the model said the guide did not contain the commands. It now says the path does
-  not exist.
-
 Five questions on the clean install were answered for about $0.15 in all.
 
-**How to run a backup or a restore by hand: `backup_runbook`** (0.38.0, 1.327 - the operator,
-2026-11-11: *backup and restore are complex; asked over Telegram, the AI answers how to run one by
-hand - from the CLI, from a Telegram command - thoroughly*). Everything the assistant did before
-stays: the seven tools above in their order, every rule of the prompt, every section of the guide,
-every setting at its shipped value, who is answered and who is refused
-(`tests/telegram/test_the_ai_assistant_still_does_everything_it_did.py` records them). On top, one more
-read-only tool. Asked for a `backup_id`, a `restore_id` or a `server_id` (every backup entry of the
-server, every restore that reads from it or restores onto it), it answers the entry's runbook; asked
-for nothing, every entry by id, so "the store's FULL" is found, not guessed.
-
-The runbook is built by `lib.backup_runbook` (pure - `docs/14_lib.md`) from what the entry states,
-never from a general description:
-
-| In the answer | Built from |
-| --- | --- |
-| the entry: engine, server and its `environment`, each job's level, scope, schedule (and whether its window is open now, on the node's clock), retention, notify chats | `restore_config.json` `backups[]` / `restores[]`, `db_instances.json`, `lib.time_window` |
-| `flow`: backup -> copy to the repository -> verify -> encrypt -> verify -> delete at the source -> repository check, each **on or off for this entry**, with the step number its Telegram message carries (`1-3. Backup` ... `10. Backup process done`, 0.40.0) | the entry's `offload_*` fields: the repository, how the server is read (SSH `cat`, SFTP, or its share), `offload_encrypt`, `offload_delete_source`, `offload_source_keeps_newest_chain`; a restore's `restore_from`, `server_metadata`, `cleanup_retention` |
-| `steps`: the dry run first, then the run - each with `cli` (this node) and `from_master` (the master's `control.cli worker-run -- ...`, when the estate has a worker) | the entry's own `backup_id` / `restore_id` and job names; the node's install (`lib.node_environment`): `dbabrain backup-restore ...` when pip-installed, `<that Python> -m dbabrain.backup_restore.cli ...` in a source tree; every line states `--config config.json` |
-| `telegram`: the command that does the same, its level, where it may be typed, whether it asks anything | this node's `telegram_support_commands.json` - the command is found by what it **runs** (`command_argv`), so a renamed or switched-off command is read as it is here |
-| `touches`, `guards`, `will_not_run`, `will_be_refused` | the entry: an inactive job (`backup --force` leaves it out), `overwrite_existing`, `allow_production_target` held to the target's `environment` (`lib.integrity.production_target_refusal`), the lockdown rule |
-| `watch` | the entry's `notify`, `reports_config.json`'s published address for `backup.html` (a backup) or `restore.html` (a restore), the store's tables, the log files |
-
-Which commands an entry is given depends on its kind - the reason a line from memory is a guess:
-
-| Entry | Dry run | Run |
-| --- | --- | --- |
-| a backup entry, per job | `backup --backup-id <id> --job <job> --force --dry-run` | `backup --backup-id <id> --job <job> --force`; `--backup-type` offered only where the script derives the level (never for a job that states `BACKUP_LEVEL` or ships the log stream - `lib.backup_runbook.LOG_STREAM_JOBS`, which `list-backups` reads too) |
-| its repository pass, when `offload_enabled` | `offload --backup-id <id> --dry-run` | `offload --backup-id <id>` |
-| its files | - | `verify-backup-files --backup-id <id>` (a check: reads, changes nothing on the server); `backup-stop --backup-id <id>` |
-| a script-driven restore (`lib.restore.kind.is_script_restore`) | `restore-by-id '{"restore_id": ..., "dry_run": true}'` (the plan; bash only - inline JSON does not survive PowerShell, and the answer says so instead of writing the line); `restore-workflow --restore-id <id> --dry-run` | `restore-workflow --restore-id <id>` (`--point-in-time "..."`, `--copy-only`); `restore-by-id` as the same restore without the entry's run claim |
-| a share-driven SQL Server restore | `restore-workflow --restore-id <id> --dry-run`; `restore-latest --restore-id <id> --dry-run` | `restore-workflow --restore-id <id>` (`--point-in-time`, `--copy-only`); `restore-latest --restore-id <id>` (what is staged, no copy) |
-
-`/spbot_backup` names no job, so on an entry with two it runs both - said beside the CLI line that
-runs one. None of these commands asks a confirmation: each step says so, and `guards` lists what can
-refuse it instead. **No line carries the passphrase, or a placeholder for it**: each reads
-`DBABRAIN_SECRET_KEY` - the worker's container holds it, and `worker-run` opens the worker's SSH
-login with the master's - and the answer says so once. A tool result passes through the secret
-redactor, which takes whatever follows a key flag for a key: a placeholder after `--key-base64` came
-out as a line nobody could type, so what the model is given is, character for character, what was
-built (held by a test). An answer for a
-server with more entries than one tool result holds is given by id (a runbook cut in the middle is a
-line without its warning); the model asks again for one entry. The guide
-(`ai_assist_guide.md`, *Running a backup or a restore by hand*) tells the model to answer from the
-runbook in a fixed order, to copy a line character for character, and never to write one itself.
-
-Every line is held to the parser that will read it
-(`tests/backup_restore/test_the_ai_assistant_says_how_to_run_a_backup_or_a_restore_by_hand.py`): `backup_restore.cli`
-for the command, `control.cli` for the master's `worker-run`, the bot's own parameter patterns for
-the Telegram line - for the store's FULL, a SQL Server FULL, DIFF and LOG, a Windows server read
-over SSH and over a share, and a restore from the server and from the repository.
-
-**The answer is the asker's level** (0.38.0, 1.328). A step that changes something - a forced
-backup, a repository pass (it deletes at the source), a restore, a copy, a stop - is held to the
-level of the bot command that does the same thing **on this node**: its `command_type` in
-`telegram_support_commands.json` (shipped: 10 for `/spbot_backup`, `/spbot_offload`, `/spbot_restore`
-and `/spbot_copy_backup`). The repository pass is held to `/spbot_offload`'s level; a node whose
-configuration has no command running `offload` holds it to the backup command's, as before 0.39.0. `lib.backup_runbook.for_asker` is given the asker's level from
-`telegram_users.json` and the bot's own rule (`commands.can_run_command`, with the asker's level as
-the chat's - what `bot_commands` answers `asker_may_run_in_private_chat` by):
-
-- an asker at or above the level gets the step with its lines, what it touches and that nothing asks
-  for a confirmation;
-- an asker below it gets the step **without** `cli`, `from_master` and the Telegram line: `withheld`
-  says the level it takes and the asker's own, and `touches` still says what it would change. The
-  dry runs, the check and the listing stay theirs;
-- a command switched off on this node (level below 0), or a node with no bot command for the step,
-  has no level to hold it to: the step is given in no chat, only at the node's command line;
-- the node's operator at its command line (`telegram ai-ask`) has no Telegram level and holds the
-  passphrase already: every line.
-
-The level is held where the line is made - in the tool's result, which is also what `ai_tool_runs`
-keeps - not in the prompt (`tests/telegram/test_a_changing_command_is_handed_only_to_a_level_that_may_run_it.py`).
+**How to run a backup or a restore by hand** - the guide (`ai_assist_guide.md`, *Running a backup or a restore
+by hand*) has the model read the entry (`data/restore_config.json` with `read-file`, its fields with
+`read-config-reference`) and the commands in AGENTS.md (`read-guide`), answer from them, and say what to read
+when they do not give the line - never a line from memory. The `backup_runbook` tool that built those lines
+(0.38.0) went with the assistant's own tools in 2.6.0.5; `lib.backup_runbook` stays, read by `list-backups`
+(`LOG_STREAM_JOBS`).
 
 **Reading what it did**: `telegram.cli ai-usage --days 30 --by day|user|model` and
 `telegram.cli ai-show --id <ai_request_id>`, or the console's *AI assistant* page (0.35.0, admins;
 `docs/12_webhost_app.md`), which reads the same `AiAssistStore.usage_since` and `transcript`.
 
-**The MCP server's tools that only read** (2.1, 1.569 - the operator, 2026-12-11: *give it the full set of
-tools, read-only*). After its own eight, the assistant is offered every tool this node's MCP server offers and
-marks read-only (`data/mcp_tools.json`, its `read_only` hint): `list-targets`, `list-objects`, `list-files`,
-`read-instance`, `read-object`, `read-query-plan`, `read-file`, `read-host`, `read-node`,
-`read-config-reference`, `read-guide`, `check-config`, `check-instance` - thirteen as shipped. `read-store` is
-left out: `store_query` is that read, held to `store_query_blocked_tables`. Each is decided and run by
-`lib.mcp_calls` - the same functions the MCP server runs, moved down from `mcp/server.py` so the two cannot
-differ (rules R11, R42): its refusals (no secret in a request or out of a file, a route the server must state,
-a read that writes only under its output folders) hold here too, and the command starts through
-`transport.common_cli`. A tool that changes something is never in the list, and one the model names anyway is
-refused before anything starts (`tests/telegram/test_the_assistant_takes_only_the_mcp_tools_that_read.py`).
-`mcp_read_tools_enabled` (shipped true) switches them off together.
+**How an MCP tool runs for the assistant** (2.1, 1.569 - the operator, 2026-12-11: *give it the full set of
+tools, read-only*; its only tools since 2.6.0.5). Each is decided and run by `lib.mcp_calls` - the same functions
+the MCP server runs, moved down from `mcp/server.py` so the two cannot differ (rules R11, R42): its refusals (no
+secret in a request or out of a file, a route the server must state, a read that writes only under its output
+folders) hold here too, and a command starts through `transport.common_cli`; `read-store` reads the store
+through `db.read_only_query` as the server's `_store_tool` does, its answer marked untrusted. A tool that changes
+something is never in the list, and one the model names anyway is refused before anything starts
+(`tests/telegram/test_the_assistant_takes_only_the_mcp_tools_that_read.py`). `mcp_read_tools_enabled` (shipped
+true) switches them off together - and with them every tool.
 
 **The report pages' corner box** (2.1, 1.569 - the operator, 2026-12-11: *attach petweb's AI Q&A and feedback
 box to the report pages; keep the name; full logs like petweb*). The web console queues a signed-in reader's
@@ -1314,9 +1253,6 @@ backup end to end. `/spbot_offload <backup_id> [run|dry-run]` runs `backup_resto
   message goes to the entry's backup group, as a scheduled pass's does.
 - The timeout is 6 hours, past which the task is stopped; the next pass starts at the first step not
   done (`docs/08`, *resume*).
-
-The runbook (`backup_runbook`) gives the command beside the CLI line (`telegram_offload`), held to its
-own level.
 
 ## A restore's plan from a chat: `/spbot_restore_plan` (0.39.0)
 

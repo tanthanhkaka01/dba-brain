@@ -234,12 +234,17 @@ def compose_service(text: str) -> str:
     raise DeployCodeError("the compose file names no service")
 
 
-def switch_script(remote_dir: str, service: str, *, before_compose: str, sealed: bool = False) -> str:
+def switch_script(remote_dir: str, service: str, *, before_compose: str, sealed: bool = False,
+                  apply_store_steps: bool = False) -> str:
     """Plan the configuration's upgrade in the new image, then stop the old container, upgrade, start the new one.
 
     The plan runs **first, beside the running container** (1.517): on 2026-12-09 it ran after ``stop`` and
     ``rm``, met two conflicts, and left the worker with no container for 2.5 minutes. A plan that fails now
     puts the compose file back from ``before_compose`` and exits 3 - the running container never stopped.
+
+    So does a store that still holds what the new version's start refuses (``db store-steps``, 2.5.0.8): on
+    2026-12-19 two such steps were met after the switch and every backup was refused for 13 minutes. With
+    *apply_store_steps* they are taken there, before the stop.
 
     Run with :func:`~dbabrain.control.worker_unlock.key_stdin` as its stdin: the passphrase is not in
     the script, which is a file on the host while it runs. The first line is ``cd`` - the remote gate
@@ -254,6 +259,13 @@ def switch_script(remote_dir: str, service: str, *, before_compose: str, sealed:
         f"  cp -p {shlex.quote(before_compose)} docker-compose.yml",
         "  echo 'REFUSED: the configuration does not upgrade cleanly in the new image (its plan above) - the "
         "compose file is put back and the running container was never stopped'",
+        "  exit 3",
+        "fi",
+        "if ! " + keyed_compose_run(service, "db --config config.json store-steps"
+                                    + (" --apply" if apply_store_steps else ""), sealed=sealed) + "; then",
+        f"  cp -p {shlex.quote(before_compose)} docker-compose.yml",
+        "  echo 'REFUSED: the store is not ready for the new version (the steps above) - the compose file is put back "
+        "and the running container was never stopped. Take the steps, or run again with --apply-store-steps'",
         "  exit 3",
         "fi",
         "set -e",
@@ -287,7 +299,7 @@ def deploy_code(*, host: str, user: str, password: str, port: int = 22, secret_k
                 remote_dir: str = DEFAULT_REMOTE_DIR, container: str = DEFAULT_CONTAINER,
                 apply: bool = False, skip_build: bool = False,
                 platform: str = "linux/amd64", image_tar: str | Path | None = None,
-                image_id: str = "") -> dict:
+                image_id: str = "", apply_store_steps: bool = False) -> dict:
     """Plan, or with *apply* run, the code-only deployment described in the module docstring."""
     if bool(image_tar) != bool(image_id):
         raise DeployCodeError("--image-tar and --image-id go together: the tar built elsewhere, and the id "
@@ -332,6 +344,9 @@ def deploy_code(*, host: str, user: str, password: str, port: int = 22, secret_k
                  "write the compose file",
                  "plan upgrade-config in the new image beside the running container - a plan that fails "
                  "puts the compose file back and stops nothing",
+                 ("take the store's steps in the new image (store-steps --apply)" if apply_store_steps else
+                  "read the store's steps in the new image (store-steps)")
+                 + " - one left puts the compose file back and stops nothing",
                  "stop and remove the running container",
                  "upgrade-config (apply) and sync-config in the new image",
                  "start (locked), then hand the daemon its passphrase (unlock-worker)",
@@ -369,7 +384,7 @@ def deploy_code(*, host: str, user: str, password: str, port: int = 22, secret_k
                         f"tar czf {backup}/data.tgz {'sealed' if sealed else 'data assets config.json'}")
         client.put_bytes(plan.text.encode("utf-8"), compose_path)
 
-        _remote_script(client, switch_script(remote_dir, service, sealed=sealed,
+        _remote_script(client, switch_script(remote_dir, service, sealed=sealed, apply_store_steps=apply_store_steps,
                                              before_compose=f"{backup}/docker-compose.yml.before"), "the switch",
                        stdin=key_stdin(secret_key))
         # The new daemon waits locked; the predecessor's state may still be on the tmpfs, hence force.

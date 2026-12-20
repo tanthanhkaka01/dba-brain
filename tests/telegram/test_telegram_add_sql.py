@@ -81,7 +81,8 @@ def test_execute_add_sql_fills_in_what_it_no_longer_asks_for(monkeypatch):
     captured = _capture_add_sql(monkeypatch, {
         "sql_id": 42, "sql_code": "SQLSERVER-042-X", "target_no": 1,
         "script_path": "sql/tasks/sqlserver/srv/042_x.sql",
-        "active": True, "manual_only": False, "output": "xlsx", "ok": True})
+        "active": True, "manual_only": False, "ok": True,
+        "output": {"format": "xlsx", "telegram_chat": "", "chat_id": ""}})
     cmd = _cmd()
     args = ["ACME-192-0-2-250", "Nightly cleanup", "20 23 3600 600", "xlsx",
             "DELETE FROM staging;"]
@@ -112,7 +113,8 @@ def test_manual_schedule_becomes_repeat_interval_minus_one(monkeypatch):
     _fake_resolve(monkeypatch)
     captured = _capture_add_sql(monkeypatch, {
         "sql_id": 43, "sql_code": "C", "target_no": 1, "script_path": "p",
-        "active": True, "manual_only": True, "output": "none", "ok": True})
+        "active": True, "manual_only": True, "ok": True,
+        "output": {"format": "none", "telegram_chat": "", "chat_id": ""}})
     result = cp.execute_add_sql_task_command(
         command=_cmd(),
         args=["ACME-192-0-2-250", "Stock export", "manual", "none", "SELECT 1;"])

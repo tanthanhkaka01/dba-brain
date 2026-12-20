@@ -103,8 +103,9 @@ def _save_updates_unlocked(
 ) -> dict[str, int]:
     # One reader for both files (common.data_sources). The writes below stay here:
     # this app owns the file, and owning it is what makes it the only writer.
-    groups_data = data_sources.load_telegram_groups(target_paths.groups_path)
-    users_data = data_sources.load_telegram_users(target_paths.users_path)
+    # Raw (2.2, P4): this is the files' one writer, and a record a reader leaves out is still theirs to keep.
+    groups_data = data_sources.load_telegram_groups(target_paths.groups_path, raw=True)
+    users_data = data_sources.load_telegram_users(target_paths.users_path, raw=True)
 
     messages: list[dict[str, Any]] = []
     groups_by_id = {str(item.get("group_id", "")): item for item in groups_data}

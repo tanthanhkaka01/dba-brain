@@ -57,7 +57,8 @@ reads it eats the rest of the script.
 archive/WAL backups are a separate script with its own schedule, and asking for one is refused
 rather than passed into a script that would read it as something else.
 
-SUCCESS MEANS THE SCRIPT PRINTED `RESULT=ok`, not that it exited 0. A script that ends early with
+SUCCESS MEANS THE SCRIPT'S LAST {"result": ...} LINE SAYS "status": "ok" - each receipt line one JSON
+object held to output_script_line - not that it exited 0. A script that ends early with
 a clean status and no output has happened here, and a backup that silently reports success is only
 discovered by the restore that needed it.
 
@@ -99,7 +100,9 @@ def run(argv: list[str], *, read_request: Any) -> int:
     try:
         result = run_backup(spec)
     except Exception as exc:  # noqa: BLE001
-        return response.emit(response.fail(OPERATION, str(exc)))
+        # Not the backup's own failure (run_backup answers that) but this command's: named by its type, so a row
+        # holding only these words says what they are (2.5.0.4).
+        return response.emit(response.fail(OPERATION, f"{type(exc).__name__}: {exc}"))
 
     metrics = {"duration_ms": result["duration_ms"], "exit_code": result["exit_code"]}
     label = result["label"] or result["script"]

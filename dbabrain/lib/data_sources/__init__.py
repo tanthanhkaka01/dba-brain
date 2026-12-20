@@ -132,7 +132,7 @@ def telegram_users_path(data_dir: str | Path | None = None) -> Path:
 
 
 def load_telegram_groups(
-    path: str | Path | None = None, *, data_dir: str | Path | None = None
+    path: str | Path | None = None, *, data_dir: str | Path | None = None, raw: bool = False
 ) -> list[dict[str, Any]]:
     """The ``telegram_groups`` records — the one read of ``telegram_groups.json``.
 
@@ -147,21 +147,22 @@ def load_telegram_groups(
     2026-08-15 the answer was a fourth copy of the parse living in ``common/cli.py``.
 
     Writes stay with the owner (``telegram/updates.py``): one reader, one writer, and they are
-    not the same rule.
+    not the same rule. The writer reads ``raw`` (2.2, P4): a record a reader leaves out for breaking its model
+    is still the file's, and a rewrite must keep it.
     """
     return _telegram_records(
-        path or telegram_groups_path(data_dir), root_key="telegram_groups")
+        path or telegram_groups_path(data_dir), root_key="telegram_groups", raw=raw)
 
 
 def load_telegram_users(
-    path: str | Path | None = None, *, data_dir: str | Path | None = None
+    path: str | Path | None = None, *, data_dir: str | Path | None = None, raw: bool = False
 ) -> list[dict[str, Any]]:
     """The ``telegram_users`` records — the one read of ``telegram_users.json``. See above."""
     return _telegram_records(
-        path or telegram_users_path(data_dir), root_key="telegram_users")
+        path or telegram_users_path(data_dir), root_key="telegram_users", raw=raw)
 
 
-def _telegram_records(path: str | Path, *, root_key: str) -> list[dict[str, Any]]:
+def _telegram_records(path: str | Path, *, root_key: str, raw: bool = False) -> list[dict[str, Any]]:
     """Missing file -> ``[]``: an estate with no groups registered yet is not an error.
 
     Non-dict entries are dropped rather than raising. These files are edited by the bot at
@@ -171,7 +172,7 @@ def _telegram_records(path: str | Path, *, root_key: str) -> list[dict[str, Any]
     source = Path(path)
     if not source.exists():
         return []
-    records = load_json_file(source).get(root_key)
+    records = load_json_file(source, raw=raw).get(root_key)
     if not isinstance(records, list):
         return []
     return [item for item in records if isinstance(item, dict)]
@@ -546,7 +547,7 @@ def report_base_url(data_dir: str | Path | None = None) -> str:
 
     path = Path(_resolve_data_dir(data_dir)) / "reports_config.json"
     try:
-        data = json.loads(path.read_bytes().decode("utf-8-sig"))
+        data = load_json_file(path)
     except (OSError, ValueError):
         data = {}
     configured = str(data.get("report_base_url") or DEFAULT_REPORT_BASE_URL).strip()
@@ -621,8 +622,7 @@ def _derive_report_base_url(data_dir: str | Path | None = None) -> str:
     # `report_base_url` for the published base and would call straight back into this.
     options: dict[str, Any] = {}
     try:
-        commands = _json.loads(
-            (Path(_resolve_data_dir(data_dir)) / "app_commands.json").read_bytes().decode("utf-8-sig"))
+        commands = load_json_file((Path(_resolve_data_dir(data_dir)) / "app_commands.json"))
     except (OSError, ValueError):
         commands = {}
     records = commands.get("app_commands") if isinstance(commands, dict) else commands
@@ -660,7 +660,7 @@ def webhost_endpoints(data_dir: str | Path | None = None, *,
     root = Path(_resolve_data_dir(data_dir))
     options: dict[str, Any] = {}
     try:
-        commands = json.loads((root / "app_commands.json").read_bytes().decode("utf-8-sig"))
+        commands = load_json_file((root / "app_commands.json"))
     except (OSError, ValueError):
         commands = {}
     records = commands.get("app_commands") if isinstance(commands, dict) else commands
@@ -677,7 +677,7 @@ def webhost_endpoints(data_dir: str | Path | None = None, *,
 
     console_mount = endpoints_lib.DEFAULT_CONSOLE_MOUNT
     try:
-        web_config = json.loads((root / "webhost_config.json").read_bytes().decode("utf-8-sig"))
+        web_config = load_json_file((root / "webhost_config.json"))
         console_mount = str((web_config.get("web") or {}).get("mount") or console_mount)
     except (OSError, ValueError, AttributeError):
         pass
@@ -763,7 +763,7 @@ def inventory_exclude_ip_prefixes(data_dir: str | Path | None = None) -> tuple[s
 
     path = Path(_resolve_data_dir(data_dir)) / "reports_config.json"
     try:
-        data = json.loads(path.read_bytes().decode("utf-8-sig"))
+        data = load_json_file(path)
     except (OSError, ValueError):
         return ()
     raw = data.get("inventory_exclude_ip_prefixes") or ()
@@ -786,7 +786,7 @@ def backup_exempt_databases(data_dir: str | Path | None = None) -> dict[str, tup
 
     path = Path(_resolve_data_dir(data_dir)) / "reports_config.json"
     try:
-        data = json.loads(path.read_bytes().decode("utf-8-sig"))
+        data = load_json_file(path)
     except (OSError, ValueError):
         return {}
     raw = data.get("backup_exempt_databases") if isinstance(data, dict) else None
@@ -809,7 +809,7 @@ def repository_capacity_settings(data_dir: str | Path | None = None) -> Any:
 
     path = Path(_resolve_data_dir(data_dir)) / "reports_config.json"
     try:
-        data = json.loads(path.read_bytes().decode("utf-8-sig"))
+        data = load_json_file(path)
     except (OSError, ValueError):
         return None
     return data.get("repository_capacity") if isinstance(data, dict) else None
@@ -821,7 +821,8 @@ def restart_notice_hours(data_dir: str | Path | None = None) -> float:
     instances that restarted in it, and a restart message counts the server's restarts in it.
 
     The operator, 2026-12-11: by a period, 24 hours or so - and in config json, never in code. Nothing
-    stated, or a number that is not positive, is no block and a message about its own restarts only.
+    stated, or 0, is no block and a message about its own restarts only; a negative number is refused with the
+    file (2.2, P4: the reader holds it to its model).
     """
     import json
 
@@ -829,7 +830,7 @@ def restart_notice_hours(data_dir: str | Path | None = None) -> float:
 
     path = Path(_resolve_data_dir(data_dir)) / "reports_config.json"
     try:
-        data = json.loads(path.read_bytes().decode("utf-8-sig"))
+        data = load_json_file(path)
     except (OSError, ValueError):
         return 0.0
     return stated_notice_hours(data if isinstance(data, dict) else None)
@@ -872,7 +873,7 @@ def restore_rto_target_seconds(data_dir: str | Path | None = None) -> float | No
 
     path = Path(_resolve_data_dir(data_dir)) / "sla_policies.json"
     try:
-        data = json.loads(path.read_bytes().decode("utf-8-sig"))
+        data = load_json_file(path)
     except (OSError, ValueError):
         return None
     policies = data if isinstance(data, list) else (data.get("policies") or data.get("sla_policies") or []) if isinstance(data, dict) else []
@@ -901,7 +902,7 @@ def sla_tier_of_server(server_id: str, data_dir: str | Path | None = None) -> di
 
     path = Path(_resolve_data_dir(data_dir)) / "sla_policies.json"
     try:
-        config = sla_tiers.parse_tiers(json.loads(path.read_bytes().decode("utf-8-sig")))
+        config = sla_tiers.parse_tiers(load_json_file(path))
     except (OSError, ValueError):
         return None
     tier = config.tier_of(server_id)

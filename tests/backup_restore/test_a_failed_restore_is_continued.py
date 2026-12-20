@@ -31,10 +31,18 @@ from dbabrain.backup_restore import restore_by_id, restore_script
 from dbabrain.db.backup_catalog import BackupCatalogStore
 
 
+# Each backup's header LSNs, by kind and hour: the chain is read by them, never by order (2.2.0, 1.592). The first
+# log after the full covers everything since it, the differential's span included.
+LSNS = {("FULL", 4): {"first_lsn": 100, "last_lsn": 200, "checkpoint_lsn": 150},
+        ("DIFF", 6): {"first_lsn": 300, "last_lsn": 400, "checkpoint_lsn": 350, "differential_base_lsn": 150},
+        ("LOG", 7): {"first_lsn": 200, "last_lsn": 500}, ("LOG", 8): {"first_lsn": 500, "last_lsn": 600},
+        ("LOG", 9): {"first_lsn": 600, "last_lsn": 700}}
+
+
 def _file(kind: str, hour: int, minute: int = 0) -> dict:
     stamp = f"2026-11-12 {hour:02d}:{minute:02d}:00"
     return {"path": f"/stage/APP/{kind}/APP_{kind}_{hour:02d}{minute:02d}.bak", "finished_at": stamp,
-            "database_name": "APP"}
+            "database_name": "APP", **LSNS.get((kind, hour), {})}
 
 
 FULL, DIFF = _file("FULL", 4), _file("DIFF", 6)
@@ -191,6 +199,12 @@ def _target_says(monkeypatch, **databases):
 
 
 class _Recorded:
+    def plan_verdicts(self, ids, **_kwargs):
+        # Every row this double holds was signed by this node (2.4.0.1).
+        from dbabrain.lib.data_signature import Verdict
+
+        return {int(i): Verdict("ok", "signed") for i in ids}
+
     def __init__(self, rows):
         self.rows, self.asked = rows, []
 

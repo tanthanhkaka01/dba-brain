@@ -14,6 +14,7 @@ description of the shipped commands, held to the json by a test; nothing reads i
 
 from __future__ import annotations
 
+from dbabrain.lib.json_io import load_json_file
 import json
 import re
 from pathlib import Path
@@ -61,7 +62,7 @@ def set_menu(
     commands_file = Path(commands_path)
     if not commands_file.is_file():
         raise errors.NotConfigured(f"{commands_file} is not there: the menu is the node's own commands.")
-    records = json.loads(commands_file.read_text(encoding="utf-8-sig")).get("telegram_support_commands") or []
+    records = load_json_file(commands_file).get("telegram_support_commands") or []
     wanted = bot_menu.menu_from_commands(records)
     if wanted["refused"]:
         raise errors.InvalidConfig("menu lines Telegram would refuse - " + "; ".join(wanted["refused"]))

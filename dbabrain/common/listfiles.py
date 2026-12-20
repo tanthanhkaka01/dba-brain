@@ -28,6 +28,7 @@ from typing import Any
 from dbabrain.common.hostcmd import WINDOWS, Host, HostCommandError, parse_host, run
 from dbabrain.lib import errors
 from dbabrain.lib.powershell import quote_powershell
+from dbabrain.lib.declared import declared
 
 FIELDS = frozenset({"host", "folder", "max_files", "timeout_seconds", "with_folders"})
 #: A repository folder holds a server's backups for as long as they are kept: tens of thousands of
@@ -45,6 +46,7 @@ class ListFilesError(errors.OperationFailed):
     """The folder could not be listed."""
 
 
+@declared(answers="output_list_files")
 def list_files(request: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(request, dict):
         raise ListFilesError("list-files takes one JSON object.")

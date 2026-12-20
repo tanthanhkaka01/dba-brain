@@ -18,6 +18,9 @@ from dbabrain.db.job_runs import JobRun
 from dbabrain.db import DbaBrainStore
 from dbabrain.jobs import daemon as daemon_mod
 
+#: The move age every node ran on before 2.3, now stated in its store_config.json.
+FIFTEEN_DAYS = 15 * 86400
+
 
 def _stamp(days_ago: float) -> str:
     return (datetime.now(timezone.utc) - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -57,7 +60,7 @@ def _count(store, table):
 def test_old_rows_move_and_recent_rows_stay(tmp_path):
     store = _store_with_runs(tmp_path, [40, 30, 16, 14, 1])
 
-    moved = store.archive_old_job_runs(retention_days=15)
+    moved = store.archive_old_job_runs(after_seconds=FIFTEEN_DAYS)
 
     assert moved == 3                                  # 40, 30, 16 days old
     assert _count(store, "job_runs") == 2              # 14 and 1 stay live
@@ -68,7 +71,7 @@ def test_the_archived_row_keeps_its_content(tmp_path):
     """An incident review reads history months later; a row that lost its message is useless."""
     store = _store_with_runs(tmp_path, [40])
 
-    store.archive_old_job_runs(retention_days=15)
+    store.archive_old_job_runs(after_seconds=FIFTEEN_DAYS)
 
     with store.connect() as conn:
         row = conn.execute("SELECT * FROM job_runs_history").fetchone()
@@ -81,8 +84,8 @@ def test_the_archived_row_keeps_its_content(tmp_path):
 def test_nothing_to_do_is_free_and_repeatable(tmp_path):
     store = _store_with_runs(tmp_path, [1, 2])
 
-    assert store.archive_old_job_runs(retention_days=15) == 0
-    assert store.archive_old_job_runs(retention_days=15) == 0
+    assert store.archive_old_job_runs(after_seconds=FIFTEEN_DAYS) == 0
+    assert store.archive_old_job_runs(after_seconds=FIFTEEN_DAYS) == 0
     assert _count(store, "job_runs") == 2
 
 
@@ -90,7 +93,7 @@ def test_retention_zero_is_a_no_op_not_a_purge(tmp_path):
     """A misconfigured 0 must not read as "archive everything"."""
     store = _store_with_runs(tmp_path, [40, 1])
 
-    assert store.archive_old_job_runs(retention_days=0) == 0
+    assert store.archive_old_job_runs(after_seconds=0) == 0
     assert _count(store, "job_runs") == 2
 
 
@@ -101,16 +104,16 @@ def test_max_batches_caps_one_pass_and_the_rest_drains_later(tmp_path):
     """The daemon's protection: a months-old backlog cannot hold up scheduling."""
     store = _store_with_runs(tmp_path, [40] * 7)
 
-    first = store.archive_old_job_runs(retention_days=15, batch_size=2, max_batches=1)
+    first = store.archive_old_job_runs(after_seconds=FIFTEEN_DAYS, batch_size=2, max_batches=1)
     assert first == 2
     assert _count(store, "job_runs") == 5
 
-    second = store.archive_old_job_runs(retention_days=15, batch_size=2, max_batches=2)
+    second = store.archive_old_job_runs(after_seconds=FIFTEEN_DAYS, batch_size=2, max_batches=2)
     assert second == 4
     assert _count(store, "job_runs") == 1
 
     # Uncapped, the remainder goes in one go.
-    assert store.archive_old_job_runs(retention_days=15, batch_size=2) == 1
+    assert store.archive_old_job_runs(after_seconds=FIFTEEN_DAYS, batch_size=2) == 1
     assert _count(store, "job_runs") == 0
     assert _count(store, "job_runs_history") == 7
 
@@ -129,15 +132,15 @@ def test_the_daemon_sweeps_but_not_on_every_tick(tmp_path):
     """The loop runs every 1-10s; sweeping each time is pure noise against a 965 MB table."""
     store = _store_with_runs(tmp_path, [40] * 3)
 
-    moved = daemon_mod.sweep_job_runs_history(store=store, retention_days=15, now=1000.0)
+    moved = daemon_mod.sweep_job_runs_history(store=store, after_seconds=FIFTEEN_DAYS, now=1000.0)
     assert moved == 3
 
     # Same interval window: skipped without touching the store.
-    assert daemon_mod.sweep_job_runs_history(store=store, retention_days=15, now=1100.0) == 0
+    assert daemon_mod.sweep_job_runs_history(store=store, after_seconds=FIFTEEN_DAYS, now=1100.0) == 0
 
     # A later tick past the interval sweeps again.
     _store_with_runs  # (no new rows aged in, so nothing to move)
-    assert daemon_mod.sweep_job_runs_history(store=store, retention_days=15, now=2000.0) == 0
+    assert daemon_mod.sweep_job_runs_history(store=store, after_seconds=FIFTEEN_DAYS, now=2000.0) == 0
 
 
 def test_a_failing_sweep_never_takes_the_scheduler_down():
@@ -148,7 +151,52 @@ def test_a_failing_sweep_never_takes_the_scheduler_down():
         def archive_old_job_runs(self, **_):
             raise RuntimeError("store unreachable")
 
-    assert daemon_mod.sweep_job_runs_history(store=BrokenStore(), now=1000.0) == 0
+    assert daemon_mod.sweep_job_runs_history(store=BrokenStore(), after_seconds=FIFTEEN_DAYS, now=1000.0) == 0
+
+
+def test_a_store_that_states_no_move_age_moves_nothing_and_says_so_once(tmp_path):
+    """2.3 (audit 2026-12-17 F2): the move age was the constant 15 days in the daemon. It is the store's field
+    ``job_runs_archive_after_seconds`` now, and a node that states none is "not configured" - nothing is moved,
+    and the log names the field once, not on every pass."""
+    store = _store_with_runs(tmp_path, [40] * 3)
+    import logging
+
+    said = []
+
+    class _Said(logging.Handler):
+        def emit(self, record):
+            said.append(record.getMessage())
+
+    logger = logging.getLogger("test.job_runs_sweep.not_configured")
+    logger.setLevel(logging.DEBUG)
+    logger.addHandler(_Said())
+
+    daemon_mod._JOB_RUNS_SWEEP_STATE["said_not_configured"] = 0.0
+    try:
+        assert daemon_mod.sweep_job_runs_history(store=store, after_seconds=None, logger=logger, now=1000.0) == 0
+        assert daemon_mod.sweep_job_runs_history(store=store, after_seconds=None, logger=logger, now=9000.0) == 0
+    finally:
+        daemon_mod._JOB_RUNS_SWEEP_STATE["said_not_configured"] = 0.0
+
+    assert _count(store, "job_runs") == 3 and _count(store, "job_runs_history") == 0
+    named = [line for line in said if "job_runs_archive_after_seconds" in line]
+    assert len(named) == 1, said
+
+
+def test_the_move_age_is_read_from_the_store_config_in_seconds(tmp_path):
+    from dbabrain.lib.config import parse_config
+    from dbabrain.lib.errors import InvalidConfig
+
+    def store_config(**fields):
+        path = tmp_path / "store_config.json"
+        path.write_text(__import__("json").dumps({"backend": "sqlite", **fields}), encoding="utf-8")
+        return parse_config({"store_config_file": str(path)}, base_dir=tmp_path).store
+
+    assert store_config(job_runs_archive_after_seconds=1296000).job_runs_archive_after_seconds == 1296000
+    assert store_config().job_runs_archive_after_seconds is None, "absent is not configured, never a default"
+    for wrong in (0, -1, "15d", True, 1.5):
+        with pytest.raises((ValueError, InvalidConfig), match="job_runs_archive_after_seconds"):
+            store_config(job_runs_archive_after_seconds=wrong)
 
 
 # ---------------------------------------------------------------------------
@@ -181,7 +229,7 @@ def test_a_request_pointing_at_an_aged_run_does_not_block_the_sweep(tmp_path):
         log_id = int(conn.execute("SELECT log_id FROM job_runs").fetchone()["log_id"])
     _request_pointing_at(store, tmp_path, log_id)
 
-    moved = store.archive_old_job_runs(retention_days=15)
+    moved = store.archive_old_job_runs(after_seconds=FIFTEEN_DAYS)
 
     assert moved == 1
     assert _count(store, "job_runs") == 0
@@ -195,7 +243,7 @@ def test_the_request_is_moved_rather_than_dropped(tmp_path):
         log_id = int(conn.execute("SELECT log_id FROM job_runs").fetchone()["log_id"])
     _request_pointing_at(store, tmp_path, log_id)
 
-    store.archive_old_job_runs(retention_days=15)
+    store.archive_old_job_runs(after_seconds=FIFTEEN_DAYS)
 
     with store.connect() as conn:
         row = conn.execute("SELECT * FROM app_command_requests_history").fetchone()
@@ -226,7 +274,7 @@ def test_a_request_already_in_the_archive_is_skipped_and_the_sweep_goes_on(tmp_p
                      "VALUES (?, 'APP-0', '2026-12-01T00:00:00Z')", (request_id,))
         conn.commit()
 
-    assert store.archive_old_job_runs(retention_days=15) == 1
+    assert store.archive_old_job_runs(after_seconds=FIFTEEN_DAYS) == 1
 
     assert _count(store, "job_runs") == 0 and _count(store, "app_command_requests") == 0
     assert _count(store, "app_command_requests_history") == 1
@@ -240,7 +288,7 @@ def test_a_request_for_a_run_that_stays_is_left_alone(tmp_path):
             "SELECT log_id FROM job_runs ORDER BY log_id DESC").fetchone()["log_id"])
     _request_pointing_at(store, tmp_path, recent)
 
-    store.archive_old_job_runs(retention_days=15)
+    store.archive_old_job_runs(after_seconds=FIFTEEN_DAYS)
 
     assert _count(store, "app_command_requests") == 1
     assert _count(store, "app_command_requests_history") == 0
@@ -255,7 +303,7 @@ def test_a_store_whose_console_was_never_used_still_sweeps(tmp_path):
     """
     store = _store_with_runs(tmp_path, [40])
 
-    assert store.archive_old_job_runs(retention_days=15) == 1
+    assert store.archive_old_job_runs(after_seconds=FIFTEEN_DAYS) == 1
     assert _count(store, "job_runs_history") == 1
 
 
@@ -279,7 +327,7 @@ def test_a_store_upgraded_before_the_archive_existed_still_sweeps(tmp_path):
     with store.connect() as conn:
         conn.execute("DROP TABLE app_command_requests_history")
 
-    moved = store.archive_old_job_runs(retention_days=15)
+    moved = store.archive_old_job_runs(after_seconds=FIFTEEN_DAYS)
 
     assert moved == 1, "the sweep must not be blocked by a table it can create"
     assert _count(store, "job_runs") == 0
@@ -305,7 +353,7 @@ def test_the_archive_table_is_created_once_before_the_batches_not_inside_each(tm
 
     store._ensure_request_history_table = counted
 
-    moved = store.archive_old_job_runs(retention_days=15, batch_size=1)
+    moved = store.archive_old_job_runs(after_seconds=FIFTEEN_DAYS, batch_size=1)
 
     assert moved == 3, "three batches, one row each"
     assert len(calls) == 1, "asked for once, before the first batch - not inside every batch"

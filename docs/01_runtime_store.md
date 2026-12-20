@@ -76,6 +76,9 @@ other column in the store. See `docs/14_lib.md` §Timezone for why that line mus
 | `dbabrain/db/sla_store.py` — `SlaStore` | owns `sla_runs`, `sla_results` |
 | `dbabrain/db/backup_restore_history.py` — `BackupRestoreHistory` | owns `backup_restore_history` |
 | the other `dbabrain/db/` stores — `ConfigStore`, `WebAuthStore`, `RunRequestStore`, `BackupCatalogStore`, `AiAssistStore`, `CertificateVault`, `RepositoryEncryptionStore`, `LockdownStore` | each owns the tables its section below names |
+| `dbabrain/db/node_certificate.py` (2.3) | `mcp_node_registration`: everything the node holds from dbabrain.dev - node token, linked account, server record (`dbbu1`), certificate (which carries the contact window N, dbabrain.dev's), signed status - in one envelope sealed with the store's passphrase, beside the node_id (`held`, `hold` - written over the version read, read back and compared; `keep_status` asks `/node/status` at the server record's address, verified on every read; `server_here`). With the users (`mcp_requests`) it answers the gate of every premium feature (`gate_here`, `node_standing`) - `lib.node_registration` decides. Only the store the node's own `config.json` names (beside `data/`, or the default for the default `data/`); a store that does not open refuses with why ([03](./03_app_command_daemon.md#the-gate-what-starts-without-the-nodes-certificate-and-the-warnings-23)) |
+| `dbabrain/db/data_keys.py` (2.4.0.1) | `mcp_node_data_identity`, `mcp_node_data_keys`, `mcp_node_builds` (schema 11): the node's age data identity - made once by `recipient` at `dbabrain mcp register`, sealed with the store's passphrase, re-sealed by a passphrase change; the keyring - each data key a certificate handed the node, kept by its dkid with that certificate after `checked_data_key` opened it with the identity and held it to its dkid (`keep`, `dkids` for the gate, `load` opens every key again into memory - the key itself is never written); and dbabrain.dev's word on the build the node states at each status ask (`record_build_answer`, a row per change; `build_report` for `db.cli node-status`) - recorded only, it decides nothing ([16](./16_mcp_app.md#the-build-and-the-data-key-2401)) |
+| `dbabrain/db/data_signing.py` (2.4.0.1) | no table of its own: the signatures the catalog's writers keep beside each fact a restore acts on (catalog schema 26, seven `*_sig` columns), made with the node's data key opened from the node's store (`signer_here`) - one place that names each fact's fields |
 | every other module | **must not open a connection.** Call a store method. |
 
 **All four now live below the apps.** They did not always: `MetricStore` moved out of `metrics/`, and `SlaStore` and `BackupRestoreHistory` out of their apps on 2026-08-11. A store class inside an app is shared API in a place nothing else may import from, and the cost was concrete — `db/cli.py` composes the schema from all four, so it had to import *up* into `sla` and `backup_restore`, the one standing exception in `tests/tree/test_import_boundaries.py`. Each old path keeps a re-export shim, and no DDL or schema version changed in the move, so a deployed store needed no migration.
@@ -150,13 +153,17 @@ created for you:
 user gives `28P01 password authentication failed`, not "role does not exist". That is deliberate on
 the server's side and it will not tell you which of the two it was, so check both.
 
-The password is never written into `store_config.json`. Put it in `secrets/secret_text.json` as a
-flat `{"REF": "the password"}` entry, encrypt it, and delete the plaintext:
+The password is never written into `store_config.json`. Store it under its ref with `secret-set`, on
+stdin (never on the command line, never in a file):
 
 ```bash
-dbabrain encrypt-secret --key-base64 <passphrase, base64>
+printf '%s' '{"ref": "DBABRAIN_STORE_PASSWORD", "value": "<password>"}' | dbabrain common secret-set -
 python -m dbabrain.common.cli check-secret '{"ref": "DBABRAIN_STORE_PASSWORD"}'
 ```
+
+Not `secrets/secret_text.json` + `encrypt-secret`: that replaces the whole store with the file, and on a
+node built by command (`instance-add`, `secret-set`, `key-request`) the file holds none of those secrets -
+`encrypt-secret` refuses it since 1.5.0 ([`13_common.md`](./13_common.md), *Storing one secret*).
 
 The role also needs rights on the objects it was pointed at — `CONNECT` on the database, and
 **`USAGE` + `CREATE`** on the schema, because `init` issues DDL there. `USAGE` alone is not enough,
@@ -298,8 +305,8 @@ Every one of these was found by running the real thing, not by reading code. The
 | --- | --- | --- |
 | `function strftime(unknown, unknown, unknown) does not exist` | SQLite's **three-argument** `strftime('%Y-…','now','-N days')` inlined in `archive_old_results`. The translator only rewrites the two-argument UTC-now form. | Compute windows in Python (`db.metric_store.cutoff_text`) and bind them. A guard test now fails if the three-argument form reappears in store SQL. |
 | `relation "sqlite_master" does not exist` | SQLite's catalog probed directly to ask "does `metric_results` exist?". | `backend.table_exists()` — portable, uses `information_schema` on PostgreSQL. |
-| `duplicate key value violates unique constraint "reports_new_pkey"` | The store's own table-rebuild migrations copy rows **with their ids**, which does not advance a `GENERATED BY DEFAULT` identity sequence (SQLite's `AUTOINCREMENT` counter does move). | `backend.resync_identity_sequences()` sweeps the schema at the end of `initialize()`. |
-| `relation "telegram_command_messages_new" already exists` — permanent crash loop | The rebuild migrations do `CREATE <t>_new` → copy → drop → rename in **two transactions**. Die in between and the leftover wedges every later startup. | `DROP TABLE IF EXISTS <t>_new` before creating, making the rebuild resumable. |
+| `duplicate key value violates unique constraint "reports_new_pkey"` | The store's own table-rebuild migrations (gone in 2.3: a start never rebuilds a table) copied rows **with their ids**, which does not advance a `GENERATED BY DEFAULT` identity sequence (SQLite's `AUTOINCREMENT` counter does move). | `backend.resync_identity_sequences()` sweeps the schema at the end of `initialize()`. |
+| `relation "telegram_command_messages_new" already exists` — permanent crash loop | The rebuild migrations did `CREATE <t>_new` → copy → drop → rename in **two transactions**. Die in between and the leftover wedges every later startup. | Then: `DROP TABLE IF EXISTS <t>_new` before creating. Since 2.89.92 (2.3) no start rebuilds or drops a table: a table not as built stops the start (`StoreTableNotAsBuilt`). |
 | `column "claimed_at" … does not exist` during migration | `CREATE TABLE IF NOT EXISTS` silently leaves a pre-existing table with the wrong shape — here one a rebuild had recreated from an older column list. | The migration reconciles columns (`ALTER TABLE … ADD COLUMN`) before copying. |
 | `cannot truncate a table referenced in a foreign key constraint` | Re-running the migration when FKs already exist. | Foreign keys are read from `pg_constraint` and dropped before loading — names cannot be reconstructed, because the store's rebuilds leave PostgreSQL-generated ones like `reports_new_report_type_fkey`. |
 | `timed out` mid-`CREATE INDEX` | pg8000's `timeout` is a **socket** timeout on every operation, so `connect_timeout_seconds` silently became a statement timeout. | The socket returns to blocking once connected. |
@@ -323,6 +330,7 @@ Windows are compared against a cutoff computed in Python (`db.metric_store.cutof
 | `verify-migration` | Compares row counts per table between SQLite and PostgreSQL. |
 | `snapshot-sqlite --output PATH` | `VACUUM INTO` copy of the live store — a consistent source for a migration. |
 | `export-sqlite-schema` | Writes the SQLite structure JSON snapshot. |
+| `flow-steps '<json>'` | (2.5.0, 2.2.0.5) The step lists of every backup and restore kind, in the backup catalog: `list`, `show` one kind or step, `set` one step or one kind (its match and whole list) as a new revision, `retire` a step no kind holds or a kind. JSON in (`input_flow_steps`, inline, `@file` or `-`), JSON out (`output_flow_steps`); a write is dry unless `apply`, and says `reason` and `by`. A list that would break a rule is refused by name. `dbabrain/db/flow_steps.py`; see *Schema 23* under the backup catalog. |
 
 `init` and `check` never name a backend — they use whatever `store_config.json` declares, so the same two commands work on both. The same tree, switched only by `backend`, gives the same shape of answer:
 
@@ -360,6 +368,54 @@ statement, and on PostgreSQL the table's size with its indexes, since the host's
 readable from SQL and must be read there (`df`) first. `--apply` runs it `CONCURRENTLY` outside a
 transaction (writes go on), drops and rebuilds an INVALID one, and reads the validity back; exit 1 if it
 is not valid after. The archive's history index stays with `archive-index`, which also lays the view.
+
+`retire-index --name <index> [--apply]` (2.2, ORD 559) is its counterpart: it drops only an index the code
+retired - `index_check.RETIRED`, `{index: (table, why)}`, declared nowhere any more, so no start makes it again.
+On PostgreSQL `DROP INDEX CONCURRENTLY`: a plain DROP waits for every query on the table and holds every write
+behind it. A store without it is told so; `check` names a retired index a store still has (`RETIRED ... drop it
+with retire-index`), not a fault. Retired on 2026-12-16 - none scanned once since the schema was made on 03/12:
+`ix_metric_results_importance` (281 MB; the one query on importance is an OR no plan reads it for),
+`ix_sla_results_policy_id` and `ix_sla_results_status` (63 and 61 MB; `sla_results` is read by `sla_run_id`).
+The same day `ix_metric_results_daily_report_created` (295 MB, read once since 22/10): every read of the flag
+bounds `collected_at` first, and while it stood the reports' marking of a told row was never a HOT update -
+0 of 8 million - and rewrote all ten indexes of `metric_results`.
+
+`widen-catalog-check --name <constraint> [--apply]` (2.3, audit 2026-12-17 F6) is built as `retire-index` is, for the backup
+catalog's CHECKs: only a CHECK the catalog declares by name (`backup_catalog.catalog_checks` - the list CHECKs
+`ck_<table>_<column>` and the added constraints) or the catalog version 1 column CHECK it replaces
+(`<table>_<column>_check`). Without `--apply` it reads: the table, each constraint it would drop with the text the store
+holds, and the CHECK it would add as PostgreSQL writes this version's (the start's own comparison). `--apply` sends the
+DROPs and the ADD in ONE transaction - the table is never without its rule - and reads the result back; a row the
+new CHECK refuses fails the ADD and rolls the whole change back (exit 1). A CHECK already as this version writes it is
+left alone. PostgreSQL only: SQLite cannot change a table constraint in place.
+
+Catalog schema 20 (2026-12-18) is the first to need it: `backup_files.state` takes `damaged` (a stored file its
+server could not read), so the version-1 column CHECK `backup_files_state_check` is replaced by the named
+`ck_backup_files_state` - `widen-catalog-check --name backup_files_state_check --apply` once on each PostgreSQL store;
+the same version adds `damaged_at` and `damaged_why` by `ALTER ... ADD COLUMN`, as every catalog column.
+
+Catalog schema 21 (2.5.0.3) needs it twice, both on `catalog_corrections` (see *Schema 21* below): its `column_name`
+list grows, so the column CHECK `catalog_corrections_column_name_check` (schemas 15 - 20) is replaced by the named
+`ck_catalog_corrections_column_name` - `widen-catalog-check --name catalog_corrections_column_name_check --apply` - and
+`old_value` takes NULL - `widen-catalog-check --name catalog_corrections_old_value_not_null --apply`, a NOT NULL
+(`backup_catalog.RELAXED_COLUMNS`, PostgreSQL 18's own name for it) dropped on its column with
+`ALTER COLUMN ... DROP NOT NULL` and nothing added: a looser rule every row already meets. The start names each in
+turn, the CHECK first; a store made at 21 is built with both.
+
+**Store schema 12 (2.6.0.3) uses it for a table of the store itself**, not of the catalog: `mcp_user_keys.ended_why`
+takes `before_tie`, so its column CHECK `mcp_user_keys_ended_why_check` is replaced by the named
+`ck_mcp_user_keys_ended_why` - `widen-catalog-check --name mcp_user_keys_ended_why_check --apply` once on each
+PostgreSQL store (`store_schema.STORE_WIDENED_CHECKS`, held at the start by `backup_catalog.hold_store_checks`; `db
+store-steps` names it, so `deploy-code` takes it before the switch). A SQLite store made before keeps its column CHECK:
+a key issued before its tie is then refused by that constraint's name, unrecorded. Until both are applied every backup and restore is
+refused (`StoreTableNotAsBuilt`): apply them in the same step as the upgrade, not after it.
+
+`store-steps [--apply]` (2.5) names every step this version's start would stop for, before anything is stopped: each
+table or constraint of the list under *The start never drops, rebuilds or deletes*, what was found and the command that
+takes it. It reads only; exit 0 is none, 3 is some, 1 a step that failed (rolled back, what is left named). `--apply`
+takes them in order, and refuses before the first change when one is for a hand. `deploy-code` runs it in the new image
+beside the running container: on 2026-12-19 two such steps were met after the switch, and every backup was refused for
+13 minutes. `db/store_steps.py` names the modules it asks; a test holds that list to every module whose start refuses.
 
 **Which session is which process** (2.1, G-11). Every PostgreSQL connection of the store names itself
 `<application_name>:<app>:<pid>` - `dbabrain:metrics:2646429` is a metrics pass, the pid its process's (the
@@ -463,11 +519,23 @@ The config mirror initializes `config_sources`, `config_collections`, `config_it
 
 `python -m dbabrain.db.cli init` runs all eight against the active backend, which is the easiest way to create a store from scratch.
 
-**`metric_results.status` is held to the six metric statuses (MetricStore version 5, 2.1.0, 1.530).** A new table has `status NOT NULL` with the CHECK `ck_metric_results_status` (`dbabrain.lib.metric_status.check_sql()`) in its `CREATE TABLE`, SQLite or PostgreSQL. An existing PostgreSQL table - 27 million rows, 19 GB on the estate - gets it from `hold_results_to_the_stored_statuses` without a scan or a long lock: the statuses it holds are read through `ix_metric_results_status` one value at a time (a loose index scan), each one outside the six is rewritten through the same index (`WARN` and `UNKNOWN` to `WARNING`, NULL to `NO_DATA`, any other word to `ERROR`), and the CHECK is added `NOT VALID` - in a savepoint, waiting at most five seconds for the table's lock, so a long report read never queues the inserts behind the `ALTER`. The rewrite comes first because a `NOT VALID` CHECK is still checked on every `UPDATE`, and the daily report marks old rows. When the lock is not had the schema version stays at 4 and the next process tries again. `VALIDATE CONSTRAINT` (a full read, which blocks no writes) is left for a quiet hour: `db validate-constraints --apply` (1.534). An existing SQLite table keeps its shape: SQLite cannot add a constraint to a table. The archive is not held (`docs/04_metrics_engine.md`).
+**`metric_results.status` is held to the six metric statuses (MetricStore version 5, 2.1.0, 1.530).** A new table has `status NOT NULL` with the CHECK `ck_metric_results_status` (`dbabrain.lib.metric_status.check_sql()`) in its `CREATE TABLE`, SQLite or PostgreSQL. An existing PostgreSQL table - 27 million rows, 19 GB on the estate - gets it from `hold_results_to_the_stored_statuses` without a scan or a long lock: the statuses it holds are read through `ix_metric_results_status` one value at a time (a loose index scan), **since 2.3 any one outside the six stops the start** with `StoreTableNotAsBuilt`, naming each word, its rows and the word it would be (audit 2026-12-17 F5 - until 2.3 the start rewrote them itself); the operator rewrites them with `db.cli metric-statuses` (a plan: each word, its rows, what it becomes) then `--apply` (one `UPDATE` per word through the same index - `WARN` and `UNKNOWN` to `WARNING`, NULL to `NO_DATA`, any other word to `ERROR` - in one transaction, answering how many rows each changed), and the next start adds the CHECK `NOT VALID` - in a savepoint, waiting at most five seconds for the table's lock, so a long report read never queues the inserts behind the `ALTER`. The rewrite comes before the CHECK because a `NOT VALID` CHECK is still checked on every `UPDATE`, and the daily report marks old rows. The worker's store has held the CHECK since 2.1.0, so its start reads one row and goes on. When the lock is not had the schema version stays at 4 and the next process tries again. `VALIDATE CONSTRAINT` (a full read, which blocks no writes) is left for a quiet hour: `db validate-constraints --apply` (1.534). An existing SQLite table keeps its shape: SQLite cannot add a constraint to a table. The archive is not held (`docs/04_metrics_engine.md`).
 
 **Before the schema script, `prepare_run_claims` makes an existing store fit to carry the two claim indexes.** `CREATE TABLE IF NOT EXISTS` will not add a column to a table that already exists, and a unique index cannot be built over data that already violates it: every node killed mid-run left a key holding two `running` rows. So the columns are added, the duplicates are **closed rather than deleted** — the newest row of each key keeps running and the older ones become `timeout`, which is what they always were in fact — and the count is returned so the upgrade can say what it did. On a fresh store it finds no tables and does nothing.
 
-On SQLite the store enables WAL mode, `synchronous=NORMAL`, foreign keys and a busy timeout on each connection; on PostgreSQL those pragmas are skipped and `search_path` is set to the configured schema instead. Schema migrations add missing columns and rebuild selected Telegram/report tables when older shapes are found — these are additive and idempotent, and they work on both backends because `PRAGMA table_info` is translated rather than skipped.
+On SQLite the store enables WAL mode, `synchronous=NORMAL`, foreign keys and a busy timeout on each connection; on PostgreSQL those pragmas are skipped and `search_path` is set to the configured schema instead. Schema migrations add missing columns, indexes and constraints — additive and idempotent, on both backends because `PRAGMA table_info` is translated rather than skipped.
+
+**The start never drops, rebuilds or deletes (2.3).** The operator, 2026-12-17, after a 2.89.91 start rebuilt `telegram_command_messages` (copy, `DROP TABLE`, rename) and only another table's foreign key kept its 715 rows: *never drop anything, and the code must never drop or delete on its own.* Every start-up migration that used to drop now reads and refuses with `StoreTableNotAsBuilt` (`db.store_schema`), naming what is missing and what the operator must do; the start's transaction is rolled back, nothing is changed:
+
+| Start-up check | Refused when | The operator's step |
+| --- | --- | --- |
+| `reports`, `telegram_send_messages`, `telegram_command_messages` (`store_schema`, 2.89.92) | the table lacks a column or foreign key this version builds it with | bring the table to `store_schema`'s definition by hand |
+| `repository_keys`, `backup_certificates` (`db.envelope_generations.migrate`) | the table still holds schema 1's UNIQUE (`uq_repository_keys_recipient`, `uq_backup_certificates`) | PostgreSQL: `ALTER TABLE ... DROP CONSTRAINT`; SQLite (cannot drop a table constraint): make the table again from today's `CREATE` with its rows |
+| the three archives on SQLite (`archive_keys.require_keyed_sqlite_archives`) | an archive has no primary key (the plan's counts are in the error) | `db.cli archive-keys`, then `--apply` |
+| the backup catalog's named CHECKs on PostgreSQL (`backup_catalog._migrate`) | version 1's column CHECK is still there, or a named CHECK says something other than this version's (a list that grew: a new file type, a new run action) | `db.cli widen-catalog-check --name <the constraint named>` (both texts), then `--apply` (drops it and adds this version's in one transaction); or drop it by hand - the next start adds this version's |
+| `metric_results.status` on PostgreSQL (`metric_store.hold_results_to_the_stored_statuses`) | the table holds a status word outside the six and has no `ck_metric_results_status` yet | `db.cli metric-statuses`, then `--apply`; the next start adds the CHECK |
+
+`audits/20261217_audit_automatic_drop_and_delete.md` is the inventory of every drop and delete in the code, what triggers it, and which were kept and why.
 
 Each store class takes either a path or a config:
 
@@ -515,6 +583,13 @@ The path form is deliberate: ~20 call sites in `dbabrain/` and the whole test su
 | `restore_run_files` | Backup Restore App | One row per file a run copied: both `server_id`s, file name and type, the checksums before and after the copy, the verdict, the virus scan of the copy (0.34.0). |
 | `copy_attempts` | Backup Restore App | One row per copy attempt of one file, with the hash it produced (0.34.0). |
 | `restore_chain_files` | Backup Restore App | One row per backup file a restore **applied**, in the order it applied them: the database it holds, the name it was restored as, the step, the backup file it is, and what came of it - `planned` before the first step, then `applied`, `skipped` (a log SQL Server refused that the restore passed over and still reached its end, the reason kept) or `failed` (0.39.0). |
+| `run_corrections` | Backup Restore App (`catalog-correct-run`) | One row per correction of a run row's column - `backup_runs.ended_at` or `restore_runs.phase` - with the value it held, the one it holds, what in the store proves it, who and why (2.5.0, catalog schema 22). |
+| `flow_steps` | Runtime Store (the start's seed load, `db flow-steps`) | One row per revision of a step of a backup or a restore (2.5.0, catalog schema 23): its unique `code`, `name`, the `step_function` that does it, `recoverable` (yes, no, by_correction), `recovered_by`, `why_not_recoverable`, `off_by_json` (the entry's fields that switch it off), `written_by` (`seed:<revision>` or `command:<who>`). Soft-deleted, never deleted. `dbabrain/db/flow_steps.py` |
+| `flow_kinds` | Runtime Store (seed, `db flow-steps`) | One row per revision of a kind of backup or restore (`backup.sqlserver.full`, `restore.oracle.imp`): `app`, `engine`, a backup kind's `level`, `description`. |
+| `flow_kind_match` | Runtime Store (seed, `db flow-steps`) | The fields an entry must hold, every one, to be of a kind (`db_type`, a backup job's `level`, `action`, `oracle_backup_method`, `oracle_restore_method`) - never a job's name (seed revision 2, Q10). |
+| `flow_kind_steps` | Runtime Store (seed, `db flow-steps`) | A kind's list: each step at its number, from 0 (the plan). One step attached to many kinds. |
+| `run_steps` | Backup Restore App | One row per step of one backup or restore run, copied from its kind's list when the run starts (its code, name and number beside the key, so a later revision never changes it): `state` (planned, running, done, failed, off, recovered, abandoned), `recoverable`, the config field that switched it off, its plan and its result, when, and the later run that carried it on. |
+| `flow_seed_loads` | Runtime Store (the start) | One row per revision of the packaged seed the start wrote, with what it wrote and each operator's row it replaced. |
 | `sla_runs` | SLA/SLO App | One row per SLA validation run (per-status counts and window end). |
 | `sla_results` | SLA/SLO App | One row per policy **per instance**: SLI, SLO, error budget, and status. |
 | `config_sources` | Runtime Store / Web Host | One row per synced `data/*.json` file, with the app that owns it. |
@@ -526,6 +601,9 @@ The path form is deliberate: ~20 call sites in `dbabrain/` and the whole test su
 | `web_login_attempts` | Web Host | Every login attempt, successful or not, with the reason, IP and user agent. |
 | `app_command_requests` | Web Host / App Command Daemon | "Run now" requests. The console writes them; the daemon starts the command and links the run back. |
 | `app_command_requests_history` | Web Host / App Command Daemon | Requests whose run has aged out of `job_runs`. Moved with it, in the same transaction — the foreign key is what makes the order matter. **Created by the sweep when it is missing**: `RunRequestStore` builds it only when the console runs, so every store upgraded from an earlier build had the requests table and no archive, and the sweep went on failing. Created once before the first batch, never inside one — `executescript` commits, and copy+delete being one transaction is what stops a row being archived twice. |
+| `mcp_roles`, `mcp_users` | MCP (the admin's commands) | The MCP users and roles (2.3.0.1, schema 8) - the store is their only home, no file. A user's level, roles, grants, allowed apps, `tunnel_key_seconds` (NULL = the node's default), `active`; never its email. Soft-deleted, never deleted. See *MCP users and every MCP request* below. |
+| `mcp_user_accounts`, `mcp_user_invites`, `mcp_user_clients`, `mcp_user_keys` | MCP | A user's tie to one email at a time, the invites a person redeems to tie their own sign-in, the client_ids each tie may call from (schema 13), and each user's tunnel keys (one live per tie and app). Kept for ever. |
+| `mcp_requests`, `mcp_unknown_account_frames`, `mcp_user_changes` | MCP | Every MCP request, written before its verdict and completed after; the frames of an email that is no user's; every change of a user, role, tie or invite. Kept for ever. |
 
 ### The archives' keys - `db.cli archive-keys` (0.24.0)
 
@@ -552,12 +630,22 @@ python -m dbabrain.db.cli archive-keys --apply        # keys every table the rep
 
 Each table answers `keyed` (nothing to do), `ready`, `blocked` (a missing id, or an id held by rows that
 differ - left alone, named, exit 1) or, with `--apply`, `keyed-now`. An id held twice by the same row (an
-archive pass run again; the estate's archives held 544 and 9232) is kept once and the key goes on.
+archive pass run again; the estate's archives held 544 and 9232) is kept once in the table and the key goes on.
+
+**Nothing is deleted by it** (2.3, audit 2026-12-17 F3; the operator: *the code never drops or deletes by
+itself*). The extra copies of an id are **moved** into a table made for them, `<table>_same_rows_<UTC stamp>`; on
+SQLite the table as it was is **kept** as `<table>_before_key_<UTC stamp>` (only its indexes move to the keyed
+table - an index holds no row, and its name is the one the keyed table takes). The plan names both under each
+`ready` table's `keeps`; `--apply` answers them under `kept` with their row counts and says them in its message.
+They stay until the operator removes them by hand (`DROP TABLE <name>` once nothing is wanted from them).
+`migrate-types --apply` keys the PostgreSQL archives the same way (its plan's `keys` names the kept tables).
 
 **2.0.0: no store is left keyless** (the operator, 2026-12-03: *every table has a primary key, SQLite and
-PostgreSQL*). A SQLite store keys its archives itself when it is initialized - one node's file, rebuilt in
-seconds; a PostgreSQL store is keyed by `db migrate-types` (in place, after the types; `--into` makes every
-table keyed from the start). `archive-keys` stays for a store that answered `blocked`. On PostgreSQL the key is added where the
+PostgreSQL*). A PostgreSQL store is keyed by `db migrate-types` (in place, after the types; `--into` makes every
+table keyed from the start). From 2.0.0 a SQLite store keyed its archives itself when it was initialized; **from
+2.3 its start only reads the plan** and stops with `StoreTableNotAsBuilt` on an archive without its key - keying
+is a rebuild (rename, copy) and a move of the rows an id holds twice, so it is `archive-keys --apply`, run by
+the operator - which keeps the old copy and the moved rows (above). On PostgreSQL the key is added where the
 table stands; a SQLite table is rebuilt from the new declaration and its indexes re-made (in SQLite's
 legacy rename, so `metric_results_all` keeps reading the archive by its name).
 
@@ -666,7 +754,7 @@ High-use indexes include:
 
 - `ix_job_runs_job_code_created_at`, `ix_job_runs_status_created_at`
 - `ix_sql_runs_run_key_created_at`, `ix_sql_runs_sql_code_created_at`, `ix_sql_runs_status_created_at`
-- `ix_metric_results_target_metric_collected`, `ix_metric_results_collected_at`, `ix_metric_results_status`, `ix_metric_results_daily_report_created`
+- `ix_metric_results_target_metric_collected`, `ix_metric_results_collected_at`, `ix_metric_results_status` (`ix_metric_results_daily_report_created` retired 2.2)
 - `ux_target_health_run_target`, `ix_target_health_status`, `ix_target_health_collected_at`
 - `ix_reports_status_created`, `ix_reports_code_created`, `ix_report_send_state_updated`
 - `ix_telegram_send_messages_status_created`, `ix_telegram_command_messages_status_date`
@@ -692,7 +780,7 @@ samples and the generated `database-inventory.json`.
 
 Each file becomes:
 
-- one `config_items` row per record in a declared collection (`metric_code`, `group_id`,
+- one `config_items` row per record in a declared collection (`metric_code`, `group_id`, a server page's card by its `key`,
   `sql_id`+`target_no`, …), and
 - one `__document__` row holding everything the file has that is not a keyed record — the scalars,
   the `notes` arrays, the nested policy objects.
@@ -842,6 +930,13 @@ restore or a copy-only run used, with its checksum, so every run is verified (th
 | `restore_run_files` | file a run copied | PK `run_file_id`; FK to `restore_runs` and `backup_files`; UNIQUE `(restore_run_id, source_path)` |
 | `copy_attempts` | copy attempt of one file | PK `attempt_id`; FK to `restore_run_files`; UNIQUE `(run_file_id, attempt_no)` |
 | `restore_chain_files` | file a restore applied (0.39.0, schema 8; `skipped` and the named result CHECK, schema 9) | PK `chain_file_id`; FK to `restore_runs` and `backup_files`; UNIQUE `(restore_run_id, position)` |
+| `run_corrections` | correction of a run row's column (2.5.0, schema 22) | PK `run_correction_id`; FK to `backup_runs` and `restore_runs`, exactly one set (`ck_run_corrections_one_run`); the column held to its table's (`ck_run_corrections_column`) |
+| `flow_steps` | revision of a step (2.5.0, schema 23) | PK `flow_step_id`; **partial** UNIQUE `(code) WHERE deleted_at IS NULL`; `ck_flow_steps_why` - `why_not_recoverable` said exactly where `recoverable` is no |
+| `flow_kinds` | revision of a kind (schema 23) | PK `flow_kind_id`; **partial** UNIQUE `(code) WHERE deleted_at IS NULL`; `ck_flow_kinds_level` - a backup kind has a level, a restore kind none |
+| `flow_kind_match` | field a kind matches (schema 23) | PK `flow_kind_match_id`; FK to `flow_kinds`; **partial** UNIQUE `(flow_kind_id, field)` among the live rows |
+| `flow_kind_steps` | step of a kind at its number (schema 23) | PK `flow_kind_step_id`; FK to `flow_kinds` and `flow_steps`; **partial** UNIQUE `(flow_kind_id, number)` and `(flow_kind_id, flow_step_id)` among the live rows |
+| `run_steps` | step of one run (schema 23) | PK `run_step_id`; FK to `flow_kind_steps`, `backup_runs`, `restore_runs` (its run, the offload run that carried it, the run that recovered it); exactly one run (`ck_run_steps_one_run`); UNIQUE `(backup_run_id, number)`, `(restore_run_id, number)`; `off_field` set exactly where `state` is off |
+| `flow_seed_loads` | revision of the seed written (schema 23) | PK `flow_seed_load_id`; UNIQUE `(revision)` |
 
 What the shape guarantees:
 
@@ -854,6 +949,18 @@ What the shape guarantees:
   verdict says it could not be hashed. A writer cannot forget these - the `CHECK`s hold them.
 - **One list per word.** `file_type`, the verdicts, the check results, the virus-scan status: each a
   list in `dbabrain/lib/integrity.py`, and the `CHECK`s are built from those lists.
+- **A run never ends before it starts** (2.5.0, 2.2.0.13). `backup_runs` 25517 and 1378 were stored ending 43 s
+  and 22 s before they started: both moments were the worker's wall clock, read twice, and the worker host's clock is
+  set back about a minute every day at ~12:00Z. A run dbabrain runs reads the wall clock once, at its start, and
+  its end is that start plus its length on `time.monotonic()` (`lib/run_clock.py`): the backup's claim hands the
+  run its clock; the catalog holds the clock of each `backup_runs` / `restore_runs` row it started in this process
+  (a restore, a copy-only, an offload), and `set_restore_run(end=True)` / `finish_backup_run` end it on that clock.
+  Every writer of an end - `record_backup`, `finish_backup_run`, `set_restore_run`, the sweep's
+  `close_ended_restore_run` - refuses an end before the row's start by name, before it reaches the store. **Not
+  held by the database**: a `CHECK (ended_at IS NULL OR ended_at >= started_at)` on the run tables would need a
+  schema step on the live PostgreSQL store, the operator's call; `job_runs` has the same hazard in every writer
+  that reads the wall clock for `finished_at` (the backup run's own row and a restore's step-11 row are on the
+  run's clock now).
 - **The first checksum is never updated** (the operator, 2026-10-29: *backup, restore*). A backup
   file's `checksum_after_backup`, and a copied file's `checksum_after_backup`,
   `checksum_source_before_copy`, `checksum_target_before_copy` and `checksum_target_after_copy`,
@@ -895,9 +1002,15 @@ What the shape guarantees:
   repository`. It never moves the source's own `on_disk` / `checksum_matches` / `state`. A proven
   copy's size equals its source's (`ck_restore_run_files_size`, 1.245).
 - **Schema versions 2 and 3 are reached in place** (`_migrate`). The new columns are added where
-  missing. On PostgreSQL the list CHECKs on `restore_runs.action`, `backup_file_checks.checked_by` /
-  `location` and `backup_files.offload_state` are named ones (`ck_<table>_<column>`), dropped and
-  added again with today's lists, and so is every added rule - the size rule `NOT VALID`. SQLite
+  missing. On PostgreSQL the list CHECKs (`WIDENED_CHECKS`: `restore_runs.action`,
+  `backup_file_checks.checked_by` / `location`, `backup_files.offload_state`, every `file_type` ...) are
+  named ones (`ck_<table>_<column>`), declared by that name in the `CREATE TABLE` (2.3 - before, a new
+  table's `file_type` carried a column CHECK the start then dropped), and so is every added rule - the
+  size rule `NOT VALID`. **A CHECK is never dropped (2.3):** one a table lacks is added; one it holds is
+  compared with this version's, as PostgreSQL writes it (`pg_get_constraintdef` of the same text added
+  to a temporary copy of the table's shape, in a savepoint rolled back), `NOT VALID` aside; one that
+  says something else, or version 1's backend-named column CHECK (`<table>_<column>_check`), stops the
+  start with `StoreTableNotAsBuilt` naming both texts - a list that grows is changed by hand. SQLite
   cannot alter a constraint, so it gets the columns only.
 - **Schema version 4** (0.35.0, 1.248): `restore_runs.tier` (`daily` / `weekly` / `monthly` / NULL),
   the drill's tier recorded per run, added in place (`RUN_COLUMNS`). The reports judge a drill by it
@@ -959,19 +1072,106 @@ too*): `backup_files.chain_first`, `chain_last`, `chain_checkpoint`, `chain_base
 | `chain_base` | `database_backup_lsn` | - | - |
 | `chain_diff_base` | `differential_base_lsn` | incremental: its parent's earliest start (`INCREMENTAL FROM LSN`) | level 1: min datafile `incremental_change#` |
 | `chain_timeline` | - | base: its last WAL-Ranges timeline; WAL: the name's | `resetlogs_change#` |
+| `chain_sequence_first` | - | - | archivelog set: min `sequence#` (schema 24) |
+| `chain_sequence_last` | - | - | archivelog set: max `sequence#` (schema 24) |
+
+**Schema 24 (2.6.0.4).** `chain_sequence_first` / `chain_sequence_last`: an Oracle archivelog set's sequences, which
+join it to the next log of its thread (`chain_base`) - an SCN may jump between two logs of a thread, which Oracle
+allows, and joined by SCN the RAC source's eleven such logs of 2026-12-19 read as missing. A set with no sequence has
+no place in a chain, as one with no range; `catalog-chain-coordinates` asks the source for the sets catalogued
+before, while it keeps their record (`control_file_record_keep_time`, 7 days there).
+
+**Schema 25 (2.6.0.4).** `backup_runs.redo_threads_json` (the declared `output_redo_threads_record`): each redo
+thread's state as an Oracle source stated it right after the run (`V$THREAD`: status, last redo sequence and SCN), or
+why it could not be asked. A thread `CLOSED` then, whose logs the chain walked to its last sequence, holds back no
+moment of the chain up to when it was read (`lib.chain_coordinates.closed_until`) - with one RAC node off, every
+later moment was refused. Nullable, added by the start; a run before it states no thread, and every thread is then
+read as open.
+
+**Schema 26 (2.4.0.1, layer 2).** A signature beside each fact a restore, a prune or a release acts on, made with
+the node's data key (`db.data_signing`): `backup_files.row_sig` (the row as written and its `row_hash`), `late_sig`
+(a late first checksum), `offload_sig` (where the repository copy is, the source's release),
+`restore_run_files.proof_sig` (a proven copy), `backup_runs.chain_sig` (the RMAN chain), `catalog_corrections.sig`,
+`restore_runs.plan_sig` (the ordered chain a restore applies). `VARCHAR(200) NULL`, added by the start; each written in
+its fact's own transaction, over the values read back from the store. Beside the row hash, not in it:
+`catalog-verify-chain` still needs no key. Rows written before it carry none.
+
+**Schema 27 (2.4.0.1, phase 2.4).** `data_signing_runs` - the one run that signed the rows written before 26
+(`one_run` unique: once per node; `dkid`, `started_at`, `ended_at`, `snapshot_json` the highest id of each table it
+read, `counts_json` per kind signed / as found / refused / already, `by_whom`, `app_version`) - and
+`data_signing_refusals` (`signing_run_id` FK, `table_name`, `row_id` unique per table, `why`): a row refused then reads
+`refused_at_migration` for ever. Written by `BackupCatalogStore.sign_existing` (`backup_restore catalog-sign-existing`).
 
 **Decimal digits, compared as integers by the reader** - not `NUMERIC`: SQL Server's LSN is `numeric(25,0)`,
 wider than a 64-bit integer, and the store's `NUMERIC` is SQLite's `REAL` and a float when PostgreSQL's is read
 back (`db.backend`), which drops an LSN's last digits. A PostgreSQL `X/Y` LSN is stored as its 64-bit position.
 NULL is *not known* - every row catalogued before schema 17, and a file its engine gave none for (a controlfile
-piece, an archivelog set of two redo threads, a `.backup` / `.history` file); the restore page reads such a
-file's chain by the catalog's order, as before. Written when the file is catalogued - from the backup script's
+piece, an archivelog set of two redo threads, a `.backup` / `.history` file): such a row has no place in a chain -
+a chain that needs it stops there and names it until `catalog-chain-coordinates` fills it (2.5.0.1; never read by
+the order the backups ended in). Written when the file is catalogued - from the backup script's
 receipt (`chain=`, PostgreSQL's `wal_ranges=`; a WAL segment's from its name and size) or, right after the run,
 from the source through `run-sql` - and by `catalog-chain-coordinates` for older rows
 ([`08_backup_restore_app.md`](./08_backup_restore_app.md#chain-coordinates-catalog-chain-coordinates-1570)).
 `fill_chain_coordinates` writes a column only where it is NULL: a coordinate is never rewritten. Not in a row's
 hash (`CHAIN_FIELDS`): an older row filled later still verifies. Additive: a store of schema 16 gains the six
 columns on its next initialize (`RUN_COLUMNS`).
+
+**Schema 21 (2.5.0.3).** `catalog_corrections` records a file's **`backup_started_at` / `backup_ended_at` given
+later** to a row written without them - from the source's own record (SQL Server's `msdb.dbo.backupset`, in UTC by
+that backup's `time_zone`), by `catalog-chain-coordinates` or the read after a run
+([`08_backup_restore_app.md`](./08_backup_restore_app.md#chain-coordinates-catalog-chain-coordinates-1570)). Both
+are in the row hash (`CHAIN_FIELDS`), so a fill without a record would read as tampering: `column_name` takes
+`file_type`, `backup_started_at`, `backup_ended_at` (`CORRECTED_COLUMNS`; `catalog-correct` still changes the type
+only - `CORRECTABLE_COLUMNS`), its list CHECK by a name of ours (`ck_catalog_corrections_column_name`, `WIDENED_CHECKS`),
+and `old_value` is NULL for such a row - the value it was written with, which `catalog-verify-chain` hashes it with
+(`_first_values`, `_as_written`). Written by `BackupCatalogStore.correct_backup_times` only where the row holds none:
+a moment written is never changed. Files catalogued from what was found on their server since (`catalog-backfill`, a
+dead run's adopted files) are asked of their source first and written with their moments - nothing to correct.
+
+The migration changes no stored rule by itself (2.3). **PostgreSQL**: a store made before holds the column CHECK
+`catalog_corrections_column_name_check` and `old_value` NOT NULL; its start stops at each in turn, naming
+`db.cli widen-catalog-check --name catalog_corrections_column_name_check` and then `--name
+catalog_corrections_old_value_not_null` (each `--apply` once; see *widen-catalog-check* above). No table is rebuilt
+and no column type changes, so `db migrate-types` reads the store as before. **SQLite**: a catalog made before keeps
+its `catalog_corrections` as it was made - SQLite cannot change a table's rules in place and dbabrain does not rebuild
+a table - and records version 21; there a moment is not written and the answer says why
+(`time_corrections_refused`), while a `file_type` correction works as before.
+
+**Schema 22 (2.5.0, 2.2.0.11 / 2.2.0.13).** `run_corrections` - one row per correction of a **run row**'s column by
+`catalog-correct-run` ([`08_backup_restore_app.md`](./08_backup_restore_app.md#correcting-a-run-rows-record-catalog-correct-run-250)):
+the run (`backup_run_id` or `restore_run_id`, exactly one, each a foreign key), `column_name`, the value the row held
+(`old_value`) and the one it holds after (`new_value`), `proof` - what in the store proves the new value, the rows and
+the values it was read from - `tables_changed`, `reason`, `corrected_by`, `app_version`, `corrected_at`. A table of
+its own beside `catalog_corrections`, not more columns on it: a run row is no backup file - it has no `file_id`, no
+row hash - and making `catalog_corrections.file_id` nullable and widening its column list would have been two more
+operator steps for nothing. The corrected run row holds the new value, so every page and report reads it there, as
+a corrected `file_type` is read off its row; `run_corrections` keeps what it held. Two columns only
+(`RUN_CORRECTABLE`): `backup_runs.ended_at` and `restore_runs.phase`, held by `ck_run_corrections_column`.
+**Additive**: a new table the start makes whole on both backends (`CREATE TABLE IF NOT EXISTS`) - no stored rule
+changes, so no `widen-catalog-check` step comes with it; a store of schema 21 gains it on its next initialize.
+
+**Schema 23 (2.5.0, 2.2.0.5).** The step lists of every backup and restore, one per kind, as rows of the store - the
+plan is [`audits/20261217_plan_backup_restore_steps_in_the_store.md`](../audits/20261217_plan_backup_restore_steps_in_the_store.md).
+Six new tables (`flow_steps`, `flow_kinds`, `flow_kind_match`, `flow_kind_steps`, `run_steps`, `flow_seed_loads`,
+above), each with its keys in full on both backends; a revision soft-deletes the row it replaces, so a code, a
+kind's number and a kind's step are unique among the live rows (partial unique indexes). **Where the first rows come
+from:** the packaged seed `dbabrain/db/catalogue/flow_steps_seed.json` (its model `flow_steps_seed`), written by the
+start when the store holds an older revision - its revision is kept in `schema_meta` as `FlowStepsSeed`, beside the
+catalog's own version, and each load is a `flow_seed_loads` row. Between versions **the store is the authority**:
+`db flow-steps` lists, shows, sets (a step, or a kind with its match and its whole list, as a new revision) and
+retires (a step no kind holds, or a kind), each write dry unless `apply`, saying who and why. A list that would
+break a rule - a number twice in a kind, a gap, a step twice in a kind, a code two steps hold, a function the
+reference does not list, step 0 not the plan - is refused by name and nothing is written. **A new version's list is
+followed** (the operator, 2026-12-17): a seed of a newer revision is written over the kinds and steps it names, and
+each operator's row it replaces is named in its load's `replaced_json`. **Additive**: six new tables the start makes
+whole (`CREATE TABLE IF NOT EXISTS`), then the seed's rows; no table that was there changes, so no operator step
+comes with it. A run made before has no `run_steps`, and none is invented. A later backup's recover step reads
+`flow_steps.open_backup_steps`: the `run_steps` of earlier runs of one level on one server that `failed` and are
+`recoverable: yes`, oldest first - by the server and the run's level, never by an entry's name. **Seed revision 2**
+(S5, Q10): a backup kind matches a job's stated `level`, not its `job` name. **A backup's run** opens its
+`backup_runs` row `RUNNING` at step 0 and writes its `run_steps` there; the row is filled whole at its end
+(`record_backup`'s `backup_run_id`), or by the adoption of a run that died (`open_backup_run`), and
+`job_runs_catalogued` counts only a written row.
 
 ## AI Assistant (`ai_*`) - 0.34.0
 
@@ -1014,6 +1214,83 @@ FROM ai_web_questions q LEFT JOIN ai_requests r ON r.ai_request_id = q.ai_reques
 WHERE q.asked_at >= '2026-12-07T00:00:00Z' ORDER BY q.ai_web_question_id DESC;
 ```
 
+## MCP users and every MCP request (`mcp_*`) - schema 8, 2.3.0.1; the node's registration - schema 9; dbabrain.dev's request id - schema 10; the data keys and the build - schema 11
+
+The operator, 2026-12-17: *each time dbabrain receives an MCP request it must store the whole request ... after it
+runs, store its result too; each request with a primary key entirely its own, a foreign key to the users table* -
+and *never delete*. The same day: the users and roles live in the store, written only by the admin's commands. The
+plan is `audits/20261217_plan_mcp_users_levels_grants.md` (2.4-2.6a). `DbaBrainStore.initialize` makes the eight
+tables from `store_schema.MCP_SCHEMA_SQL` (`mcp_schema_sql(backend)`); everything that writes them is
+`dbabrain/db/mcp_requests.py`.
+
+**Migration.** `SCHEMA_VERSION` 7 -> 8 (`DbaBrainStore`'s rows `SCHEMA_OWNER` and `SCHEMA_ROW` in `schema_meta`). The tables are new and made by
+`CREATE ... IF NOT EXISTS`, so an existing PostgreSQL store gets them from its own `initialize` the first time a
+process of this version finds the marker at 7 - under the schema lock, no rewrite of any table, no step by hand.
+`db.cli init` does the same at once. **Schema 9** (2.3, the operator 2026-12-17: *one place, not two*) adds
+`mcp_node_registration` the same way - a new table, `CREATE ... IF NOT EXISTS`, nothing rewritten - and nothing moves
+into it: what earlier 2.3 candidates kept as refs of the secret file is not read (no fallback); a node linked before
+relinks (`dbabrain mcp connect --relink`) and registers again. **Schema 10** (2.3, the operator 2026-12-17: *store both
+ids in both places*) adds **`relay_request_id`** to `mcp_requests` and `mcp_unknown_account_frames` - dbabrain.dev's
+`DBB_REQUESTS.request_id` of a relayed call, read from the frame's verified pass (`lib.frame_pass`), never from
+anything unsigned: `VARCHAR(36) NULL`, CHECK 36 characters when present, an index on each. `ALTER TABLE ... ADD COLUMN`
+on SQLite and PostgreSQL alike (`store_schema.add_relay_request_columns`, asked through `PRAGMA table_info`, which
+PostgreSQL reads from its catalog): nothing is rebuilt or copied, and every row before keeps `NULL`. A new store gets
+the column the same way, after `MCP_SCHEMA_SQL`, so it has one definition. **`NULL` is also every local call's**
+(stdio): it came through no dbabrain.dev request. dbabrain.dev keeps the other way round - the frame's id and this
+row's `request_id` on its `DBB_REQUESTS` row ([16](./16_mcp_app.md#both-ids-of-a-relayed-call-in-both-places-oracle0005-store-schema-10)).
+**Schema 11** (2.4.0.1, the operator 2026-12-18: *every registered node gets its data key*; *record the build only*)
+adds three tables the same way - `CREATE ... IF NOT EXISTS`, nothing rebuilt, no row of an earlier table touched:
+`mcp_node_data_identity`, `mcp_node_data_keys` and `mcp_node_builds` (`dbabrain/db/data_keys.py`). Tables of their
+own, not fields of the registration's envelope: `db.node_certificate` refuses a field it does not know, so a new one
+there would stop an older process sharing the store.
+
+| Table | Key | Rules the store holds itself |
+| --- | --- | --- |
+| `mcp_node_registration` | `registration_id` | (schema 9) FK `node_id` -> `mcp_node_identity`; one envelope `state_envelope` (valid JSON, sealed with the store's passphrase - PBKDF2-SHA256 + Fernet, as `repository_keys` and `backup_certificates`) holding the node token, linked account, server record, certificate, signed status and N; `state_version >= 1`, raised by each write, which is made only over the version it read; one ACTIVE row per `node_id` (partial unique index); `retired_at` / `retired_reason` set together, `replaced_by` FK to its own table - a passphrase change re-seals it as a new row and retires the old one (`db.envelope_generations`, `dbabrain control rotate-passphrase`). Its own table rather than columns of `mcp_node_identity`: that row is made once and never changes, and a re-seal is a new row |
+| `mcp_node_data_identity` | `identity_id` | (schema 11) FK `node_id` -> `mcp_node_identity`; `recipient` the `age1...` public half (62 characters); `identity_envelope` the `AGE-SECRET-KEY-1...` sealed with the store's passphrase, as `mcp_node_registration`'s; one ACTIVE row per `node_id` (partial unique index); `retired_at` / `retired_reason` together, `replaced_by` FK to its own table - a passphrase change re-seals it as a new row (`db.passphrase_rotation`); kept across a relink |
+| `mcp_node_data_keys` | `dkid` | (schema 11) FK `node_id`; `cert_id` UNIQUE; `certificate` - the `dbbr1` as received, which carries the key wrapped to the node and is its own proof; `recipient`; `received_at`. Never deleted: a key from before a rotation or a relink still verifies what it signed |
+| `mcp_node_builds` | `build_record_id` | (schema 11) FK `node_id`; `build_digest` (64), `stated_version`, `state` NULL or release / changed / unknown_version, `why` (required when there is no state), `answer_json` - dbabrain.dev's word as received; a row when the word changes, not per ask |
+| `mcp_roles` | `role_id` | `grants_json` valid JSON; soft delete (`deleted_at`) |
+| `mcp_users` | `user_id` | `level >= 0` (the top, `admin_level`, is checked by `lib` before a write); `roles_json`, `grants_json`, `allowed_apps_json` valid JSON; `tunnel_key_seconds` NULL or >= 1; soft delete. No email column |
+| `mcp_user_changes` | `change_id` (uuid) | `object` in user / role / tie / invite; `changed_by` NOT NULL; `before_json` / `after_json`. One row per write, in the write's own transaction |
+| `mcp_user_accounts` | `binding_id` (uuid) | FK `user_id` -> `mcp_users`; UNIQUE (`account`) and UNIQUE (`user_id`) WHERE `unbound_at IS NULL` - one live tie per email and per user; `unbound_at`/`unbound_by` set together, never before `bound_at` |
+| `mcp_user_invites` | `invite_id` (uuid) | FK `user_id`; UNIQUE `token_sha256` (64 hex - never the token); FK (`binding_id`, `user_id`) -> the tie it made; redeemed fields all set or all NULL; never both redeemed and revoked |
+| `mcp_user_clients` | (`binding_id`, `oauth_client_id`) | (schema 13, ORD 568) FK `binding_id` -> `mcp_user_accounts`; `allowed_at`/`allowed_by` NOT NULL; `revoked_at`/`revoked_by` set together. A key of a client_id not listed and live here is refused |
+| `mcp_user_keys` | `key_id` (the Worker's id) | FK `binding_id`; UNIQUE (`binding_id`, `oauth_client_id`) WHERE `ended_at IS NULL` - one live key per user and app; `ended_why` in expired / rotated / revoked / too_long / before_tie (`ck_mcp_user_keys_ended_why`, schema 12); `expires_at <= issued_at + lifetime_seconds` unless `too_long` |
+| `mcp_requests` | `request_id` (uuid) | FK `user_id` NOT NULL; FK (`binding_id`, `user_id`) -> the tie that held; FK `key_id`, NULL only when `via = 'local'`; `status` in received / running / done / failed / refused / interrupted; `verdict` pending / allowed / `refused_*`, and `refused` exactly when the verdict is a refusal; only `allowed` runs; `frame_id` and (schema 10) `relay_request_id` - the frame's id and dbabrain.dev's request id, from the pass, NULL for a local call |
+| `mcp_unknown_account_frames` | `frame_key` (uuid) | the frame of an email that is no user's - no user, so no FK; `verdict` `refused_*`; `frame_id`, `relay_request_id` as above |
+
+Indexes on `mcp_requests`: `(user_id, received_at)`, `(received_at)`, `(verdict) WHERE verdict <> 'allowed'`,
+`(frame_id)` (a frame id seen twice is kept twice: the replay shows, the store does not refuse it), `(host_name)
+WHERE status IN ('received', 'running')`, `(relay_request_id)` (schema 10; and on `mcp_unknown_account_frames`).
+
+**What differs from the plan, and why.** A document column is `JSON`, as every store document is (not `jsonb`), and
+`server_ids` is a JSON list, not `text[]` (SQLite has no arrays). A uuid is `VARCHAR(36)`. `job_run_id` has no
+foreign key: `job_runs` rows move to `job_runs_history`, and a key would stop that sweep (`store_keys`). `frame_id`
+is indexed, not UNIQUE per day (above). A key stated longer than its lifetime is recorded, ended `too_long`, so the
+request that came with it can name it. The key-lifetime CHECK is the one statement written per backend: PostgreSQL
+compares epochs, SQLite Julian days (to within a millisecond); `key_seen` holds it exactly before any write.
+
+**The flow.** `request_received` writes the row (`received`, verdict `pending`) before anything is decided, with
+the tie that holds now and the request after the node's redactor - a value of a secret-shaped field
+(`lib.mcp_tools.secrets_carried`) is stored `[redacted]` whatever the caller sent. A row that cannot be written raises
+`McpRequestNotStored`, and the call is refused. Then `request_verdict` (once), `request_running`, `request_finished`
+(`finished_at`, `duration_ms`, the whole answer as sent and its length). `close_interrupted` closes this host's rows
+left `received` / `running` - only this host's: master and worker share one store.
+
+**Ties.** A live tie ends only by a redeemed invite of that user or the explicit `account_untie` - and with the user
+on `user_remove` (which also revokes its open invites); every tie that ends revokes its live keys. `tie_account` ties
+only a user tied to no email: a user already tied is refused (`already_tied`) until it is untied. Making,
+revoking or letting an invite end, or a refused redemption, never touches it. A moment that would end a tie before it
+began (the worker's clock steps back a minute a day) ends it at its `bound_at`.
+
+**Read.** `users_and_roles` answers every live role and user with its live `account`; `users_version` is the row count
+of `mcp_user_changes` (it only grows), so a node re-reads only when it moves. `read-store` reads every `mcp_*` table
+(none is in `store_blocked_tables`) and marks its answer untrusted, as every `store-query`. **Nothing deletes a row of
+the eight tables** - `tests/db/test_the_mcp_users_table.py` fails on any `DELETE` / `TRUNCATE` of them in `dbabrain/`
+(nor of `mcp_node_identity` / `mcp_node_registration` / `mcp_node_data_identity` / `mcp_node_data_keys` /
+`mcp_node_builds`, which are in `MCP_TABLES` too).
+
 ## The store read back for a person (`db.cli`)
 
 Three `db.cli` commands answer from the store for a person or a report, and the modules behind
@@ -1023,9 +1300,9 @@ under rules R03 - *`db` does not import `common` either*; they import only `lib`
 
 | Module | Responsibility | Key public API |
 | --- | --- | --- |
-| `index_check.py` | (2.1, G-08, G-10) The indexes the store's code declares - read from the `CREATE INDEX` statements of this package - against the live ones; `db.cli check` prints and exits 1 on a missing or INVALID index, `db.cli build-index` builds one with its declared statement | `declared_indexes`, `live_indexes`, `compare`, `declared_statement`, `concurrently`, `index_state` |
+| `index_check.py` | (2.1, G-08, G-10) The indexes the store's code declares - read from the `CREATE INDEX` statements of this package - against the live ones; `db.cli check` prints and exits 1 on a missing or INVALID index, `db.cli build-index` builds one with its declared statement; `RETIRED` the indexes it no longer declares, `db.cli retire-index` drops one | `RETIRED`, `declared_indexes`, `live_indexes`, `compare`, `declared_statement`, `concurrently`, `index_state` |
 | `store_sessions.py` | (2.1, G-11) The name each store connection gives itself (`<application_name>:<app>:<pid>`), the store's sessions beside the running jobs, and stopping one of dbabrain's own | `session_name`, `store_sessions`, `running_jobs`, `stop_session` |
-| `read_only_query.py` | (0.38.0, 1.312 - moved down from `telegram.ai_tools`) The store read for a model: `store_schema` (its tables and columns, a blocked table neither listed nor readable) and `store_query` (one SELECT through `lib.read_only_sql`, in a read-only transaction with a statement timeout, always rolled back, capped at `max_rows` and saying when it was cut; a column the table does not have is answered with the columns of each table the statement reads - 2.1, G-23). Used by the Telegram assistant, the MCP server and, since 2.88.12, the command line: `db.cli store-schema '{"table": ...}'` and `db.cli store-query '{"sql": "SELECT ...", "max_rows": N}'` (JSON, `@file` or `-`), with the MCP server's limits from `data/mcp_tools.json` - a CLI agent had no way to the store's rows but the ready-made reports (Claude bench round 2) | `store_schema`, `store_query` |
+| `read_only_query.py` | (0.38.0, 1.312 - moved down from `telegram.ai_tools`) The store read for a model: `store_schema` (its tables and columns, a blocked table neither listed nor readable) and `store_query` (one SELECT through `lib.read_only_sql`, in a read-only transaction with a statement timeout, always rolled back, capped at `max_rows` and saying when it was cut; a column the table does not have is answered with the columns of each table the statement reads - 2.1, G-23). Used by the Telegram assistant, the MCP server and, since 2.88.12, the command line: `db.cli store-schema '{"table": ...}'` and `db.cli store-query '{"sql": "SELECT ...", "max_rows": N}'` (JSON, `@file` or `-`), with the MCP server's limits from `data/mcp_tools.json` - a CLI agent had no way to the store's rows but the ready-made reports (Claude bench round 2). 2.6.0.2: a `reading` (`lib.store_reading`) below the admin level lists and reads the open tables only, refuses a statement naming a closed one, and answers a table with rows held back through a temporary view of its own name, made in the read's transaction (SQLite: dropped after it, its CREATE being outside any transaction) | `store_schema`, `store_query` |
 | `restore_drill.py` | Was a restore actually *proven* for this database inside its policy window — the question behind the `restore-drill-status` CLI. A backup that exists is not a backup that restores. | drill status per database |
 | `sql_run_history.py` | What the SQL task runner has actually been **doing** — `sql_runs` read back for a person, newest first, each run with the reason it failed. `sql_tasks` answers what is configured; this answers what ran, and the two never import each other. | `collect`, `render` |
 | `node_status.py` | (1.0.0, was `jobs.status`) This node's app commands - on this node?, active, last run, its status, due now, inside its window - and metric freshness per target: `db.cli node-status [--json] [--no-metrics]`. It reads by `lib.app_schedule`, the rules the daemon schedules by, so the master's `control worker-status` runs a shared command in the worker's container, not the jobs app's CLI (rules R42; the full suite of 2026-11-21). `python -m dbabrain.jobs.status` still answers, as this module | `build_status`, `render` |
@@ -1094,9 +1371,17 @@ ORDER BY created_at ASC, report_id ASC;
 ## Cleanup / Retention Queries
 
 **`job_runs` retention is automatic too — the daemon sweeps it.** `dbabrain.jobs.daemon` calls
-`DbaBrainStore.archive_old_job_runs(retention_days=15)` once every 300 s, right after it has
+`DbaBrainStore.archive_old_job_runs(after_seconds=...)` once every 300 s, right after it has
 scheduled due app commands, and **moves** aged rows into `job_runs_history` (`archived_at`
 stamped on the way in). Nothing is deleted.
+
+**How old a row is before it moves is the node's own field** (2.3, audit 2026-12-17 F2 - until then
+the constant `JOB_RUNS_RETENTION_DAYS = 15` in the daemon): `job_runs_archive_after_seconds` in
+`data/store_config.json`, a whole number of seconds above 0 (anything else refuses the file). A
+store config without it is **not configured**: no row moves, and the daemon logs
+`app.daemon.job_runs_sweep|status=not_configured` once, naming the field. `upgrade-config` (step
+`job-runs-archive`) writes `1296000` (15 days) - the value every node ran on - into a node's file
+that states none, and says so; a node's own value is kept. `init` writes the same value.
 
 Two properties make it safe to run from the scheduler loop:
 
@@ -1107,8 +1392,8 @@ Two properties make it safe to run from the scheduler loop:
 * **Every failure is swallowed.** A daemon that cannot archive is a table that grows; a daemon
   that dies is every app command on the node not running.
 
-Tuning lives in `dbabrain/jobs/daemon.py` (`JOB_RUNS_RETENTION_DAYS`,
-`JOB_RUNS_SWEEP_INTERVAL_SECONDS`, `JOB_RUNS_SWEEP_BATCH_SIZE`, `JOB_RUNS_SWEEP_MAX_BATCHES`).
+The pass's mechanics stay in `dbabrain/jobs/daemon.py` (`JOB_RUNS_SWEEP_INTERVAL_SECONDS`,
+`JOB_RUNS_SWEEP_BATCH_SIZE`, `JOB_RUNS_SWEEP_MAX_BATCHES`).
 A sweep that moved anything logs `app.daemon.job_runs_sweep`.
 
 **Metric retention is automatic — do not hand-delete `metric_results`.** Every `metrics collect`

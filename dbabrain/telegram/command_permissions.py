@@ -6,6 +6,7 @@ name, so no import changes.
 """
 
 from __future__ import annotations
+from dbabrain.lib.json_io import load_json_file
 import json
 import sys
 from pathlib import Path
@@ -60,8 +61,7 @@ def warn_low_level(command_text: str, action_type: str, configured: int) -> str:
 
 
 def load_support_commands(path: str | Path = DEFAULT_COMMANDS_PATH) -> list[SupportCommand]:
-    with Path(path).open("r", encoding="utf-8-sig") as file:
-        data = json.load(file)
+    data = load_json_file(Path(path))
 
     commands: list[SupportCommand] = []
     for item in data.get("telegram_support_commands", []):
@@ -156,7 +156,7 @@ def _set_command_level_unlocked(*, bot_command: str, level: int | None, shipped:
     if shipped:
         if not shipped_path.is_file():
             raise errors.NotConfigured(f"this install carries no shipped commands at {shipped_path}.")
-        shipped_document = json.loads(shipped_path.read_bytes().decode("utf-8-sig"))
+        shipped_document = load_json_file(shipped_path)
         shipped_levels = {str(item.get("command_text") or ""): int(item.get("command_type", 0))
                           for item in shipped_document.get("telegram_support_commands") or []
                           if isinstance(item, dict)}

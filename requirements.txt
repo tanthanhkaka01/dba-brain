@@ -37,6 +37,9 @@ pypsrp
 # The runtime passphrase is supplied via the daemon --key flag / DBABRAIN_SECRET_KEY env var.
 cryptography>=42.0.0
 
+# Every input and output a strict model generated from the shared config (2.2): dbabrain.lib.models.
+pydantic>=2.11,<3
+
 # age encryption (0.37.0): the certificate vault's files, sealed for dbabrain AND an offline recovery
 # key in the standard age format - `age -d -i recovery.key FILE` opens one without dbabrain.
 pyrage>=1.2.0

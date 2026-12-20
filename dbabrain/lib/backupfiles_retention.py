@@ -32,10 +32,17 @@ the moment the backups were most needed (review 0.25.0, B4.3).
 
 Both rules keep a file whose ``finished_at`` the engine could not state: "unknown age" and "old"
 are not the same fact, and only one of them is a reason to delete something.
+
+**SQL Server, then, by LSN** (2.2.0, 1.597; the operator, 2026-12-14: *SQL Server by LSN too*): of what
+either rule marks obsolete, a file a kept file's chain still needs is kept - the full a kept diff names,
+the logs and the base a kept log rolls forward from, every stripe of a kept backup - read from the LSNs
+each file's own header gave the listing (:func:`dbabrain.lib.chain_coordinates.still_needed`). A file
+whose header gave none is kept and said.
 """
 
 from __future__ import annotations
 
+from dbabrain.lib import chain_coordinates
 from dbabrain.lib import errors
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -44,6 +51,7 @@ from dbabrain.lib import timezone as timezone_lib
 from dbabrain.lib.backup_kinds import FULL  # noqa: F401
 # A file the window keeps carries the retention's own word for it - one definition.
 from dbabrain.lib.cleanup_retention import KEEP
+from dbabrain.lib.declared import declared
 
 
 #: The estate's default for database backups, and what ``restore_config.json`` already says for
@@ -82,6 +90,7 @@ class RetentionError(errors.ConfigError):
     """The retention plan could not be produced."""
 
 
+@declared(answers="output_backup_prune")
 def plan_retention(files: list[dict[str, Any]], *, retention_days: int = DEFAULT_RETENTION_DAYS,
                    mode: str = AGE, now: datetime | None = None,
                    retention_seconds: int | None = None,
@@ -129,6 +138,7 @@ def plan_retention(files: list[dict[str, Any]], *, retention_days: int = DEFAULT
     rows = _by_age(files, cutoff=cutoff, days=window, level_cutoffs=level_cutoffs if windows else None) \
         if rule == AGE else _by_recovery_window(files, cutoff=cutoff, days=window)
     rows = _keep_newest_chain(rows)
+    rows = _keep_what_a_kept_file_needs(rows)
 
     obsolete = [row for row in rows if row["verdict"] == OBSOLETE]
     keep = [row for row in rows if row["verdict"] == KEEP]
@@ -264,6 +274,33 @@ def _keep_newest_chain(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             row = _verdict(row, KEEP, reason)
         kept.append(row)
     return kept
+
+
+#: A SQL Server listing's header numbers, as the catalog's coordinates name them; 0 is "the header gave none".
+_HEADER_LSNS = {"first_lsn": "first", "last_lsn": "last", "checkpoint_lsn": "checkpoint",
+                "differential_base_lsn": "diff_base"}
+
+
+def _keep_what_a_kept_file_needs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """SQL Server, per database: an obsolete file a kept file's chain needs, by LSN, is kept (1.597).
+    Another engine's listing carries no ``last_lsn`` and is handed back as it came."""
+    if not any("last_lsn" in row for row in rows):
+        return rows
+
+    def entry(row: dict[str, Any]) -> tuple[dict[str, Any], str, chain_coordinates.Coordinates]:
+        numbers = {name: (int(row[key]) if row.get(key) else None) for key, name in _HEADER_LSNS.items()}
+        return row, str(row.get("kind") or "").upper(), chain_coordinates.Coordinates(**numbers)
+
+    spared: dict[int, str] = {}
+    for group in _by_database(rows).values():
+        kept = [entry(row) for row in group if row["verdict"] == KEEP]
+        going = [entry(row) for row in group if row["verdict"] == OBSOLETE]
+        if going:
+            for row, why in chain_coordinates.still_needed(kept, going, name=lambda row: str(row.get("path") or "")
+                                                           .replace("\\", "/").rsplit("/", 1)[-1]):
+                spared[id(row)] = why
+    return [_verdict(row, KEEP, f"older than its window, kept - {spared[id(row)]}") if id(row) in spared else row
+            for row in rows]
 
 
 def _by_database(files: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:

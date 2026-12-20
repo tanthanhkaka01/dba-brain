@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import landing_of
+from conftest import landing_of, restore_entry
 from dbabrain.lib import data_sources
 
 # Its restore targets are lab machines the tests do not list in an inventory; a target whose
@@ -97,26 +97,27 @@ def test_a_piece_named_like_a_backup_that_is_not_one_is_reported(monkeypatch):
     assert result["unreadable"] == ["/in/DB/FULL/newest.bak"], "the certificate is not ours to report"
 
 
-def test_the_restore_finishes_with_a_warning_naming_it(monkeypatch):
+def test_the_restore_finishes_with_a_warning_naming_it(monkeypatch, restore_targets_are_lab):
     from dbabrain.backup_restore import restore_by_id, restore_script
 
-    job = SimpleNamespace(restore_id="R", db_type="sqlserver", env_secrets={}, is_remote=False, label="L",
-                          landing=landing_of())
+    # An entry as the loader gives it - its action and its kind's match stated (2.5.0, 2.2.0.5) - restoring in place.
+    job = restore_entry(restore_id="R", is_remote=False, label="L", landing=landing_of())
     monkeypatch.setattr(restore_script, "load_script_restores", lambda _p=None: [job])
     monkeypatch.setattr(restore_by_id, "_host_block", lambda j, **_: {"host": "h"})
     monkeypatch.setattr(restore_by_id, "assert_target_is_not_source", lambda *a, **k: None)
 
     def planner(*a, **k):
         restore_by_id._UNREADABLE.add("/in/DB/FULL/newest.bak")
-        return [{"op": "restore-full", "request": {}},
-                {"op": "warning", "warning": "1 file(s) named like backups ... /in/DB/FULL/newest.bak"}]
+        return [{"op": "restore-full", "request": {"backup_path": "/in/DB/FULL/older.bak"}},
+                {"op": "warning", "warning": "1 file(s) named like backups ... /in/DB/FULL/newest.bak"},
+                {"op": "verify-restore", "request": {}}]
 
     monkeypatch.setitem(restore_by_id._PLANNERS, "sqlserver", planner)
     monkeypatch.setattr(restore_by_id, "_execute", lambda op, request: {"ok": True})
 
     outcome = restore_by_id.restore_by_id({"restore_id": "R"})
 
-    assert [s["step"] for s in outcome["steps"]] == ["restore-full"]
+    assert [s["step"] for s in outcome["steps"]] == ["restore-full", "verify-restore"]
     assert "newest.bak" in outcome["warnings"][0]
 
 

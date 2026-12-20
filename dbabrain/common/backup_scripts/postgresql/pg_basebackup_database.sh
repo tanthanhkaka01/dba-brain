@@ -40,9 +40,10 @@
 #      PG_USER (default postgres), PG_OS_USER (OS user inside the container, default postgres),
 #      PG_PORT (optional; the image's default when unset - set it when the container runs the
 #      cluster on a non-default port, or runs more than one).
-# Exit: 0 on success, non-zero on failure. Prints RESULT=ok only on a completed run.
-# Receipt (0.34.0): one `FILE` line for the backup directory - the sha256 of its backup_manifest,
-# which holds a checksum of every file, and pg_verifybackup's verdict on it.
+# Exit: 0 on success, non-zero on failure. Prints {"result":{"status":"ok",...}} only on a completed run.
+# Receipt (0.34.0; JSON lines since 2.2, 1.620 - output_script_line): one {"backup_file": ...} line per file
+# of the backup, each with its sha256 and pg_verifybackup's verdict, then {"result": ...} as the last line;
+# a failure prints {"result": {"status": "error", ...}}.
 set -u
 
 container="${DOCKER_CONTAINER:-}"
@@ -65,7 +66,17 @@ pg_port="${PG_PORT:-}"
 pg_conn="-U '${pg_user}'"
 [ -n "$pg_port" ] && pg_conn="${pg_conn} -p '${pg_port}'"
 
-die() { printf 'RESULT=error reason=%s\n' "$1" >&2; exit 1; }
+# The receipt is JSON, one compact object per line (2.2, 1.620; dbabrain.lib.script_receipt): bash builds no
+# JSON, so these print its pieces - a text quoted and escaped, a whole number or null, true / false / null.
+json_text() {
+    local s="$1"
+    s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/}"; s="${s//$'\n'/\\n}"
+    printf '"%s"' "$s"
+}
+json_int() { case "$1" in ''|*[!0-9]*) printf 'null' ;; *) printf '%s' "$1" | sed 's/^0*\([0-9]\)/\1/' ;; esac; }
+json_bool() { case "$1" in yes|true) printf 'true' ;; no|false) printf 'false' ;; *) printf 'null' ;; esac; }
+
+die() { printf '{"result":{"status":"error","reason":%s}}\n' "$(json_text "$1")" >&2; exit 1; }
 
 # Where a stop finds this run (0.34.0, 1.238): this shell's pid, under the run's tag, removed on exit.
 # backup-stop ends the tree under it - killing the engine session alone left the script to start the
@@ -340,7 +351,7 @@ HOSTPATHS
     return 0
 }
 
-# --- The receipt (0.34.0): one FILE line for this backup ---------------------------------------
+# --- The receipt (0.34.0): one backup_file line per file of this backup -------------------------
 # A base backup is a directory - a few tars (or, in the plain format, the whole data directory) -
 # and its backup_manifest carries a checksum of every data file. So the catalog records the backup
 # as one row: its directory, the sha256 of its manifest, and pg_verifybackup's verdict, which
@@ -396,7 +407,7 @@ else
         printf 'ERROR pg_verifybackup failed for %s: %s\n' "$target" "$vb_out" >&2
     fi
 fi
-# One FILE line per file of the backup (0.40.0, 1.386; the operator, 2026-11-16: *the catalog records
+# One backup_file line per file of the backup (0.40.0, 1.386; the operator, 2026-11-16: *the catalog records
 # every file*, *3NF*): base.tar.zst, pg_wal.tar, each tablespace's <oid>.tar.zst - or, in the plain
 # format, every file of the data directory - and backup_manifest, each with its own size and sha256,
 # each typed by the backup's level (FULL_BASE / INCR_BASE).
@@ -410,7 +421,8 @@ host_dir="$(host_path_of "$target")"
 # Where the backup sits in the WAL (2.1.0, 1.570): its manifest's WAL-Ranges - start and end LSN, timeline - and,
 # for an incremental, its parent's, whose earliest start is the INCREMENTAL FROM LSN it was taken from. What the
 # catalog reads a chain by (lib.chain_coordinates) instead of by the order of the backups. Empty when unreadable:
-# the chain is then read by order, as before.
+# the backup then has no place in a chain - a chain that needs it stops there and names it until
+# catalog-chain-coordinates fills it (2.5.0.1).
 wal_ranges_of() {
     run_db "tr -d ' \n\r\t' < '$1' 2>/dev/null | grep -o '\"WAL-Ranges\":\[[^]]*\]' | head -1" 2>/dev/null | tr -d '\t\r\n'
 }
@@ -423,9 +435,10 @@ printf '%s\n' "$members" | while IFS="$(printf '\t')" read -r rel m_size m_sha; 
     # the chain of incrementals hold it with them. Known as the manifest by its name.
     m_type="$file_type"
     [ "${#m_sha}" -eq 64 ] || { printf 'warning: could not hash %s/%s\n' "$target" "$rel" >&2; m_sha=""; }
-    printf 'FILE\tdb=%s\ttype=%s\tsize=%s\tsha256=%s\tverify=%s\tencrypted=no\tstart=%s\tnote=%s\twal_ranges=%s\tparent_wal_ranges=%s\thost_path=%s\tcontainer=%s\tpath=%s\n' \
-        "cluster" "$m_type" "${m_size:-}" "$m_sha" "$verify" "${started:-}" "$verify_note" "$wal_ranges" "$parent_wal_ranges" \
-        "${host_dir:+${host_dir}/${rel}}" "$container" "${target}/${rel}"
+    printf '{"backup_file":{"db":"cluster","type":%s,"size":%s,"sha256":%s,"verify":%s,"encrypted":false,"start":%s,"note":%s,"wal_ranges":%s,"parent_wal_ranges":%s,"host_path":%s,"container":%s,"path":%s}}\n' \
+        "$(json_text "$m_type")" "$(json_int "${m_size:-}")" "$(json_text "$m_sha")" "$(json_text "$verify")" \
+        "$(json_text "${started:-}")" "$(json_text "$verify_note")" "$(json_text "$wal_ranges")" "$(json_text "$parent_wal_ranges")" \
+        "$(json_text "${host_dir:+${host_dir}/${rel}}")" "$(json_text "$container")" "$(json_text "${target}/${rel}")"
 done
 [ "$verify" = "failed" ] && die "pg_verifybackup found the backup in '${target}' does not match its manifest."
 
@@ -471,6 +484,7 @@ fi
 run_db "chmod -R a+rX '${backup_dir}'"     || printf 'warning: could not relax permissions on %s
 ' "${backup_dir}" >&2
 
-size="$(run_db "du -sh '${target}' 2>/dev/null | cut -f1" | tr -d '\r')"
-printf 'RESULT=ok backup_level=%s target=%s size=%s retention_days=%s\n' \
-    "$level" "$target" "${size:-unknown}" "$retention_days"
+# Its size in bytes, a number (2.2, 1.620: it was du -h's "1.2G", text no reader could compare); null unread.
+size="$(run_db "du -sb '${target}' 2>/dev/null | cut -f1" | tr -d '\r')"
+printf '{"result":{"status":"ok","level":%s,"target":%s,"size":%s,"retention_days":%s}}\n' \
+    "$(json_text "$level")" "$(json_text "$target")" "$(json_int "${size:-}")" "$(json_int "$retention_days")"

@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import pytest
 
-from dbabrain.backup_restore.restore_by_id import _logs_through
+from conftest import target_instance
+
+from dbabrain.backup_restore.restore_by_id import _read_by_lsn
 from dbabrain.common.backupfiles import _in_window, _later
 from dbabrain.common.restorestep import RestoreStepError, restore_step
 from dbabrain.lib.restore.moment import server_clock_text
@@ -97,19 +99,33 @@ def test_a_hosts_local_stat_time_is_read_with_its_offset():
 # --------------------------------------------------------------------------- #
 # The SQL Server log chain
 # --------------------------------------------------------------------------- #
-def test_the_log_holding_the_moment_is_in_the_chain():
-    logs = [{"path": "l1", "finished_at": "2026-09-24T22:37:00"},
-            {"path": "l2", "finished_at": "2026-09-24T23:14:05"},   # holds 23:13:40
-            {"path": "l3", "finished_at": "2026-09-24T23:29:00"}]
+FULL = {"path": "f", "finished_at": "2026-09-24T22:00:00", "first_lsn": "100", "last_lsn": "200",
+        "checkpoint_lsn": "150"}
 
-    assert [f["path"] for f in _logs_through(logs, "2026-09-24 23:13:40 +00:00")] == ["l1", "l2"]
-    assert [f["path"] for f in _logs_through(logs, "2026-09-25 07:13:40 +08:00")] == ["l1", "l2"]
+
+def _log(path, finished, first, last):
+    return {"path": path, "finished_at": finished, "first_lsn": str(first), "last_lsn": str(last)}
+
+
+def _logs_to(logs, moment):
+    """The logs the planner applies to ``moment``, read by LSN from the full (2.2.0: never by order alone)."""
+    return [item["path"] for item in _read_by_lsn({}, FULL, [], logs, full_anchor="", point_in_time=moment,
+                                                   named="APPDB", restore_id="R")["logs"]]
+
+
+def test_the_log_holding_the_moment_is_in_the_chain():
+    logs = [_log("l1", "2026-09-24T22:37:00", 100, 300),
+            _log("l2", "2026-09-24T23:14:05", 300, 400),   # holds 23:13:40
+            _log("l3", "2026-09-24T23:29:00", 400, 500)]
+
+    assert _logs_to(logs, "2026-09-24 23:13:40 +00:00") == ["l1", "l2"]
+    assert _logs_to(logs, "2026-09-25 07:13:40 +08:00") == ["l1", "l2"]
 
 
 def test_a_moment_after_every_log_takes_them_all():
-    logs = [{"path": "l1", "finished_at": "2026-09-24T22:37:00"}]
+    logs = [_log("l1", "2026-09-24T22:37:00", 100, 300)]
 
-    assert _logs_through(logs, "2026-09-24 23:59:00 +00:00") == logs
+    assert _logs_to(logs, "2026-09-24 23:59:00 +00:00") == ["l1"]
 
 
 # --------------------------------------------------------------------------- #
@@ -130,16 +146,65 @@ def test_a_paused_recovery_ends_the_wait_at_once(monkeypatch):
 
     def fake_run(host, command, **kwargs):
         if "State.Status" in command:
-            return {"exit_code": 0, "stdout": "running 0", "stderr": ""}
-        if "pg_is_wal_replay_paused" in command:
-            return {"exit_code": 0, "stdout": "t\n", "stderr": ""}
-        return {"exit_code": 0, "stdout": "t\n", "stderr": ""}
+            return {"exit_code": 0, "stdout": '{"status":"running","restart_count":0}\n', "stderr": ""}
+        return {"exit_code": 0, "stdout": "{\"in_recovery\" : true, \"replay_paused\" : true, \"databases\" : 4}\n", "stderr": ""}
 
     monkeypatch.setattr(pg, "run", fake_run)
     host = parse_host({"runtime": "docker", "host": "h", "container": "c"})
 
     with pytest.raises(RestoreStepError, match="PAUSED"):
         pg._wait_for_recovery(pg._host_of(host), host, run_as="postgres", timeout=600)
+
+
+def _watch(monkeypatch, inspects: list[str], recovery: str):
+    import dbabrain.common.restorestep.postgresql as pg
+    from dbabrain.common.hostcmd import parse_host
+
+    answers = iter(inspects)
+
+    def fake_run(host, command, **kwargs):
+        if "State.Status" in command:
+            return {"exit_code": 0, "stdout": next(answers), "stderr": ""}
+        if " logs " in command:
+            return {"exit_code": 0, "stdout": "FATAL: could not locate a valid checkpoint record", "stderr": ""}
+        return {"exit_code": 0, "stdout": recovery, "stderr": ""}
+
+    monkeypatch.setattr(pg, "run", fake_run)
+    host = parse_host({"runtime": "docker", "host": "h", "container": "c"})
+    return pg._wait_for_recovery(pg._host_of(host), host, run_as="postgres", timeout=600)
+
+
+def test_an_inspect_that_answered_nothing_is_no_restart(monkeypatch):
+    # 2.2, 1.615: "status count" split on a space - an empty first answer made the next real count a restart.
+    still = "{\"in_recovery\" : true, \"replay_paused\" : false, \"databases\" : 4}\n"
+    done = "{\"in_recovery\" : false, \"replay_paused\" : false, \"databases\" : 4}\n"
+    import time as clock
+
+    answers = iter([still, done])
+    monkeypatch.setattr(clock, "sleep", lambda _s: None)
+    import dbabrain.common.restorestep.postgresql as pg
+    from dbabrain.common.hostcmd import parse_host
+
+    inspects = iter(["", '{"status":"running","restart_count":2}'])
+
+    def fake_run(host, command, **kwargs):
+        if "State.Status" in command:
+            return {"exit_code": 1, "stdout": next(inspects), "stderr": ""}
+        return {"exit_code": 0, "stdout": next(answers), "stderr": ""}
+
+    monkeypatch.setattr(pg, "run", fake_run)
+    host = parse_host({"runtime": "docker", "host": "h", "container": "c"})
+
+    assert pg._wait_for_recovery(pg._host_of(host), host, run_as="postgres", timeout=600)["in_recovery"] is False
+
+
+def test_a_restart_counted_by_docker_ends_the_wait_with_its_state(monkeypatch):
+    import time as clock
+
+    monkeypatch.setattr(clock, "sleep", lambda _s: None)
+    still = "{\"in_recovery\" : true, \"replay_paused\" : false, \"databases\" : 4}\n"
+    with pytest.raises(RestoreStepError, match='stopped while recovering .*"restart_count": 3'):
+        _watch(monkeypatch, ['{"status":"running","restart_count":2}', '{"status":"running","restart_count":3}'], still)
 
 
 def _oracle_scripts(**over):
@@ -229,10 +294,16 @@ def test_an_incremental_staged_in_the_same_second_as_its_full_stays_in_the_chain
             # The WAL the plan reads for its continuity (1.250): nothing listed, nothing judged.
             "log": [{"path": "/s/wal", "kind": "log", "finished_at": "2026-09-25 10:53:22"}]}
     monkeypatch.setattr(rbi, "_list_backup_files", lambda request: {
-        "files": rows[request["kinds"][0]],
-        "newest_finished_at": rows[request["kinds"][0]][-1]["finished_at"]})
+        "files": [row for kind in request["kinds"] for row in rows[kind]],
+        "newest_finished_at": rows[request["kinds"][-1]][-1]["finished_at"]})
     monkeypatch.setattr(rbi, "_visible_dir", lambda job: "/s")
-    job = SimpleNamespace(restore_timeout_seconds=7200, listing_timeout_seconds=300, recovery_timeout_seconds=1800, verify_timeout_seconds=300, checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="R", env={"PGDATA": "/var/lib/postgresql/18/docker", "PG_STAGING": "/var/lib/postgresql/dbabrain_staging"})
+    # Since 2.2.0 (1.592) the chain is the one the copy read by position - the incremental whose INCREMENTAL FROM
+    # LSN is this full's start, whatever second each was staged in (held by
+    # tests/lib/test_a_restore_copies_the_chain_its_positions_name.py); the plan combines exactly it.
+    monkeypatch.setattr(rbi, "_position_members",
+                        lambda job, **kw: ["20260925T035306Z_FULL", "20260925T035310Z_INCR"])
+    target_instance(monkeypatch, "postgresql", container_name="c", pg_data_dir="/var/lib/postgresql/18/docker")
+    job = SimpleNamespace(restore_timeout_seconds=7200, listing_timeout_seconds=300, recovery_timeout_seconds=1800, verify_timeout_seconds=300, checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="R", env={"PG_STAGING": "/var/lib/postgresql/dbabrain_staging"})
 
     step = rbi._plan_postgresql(job, {}, point_in_time="", host={"runtime": "docker", "container": "c"},
                                 data_dir=None)[0]

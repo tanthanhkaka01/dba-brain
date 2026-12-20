@@ -23,6 +23,7 @@ Two distinctions the verdict has to keep:
 
 from __future__ import annotations
 
+from dbabrain.lib.json_io import load_json_file
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -49,7 +50,7 @@ def load_restore_drill_policy(path: str | Path | None = None) -> dict:
     if path is None and key in _POLICY_CACHE:
         return _POLICY_CACHE[key]
     try:
-        document = json.loads(source.read_bytes().decode("utf-8-sig"))
+        document = load_json_file(source)
         policy = document.get("restore_drill_policy") if isinstance(document, dict) else None
     except (OSError, ValueError, AttributeError):
         policy = None

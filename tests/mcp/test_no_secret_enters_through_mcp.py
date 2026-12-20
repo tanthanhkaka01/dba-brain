@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import run_locally_as_an_admin
 
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib import shared_objects
@@ -31,6 +32,7 @@ def _node(tmp_path):
     node = S.Node(data_dir=tmp_path, config_path=None, settings=M.parse_mcp_tools(dict(M.DEFAULTS)),
                   reference=shared_objects.load(REPO / "data"), operations=M.operation_commands(catalogue))
     node._secrets = {}
+    run_locally_as_an_admin(node)
     return node
 
 

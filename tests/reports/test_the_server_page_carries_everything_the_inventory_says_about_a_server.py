@@ -196,7 +196,8 @@ ON_THE_SERVER_DETAIL = {
     "total",
 }
 ELSEWHERE_ON_THE_PAGE = {
-    "pleSev": "the PLE tile, graded by the same health_model.report_judged_severity",
+    "failingDisk": "the Volumes section: its note and the mark on each volume (2.5.0.6)",
+    "pleSev": "the PLE tile, graded by the same page_rules.judged_metrics",
     "staticFields": "the 'static' mark on the Server detail facts it names (build_server_detail)",
     "databases": "the Databases section, from the same inventory_health.build_database_rows",
     "workload": "the Workload section, from the same workload builder",
@@ -204,6 +205,9 @@ ELSEWHERE_ON_THE_PAGE = {
     "role": "the page title", "ip": "the header line",
     "reportUrl": "the page itself", "indexUrl": "the header's index usage link",
     "dbType": "the engine's own sections", "oracle": "the Oracle sections", "osOnly": "the host-only picker group",
+    "damaged": "the verdict's findings and the Backup tile (server_health.build_findings / _backup_area_state)",
+    "unwatched": "the verdict's findings and each tile that reads the OS (server_health.os_unwatched)",
+    "silenced": "the 'silenced' mark on each tile and problem item (server_health.mark_silenced)",
 }
 
 

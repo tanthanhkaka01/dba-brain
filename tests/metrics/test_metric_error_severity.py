@@ -115,7 +115,10 @@ def test_a_metric_that_declares_neither_severity_still_fails_as_a_warning(monkey
 
 
 def test_a_target_that_is_expected_to_refuse_connects_can_still_quiet_the_metric(monkeypatch):
-    """severity_map runs after the phase grading, so a mounted standby does not page nightly."""
+    """The row keeps the phase's grade; the target's severity_map tells its alert at LOGGING (2.4.0.3), so a mounted
+    standby does not page nightly and its rows still say it refused."""
+    from dbabrain.lib import severity_map
+
     target = _target(metrics_config={"severity_map": {"CRITICAL": "LOGGING"}})
 
     result = _collect_failing_with(
@@ -125,7 +128,8 @@ def test_a_target_that_is_expected_to_refuse_connects_can_still_quiet_the_metric
         target=target,
     )
 
-    assert result.status == "LOGGING"
+    assert result.status == "CRITICAL"
+    assert severity_map.alert_level(target.metrics_config, result.metric_code, None, result.status) == "LOGGING"
 
 
 def test_a_failure_nobody_attributed_is_graded_as_an_execution_failure():
@@ -202,8 +206,9 @@ def test_the_instance_status_metric_treats_both_kinds_of_failure_as_critical():
     assert definitions["BACKUP_AGE"].connection_error_severity == "WARNING"
 
 
-def test_a_misspelled_failure_severity_is_refused_instead_of_read_as_a_warning(tmp_path):
-    """A typo would otherwise silently downgrade the one metric the operator wanted paged."""
+def test_a_misspelled_failure_severity_is_refused_instead_of_read_as_a_warning(tmp_path, capsys):
+    """A typo would otherwise silently downgrade the one metric the operator wanted paged. Since P4 the catalog
+    is read through its model: the metric is left out and said on stderr, never read at another level."""
     catalog = tmp_path / "metric_definitions.json"
     catalog.write_text(
         json.dumps(
@@ -229,11 +234,12 @@ def test_a_misspelled_failure_severity_is_refused_instead_of_read_as_a_warning(t
     sql_dir.mkdir()
     (sql_dir / "x.sql").write_text("SELECT 1", encoding="utf-8")
 
-    with pytest.raises(RuntimeError, match="connection_error_severity"):
-        load_metric_definitions(catalog, sql_dir=sql_dir)
+    assert load_metric_definitions(catalog, sql_dir=sql_dir) == []
+    assert "metric_definition: connection_error_severity" in capsys.readouterr().err
 
 
 def test_warn_is_accepted_as_a_spelling_of_warning(tmp_path):
+    """``WARN`` is a declared spelling (the model's enum); a lower-case ``warn`` is not, and since P4 is left out."""
     catalog = tmp_path / "metric_definitions.json"
     catalog.write_text(
         json.dumps(
@@ -246,7 +252,7 @@ def test_warn_is_accepted_as_a_spelling_of_warning(tmp_path):
                         "default_importance": 3,
                         "active": True,
                         "collector_type": "sql",
-                        "connection_error_severity": "warn",
+                        "connection_error_severity": "WARN",
                         "execution_error_severity": "WARN",
                         "variants": [{"name": "sqlserver", "db_type": "sqlserver", "file": "x.sql"}],
                     }

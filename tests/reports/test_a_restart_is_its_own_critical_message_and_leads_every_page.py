@@ -25,6 +25,7 @@ from conftest import metric_run
 
 from dbabrain.db import DbaBrainStore, lockdown_store, restart_notice
 from dbabrain.lib import data_sources, page_banner, restart_events
+from dbabrain.lib.errors import InvalidConfig
 from dbabrain.lib.telegram_severity import classify_message
 from dbabrain.metrics.models import MetricResult
 from dbabrain.metrics.storage import MetricStore
@@ -255,6 +256,26 @@ def test_a_lab_restart_its_severity_map_logs_is_no_block_and_the_server_page_get
     restart_notice.forget()
 
 
+def test_a_restart_graded_critical_on_a_target_whose_map_logs_it_is_no_block(tmp_path, monkeypatch):
+    # 2.4.0.3: the store holds the grade (CRITICAL) and the target's severity_map lowers its alert to LOGGING; the
+    # block is the alert's reminder, so it reads the alert level, as a row the collector lowered was read before.
+    from types import SimpleNamespace
+
+    path = tmp_path / "runtime.sqlite"
+    _insert(path, [_host_restart(_at(40), _at(38), "dockerd", "lab", read_at=_at(36))])
+    lab = SimpleNamespace(target_id=f"{SERVER}/sqlserver/MSSQLSERVER",
+                          metrics_config={"severity_map": {"CRITICAL": "LOGGING"}})
+    monkeypatch.setattr(lockdown_store, "_PAGE_SOURCE", [path])
+    monkeypatch.setattr(data_sources, "restart_notice_hours", lambda data_dir=None: 24.0)
+    monkeypatch.setattr(data_sources, "load_config_metric_targets", lambda **_: [lab])
+    restart_notice.forget()
+    assert restart_notice.page_restarts() == (24.0, ())
+    monkeypatch.setattr(data_sources, "load_config_metric_targets", lambda **_: [])
+    restart_notice.forget()
+    assert len(restart_notice.page_restarts()[1]) == 1
+    restart_notice.forget()
+
+
 def test_only_the_inventory_and_the_server_page_draw_the_restart_block():
     root = Path(__file__).resolve().parents[2] / "dbabrain"
     for name in ("reports/backup_restore_report.py", "reports/index_report.py", "sla/publish.py"):
@@ -271,5 +292,8 @@ def test_the_window_is_read_from_reports_config_and_nothing_stated_is_no_block(t
     assert data_sources.restart_notice_hours(tmp_path) == 12.0
     (tmp_path / "reports_config.json").write_text('{"reports": []}', encoding="utf-8")
     assert data_sources.restart_notice_hours(tmp_path) == 0.0
-    (tmp_path / "reports_config.json").write_text('{"restart_notice_hours": -3}', encoding="utf-8")
-    assert data_sources.restart_notice_hours(tmp_path) == 0.0
+    # Since P4 the file is read through its model, strict: a number that is not a count of hours is not read
+    # as "no block" - the file is refused and says which field.
+    (tmp_path / "reports_config.json").write_text('{"restart_notice_hours": -3, "reports": []}', encoding="utf-8")
+    with pytest.raises(InvalidConfig, match="restart_notice_hours: Input should be greater than or equal to 0"):
+        data_sources.restart_notice_hours(tmp_path)

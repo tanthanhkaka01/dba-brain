@@ -134,7 +134,7 @@ def _file_used_by(catalog, file_id, *, action, phase, hours_ago, verdict="copied
                          target_path="/r/SALES_FULL.bak", copy_max_retry=3, verdict=verdict,
                          checksum_after_backup="0" * 64, checksum_source_before_copy="0" * 64,
                          checksum_target_after_copy="0" * 64, size_source_bytes=10, size_target_bytes=10,
-                         copy_attempts=1)
+                         copy_attempts=1, chain_position=1)
     catalog.set_restore_run(run, phase=phase, ended_at=_at(hours_ago))
 
 

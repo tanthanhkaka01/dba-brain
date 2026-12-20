@@ -22,6 +22,7 @@ from dbabrain.lib import errors
 from typing import Any
 # Re-exported: the vocabulary itself lives in dbabrain/lib/backup_kinds.py, once.
 from dbabrain.lib.backup_kinds import DIFF, FULL, LOG  # noqa: F401
+from dbabrain.lib.declared import declared
 
 #: The three levels, named the same way for every engine.
 #: A fourth thing, and the reason it is named: Oracle writes a controlfile/spfile autobackup every
@@ -81,6 +82,7 @@ def age_seconds(finished: Any, now: Any) -> int | None:
     return max(0, int((end - start).total_seconds()))
 
 
+@declared(answers="output_backup_file_list")
 def list_backup_files(request: dict[str, Any]) -> dict[str, Any]:
     """List the backups one engine holds. Returns ``{"files": [...], "counts": {...}}``.
 

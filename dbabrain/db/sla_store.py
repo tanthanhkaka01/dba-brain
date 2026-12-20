@@ -558,6 +558,33 @@ class SlaStore:
                 )
             )
 
+    def fetch_sql_runs(self, *, sql_codes: tuple[str, ...], since: str, until: str) -> list[Any]:
+        """The finished and running rows of the named SQL tasks started in ``[since, until]`` (2.2, the SLA's
+        ``sql_runs`` source), oldest first.
+
+        ``since`` reaches back before the window on purpose: the run that started just before it is the one
+        whose verdict holds over the window's first minutes. ``metadata_json`` comes with each row - it says
+        whether a run was forced and whether the stale sweep closed it - and is parsed by the caller.
+        """
+        if not sql_codes:
+            return []
+        with self.connect() as conn:
+            if not backend_mod.table_exists(conn, "sql_runs"):
+                return []
+            placeholders = ", ".join("?" for _ in sql_codes)
+            return list(conn.execute(
+                f"""
+                SELECT sql_run_id, sql_code, target_no, server_id, status, started_at, finished_at,
+                       error_text, metadata_json
+                FROM sql_runs
+                WHERE sql_code IN ({placeholders})
+                  AND started_at >= ?
+                  AND started_at <= ?
+                ORDER BY started_at ASC, sql_run_id ASC;
+                """,
+                [*sql_codes, since, until],
+            ))
+
     def _metric_results_exists(self) -> bool:
         """Is metric_results there yet? It is created by the metrics app, which may not have run."""
         with self.connect() as conn:
@@ -772,6 +799,5 @@ CREATE TABLE IF NOT EXISTS sla_results
 );
 
 CREATE INDEX IF NOT EXISTS ix_sla_results_run_id ON sla_results(sla_run_id);
-CREATE INDEX IF NOT EXISTS ix_sla_results_policy_id ON sla_results(policy_id);
-CREATE INDEX IF NOT EXISTS ix_sla_results_status ON sla_results(status);
+-- ix_sla_results_policy_id and ix_sla_results_status are retired (index_check.RETIRED, ORD 559).
 """

@@ -52,7 +52,7 @@ def test_session_id_zero_means_every_session_not_spid_zero(monkeypatch):
 
     session_trace.trace_sessions({"target": "S1", "connection": CONNECTION, "session_id": 0, "min_tran_seconds": 300})
 
-    sql = recorder.requests[0]["sql"]
+    sql = recorder.requests[0]["sql_text"]
     # The filter form specifically — `s.session_id =` also appears in the joins.
     assert "AND s.session_id =" not in sql
     assert "DATEDIFF(second, at.transaction_begin_time, GETDATE()) >= 300" in sql
@@ -65,7 +65,7 @@ def test_the_same_holds_for_every_spelling_of_absent(monkeypatch, value):
 
     session_trace.trace_sessions({"target": "S1", "connection": CONNECTION, "session_id": value})
 
-    assert "AND s.session_id =" not in recorder.requests[0]["sql"]
+    assert "AND s.session_id =" not in recorder.requests[0]["sql_text"]
 
 
 def test_a_real_session_id_filters_to_it(monkeypatch):
@@ -74,7 +74,7 @@ def test_a_real_session_id_filters_to_it(monkeypatch):
 
     session_trace.trace_sessions({"target": "S1", "connection": CONNECTION, "session_id": 505})
 
-    sql = recorder.requests[0]["sql"]
+    sql = recorder.requests[0]["sql_text"]
     assert "AND s.session_id = 505" in sql
     assert "DATEDIFF" not in sql.split("WHERE")[1], "an explicit SPID is not also age-filtered"
 
@@ -90,7 +90,7 @@ def test_a_session_that_blocks_another_is_listed_whatever_its_age(monkeypatch):
 
     session_trace.trace_sessions({"target": "S1", "connection": CONNECTION})
 
-    where = recorder.requests[0]["sql"].split("WHERE s.is_user_process = 1")[1]
+    where = recorder.requests[0]["sql_text"].split("WHERE s.is_user_process = 1")[1]
     assert f">= {session_trace.DEFAULT_MIN_TRAN_SECONDS} OR EXISTS (SELECT 1 FROM sys.dm_exec_requests br "            "WHERE br.blocking_session_id = s.session_id)" in where
 
 
@@ -108,7 +108,7 @@ def test_blocking_only_asks_for_the_sessions_that_are_costing_something(monkeypa
 
     session_trace.trace_sessions({"target": "S1", "connection": CONNECTION, "blocking_only": True})
 
-    assert "blocking_session_id = s.session_id" in recorder.requests[0]["sql"]
+    assert "blocking_session_id = s.session_id" in recorder.requests[0]["sql_text"]
 
 
 def test_the_ax_context_is_split_into_user_session_and_client_type():
@@ -248,7 +248,7 @@ def test_each_engine_reads_its_own_views_with_the_same_filters(monkeypatch, engi
     session_trace.trace_sessions({"target": "X", "connection": _other(engine), "min_tran_seconds": 120})
     session_trace.trace_sessions({"target": "X", "connection": _other(engine), "session_id": 42, "blocking_only": True})
 
-    scan, one = (request["sql"] for request in recorder.requests)
+    scan, one = (request["sql_text"] for request in recorder.requests)
     assert view in scan and "dm_tran" not in scan and "context_info" not in scan
     # A transaction older than asked, or one that blocks another whatever its age (the Claude bench's S09).
     assert ">= 120 OR EXISTS" in scan and blocks in scan
@@ -259,7 +259,7 @@ def test_a_mysql_name_spelt_mariadb_is_read_as_mysql(monkeypatch):
     recorder = _Recorder()
     _patch(monkeypatch, recorder)
     answer = session_trace.trace_sessions({"target": "X", "connection": {**_other("mysql"), "db_type": "mariadb"}})
-    assert answer["db_type"] == "mysql" and "innodb_trx" in recorder.requests[0]["sql"]
+    assert answer["db_type"] == "mysql" and "innodb_trx" in recorder.requests[0]["sql_text"]
 
 
 def test_an_oracle_row_is_read_whatever_case_it_answers_in_and_takes_no_sql_server_decoding(monkeypatch):

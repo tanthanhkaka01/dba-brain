@@ -18,7 +18,12 @@ from __future__ import annotations
 
 import json
 
+from conftest import whole
+
 from dbabrain.sla import compliance
+
+#: What an instance states besides whether it is active - whole (P4), or the reader leaves it out.
+_X = {"server_id": "X", "ip": "192.0.2.1", "db_type": "sqlserver"}
 
 
 def _inventory(tmp_path, records):
@@ -33,20 +38,24 @@ def test_an_empty_inventory_is_reported_as_no_targets(tmp_path):
 
 
 def test_an_inventory_whose_only_target_is_disabled_counts_as_none(tmp_path):
-    _inventory(tmp_path, [{"server_id": "X", "enabled": False}])
+    _inventory(tmp_path, [whole("db_instance", {**_X, "active": False})])
     assert compliance._no_targets_configured(tmp_path) is True
 
 
 def test_one_enabled_target_is_enough_to_be_configured(tmp_path):
-    _inventory(tmp_path, [{"server_id": "X", "enabled": True}])
+    _inventory(tmp_path, [whole("db_instance", {**_X, "active": True})])
     assert compliance._no_targets_configured(tmp_path) is False
 
 
-def test_a_target_that_omits_enabled_is_treated_as_enabled(tmp_path):
-    # The field is optional in the scaffold, and defaulting it to "off" would silently mute a
-    # configured estate.
-    _inventory(tmp_path, [{"server_id": "X"}])
-    assert compliance._no_targets_configured(tmp_path) is False
+def test_a_target_that_omits_active_is_left_out_and_said(tmp_path, capsys):
+    # It was treated as enabled, because defaulting it to "off" would silently mute a configured
+    # estate. Since P4 `active` is required and stated: a record without it is neither on nor off -
+    # it is left out, and said on stderr, so the gap is seen rather than guessed either way.
+    record = whole("db_instance", _X)
+    record.pop("active")
+    _inventory(tmp_path, [record])
+    assert compliance._no_targets_configured(tmp_path) is True
+    assert "db_instances[0] (X) is left out - it breaks db_instance: active: Field required" in capsys.readouterr().err
 
 
 def test_an_unreadable_inventory_does_not_claim_there_are_no_targets(tmp_path):

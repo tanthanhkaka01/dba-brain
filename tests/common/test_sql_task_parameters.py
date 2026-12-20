@@ -164,7 +164,7 @@ def test_a_command_loads_its_declared_parameters(tmp_path):
 
     path = tmp_path / "sql_commands.json"
     path.write_text(json.dumps({"sql_commands": [{
-        "sql_id": 1, "sql_code": "T-001", "sql_name": "t", "db_type": "sqlserver",
+        "sql_id": 1, "sql_code": "T-001", "display_name": "t", "db_type": "sqlserver",
         "script_type": "single", "script_path": "x.sql", "active": True,
         "parameters": [{"name": "spid", "type": "int", "required": True}],
     }]}), encoding="utf-8")
@@ -179,7 +179,7 @@ def test_a_command_without_parameters_loads_as_empty(tmp_path):
 
     path = tmp_path / "sql_commands.json"
     path.write_text(json.dumps({"sql_commands": [{
-        "sql_id": 1, "sql_code": "T-001", "sql_name": "t", "db_type": "sqlserver",
+        "sql_id": 1, "sql_code": "T-001", "display_name": "t", "db_type": "sqlserver",
         "script_type": "single", "script_path": "x.sql", "active": True,
     }]}), encoding="utf-8")
 

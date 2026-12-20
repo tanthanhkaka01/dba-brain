@@ -25,7 +25,7 @@ somebody is watching.
 
 from __future__ import annotations
 
-from dbabrain.lib import errors
+from dbabrain.lib import coerce, errors
 import json
 import re
 from pathlib import Path
@@ -36,7 +36,7 @@ from dbabrain.common.config_admin import (
     KNOWN_DB_TYPES,
     MANUAL_ONLY,
     TOOL_ROOT,
-    default_sql_task_chats,
+    unrouted_sql_task_streams,
     ConfigAdminError,
     _atomic_write,
     _dump_json,
@@ -126,6 +126,9 @@ A script that reads a SECOND database names it, never with a password:
 and reads {"source_connection": {...}} from stdin, resolved like a target (users.json + the store).
 "payload_format": "xml" sends each batch as <rows><row col="value" .../></rows> for a SQL Server
 older than 2016, which has no OPENJSON; "json" is the default.
+"host_connection": true hands the script its target host's login too ({"host_connection": {...}},
+the access block run-cmd takes); "rows_as_result": true makes the script's rows the run's first
+result set, bound to nothing - the SQL runs once, as written, and needs no "parameter".
 
 Every script named must already exist: a command that points at a file nobody has written is a
 task that fails on its schedule rather than here. {name} in input.args must be a declared
@@ -150,7 +153,7 @@ Registers WHERE a SQL task runs, in data/sql_targets.json. One call per server.
    "output": {"format": "txt", "telegram_chat": "sql"},  // the shared object; or the flat form:
    // "output": "none|plain|xlsx|csv|txt|xml|json", "output_chat": "sql", "output_max_rows": 200
    "logging_on_run": false, "alert_on_error": true, // a 60-second task must not log every run
-   "logging_chat": "sql", "error_chat": "sql",
+   "logging_chat": "sql", "error_chat": "sql",      // none named: not sent, and the answer says so
    "note": "what makes this target different from the others",
    "replace": false}                                // overwrite an existing target_no
 
@@ -208,8 +211,19 @@ def _check_input_block(raw: Any, parameters: list[dict[str, Any]], root: Path,
                 f"{list(TARGET_PLACEHOLDERS)}.")
     block["args"] = list(args)
 
+    # Read here, before the parameter: a program whose rows are the run's result binds nothing.
+    flags = {}
+    for name in ("target_connection", "host_connection", "rows_as_result"):
+        value = raw.get(name)
+        if value is not None and not isinstance(value, bool):
+            raise SqlTaskAdminError(
+                f"input.{name} must be true or false, got {value!r}. target_connection and "
+                "host_connection write a login to the script's stdin - only for a program that "
+                "reaches the database (or its host) itself.")
+        flags[name] = bool(value)
+
     parameter = str(raw.get("parameter") or "payload").strip()
-    if parameter not in declared:
+    if parameter not in declared and not flags["rows_as_result"]:
         raise SqlTaskAdminError(
             f"input.parameter {parameter!r} must also appear in parameters - the runner writes the "
             f"DECLARE from that entry, and it should be nvarchar(max). Declared: "
@@ -236,17 +250,8 @@ def _check_input_block(raw: Any, parameters: list[dict[str, Any]], root: Path,
         raise SqlTaskAdminError("input.accept_exit_codes must be a non-empty array of integers.")
     block["accept_exit_codes"] = list(codes)
 
-    # Written only when true, so every command registered before it keeps its bytes.
-    target_connection = raw.get("target_connection")
-    if target_connection is None:
-        target_connection = False
-    if not isinstance(target_connection, bool):
-        raise SqlTaskAdminError(
-            f"input.target_connection must be true or false, got {target_connection!r}. true "
-            "writes the target's connection to the script's stdin - only for a program that "
-            "reaches the database itself.")
-    if target_connection:
-        block["target_connection"] = True
+    # Written only when true, so every command registered before them keeps its bytes.
+    block.update({name: True for name, value in flags.items() if value})
 
     # The second server the program reads from, by name only; the runner's own parser reads it, so
     # the two cannot disagree, and its instance must be in the inventory as a target's must.
@@ -472,7 +477,7 @@ def add_sql_command(request: dict[str, Any], *, data_dir: str | Path | None = No
     if parameters:
         entry["parameters"] = parameters
 
-    entry["active"] = bool(request.get("active", True))
+    entry["active"] = coerce.as_bool(request.get("active"), default=True)
     if request.get("autocommit"):
         entry["autocommit"] = True
     # A field the reference describes and this command accepts must reach the file - accepting it
@@ -590,10 +595,11 @@ def add_sql_target(request: dict[str, Any], *,
     window = normalize_time_window(request.get("time_window"))
     if request.get("manual_only"):
         window["repeat_interval"] = MANUAL_ONLY
-    default_run, default_error = default_sql_task_chats()
-    logging_chat = str(request.get("logging_chat") or default_run)
-    error_chat = str(request.get("error_chat") or default_error)
-    output = _output_block(request, default_chat=logging_chat)
+    # Only the chats the request names (the operator, 2026-12-14: no fallback, no example value);
+    # a stream left without one is said in `warnings` - config_admin.unrouted_sql_task_streams.
+    logging_chat = str(request.get("logging_chat") or "")
+    error_chat = str(request.get("error_chat") or "")
+    output = _output_block(request)
     entry: dict[str, Any] = {
         "sql_id": sql_id,
         "target_no": target_no,
@@ -604,7 +610,7 @@ def add_sql_target(request: dict[str, Any], *,
         "database_name": request.get("database_name"),
         "credential_name": request.get("credential_name"),
         "time_window": window,
-        "active": bool(request.get("active", True)),
+        "active": coerce.as_bool(request.get("active"), default=True),
         "notify": _notify_block(request, logging_chat=logging_chat, error_chat=error_chat),
         "output": output,
     }
@@ -637,8 +643,10 @@ def add_sql_target(request: dict[str, Any], *,
         "active": entry["active"],
         "manual_only": written.repeat_interval == MANUAL_ONLY,
         "repeat_interval": written.repeat_interval,
-        "output": output["format"],
+        # The block written, the declared `output` object - it was its format word alone (2.2, 1.626).
+        "output": dict(entry["output"]),
         "files_written": ["sql_targets.json"],
+        "warnings": unrouted_sql_task_streams(entry["notify"], entry["output"]),
         "next": [f"dbabrain sql_tasks list-tasks --sql-id {sql_id}"],
     }
 
@@ -652,23 +660,29 @@ def _notify_block(request: dict[str, Any], *, logging_chat: str, error_chat: str
     """
     block = request.get("notify")
     if block is None:
+        error = _notify_rule_dict(enabled=bool(request.get("alert_on_error", True)),
+                                  telegram_chat=error_chat, chat_id=request.get("error_chat_id"))
         return {
             "logging_on_run": _notify_rule_dict(
                 enabled=bool(request.get("logging_on_run", True)),
                 telegram_chat=logging_chat, chat_id=request.get("logging_chat_id")),
-            "alert_on_error": _notify_rule_dict(
-                enabled=bool(request.get("alert_on_error", True)),
-                telegram_chat=error_chat, chat_id=request.get("error_chat_id")),
+            # The flat spelling names no warning rule: a warning goes where the failures go, as it did until
+            # 2026-12-18 - written out, so the target states it. A different one is given in the notify block.
+            "alert_on_warning": dict(error),
+            "alert_on_error": error,
         }
     if not isinstance(block, dict):
-        raise SqlTaskAdminError("notify must be an object with logging_on_run and alert_on_error.")
+        raise SqlTaskAdminError("notify must be an object with logging_on_run, alert_on_warning and alert_on_error.")
     try:
         parsed = parse_notify_config({"notify": block}, context="notify")
     except NotifyConfigError as exc:
         raise SqlTaskAdminError(str(exc)) from exc
+    # Each rule written whole - a block that states no alert_on_warning is given its alert_on_error, what it
+    # would run on (lib.notify.parse_notify_config).
     return {name: _notify_rule_dict(enabled=rule.enabled, telegram_chat=rule.telegram_chat,
                                     chat_id=rule.chat_id)
             for name, rule in (("logging_on_run", parsed.logging_on_run),
+                               ("alert_on_warning", parsed.alert_on_warning),
                                ("alert_on_error", parsed.alert_on_error))}
 
 
@@ -677,7 +691,7 @@ def _describe(outcome: dict[str, Any]) -> str:
     return json.dumps(outcome, ensure_ascii=False)
 
 
-def _output_block(request: dict[str, Any], *, default_chat: str) -> dict[str, Any]:
+def _output_block(request: dict[str, Any]) -> dict[str, Any]:
     """The target's ``output`` block, through the one parser the runner uses.
 
     Accepts the block itself (``"output": {"format": "txt", ...}``, the shape the file holds) or
@@ -700,7 +714,7 @@ def _output_block(request: dict[str, Any], *, default_chat: str) -> dict[str, An
     except TaskOutputError as exc:
         raise SqlTaskAdminError(str(exc)) from exc
     output: dict[str, Any] = {"format": parsed["format"],
-                              "telegram_chat": parsed["telegram_chat"] or default_chat,
+                              "telegram_chat": parsed["telegram_chat"] or "",
                               "chat_id": parsed["chat_id"]}
     if parsed["max_rows"]:
         output["max_rows"] = parsed["max_rows"]

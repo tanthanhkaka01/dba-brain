@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from dbabrain.lib import metric_status
+from dbabrain.lib import metric_status, severity_map
 from dbabrain.lib.interval_rates import message_fields
 from dbabrain.lib import data_sources
 from dbabrain.lib.shell import SHELL_BASH, SHELL_POWERSHELL, powershell_executable
@@ -360,8 +360,8 @@ GATE_CATEGORY = "availability"
 #: 1.505), set by :func:`collect_metrics` from its config: the item builder below has no config of its own.
 _CLOCK_REFERENCE: list[tuple[str, ...]] = [()]
 #: The variable a grader reads its hand-over from, one JSON value: the collector's rows and what this node
-#: measured around the item, as the catalog's ``grader.node_reads`` declares (2.1.0, R58).
-GRADER_READING_ENV = "DBABRAIN_READING"
+#: measured around the item, as the catalog's ``grader.node_reads`` declares (2.1.0, R58). Defined in lib.store_reads.
+from dbabrain.lib.store_reads import GRADER_READING_ENV  # noqa: E402
 #: The store a ``store_reads`` hand-over reads from, set by :func:`collect_metrics`: the pass's own store, or
 #: for a test run - which writes nothing - the same store opened to read only (plan 20261211, section 7).
 #: ``None``: none this pass (a dry run, or a metric run by a caller with no store), and the hand-over says so.
@@ -968,6 +968,8 @@ def _store_handover(metric: MetricDefinition, target: MetricTarget) -> tuple[str
     """
     declared = metric.store_reads or {}
     now = datetime.now(timezone.utc)
+    if declared.get("source") == "backup_catalog":
+        return _catalog_handover(declared, target, now)
     body: dict[str, Any] = {"state": "none", "metric_code": declared["metric_code"], "target": declared["target"],
                             "as_of": _format_utc(now), "reads": []}
     reader = _STORE_READER[0]
@@ -1002,6 +1004,38 @@ def _store_handover(metric: MetricDefinition, target: MetricTarget) -> tuple[str
         handed.add(str(int(row["result_id"])))
     body.update(state="ok" if reads else "none", reads=list(reads.values()))
     return json.dumps(body, ensure_ascii=False), handed
+
+
+def _catalog_handover(declared: dict[str, Any], target: MetricTarget, now: datetime) -> tuple[str, set[str]]:
+    """A ``backup_catalog`` read, serialised for ``DBABRAIN_STORE_READS`` - and the backup run ids it carries,
+    the only ones a row may name in its ``source_ids`` (2.2.0, ORD 559).
+
+    ``{state, source: backup_catalog, target: same_server, server_id, as_of, backups: [{backup_run_id,
+    <field>...}]}``, newest first: the backups of this server the estate still holds
+    (``MetricStore.fetch_catalog_reads``). ``state`` is ``ok``, ``none`` or ``store_error`` as for a metric
+    read. Only the declared fields travel; the collector decides what counts.
+    """
+    body: dict[str, Any] = {"state": "none", "source": "backup_catalog", "target": declared["target"],
+                            "server_id": str(target.server_id or "").strip(), "as_of": _format_utc(now),
+                            "backups": []}
+    reader = _STORE_READER[0]
+    if reader is None:
+        body.update(state="store_error", error="no store is open in this pass")
+        return json.dumps(body, ensure_ascii=False), set()
+    if not body["server_id"]:
+        body.update(state="store_error", error=f"target {target.target_id} has no server_id: the catalog is kept by it")
+        return json.dumps(body, ensure_ascii=False), set()
+    try:
+        rows = reader.fetch_catalog_reads(server_id=body["server_id"], levels=declared["items"],
+                                          statuses=declared["statuses"], reads=declared["reads"],
+                                          newer_than=_format_utc(now - timedelta(seconds=declared["max_age_seconds"])))
+    except Exception as exc:  # noqa: BLE001 - the collector says the store could not answer, in its row
+        body.update(state="store_error", error=" ".join(f"{type(exc).__name__}: {exc}".split())[:500])
+        return json.dumps(body, ensure_ascii=False), set()
+    body["backups"] = [{"backup_run_id": int(row["backup_run_id"]),
+                        **{name: row.get(name) for name in declared["fields"]}} for row in rows]
+    body["state"] = "ok" if body["backups"] else "none"
+    return json.dumps(body, ensure_ascii=False), {str(backup["backup_run_id"]) for backup in body["backups"]}
 
 
 #: ``source_metric=... , source_ids=... , source_at=...`` - each pair with the comma before it, as a
@@ -1069,21 +1103,11 @@ def _results(
                 "exit_code": exc.exit_code,
                 "execution_time": exc.execution_time,
             }
-        # A metric that failed outright must go through the same severity overrides as one that
-        # returned rows. Only _row_to_result applied them before, so a target whose metrics all
-        # fail — a mounted Data Guard standby refusing every connect with ORA-01033 — kept
-        # alerting at full severity no matter what its severity_map said: the map could only
-        # reach results that had already succeeded.
-        status, message = _apply_metric_result_overrides(
-            metric=metric,
-            target=target,
-            metric_item=None,
-            metric_value=None,
-            status=_exception_status(exc, metric),
-            message=str(exc),
-        )
-        return [_metric_result(metric, target, importance, collected_at, status=status, message=message,
-                               collector_failed=True, **kwargs)]
+        # Stored at the metric's own grade for a failure (2.4.0.3): a target's severity_map lowers the ALERT,
+        # read where an alert is decided (lib.severity_map) - a mounted Data Guard standby refusing every connect
+        # with ORA-01033 is quieted there, its rows still saying what happened.
+        return [_metric_result(metric, target, importance, collected_at, status=_exception_status(exc, metric),
+                               message=str(exc), collector_failed=True, **kwargs)]
 
 
 class MetricCommandError(errors.OperationFailed):
@@ -1559,16 +1583,9 @@ def _row_to_result(
     collector_failed = status == metric_status.COLLECTION_FAILED
     if collector_failed:
         status = metric_status.normalize(metric.execution_error_severity)
+    # A per-target threshold is a grade, and stays here; a severity_map is an alert decision and is not (2.4.0.3).
     status, message = _apply_threshold_override(
         metric=metric, target=target, metric_value=metric_value, status=status, message=message
-    )
-    status, message = _apply_metric_result_overrides(
-        metric=metric,
-        target=target,
-        metric_item=metric_item,
-        metric_value=metric_value,
-        status=status,
-        message=message,
     )
     return _metric_result(
         metric,
@@ -1769,9 +1786,9 @@ def _exception_status(exc: Exception, metric: MetricDefinition) -> str:
     genuinely is a WARNING, so the answer cannot be global — it belongs to each metric, in
     data/metric_definitions.json, as connection_error_severity / execution_error_severity.
 
-    The per-target ``severity_map`` still runs after this (see :func:`_collect_one_metric`), so an
-    instance that is *expected* to refuse connects — a mounted Data Guard standby — can still be
-    quieted without weakening the metric for the rest of the estate.
+    An instance that is *expected* to refuse connects — a mounted Data Guard standby — is quieted by its
+    ``severity_map`` where alerts are decided (``lib.severity_map``, 2.4.0.3), without weakening the metric for the
+    rest of the estate and without lowering what its rows say.
     """
     if resolve_failure_phase(exc) == PHASE_CONNECT:
         return metric.connection_error_severity
@@ -1846,50 +1863,16 @@ def _metric_enabled_for_target(metric: MetricDefinition, target: MetricTarget) -
     return bool(metric_cfg.get("enabled", True))
 
 
-def _apply_metric_result_overrides(
-    *,
-    metric: MetricDefinition,
-    target: MetricTarget,
-    metric_item: str | None,
-    metric_value: str | None,
-    status: str,
-    message: str | None,
-) -> tuple[str, str | None]:
-    """Remap a result's severity per the target's ``metric_overrides`` before it is written to
-    SQLite. The override is a pure status->status map (``severity_map``); it never recomputes the
-    metric from thresholds. Item-level maps win over the metric-level map, which wins over the
-    target-level map, key-by-key. The report app reads SQLite as-is, so the metrics app is the
-    single place severity is adjusted."""
-    metric_cfg = _metric_override_config(target, metric.metric_code)
-    severity_map = _resolve_severity_map(metric_cfg, metric_item, target=target)
-    if not severity_map:
-        return status, message
-    current = _normalize_override_status(status)
-    mapped = severity_map.get(current)
-    if not mapped or mapped == current:
-        return status, message
-    return mapped, _append_policy_note(message, f"severity remapped {current}->{mapped} by metric_overrides")
-
-
 def _metric_override_config(target: MetricTarget, metric_code: str) -> dict[str, Any]:
-    metrics_cfg = target.metrics_config if isinstance(target.metrics_config, dict) else {}
-    metric_overrides = metrics_cfg.get("metric_overrides") or {}
-    if not isinstance(metric_overrides, dict):
-        return {}
-    matched = metric_overrides.get(metric_code)
-    if matched is None:
-        for key, value in metric_overrides.items():
-            if str(key).upper() == metric_code.upper():
-                matched = value
-                break
-    return matched if isinstance(matched, dict) else {}
+    """``metric_overrides.<CODE>`` of the target - read by ``lib.severity_map``, the one reader of the overrides."""
+    return severity_map.override_config(target.metrics_config, metric_code)
 
 
 #: Verdicts a threshold override never overrules. The thresholds grade a *number*; these are what the
 #: metric decided without one - the check failed, there was nothing to read, the database is offline
 #: and reports `0`. Re-graded by value, each became OK the moment any override with thresholds
-#: existed for that metric on the target (review 0.25.0, F3.2). Lowering one stays possible, said
-#: outright: `severity_map` runs after this.
+#: existed for that metric on the target (review 0.25.0, F3.2). Lowering its ALERT stays possible, said
+#: outright: a `severity_map`, read where alerts are decided (2.4.0.3).
 _VERDICTS_THRESHOLDS_DO_NOT_OVERRULE = frozenset({"CRITICAL", "ERROR", "NO_DATA"})
 
 
@@ -1922,61 +1905,6 @@ def _apply_threshold_override(
     warning_hit = warning is not None and (value >= warning if direction else value <= warning)
     resolved = "CRITICAL" if critical_hit else "WARNING" if warning_hit else "OK"
     return resolved, _append_policy_note(message, f"threshold override evaluated value={value:g}")
-
-
-def _metric_item_override_config(metric_cfg: dict[str, Any], metric_item: str | None) -> dict[str, Any]:
-    item_overrides = metric_cfg.get("metric_item_overrides") or {}
-    if not isinstance(item_overrides, dict) or not metric_item:
-        return {}
-    matched = item_overrides.get(metric_item)
-    if matched is None:
-        for key, value in item_overrides.items():
-            if str(key).lower() == metric_item.lower():
-                matched = value
-                break
-    return matched if isinstance(matched, dict) else {}
-
-
-# Statuses a severity_map remap may use as a source or destination.
-_OVERRIDE_STATUSES = set(metric_status.RESULT_STATUSES)
-
-
-def _resolve_severity_map(
-    metric_cfg: dict[str, Any], metric_item: str | None, *, target: MetricTarget
-) -> dict[str, str]:
-    """Merge the target-level ``metrics.severity_map`` with the metric-level map and the matching
-    item-level map; the more specific map wins key-by-key, so one metric (or one item) can be tuned
-    without restating the others.
-
-    The target-level map exists for a target where *every* metric of a kind is expected to fail:
-    a mounted Data Guard physical standby refuses each connect with ORA-01033, so all 39 Oracle SQL
-    metrics report the same technical error. Restating the map under all 39 codes would be the same
-    trap ``disabled_collector_types`` was added to avoid - every metric added later starts alerting
-    again until someone remembers to extend the list.
-    """
-    metrics_cfg = target.metrics_config if isinstance(target.metrics_config, dict) else {}
-    merged = _coerce_severity_map(metrics_cfg.get("severity_map"))
-    merged.update(_coerce_severity_map(metric_cfg.get("severity_map")))
-    item_cfg = _metric_item_override_config(metric_cfg, metric_item)
-    merged.update(_coerce_severity_map(item_cfg.get("severity_map")))
-    return merged
-
-
-def _coerce_severity_map(raw: Any) -> dict[str, str]:
-    if not isinstance(raw, dict):
-        return {}
-    out: dict[str, str] = {}
-    for key, value in raw.items():
-        src = _normalize_override_status(str(key))
-        dst = _normalize_override_status(str(value))
-        if src in _OVERRIDE_STATUSES and dst in _OVERRIDE_STATUSES:
-            out[src] = dst
-    return out
-
-
-def _normalize_override_status(value: str) -> str:
-    status = str(value or "").strip().upper()
-    return "WARNING" if status == "WARN" else status
 
 
 def _append_policy_note(message: str | None, note: str) -> str:
@@ -2225,6 +2153,14 @@ def _metric_unsupported_reason(metric: MetricDefinition, target: MetricTarget) -
             return ""
         return f"db_type {target.db_type} is not defined for this metric"
     major_version = _target_major_version(target)
+    if (major_version is None and target.db_type not in ("", "host")
+            and any(v.supported and (v.min_major_version is not None or v.max_major_version is not None)
+                    for v in variants)):
+        # Never a guess (ORD 535 P17): with no version stated every variant matched and the last listed answered -
+        # PostgreSQL 18 was handed the pre-17 checkpoint query (`column "checkpoints_timed" does not exist`) and
+        # graded WARNING, as if the server had the problem. A test run already refused this; a scan says it here.
+        return (f"major_version is not stated for {target.target_id} in db_instances.json, and this metric's SQL "
+                f"differs by {target.db_type} version - state it (instance-add replace, or edit the record) and it runs")
     matched_any = False
     unsupported: list[str] = []
     for variant in variants:
@@ -2294,4 +2230,29 @@ def _summary_message(messages: list[str]) -> str:
             entry[0] += int(found.group(2))
     first = [f"SKIP unreachable server={server} sql_metrics={count}: {why}"
              for server, (count, why) in unreachable.items()]
-    return "\n".join((first + [line for line in messages if not line.startswith("SKIP unreachable")])[:20])
+    lines = first + _each_target_in_turn([line for line in messages if not line.startswith("SKIP unreachable")])
+    if len(lines) <= SUMMARY_LINES:
+        return "\n".join(lines)
+    # 2.2 (ORD 535 P11): the cut was silent, and the twenty were all one target's - a second target's
+    # skips (the metrics its SQL Server 2008 does not run) never showed. Each target in turn, and the cut said.
+    return "\n".join(lines[:SUMMARY_LINES] + [
+        f"... {len(lines) - SUMMARY_LINES} more lines not shown - `dbabrain metrics collect --dry-run` lists every "
+        "metric that will not run, by target"])
+
+
+#: Lines of a run's summary message (printed, and kept on the run's row).
+SUMMARY_LINES = 20
+
+
+def _each_target_in_turn(lines: list[str]) -> list[str]:
+    """The lines one target at a time in turn (first of each, then second of each ...), each target's own order kept."""
+    queues: dict[str, list[str]] = {}
+    for line in lines:
+        found = re.search(r"\btarget=(\S+)", line)
+        queues.setdefault(found.group(1) if found else "", []).append(line)
+    ordered: list[str] = []
+    while any(queues.values()):
+        for queue in queues.values():
+            if queue:
+                ordered.append(queue.pop(0))
+    return ordered

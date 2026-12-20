@@ -59,9 +59,3 @@ def test_a_target_the_inventory_marks_as_not_production_passes():
 def test_the_entry_word_allows_it():
     restore_config.assert_target_is_allowed(restore_id="R", target_server_id="ACME-PROD-1", allowed=True)
 
-
-def test_both_entry_shapes_read_the_word():
-    from dbabrain.backup_restore.restore_script import ScriptRestore
-
-    assert ScriptRestore.__dataclass_fields__["allow_production_target"].default is False
-    assert restore_config.BackupRestoreConfig.__dataclass_fields__["allow_production_target"].default is False

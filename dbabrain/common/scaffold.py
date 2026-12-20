@@ -60,8 +60,11 @@ SQLITE_STORE = {
         "should outlive this one: fill in the postgresql block below, then switch with",
         "  dbabrain db use-store postgresql",
         "which validates the block and keeps this sqlite one, so the way back is not a retype.",
+        "'job_runs_archive_after_seconds' is how old a job_runs row is before the daemon moves it into",
+        "job_runs_history (every row kept); 1296000 is 15 days. Leave it out and nothing is moved.",
     ],
     "backend": "sqlite",
+    "job_runs_archive_after_seconds": 1296000,
     "sqlite": {
         "path": "runtime/dbabrain.sqlite",
         "connection_string": "sqlite:///runtime/dbabrain.sqlite",
@@ -249,8 +252,10 @@ EMPTY_USERS = {
         "  }",
         "",
         "credential_name is what db_instances.json points at with default_credential_name.",
-        "password_ref names the secret; the value itself lives in secrets/secret_text.json and is",
-        "read from data/encrypted_secret_text.json after you run encrypt-secret-text.",
+        "password_ref names the secret; its value lives in the encrypted store,",
+        "data/encrypted_secret_text.json. `dbabrain common instance-add` writes the record, this",
+        "login and the encrypted password in one call; `dbabrain common secret-set -` stores one",
+        "secret (the request on stdin). Never put a password in this file or in secrets/.",
     ],
     "database_credentials": [],
     "remote_credentials": [],
@@ -398,7 +403,9 @@ def guide_is_untouched(text: str) -> bool:
 def write_guide(root: Path, *, force: bool = False) -> tuple[str, Path | None]:
     """Write ``root/AGENTS.md`` as this build's guide: ``(outcome, saved_copy)``.
 
-    ``outcome`` is ``written``, ``unchanged`` or ``replaced``. **The guide always matches the
+    ``outcome`` is ``written`` (there was none), ``unchanged`` or ``replaced`` (another guide was there:
+    an older build's said ``written`` until 2.2, ORD 535 - the reader could not tell a new file from an
+    overwritten one). **The guide always matches the
     installed version** (the operator, 2026-09-24: 0.22.0 and 0.23.0 changed too much for an old one
     to be left in place). Until then an edited guide was kept, so the root an agent opened after an
     upgrade told it the previous version's field names. Nothing a person wrote is lost for it: an
@@ -411,7 +418,8 @@ def write_guide(root: Path, *, force: bool = False) -> tuple[str, Path | None]:
     path = root / "AGENTS.md"
     text = rendered_guide()
     saved: Path | None = None
-    if path.exists():
+    existed = path.exists()
+    if existed:
         current = path.read_text(encoding="utf-8")
         if current == text:
             return "unchanged", None
@@ -423,7 +431,7 @@ def write_guide(root: Path, *, force: bool = False) -> tuple[str, Path | None]:
             saved.write_text(current, encoding="utf-8")
     # Atomic (review 0.25.0, B9.2): the operator's edited guide is replaced, not truncated first.
     atomic_write_text(path, text)
-    return ("replaced" if saved else "written"), saved
+    return ("replaced" if existed else "written"), saved
 
 
 def _config(app_name: str) -> dict:
@@ -681,47 +689,59 @@ def next_steps(root: Path) -> str:
     # says to use the registrar and never `encrypt-secret` after `secret-set` (it replaces the whole
     # store); they skipped the clock AGENTS.md sets before anything is scheduled, and called the key
     # "first" without saying that the monitoring runs without one. Now AGENTS.md's path, in its order.
+    # ORD 535 G03 (2026-12-14): the key sat outside the numbered list, "so it can wait", and step 1 was the clock.
+    # The operator: first `init` and `dbabrain`, then the key, then the AI helps with the rest of the install - so
+    # one numbered list, in that order: the passphrase, the key, the assistant, and the steps it walks you through.
     return "\n".join([
         f"Tool root ready at {root}",
         "",
-        "The passphrase of this node's encrypted store - every password and token goes into it, and",
-        "nothing can recover it if it is lost. Set it in every shell that runs dbabrain:",
+        "Next, in this order (AGENTS.md, written beside config.json, has each step in full):",
+        "",
+        "  1. The passphrase of this node's encrypted store - every password and token goes into it,",
+        "     and nothing can recover it if it is lost. Set it in every shell that runs dbabrain:",
         "       export DBABRAIN_SECRET_KEY='<passphrase>'",
         "         (PowerShell: $env:DBABRAIN_SECRET_KEY = '<passphrase>')",
         "",
-        "A dbabrain key - free, an email sign-in on dbabrain.dev. Reports, backup / restore, the SRE",
-        "commands, the MCP tools that change something and the AI assistant need it. Metrics, alerts,",
-        "SLA checks and SQL tasks run without one, so it can wait:",
-        "       dbabrain key-request                              (open the link it prints, sign in, approve)",
-        "       dbabrain key-status                               (what it unlocks now)",
-        "     With a key, the AI assistant guides every step below through dbabrain.dev (no Anthropic key",
-        "     of yours). It reads only, and proposes each command for you to run:",
-        f"       {install_hint('ai')}",
+        "  2. A dbabrain key - free, an email sign-in on dbabrain.dev - which links this node, then the",
+        "     node's registration certificate (2.3): reports, backup / restore, the SRE commands, the MCP",
+        "     tools that change something and the AI assistant run on the certificate, not the key, and it",
+        "     lives 14 days at most - register again before it ends (metrics, alerts, SLA checks and SQL",
+        "     tasks run without either):",
+        "       dbabrain key-request '{\"server\": \"https://mcp.dbabrain.dev\"}'",
+        "                                                         (dbabrain.dev's address - stated, no default;",
+        "                                                          open the link it prints, sign in, approve)",
+        "       dbabrain key-status                               (the key's term)",
+        "       dbabrain mcp connect                              (link the node with the key)",
+        "       dbabrain mcp register @admin.json                 (the node and its admin: the certificate)",
+        "",
+        "  3. The AI assistant, which walks you through every step below on this install, through",
+        "     dbabrain.dev (no Anthropic key of yours). It reads only, and proposes each command for",
+        "     you to run:",
+        f"       {install_hint('ai'):<49} (not needed after [all])",
         "       dbabrain telegram ai-ask \"What do I set up next?\"",
-        "     Your own Anthropic key instead of dbabrain.dev's: dbabrain ai-key (the dbabrain key is still needed).",
-        "     Later, in a Telegram group: dbabrain telegram group-level --group \"<group title>\" --level ai_assist",
-        "     and each person who may ask there in users[] of data/ai_assist.json with \"active\": true.",
+        "     Your own Anthropic key instead of dbabrain.dev's: dbabrain ai-key (the certificate is still needed).",
+        "     Later, in a Telegram group: dbabrain telegram group-level --group \"<group title>\" --level ai_assist,",
+        "     then in data/ai_assist.json \"telegram_chat\": \"ai_assist\" (shipped empty: no group) and each",
+        "     person who may ask there in users[] with \"active\": true.",
         "",
-        "Next, to monitor one database (AGENTS.md, written beside config.json, has each step in full):",
-        "",
-        "  1. The clock, before anything is scheduled - init writes UTC:",
+        "  4. The clock, before anything is scheduled - init writes UTC:",
         "       dbabrain db --config config.json timezone --set <Area/City>",
         "",
-        "  2. Add the database. One command writes the inventory record, the login and the",
+        "  5. Add the database. One command writes the inventory record, the login and the",
         "     encrypted password - never edit those files by hand:",
         "       dbabrain common instance-add --help               (every field, per engine)",
         "       dbabrain common instance-add @instance.json       (then delete instance.json: it holds a password)",
         "",
-        "  3. Check it before trusting it:",
+        "  6. Check it before trusting it:",
         "       dbabrain check-credentials                        (every target has a login; connects to nothing)",
         "       dbabrain common check-secret '{}'                 (each login really signs in)",
         "       dbabrain metrics collect --dry-run                (what would run; connects to nothing)",
         "",
-        "  4. Collect once, and read the result:",
+        "  7. Collect once, and read the result:",
         "       dbabrain metrics collect",
         "       dbabrain metrics summary-latest",
         "",
-        "  5. Run it on a schedule - one daemon per estate, under a service manager:",
+        "  8. Run it on a schedule - one daemon per estate, under a service manager:",
         "       dbabrain daemon --config config.json --once       (one pass, then exit)",
         "       dbabrain daemon --config config.json",
         "",

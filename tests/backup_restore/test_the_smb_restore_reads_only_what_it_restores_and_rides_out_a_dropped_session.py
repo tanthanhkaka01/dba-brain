@@ -17,30 +17,15 @@ path on 0.24.0:
 
 from __future__ import annotations
 
-import dataclasses
 import os
 import time
 from pathlib import Path
 
 import pytest
 
-from conftest import patch_restore
 
-from dbabrain.backup_restore import copy_backup, restore_database
-from dbabrain.backup_restore.config import BackupRestoreConfig, DatabaseRestoreMapping
 from dbabrain.common import sqlcmd_run
 from dbabrain.lib.remote_host import RemoteError, RemoteHost
-
-
-def _config(share: Path, tmp_path: Path, **overrides) -> BackupRestoreConfig:
-    config = BackupRestoreConfig(
-        prod_backup_share=share, vm_import_unc=tmp_path / "imp", vm_import_local=Path("/imp"),
-        vm_log_unc=tmp_path / "log", vm_log_local=Path("/log"), prod_smb_credential_target="",
-        prod_smb_username="", prod_smb_password_env="", vm_credential_target="192.0.2.251",
-        vm_username="tuser", vm_password_env="", restore_sql_instance_on_vm="localhost,1433",
-        vm_platform="linux", restore_id="R1", copy_recent_hours=24,
-        databases=(DatabaseRestoreMapping("APPDB", "AppDb"),))
-    return dataclasses.replace(config, **overrides)
 
 
 def _backup(share: Path, relative: str, *, age_hours: float = 1.0) -> Path:
@@ -50,97 +35,6 @@ def _backup(share: Path, relative: str, *, age_hours: float = 1.0) -> Path:
     stamp = time.time() - age_hours * 3600
     os.utime(path, (stamp, stamp))
     return path
-
-
-# --------------------------------------------------------------------------- #
-# The copy reads the mapped databases only
-# --------------------------------------------------------------------------- #
-def test_the_windows_nodes_scan_reads_only_the_mapped_database_folders(tmp_path):
-    share = tmp_path / "share"
-    mine = _backup(share, "APPDB/FULL/APPDB_FULL_20260926_180006Z.bak")
-    _backup(share, "SALESDB/FULL/SALESDB_FULL_20260926_180006Z.bak")
-    _backup(share, "SALESDB/LOG/SALESDB_LOG_20260926_230000Z.trn")
-
-    selected = copy_backup.list_recent_backup_files(_config(share, tmp_path))
-    assert [path.name for path in selected] == [mine.name]
-
-
-def test_an_entry_that_maps_no_database_still_takes_everything_it_finds(tmp_path):
-    share = tmp_path / "share"
-    _backup(share, "APPDB/FULL/a.bak")
-    _backup(share, "SALESDB/FULL/b.bak")
-    assert len(copy_backup.list_recent_backup_files(_config(share, tmp_path, databases=()))) == 2
-
-
-def test_the_share_listing_asks_for_each_mapped_folder_and_never_the_whole_share(tmp_path, monkeypatch):
-    from dbabrain.backup_restore import share as share_module
-
-    asked: list[str] = []
-
-    def fake_list(unc, **_kwargs):
-        asked.append(str(unc))
-        return [{"path": "FULL\\APPDB_FULL_1.bak", "name": "APPDB_FULL_1.bak",
-                 "modified_epoch": time.time() - 60}]
-
-    monkeypatch.setattr(share_module, "list_files", fake_list)
-    config = _config(Path(r"\\192.0.2.250\SQLBK_DBOPS"), tmp_path)
-    selected = copy_backup.list_recent_backup_files_on_share(config)
-    assert asked == [r"\\192.0.2.250\SQLBK_DBOPS\APPDB"]
-    assert [str(path) for path in selected] == [r"\\192.0.2.250\SQLBK_DBOPS\APPDB\FULL\APPDB_FULL_1.bak"]
-
-
-def test_a_share_that_stopped_being_written_is_named_as_such(tmp_path, monkeypatch):
-    from dbabrain.backup_restore import share as share_module
-
-    eight_days = time.time() - 8 * 86400
-    monkeypatch.setattr(share_module, "list_files", lambda unc, **_kw: [
-        {"path": "LOG\\APPDB_LOG_20260919_073000.trn", "name": "APPDB_LOG_20260919_073000.trn",
-         "modified_epoch": eight_days}])
-    hint = copy_backup.newest_backup_hint(_config(Path(r"\\192.0.2.250\APPDB-DB$APPDB"), tmp_path))
-    assert r"APPDB\LOG\APPDB_LOG_20260919_073000.trn" in hint
-    assert "7.0 day(s) before the window opens" in hint
-    assert "no longer writes its backups to this share" in hint
-
-
-def test_the_hint_never_replaces_the_error_it_explains(tmp_path, monkeypatch):
-    from dbabrain.backup_restore import share as share_module
-
-    def broken(unc, **_kw):
-        raise share_module.ShareError("NT_STATUS_LOGON_FAILURE")
-
-    monkeypatch.setattr(share_module, "list_files", broken)
-    hint = copy_backup.newest_backup_hint(_config(Path(r"\\h\s"), tmp_path))
-    assert "could not be listed" in hint and "NT_STATUS_LOGON_FAILURE" in hint
-
-
-# --------------------------------------------------------------------------- #
-# The chain is checked in one session, and a session that never opened is asked again
-# --------------------------------------------------------------------------- #
-class _OneSession:
-    def __init__(self, missing: list[str]) -> None:
-        self.scripts: list[str] = []
-        self.missing = missing
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_exc):
-        return None
-
-    def run_script(self, script: str, **_kw):
-        self.scripts.append(script)
-        return type("Run", (), {"stdout": "".join(f"{path}\n" for path in self.missing)})()
-
-
-def test_the_whole_chain_is_checked_in_one_session(tmp_path, monkeypatch):
-    chain = [Path("/imp/APPDB/FULL/f.bak")] + [Path(f"/imp/APPDB/LOG/{n}.trn") for n in range(97)]
-    session = _OneSession(missing=["/imp/APPDB/LOG/5.trn"])
-    patch_restore(monkeypatch, "open_ssh_connection", lambda config: session)
-
-    missing = restore_database._missing_backup_paths(_config(tmp_path, tmp_path), chain)
-
-    assert len(session.scripts) == 1
-    assert missing == {"/imp/appdb/log/5.trn"}
 
 
 def _answers(*answers):
@@ -205,12 +99,3 @@ def test_a_windows_host_with_a_container_is_refused_with_the_reason():
         sqlcmd_run.run_sqlcmd({"instance": "localhost", "sql": "SELECT 1", "via": "winrm",
                                "container": "c", "host": {"host": "192.0.2.10"}})
 
-
-def test_the_restore_hands_its_target_container_to_every_sqlcmd_it_runs(tmp_path):
-    config = _config(tmp_path, tmp_path, sql_container="MSSQL_1433")
-    command = restore_database.build_sqlcmd_query_command(sql="SELECT 1", config=config)
-    request = restore_database._sqlcmd_request(command, config, via="ssh")
-    assert request["container"] == "MSSQL_1433"
-    without = restore_database._sqlcmd_request(
-        command, dataclasses.replace(config, sql_container=""), via="ssh")
-    assert "container" not in without

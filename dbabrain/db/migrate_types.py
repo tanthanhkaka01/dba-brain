@@ -306,10 +306,12 @@ def run(target: Any, store_classes: Iterable[type], *, apply: bool,
                 item["blocked"] = blockers(conn, item["table"], item["changes"])
             writers = _writers(conn, target.store.postgresql.application_name)
             # Every table has its primary key (2.0.0, the operator): the archives that had none are
-            # keyed here too, an id held twice by the same row kept once (db/archive_keys.py).
+            # keyed here too, an id held twice by the same row kept once in the table - the extra copies
+            # MOVED into <table>_same_rows_<stamp>, named in the plan's keys and kept (2.3, F3: nothing is deleted).
             from dbabrain.db import archive_keys
 
-            keys = archive_keys.plan(conn, backend="postgresql")
+            keys_stamp = archive_keys.stamp_now()
+            keys = archive_keys.plan(conn, backend="postgresql", stamp=keys_stamp)
         blocked = {item["table"]: item["blocked"] for item in items if item["blocked"]}
         blocked.update({entry["table"]: {entry["key"]: f"{entry.get('missing_ids', 0)} missing, "
                                                        f"{entry.get('ids_that_differ', 0)} held by rows that differ"}
@@ -358,7 +360,7 @@ def run(target: Any, store_classes: Iterable[type], *, apply: bool,
             if not any(entry.get("error") for entry in done):
                 _say("keying the archives that have no primary key ...")
                 try:
-                    report["keys"] = archive_keys.apply(conn, backend="postgresql", schema_sql={})
+                    report["keys"] = archive_keys.apply(conn, backend="postgresql", schema_sql={}, stamp=keys_stamp)
                     conn.commit()
                 except Exception as exc:  # noqa: BLE001 - named; the types are moved already.
                     conn.rollback()

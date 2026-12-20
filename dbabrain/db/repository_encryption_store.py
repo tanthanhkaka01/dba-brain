@@ -124,7 +124,7 @@ class RepositoryEncryptionStore:
             conn.executescript(SCHEMA_SQL)
             G.migrate(conn, self.target.store.backend, table="repository_keys",
                       old_constraint="uq_repository_keys_recipient", index="uq_repository_keys_recipient_active",
-                      unique_columns=("recipient",), schema_sql=SCHEMA_SQL)
+                      unique_columns=("recipient",))
             if self.target.is_sqlite or store_keys.hold_foreign_keys(conn, store_keys.REPOSITORY_TABLES):
                 backend_mod.record_schema_version(conn, "RepositoryEncryptionStore", REPOSITORY_ENCRYPTION_SCHEMA_VERSION)
         backend_mod.mark_schema_ready("RepositoryEncryptionStore", self.target)

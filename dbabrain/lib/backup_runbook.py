@@ -4,8 +4,8 @@ the entry's own configuration (0.38.0, 1.327 / 1.328).
 The operator, 2026-11-11: *backup and restore are complex - when a user asks over Telegram, the AI
 must answer how to run one by hand, from the CLI and from a Telegram command, for a backup and for
 a restore.* An answer written from memory names a job the entry does not have, or the command its
-kind of entry refuses: ``restore-latest`` does not run a script-driven entry, ``restore-by-id``
-does not run a share-driven one, ``backup --force`` does not run an inactive job, and
+kind of entry refuses: an SMB entry (``source.backup_share``) is not run at all since 2.2.0 (1.596),
+``backup --force`` does not run an inactive job, and
 ``/spbot_backup`` names no job, so on an entry with two it runs both. So the answer is assembled
 here, from what ``restore_config.json`` states for that entry, the bot commands this node really
 has, the inventory's word for each server and the node's own install - and the assistant relays it.
@@ -40,7 +40,7 @@ from typing import Any
 from dbabrain.lib import cleanup_retention
 from dbabrain.lib.backup_level import BACKUP_LEVEL_BY_ENGINE
 from dbabrain.lib.integrity import PRODUCTION_ENVIRONMENTS, production_target_refusal
-from dbabrain.lib.restore.kind import REPOSITORY_ENGINES, is_script_restore
+from dbabrain.lib.restore.kind import REPOSITORY_ENGINES, SMB_RETIRED, is_script_restore
 from dbabrain.lib.time_window import time_window_closed_reason, weekdays_text, window_of
 from dbabrain.lib.timezone import format_display
 from dbabrain.lib.webhost_endpoints import STABLE_PAGES
@@ -512,7 +512,7 @@ def _watch(*, kind: str, entry_id: str, notify: dict[str, str], report_base: str
         lines.append("the store: job_runs rows carrying this restore_id, and the catalog - restore_runs and "
                      "restore_run_files by restore_id")
         lines.append("the log on the node that ran it: logs/restore_workflow*.log (restore-workflow), "
-                     "logs/backup_restore*.log (restore-by-id, restore-latest)")
+                     "logs/backup_restore*.log (restore-by-id)")
     lines.append(f"the report page {page}" + (f": {url}" if url else
                                                f" - the console's Reports link `{'Backups' if kind == 'backup' else 'Restores'}` (no "
                                                "published address is configured on this node)"))
@@ -685,7 +685,7 @@ def _list_block(node: Node, twin: dict[str, Any] | None, sub: str) -> dict[str, 
 # --------------------------------------------------------------------------- #
 # A restore entry
 # --------------------------------------------------------------------------- #
-def _restore_databases(entry: dict[str, Any], *, script: bool, engine: str) -> str:
+def _restore_databases(entry: dict[str, Any], *, engine: str) -> str:
     mappings = [item for item in entry.get("database_mappings") or [] if isinstance(item, dict)]
     if mappings:
         return "; ".join(f"{_text(item.get('source_database'))} -> "
@@ -693,7 +693,7 @@ def _restore_databases(entry: dict[str, Any], *, script: bool, engine: str) -> s
                          for item in mappings)
     if entry.get("restore_all_databases") is True:
         return "every database whose FULL is on the share, each under its backup's own name"
-    if script and engine in ("postgresql", "oracle", "mysql"):
+    if engine in ("postgresql", "oracle", "mysql"):
         return "the whole cluster" if engine == "postgresql" else "the whole instance"
     return "the databases of the staged backup chain"
 
@@ -703,15 +703,25 @@ def restore_runbook(entry: dict[str, Any], *, node: Node, twins: Mapping[str, di
                     report_base: str = "") -> dict[str, Any]:
     """How to run one ``backup_restore.restores[]`` entry by hand - by the commands its kind takes."""
     restore_id = _text(entry.get("restore_id"))
-    script = is_script_restore(entry)
-    engine = _text(entry.get("db_type")).lower() or ("" if script else "sqlserver")
+    if not is_script_restore(entry):
+        # An SMB entry is not run since 2.2.0 (1.596): the answer names it and how to restate it, and
+        # carries no line - a line that would only be refused is the answer this module exists to stop.
+        return {"kind": "restore", "restore_id": restore_id, "db_type": "sqlserver",
+                "source_server_id": _text(entry.get("server_id")),
+                "target_server_id": _text(entry.get("target_server_id")), "restore_from": "not run",
+                "entry_kind": "SMB entry (source.backup_share): not run since 2.2.0",
+                "not_run": SMB_RETIRED.format(restore_id=restore_id),
+                "active": entry.get("active", True) is not False,
+                "steps": [], "telegram": {}, "telegram_plan": {},
+                "list": _list_block(node, twins.get(LIST_RESTORES), "list-restores")}
+    engine = _text(entry.get("db_type")).lower()
     source = _text(entry.get("server_id"))
     target = _text(entry.get("target_server_id"))
-    in_place = script and (not target or target == source)
+    in_place = not target or target == source
     restore_from = _text(entry.get("restore_from")).lower() or "not stated"
     action = _text(entry.get("action")).lower() or "not stated"
     overwrite = entry.get("overwrite_existing") is True
-    databases = _restore_databases(entry, script=script, engine=engine)
+    databases = _restore_databases(entry, engine=engine)
     container = _text(entry.get("target_container")) or _text((entry.get("target") or {}).get("sql_container")
                                                              if isinstance(entry.get("target"), dict) else "")
     staging = _text(entry.get("target_backup_dir")) or _text(
@@ -724,27 +734,19 @@ def restore_runbook(entry: dict[str, Any], *, node: Node, twins: Mapping[str, di
     # What the workflow refuses before anything runs (workflow._entry_action), said before the line
     # that would meet it (0.39.0, 1.359).
     repository_refusal = ("" if restore_from != "repository" else
-                          "a share-driven SQL Server entry does not read the repository: make it script-driven, "
-                          "or state restore_from: server" if not script else
                           f"restore_from repository reads {', '.join(REPOSITORY_ENGINES)} backups; {engine} is "
                           "not built (RMAN catalogs its own pieces)" if engine not in REPOSITORY_ENGINES else
                           "restore_from repository needs a target_server_id other than the source: in place, "
                           "nothing would come from the repository" if in_place else "")
-    if script:
-        reads = ("the repository's proven copies of the server's backups (.age copies are decrypted on the way)"
-                 if restore_from == "repository" else f"the backup folder of {source}")
-        copies = "nothing is copied: the target reads the source's own folder" if in_place else \
-            f"the backup chain is copied from {reads} to {staging or 'the staging folder'} on {where}, every " \
-            "file proven by checksum before it is used" + (
-                "; the staging folder is made, marked and held to the free space before the first file, and "
-                "opened to the engine after the last; an encrypted (.age) copy is decrypted through this node "
-                "with the key the runtime store keeps for it (DBABRAIN_SECRET_KEY opens the store), or on the "
-                "repository host when that host is the target" if restore_from == "repository" else "")
-    else:
-        share = _text((entry.get("source") or {}).get("backup_share") if isinstance(entry.get("source"), dict) else "")
-        reads = f"the share {share}" if share else f"the backup share of {source}"
-        copies = (f"after the space check, the backup files are copied from {reads} to "
-                  f"{staging or 'the import folder'} on {where}, every file proven by checksum")
+    reads = ("the repository's proven copies of the server's backups (.age copies are decrypted on the way)"
+             if restore_from == "repository" else f"the backup folder of {source}")
+    copies = "nothing is copied: the target reads the source's own folder" if in_place else \
+        f"the backup chain is copied from {reads} to {staging or 'the staging folder'} on {where}, every " \
+        "file proven by checksum before it is used" + (
+            "; the staging folder is made, marked and held to the free space before the first file, and "
+            "opened to the engine after the last; an encrypted (.age) copy is decrypted through this node "
+            "with the key the runtime store keeps for it (DBABRAIN_SECRET_KEY opens the store), or on the "
+            "repository host when that host is the target" if restore_from == "repository" else "")
 
     flow = [
         {"step": "Copy", "does": copies},
@@ -758,7 +760,7 @@ def restore_runbook(entry: dict[str, Any], *, node: Node, twins: Mapping[str, di
                              "(its source's paths do not exist there); an encrypted backup's certificate is "
                              "imported from dbabrain's vault first - it must be there (backup_restore "
                              "take-certificate stores it; backup_restore certificates lists it)"
-                             if script and not in_place else ""),
+                             if not in_place else ""),
             "postgresql": "the base backup and its incrementals are combined, then WAL is replayed - to the newest "
                           "backup, or to the moment asked for",
             "oracle": "one RMAN DUPLICATE: RMAN picks the level 0, the incrementals and the archived logs itself",
@@ -806,9 +808,7 @@ def restore_runbook(entry: dict[str, Any], *, node: Node, twins: Mapping[str, di
         guards.append("after the check, the target's own record of where each database stopped is held to what "
                       "was asked - the moment, or the end of the chain - and a difference fails the restore")
     guards.append("restore-workflow takes the entry's run claim: while one run of it is in flight, a second "
-                  "answers already-running and does nothing. restore-by-id takes no claim" if script else
-                  "a run started by hand takes no run claim: look at job_runs and the entry's chat for a run "
-                  "in flight before starting one")
+                  "answers already-running and does nothing. restore-by-id takes no claim")
     if restore_from == "repository":
         guards.append("restore_from is repository: only the copies an offload proved are used, and any other "
                       "file found there refuses the run")
@@ -819,35 +819,23 @@ def restore_runbook(entry: dict[str, Any], *, node: Node, twins: Mapping[str, di
         guards.append("REFUSED before anything runs: " + repository_refusal)
     workflow = ["restore-workflow", *CONFIG_ARGS, "--restore-id", restore_id]
     steps: list[dict[str, Any]] = []
-    if script:
-        request = json.dumps({"restore_id": restore_id, "dry_run": True})
-        plan_does = ("answers the plan and runs none of it: the chain read where the copy would read it "
-                     + ("(the repository)" if restore_from == "repository" else f"({source})")
-                     + ", each file with the bytes it will have on the target, whether the staging folder is "
-                     "usable and the files fit, the steps after the copy, and anything that would refuse the "
-                     "restore. Nothing is copied, made, restored or deleted"
-                     if not in_place else
-                     "answers the steps the restore would run over the folder the target reads, and runs none")
-        steps.append({
-            "step": "Dry run of the workflow", "kind": "dry_run", "changes": False,
-            "does": plan_does + "; no run is claimed and nothing is said in the entry's chat (the one sentence "
-                                "of it is `said`)",
-            **_lines(node, [*workflow, "--dry-run"])})
-        steps.append({
-            "step": "Plan the restore (dry run)", "kind": "dry_run", "changes": False,
-            "does": plan_does + "; it says it is a dry run at its start and its end in the entry's chat",
-            **_lines(node, ["restore-by-id", *CONFIG_ARGS, request], bash_only=True)})
-    else:
-        steps.append({
-            "step": "Rehearse the workflow (dry run)", "kind": "dry_run", "changes": False,
-            "does": "the space check runs (it only reads), the copy is not run, the restore and the cleanup are "
-                    "dry runs over what is staged now. It still reports its start and its end to the entry's "
-                    "chat, as a run does - say there that it is a dry run",
-            **_lines(node, [*workflow, "--dry-run"])})
-        steps.append({
-            "step": "Print the RESTORE statements (dry run)", "kind": "dry_run", "changes": False,
-            "does": "prints the RESTORE statements for the files staged on the target now and runs none",
-            **_lines(node, ["restore-latest", *CONFIG_ARGS, "--restore-id", restore_id, "--dry-run"])})
+    request = json.dumps({"restore_id": restore_id, "dry_run": True})
+    plan_does = ("answers the plan and runs none of it: the chain read where the copy would read it "
+                 + ("(the repository)" if restore_from == "repository" else f"({source})")
+                 + ", each file with the bytes it will have on the target, whether the staging folder is "
+                 "usable and the files fit, the steps after the copy, and anything that would refuse the "
+                 "restore. Nothing is copied, made, restored or deleted"
+                 if not in_place else
+                 "answers the steps the restore would run over the folder the target reads, and runs none")
+    steps.append({
+        "step": "Dry run of the workflow", "kind": "dry_run", "changes": False,
+        "does": plan_does + "; no run is claimed and nothing is said in the entry's chat (the one sentence "
+                            "of it is `said`)",
+        **_lines(node, [*workflow, "--dry-run"])})
+    steps.append({
+        "step": "Plan the restore (dry run)", "kind": "dry_run", "changes": False,
+        "does": plan_does + "; it says it is a dry run at its start and its end in the entry's chat",
+        **_lines(node, ["restore-by-id", *CONFIG_ARGS, request], bash_only=True)})
     run = {"kind": "run", "changes": True, "gate": GATE_RESTORE, "touches": touches, "confirmation": NOTHING_ASKS}
     # Before `same` is made from it (0.39.0): made first, the point in time and restore-by-id steps never
     # carried a refusal - not even a production target's.
@@ -864,19 +852,12 @@ def restore_runbook(entry: dict[str, Any], *, node: Node, twins: Mapping[str, di
                   "fill_in": f"{MOMENT_PLACEHOLDER}: the moment to restore to, with its UTC offset; it needs "
                              "log / WAL / archived-log backups reaching that moment",
                   **_lines(node, [*workflow, "--point-in-time", MOMENT_PLACEHOLDER])})
-    if script:
-        steps.append({
-            "step": "Restore through restore-by-id", **same,
-            "note": "the same restore through the same steps, without the entry's run claim: first make "
-                    "sure no run of this entry is in flight. Add \"point_in_time\" to the request for a moment.",
-            **_lines(node, ["restore-by-id", *CONFIG_ARGS, json.dumps({"restore_id": restore_id})],
-                     bash_only=True)})
-    else:
-        steps.append({
-            "step": "Restore only what is staged", **{**run, "touches": (
-                f"RESTORES {databases} onto {where} from the files already staged there; it copies nothing and "
-                "deletes nothing" + (" - a database the target holds under the same name is REPLACED" if overwrite else ""))},
-            **_lines(node, ["restore-latest", *CONFIG_ARGS, "--restore-id", restore_id])})
+    steps.append({
+        "step": "Restore through restore-by-id", **same,
+        "note": "the same restore through the same steps, without the entry's run claim: first make "
+                "sure no run of this entry is in flight. Add \"point_in_time\" to the request for a moment.",
+        **_lines(node, ["restore-by-id", *CONFIG_ARGS, json.dumps({"restore_id": restore_id})],
+                 bash_only=True)})
     copy_only_ok = not in_place
     if copy_only_ok:
         steps.append({
@@ -902,16 +883,12 @@ def restore_runbook(entry: dict[str, Any], *, node: Node, twins: Mapping[str, di
     telegram_plan = (_bot_block(plan_twin, _bot_line(plan_twin, {"restore_id": restore_id, "point_in_time": LATEST}),
                                 runs=f"restore-workflow --restore-id {restore_id} --dry-run",
                                 note="read only: the answer is the plan in one line - run it before the restore")
-                     if plan_twin and script else
-                     {"available": False, "why": "a share-driven entry's dry run is the CLI's (restore-workflow "
-                                                 "--dry-run)" if not script else
-                      "this node's telegram_support_commands.json has no command that runs the dry run"})
+                     if plan_twin else
+                     {"available": False,
+                      "why": "this node's telegram_support_commands.json has no command that runs the dry run"})
     return {
         "kind": "restore", "restore_id": restore_id,
-        "entry_kind": ("script-driven: restore-workflow and restore-by-id run it; restore-latest refuses it"
-                       if script else
-                       "share-driven (SQL Server from a backup share): restore-workflow and restore-latest run "
-                       "it; restore-by-id refuses it"),
+        "entry_kind": "script-driven: restore-workflow and restore-by-id run it",
         "db_type": engine, "action": action, "restore_from": restore_from, "reads": reads,
         "source_server_id": source, "source_environment": _environment(source, environments),
         "target_server_id": where, "target_environment": _environment(where, environments),

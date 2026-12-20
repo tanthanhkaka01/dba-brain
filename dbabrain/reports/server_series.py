@@ -6,17 +6,20 @@ every name, so no import changes.
 """
 
 from __future__ import annotations
+from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib.coerce import as_float
 import datetime
 import json
 import math
 import re
 from pathlib import Path
+from typing import Any
 from dbabrain.lib import data_sources
-from dbabrain.lib import health_model, interval_rates, report_windows
+from dbabrain.lib import health_model, interval_rates, page_rules as rules_table, report_windows
 from dbabrain.db.metric_store import MetricStore
 from dbabrain.lib.paths import DEFAULT_DATA_DIR
 from dbabrain.lib.time_window import window_of
+from dbabrain.reports.page_texts import page_rules
 
 
 #: The Query Store coverage metric. Here, in the one server-page module that imports nothing else of
@@ -38,29 +41,62 @@ OS_DISK_ACTIVITY_ITEMS = ("disk_read_kbps", "disk_write_kbps", "disk_iops", "dis
 #: all three import this module.
 OS_DISK_NOT_A_VOLUME_ITEMS = (*OS_DISK_ACTIVITY_ITEMS, "disk_perf_counters")
 
+#: Where a host's own log says its disks are failing (2.5.0.6): the event-log metric and its storage row.
+DISK_SIGNAL_CODE, DISK_SIGNAL_ITEM = "OS_EVENTLOG_CRITICAL", "signal:storage"
+#: The collectors' own field in that row, the same on Windows, Windows 2003 and Linux: " disks: Harddisk2 = F:;
+#: Harddisk3 = G: + H:", ended by " - CRITICAL while" or by a full stop.
+_DISKS_NAMED = re.compile(r" disks: (.+?)(?= - CRITICAL while|\. |\.?$)")
+
+
+def failing_disk(row: Any) -> dict[str, Any] | None:
+    """The storage signal of a host when it is not OK - ``status`` (before any severity_map: a remap silences an
+    alert, not the page), ``said`` (the collector's whole finding), ``at`` and ``volumes``, ``{volume: the disk it is
+    on}`` as the collector read them from the host. ``None`` when the log says nothing is wrong, or was not read.
+
+    How full a volume is says nothing of the disk under it: 14 % used, green, over a disk with hundreds of bad blocks a
+    day is what both pages drew. A disk the collector could not place on a volume is in ``said`` only."""
+    if row is None:
+        return None
+    message = str(row["message"] or "")
+    status = health_model.severity_of(health_model.downgraded_from(message) or row["status"])
+    if status not in ("WARNING", "CRITICAL"):
+        return None
+    volumes: dict[str, str] = {}
+    named = _DISKS_NAMED.search(message)
+    for part in (named.group(1).split(";") if named else []):
+        disk, held, names = part.partition(" = ")
+        for name in (names.split(" + ") if held else []):
+            volumes[volume_key(name)] = disk.strip()
+    return {"status": status, "said": message, "at": str(row["collected_at"] or ""), "volumes": volumes}
+
+
+def volume_key(name: Any) -> str:
+    """``C:\\`` and ``C:`` are one volume, ``/`` and ``/boot`` are two: only a trailing separator is dropped, and never
+    the whole name (on Linux the root mount *is* ``/``)."""
+    text = str(name or "").strip()
+    return text.rstrip("\\/") or text
+
 
 def _cadence(definition: dict, code: str) -> int | None:
     """A metric definition's collection interval, as the scheduler reads it (rules R20)."""
     window = window_of(definition, context=code or "metric_definition")
     return window.repeat_interval if window else None
 
+# How much is drawn is data (``reports_config.json`` ``page_rules.charts``, 2.5.0.11), and why:
+#
 # A metric like LOCK_SLEEPING_OPEN_TRANSACTION keys its rows by session id: on the ERP host
 # that is 777 one-off "series" in a 7-day window, none of which is a series at all. An item is
 # only charted when it is still present in the most recent collection of its metric — that is
-# what makes it a thing that exists (a drive, a database, a service), not a past event.
-MAX_ITEMS_PER_METRIC = 24
-# Database size is an inventory-like dimension: the report must not silently stop at the
-# generic 24-item chart limit when an instance hosts more databases. Keep a high guardrail for
-# pathological inputs while showing every database on normal SQL Server estates.
-MAX_DATABASE_SIZE_ITEMS = 512
-MAX_POINTS = 240  # a 7-day window at one sample/hour is 168 points; denser metrics are bucketed
+# what makes it a thing that exists (a drive, a database, a service), not a past event - and at most
+# ``max_items`` of them, the worst first. Database size is an inventory-like dimension: the report must not
+# silently stop at the generic limit when an instance hosts more databases (``max_database_items``).
+#
 # Being in the latest collection is not enough on its own: a session id that was seen once is
-# also "the latest" of its own metric. A series needs a history to be a series.
-MIN_POINTS = 3
+# also "the latest" of its own metric. A series needs a history to be a series (``min_points``)
 # ...unless the metric could not possibly have produced that many samples. Index fragmentation
 # runs weekly, so in a 7-day window every index has one sample and the whole metric was dropped
 # — 0 of 42 fragmented indexes shown, the worst at 96%. A metric whose configured cadence
-# cannot fill MIN_POINTS in the window is exempt: one sample per item *is* its full history.
+# cannot fill ``min_points`` in the window is exempt: one sample per item *is* its full history.
 # The cadence comes from the metric catalog, so nothing here has to guess which metrics those
 # are; without the catalog the exemption simply does not apply.
 METRIC_DEFINITIONS = DEFAULT_DATA_DIR / "metric_definitions.json"
@@ -100,29 +136,11 @@ def metric_labels(path: Path | None = None) -> dict[str, str]:
     return labels
 
 
-# What is worth looking at first, second, and only when digging. Anything not listed is 'detail'.
-PRIMARY_CODES = {
-    # OS_CPU_USAGE (% CPU), OS_MEMORY_USAGE (% and MB used), OS_DISK_USAGE (% full plus
-    # read/write KB/s) and OS_NETWORK (send/receive Mbps) are the four numbers a DBA reads
-    # first on any host, so they open with the page.
-    "OS_CPU_USAGE", "OS_MEMORY_USAGE", "OS_DISK_USAGE", "OS_NETWORK", "SYSTEM_CPU_MEMORY",
-    "STORAGE_DISK_FREE_SPACE", "STORAGE_TEMP_SPACE", "PERFORMANCE_IO_LATENCY",
-    "INSTANCE_CONNECTIONS", "LOCK_BLOCKING_SESSIONS", "BACKUP_AGE",
-    "AVAILABILITY_DATABASE_HEALTH", "POSTGRES_REPLICATION",
-}
-DIAGNOSTIC_CODES = {
-    "PAGE_LIFE_EXPECTANCY", "PERFORMANCE_WAIT_STATS", "QUERY_LONG_RUNNING",
-    "QUERY_LONG_WAITING_OR_ROLLBACK_REQUESTS", "LOCK_DEADLOCK_RECENT", "LOCK_TRANSACTION_HOLDERS",
-    "STORAGE_DATA_FILE_SPACE", "LOG_FILE_SPACE", "LOG_REUSE_WAIT", "JOB_FAILED",
-    "OS_PROCESS_TOP_CPU", "OS_PROCESS_TOP_MEMORY", "OS_EVENTLOG_CRITICAL",
-    "QUERY_STORE_QUERY_ISSUES", "QUERY_STORE_COVERAGE",
-    "POSTGRES_VACUUM_HEALTH", "POSTGRES_LONG_TRANSACTIONS",
-    "POSTGRES_XID_WRAPAROUND", "POSTGRES_REPLICATION_SLOTS", "POSTGRES_WAL_ARCHIVE",
-    "BUFFER_CACHE_HIT", "LIBRARY_CACHE", "SHARED_POOL_FREE", "TABLESPACE_FREE_SPACE",
-}
-DATABASE_SIZE_CODES = {"DATABASE_DATA_SIZE", "DATABASE_LOG_SIZE"}
-
-
+def _tier(code: str) -> str:
+    """What is worth looking at first, second, and only when digging: ``page_rules.metric_groups``, else ``detail``."""
+    groups = page_rules()["metric_groups"]
+    return next((tier for tier, name in (("database_size", "database_size"), ("primary", "primary"),
+                                         ("diagnostics", "diagnostics")) if code in groups[name]), "detail")
 
 
 def _epoch(value: str) -> int | None:
@@ -225,10 +243,11 @@ def _series_scale(code: str, item: str, unit: str, message: str,
     return scale_min, scale_max, "auto", round(capacity, 6) if capacity is not None else None
 
 
-def _downsample(points: list, limit: int = MAX_POINTS) -> list:
-    """Keep at most ``limit`` points by bucket-averaging numeric values (the last status of a
+def _downsample(points: list) -> list:
+    """Keep at most ``page_rules.charts.max_points`` points by bucket-averaging numeric values (the last status of a
     bucket wins). Straight decimation would drop the spike that made the chart worth looking at;
     averaging keeps the shape and the page small."""
+    limit = page_rules()["charts"]["max_points"]
     if len(points) <= limit:
         return points
     bucket = len(points) / limit
@@ -314,7 +333,8 @@ def _database_size_rows(rows: list) -> list[dict]:
 
 
 def _metric_item_limit(code: str) -> int:
-    return MAX_DATABASE_SIZE_ITEMS if code in DATABASE_SIZE_CODES else MAX_ITEMS_PER_METRIC
+    charts = page_rules()["charts"]
+    return charts["max_database_items" if _tier(code) == "database_size" else "max_items"]
 
 
 _METRIC_INTERVALS: dict[str, int] | None = None
@@ -353,7 +373,7 @@ def _is_low_cadence(code: str, *, days: int, intervals: dict[str, int]) -> bool:
     Two different reasons produce the same answer, and both must be honoured or the metric
     disappears from the page:
 
-    * **Cadence** — the metric cannot physically produce ``MIN_POINTS`` samples in the window.
+    * **Cadence** — the metric cannot physically produce ``min_points`` samples in the window.
     * **Sparse items** — the metric emits a row only while a condition holds, so its items come
       and go regardless of how often it runs. Index fragmentation reports an index only while it
       is above 30%, so an index that crosses the threshold on one night and not the next two
@@ -368,7 +388,7 @@ def _is_low_cadence(code: str, *, days: int, intervals: dict[str, int]) -> bool:
     if code in sparse_item_metric_codes():
         return True
     every = intervals.get(code)
-    return bool(every and every >= (int(days) * 86400) / MIN_POINTS)
+    return bool(every and every >= (int(days) * 86400) / page_rules()["charts"]["min_points"])
 
 
 _SPARSE_ITEM_CODES: set[str] | None = None
@@ -392,7 +412,7 @@ def _catalog_entries(path: Path | None = None) -> list[dict]:
     """``[{code, definition}]`` from the metric catalog. Best-effort: an unreadable catalog
     yields nothing, which only means the policies read from it never apply."""
     try:
-        data = json.loads(Path(path or METRIC_DEFINITIONS).read_bytes().decode("utf-8-sig"))
+        data = load_json_file(Path(path or METRIC_DEFINITIONS))
         definitions = data.get("metrics") if isinstance(data, dict) else data
         definitions = definitions if isinstance(definitions, list) else list((definitions or {}).values())
     except (OSError, ValueError, AttributeError):
@@ -446,13 +466,6 @@ def metric_catalog(path: Path | None = None) -> list[dict]:
     return catalog
 
 
-# A metric is late once this many of its own cadences have passed without an attempt. Three,
-# because one missed run is a busy scheduler and two is bad luck; three in a row is the collector
-# not reaching this metric. The floor stops a 60-second metric from flapping LATE on clock skew.
-LATE_CADENCE_MULTIPLE = 3
-LATE_FLOOR_SECONDS = 1800
-
-
 def build_freshness(rows: list[dict], *, now: int, days: int) -> dict:
     """Per-metric recency and coverage for one server — the answer the page-wide "data age" is not.
 
@@ -468,6 +481,9 @@ def build_freshness(rows: list[dict], *, now: int, days: int) -> dict:
     phrased as "no evidence", because a metric can also be switched off for one target through
     ``/spbot_metric_toggle``, and the report cannot see that from the store.
     """
+    # Late once this many of its own cadences have passed without an attempt: one missed run is a busy scheduler, three
+    # in a row is the collector not reaching this metric. The floor stops a 60-second metric flapping on clock skew.
+    late = page_rules()["late_after"]
     intervals = metric_intervals()
     seen: dict[str, dict] = {}
     db_types: set[str] = set()
@@ -483,7 +499,7 @@ def build_freshness(rows: list[dict], *, now: int, days: int) -> dict:
         attempted_at = _epoch(last_attempt)
         age = None if attempted_at is None else max(0, now - attempted_at)
         cadence = intervals.get(code)
-        late_after = max(int(cadence or 0) * LATE_CADENCE_MULTIPLE, LATE_FLOOR_SECONDS)
+        late_after = max(int(cadence or 0) * late["missed_runs"], late["at_least_seconds"])
         if not last_success:
             state = "FAILED"
         elif last_success < last_attempt:
@@ -603,6 +619,7 @@ def load_server_series(sqlite_path: str | Path, *, server_id: str, days: int,
     series: list[dict] = []
     omitted: list[dict] = []
     intervals = metric_intervals()
+    min_points = page_rules()["charts"]["min_points"]
     for code, items in by_code.items():
         item_limit = _metric_item_limit(code)
         low_cadence = _is_low_cadence(code, days=days, intervals=intervals)
@@ -615,11 +632,11 @@ def load_server_series(sqlite_path: str | Path, *, server_id: str, days: int,
         live = {
             item: item_rows for item, item_rows in items.items()
             if str(item_rows[-1]["collected_at"] or "") == newest_at.get(code)
-            # A collector-*failure* row is exempt from MIN_POINTS. It is not a series and never
+            # A collector-*failure* row is exempt from ``min_points``. It is not a series and never
             # will be — it is the metric saying it cannot run — and dropping it for having too
             # few samples is how a whole health area went back to reading "not collected"
             # instead of naming the credential that broke it.
-            and (len(item_rows) >= MIN_POINTS or low_cadence
+            and (len(item_rows) >= min_points or low_cadence
                  or item == health_model.COLLECTOR_ITEM)
         }
         dropped = len(items) - len(live)
@@ -682,9 +699,7 @@ def load_server_series(sqlite_path: str | Path, *, server_id: str, days: int,
                 "avg": round(sum(values) / len(values), 2) if values else None,
                 "points": _downsample(points),
             }
-            entry["tier"] = ("database_size" if code in DATABASE_SIZE_CODES
-                             else "primary" if code in PRIMARY_CODES
-                             else "diagnostics" if code in DIAGNOSTIC_CODES else "detail")
+            entry["tier"] = _tier(code)
             entry["lowCadence"] = low_cadence
             _apply_report_window(entry, item_rows, by_code[code])
             series.append(entry)
@@ -692,7 +707,7 @@ def load_server_series(sqlite_path: str | Path, *, server_id: str, days: int,
 
 
 def _apply_report_window(entry: dict, item_rows: list, code_items: dict) -> None:
-    """Judge an entry on the last hour of its stored rows, where its newest row is not "now".
+    """Judge an entry on the graded window of its stored rows (``page_rules``), where its newest row is not "now".
 
     Disk latency's newest row is its average since the engine started, page life expectancy's one
     reading of a gauge, and CPU's, the disk queue's and the wait sample's one sample the collector
@@ -703,10 +718,10 @@ def _apply_report_window(entry: dict, item_rows: list, code_items: dict) -> None
     ``code_items`` is every item's rows of the entry's metric: the wait sample is judged per
     collection, across items that change from one collection to the next.
     """
-    code = entry["code"]
-    rows = ([row for rows in code_items.values() for row in rows]
-            if code in report_windows.SAMPLED_CODES else item_rows)
-    judged = report_windows.rejudge(code, rows, item=str(entry["item"] or ""))
+    rules, code = page_rules(), entry["code"]
+    per_collection = report_windows.is_per_collection(code, rules)
+    rows = [row for rows in code_items.values() for row in rows] if per_collection else item_rows
+    judged = report_windows.rejudge(code, rows, item=str(entry["item"] or ""), rules=rules)
     if judged is None:
         return
     entry.update({"windows": judged["windows"], "windowSummary": judged["summary"],
@@ -714,15 +729,16 @@ def _apply_report_window(entry: dict, item_rows: list, code_items: dict) -> None
     if judged["status"] is not None:
         # Collector-graded: the severity the hour held, and the hour's average beside it.
         entry["status"] = report_windows.judged_status(entry["status"], judged)
-        if code not in report_windows.SAMPLED_CODES and judged["value"] is not None:
+        if not per_collection and judged["value"] is not None:
             entry.update({"last": judged["value"], "lastText": f"{judged['value']:g}"})
         return
-    if entry["code"] == report_windows.IO_LATENCY_CODE:
+    metric = rules_table.judged_rule(rules, code, str(entry["item"] or ""))
+    if metric["how"] == "counter":
         # One point per collection interval instead of the running average, which drifts by
         # hundredths a day and draws a flat line through a stall.
         status_at = {_epoch(row["collected_at"]): str(row["status"] or "") for row in item_rows}
         points = [[epoch, value, status_at.get(epoch, "")]
-                  for epoch, value in report_windows.io_interval_points(item_rows)]
+                  for epoch, value in report_windows.io_interval_points(item_rows, metric["min_ios"])]
         if points:
             values = [point[1] for point in points if point[1] is not None]
             scale_min, scale_max, scale_kind, capacity = _series_scale(

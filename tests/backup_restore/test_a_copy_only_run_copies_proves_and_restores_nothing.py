@@ -14,14 +14,14 @@ Why it matters:
 
 from __future__ import annotations
 
-import dataclasses
 from types import SimpleNamespace
 
 import pytest
 
-from conftest import present_copies
+from conftest import present_copies, run_rows
 
 from dbabrain.backup_restore import restore_by_id, restore_script, workflow
+from dbabrain.db.backup_catalog import BackupCatalogStore
 from dbabrain.lib import integrity as I
 from tests.backup_restore.test_restore_reporting import harness  # noqa: F401 - the scheduler's fixture
 
@@ -66,68 +66,6 @@ def test_upgrade_config_states_restore_and_keeps_a_stated_copy_only():
 # --------------------------------------------------------------------------- #
 # The share-driven (SQL Server) workflow stops after the copy
 # --------------------------------------------------------------------------- #
-class _Catalog:
-    def __init__(self):
-        self.closed: list[dict] = []
-
-    def set_restore_run(self, run_id, **values):
-        self.closed.append({"run": run_id, **values})
-
-
-def _share_driven(tmp_path, monkeypatch, *, copy_only):
-    from dbabrain.backup_restore import cli
-    from dbabrain.backup_restore.copy_backup import CopyBackupResult
-    from dbabrain.lib.config import DbaBrainConfig
-    from tests.backup_restore.test_backup_restore import make_config
-
-    copied_with: list = []
-    catalog = _Catalog()
-    monkeypatch.setattr(cli, "_open_catalog", lambda *_a, **_k: catalog)
-    monkeypatch.setattr(cli, "run_target_preflight", lambda config, logger=None, **_: None)
-
-    def copy(step_config, logger=None, force=False, catalog=None):
-        copied_with.append(step_config)
-        return CopyBackupResult(returncode=0, source_backup_dir=tmp_path, local_import_dir=tmp_path,
-                                files_considered=2, copied=2, skipped=0, file_results=(),
-                                restore_run_id=7, integrity={"proven": True})
-
-    def must_not_run(**_kwargs):
-        raise AssertionError("a copy-only run reached the restore or its cleanup")
-
-    monkeypatch.setattr(cli, "run_copy_backup", copy)
-    monkeypatch.setattr("dbabrain.backup_restore.workflow.restore_share_server", must_not_run if copy_only else lambda **_: {
-        "status": "SUCCESS", "per_database_restore_status": {}})
-    monkeypatch.setattr(cli, "run_delete_backup", lambda *a, **k: must_not_run())
-    summary = cli.run_restore_workflow(
-        restore_configs=[dataclasses.replace(make_config(tmp_path), restore_id="COPY_250")],
-        app_config=DbaBrainConfig(log_dir=tmp_path / "logs", runtime_dir=tmp_path / "runtime",
-                                  sqlite_path=tmp_path / "runtime" / "dbabrain.sqlite"),
-        copy_only=copy_only)
-    return summary, copied_with, catalog
-
-
-def test_a_copy_only_workflow_copies_and_stops_before_any_restore(tmp_path, monkeypatch):
-    summary, copied_with, catalog = _share_driven(tmp_path, monkeypatch, copy_only=True)
-
-    assert summary["status"] == "SUCCESS" and summary["copy_only"] is True
-    assert summary["restore-latest"] is None and summary["delete-backup"] is None
-    assert [c.action for c in copied_with] == ["copy_only"], "the gate records the run as copy only"
-    assert [(c["run"], c["phase"]) for c in catalog.closed if "phase" in c] == [(7, "copied")]
-
-
-def test_a_copy_only_run_can_never_count_as_a_drill():
-    """Drill status and the SLA read backup_restore_history, which only the RESTORE step writes."""
-    import inspect
-
-    from dbabrain.backup_restore import restore_database
-
-    assert "start_restore(" in inspect.getsource(restore_database), "the RESTORE step is the writer"
-    # The share-driven restore's steps are the workflow's since 0.40.0 (1.375).
-    workflow_source = inspect.getsource(workflow.run_share_restore)
-    assert workflow_source.index("if copy_only:\n") < workflow_source.index("restore_share_server("), \
-        "copy only returns before the RESTORE step is reached"
-
-
 # --------------------------------------------------------------------------- #
 # The scheduler does what each entry states
 # --------------------------------------------------------------------------- #
@@ -147,32 +85,6 @@ def _scheduled(monkeypatch, *, action, copy_only=False):
     return summary, calls, replayed
 
 
-def test_an_entry_stating_copy_only_is_copied_and_says_nothing_was_restored(monkeypatch, harness):  # noqa: F811
-    summary, calls, replayed = _scheduled(monkeypatch, action="copy_only")
-
-    assert summary["succeeded"] == 1 and calls[0]["copy_only"] is True
-    assert calls[0]["replay_metadata"] is False, "nothing replayed on the target instance - no logins, no Agent jobs"
-    assert replayed == []
-    assert harness.events[0]["message"].startswith("1. Copy only process started")
-    assert "nothing restored" in harness.events[-1]["message"]
-
-
-def test_an_entry_stating_restore_restores_and_one_run_can_be_made_copy_only(monkeypatch, harness):  # noqa: F811
-    _summary, calls, replayed = _scheduled(monkeypatch, action="restore")
-    # The metadata is replayed inside the share-driven run, between its copy and its databases (1.375).
-    assert calls[0]["copy_only"] is False and calls[0]["replay_metadata"] is True
-
-    _summary, calls, replayed = _scheduled(monkeypatch, action="restore", copy_only=True)
-    assert calls[0]["copy_only"] is True and replayed == [], "--copy-only wins for that run"
-
-
-def test_an_entry_stating_no_action_fails_its_own_run_and_nothing_is_copied(monkeypatch, harness):  # noqa: F811
-    summary, calls, replayed = _scheduled(monkeypatch, action=None)
-
-    assert summary["failed"] == 1 and calls == [] and replayed == []
-    assert "states no action" in harness.events[-1]["error_text"]
-
-
 # --------------------------------------------------------------------------- #
 # The script-driven path (PostgreSQL, Oracle, container SQL Server)
 # --------------------------------------------------------------------------- #
@@ -186,7 +98,7 @@ def _script_entry(**overrides):
         "integrity": I.RestoreIntegrity(), "action": "copy_only", "restore_from": "server", **overrides})
 
 
-def test_a_script_entry_copied_only_returns_after_the_proven_copy(monkeypatch):
+def test_a_script_entry_copied_only_returns_after_the_proven_copy(monkeypatch, tmp_path):
     job = _script_entry()
     seen: dict = {}
     monkeypatch.setattr(restore_script, "load_script_restores", lambda _p=None: [job])
@@ -197,17 +109,22 @@ def test_a_script_entry_copied_only_returns_after_the_proven_copy(monkeypatch):
                         lambda *a, **k: pytest.fail("a copy-only run planned a restore"))
 
     def transfer(job, **kwargs):
-        seen["action"] = job.action
-        return {"copied": 2, "skipped": 0, "bytes_copied": 9, "include": [], "restore_run_id": 11}
+        seen["action"], seen["run"] = job.action, kwargs["restore_run_id"]
+        return {"copied": 2, "skipped": 0, "bytes_copied": 9, "include": [], "restore_run_id": kwargs["restore_run_id"]}
 
     monkeypatch.setattr(restore_script, "transfer_backup_to_target", transfer)
-    catalog = _Catalog()
+    catalog = BackupCatalogStore(tmp_path / "catalog.sqlite")
+    catalog.initialize()
 
     out = restore_by_id.restore_by_id({"restore_id": "PG_COPY", "copy_only": True}, catalog=catalog)
 
     assert out["copy_only"] is True and out["steps"] == []
     assert seen["action"] == "copy_only", "the gate records the run as copy only"
-    assert [(c["run"], c["phase"]) for c in catalog.closed if "phase" in c] == [(11, "copied")]
+    # The copy goes into the run step 0 opened (2.5.0, 2.2.0.5), whose rows are the copy-only kind's: nothing restored.
+    assert seen["run"] == out["restore_run_id"]
+    assert [(row["step_code"], row["state"]) for row in run_rows(catalog, "PG_COPY")] == [
+        ("plan", "done"), ("copy_only_process_started", "done"), ("restore_copy", "done"),
+        ("copy_only_process_done", "done")]
 
 
 def test_copy_only_is_refused_for_an_entry_that_restores_in_place(monkeypatch):
@@ -216,30 +133,6 @@ def test_copy_only_is_refused_for_an_entry_that_restores_in_place(monkeypatch):
 
     with pytest.raises(restore_by_id.RestoreByIdError, match="restores in place, and nothing is copied"):
         restore_by_id.restore_by_id({"restore_id": "PG_COPY", "copy_only": True})
-
-
-# --------------------------------------------------------------------------- #
-# restore-workflow on the command line: one run either restores or it does not
-# --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("actions, asked, copy_only", [
-    (["restore"], False, False), (["copy_only"], False, True), (["restore"], True, True),
-    (["copy_only", "copy_only"], False, True),
-])
-def test_the_command_line_run_copies_only_when_asked_or_when_every_entry_says_so(actions, asked, copy_only):
-    from dbabrain.backup_restore.cli import _decide_copy_only
-
-    configs = [SimpleNamespace(restore_id=f"R{i}", action=a, restore_from="server") for i, a in enumerate(actions)]
-    assert _decide_copy_only(configs, asked=asked) is copy_only
-
-
-def test_entries_that_disagree_or_state_nothing_are_refused_on_the_command_line():
-    from dbabrain.backup_restore.cli import _decide_copy_only
-
-    with pytest.raises(ValueError, match="disagree on action"):
-        _decide_copy_only([SimpleNamespace(restore_id="A", action="restore", restore_from="server"),
-                           SimpleNamespace(restore_id="B", action="copy_only", restore_from="server")], asked=False)
-    with pytest.raises(I.IntegrityConfigError, match="states no action"):
-        _decide_copy_only([SimpleNamespace(restore_id="A", action=None, restore_from="server")], asked=True)
 
 
 # --------------------------------------------------------------------------- #

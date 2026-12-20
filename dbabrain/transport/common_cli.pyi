@@ -49,6 +49,9 @@ def run(command: Literal['backup-database'], request: t.BackupDatabaseRequest | 
 def run(command: Literal['backup-stop'], request: t.BackupStopRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> t.BackupStopAnswer: ...
 
 @overload
+def run(command: Literal['build-digest'], request: t.BuildDigestRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> t.BuildDigestAnswer: ...
+
+@overload
 def run(command: Literal['build-showcase'], request: t.ShowcaseRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> t.ShowcaseAnswer: ...
 
 @overload
@@ -404,6 +407,9 @@ def run_allowing_failure(command: Literal['backup-database'], request: t.BackupD
 
 @overload
 def run_allowing_failure(command: Literal['backup-stop'], request: t.BackupStopRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> tuple[bool, t.BackupStopAnswer, str]: ...
+
+@overload
+def run_allowing_failure(command: Literal['build-digest'], request: t.BuildDigestRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> tuple[bool, t.BuildDigestAnswer, str]: ...
 
 @overload
 def run_allowing_failure(command: Literal['build-showcase'], request: t.ShowcaseRequest | dict[str, Any], *, timeout_seconds: int | None = ..., stream_stderr: bool = ...) -> tuple[bool, t.ShowcaseAnswer, str]: ...

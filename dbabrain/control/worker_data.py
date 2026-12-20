@@ -331,7 +331,7 @@ def merge_worker_secrets(
     because what breaks is a connection that used to work.
 
     Both master stores are written (encrypted **and** the plaintext source), or the very next
-    ``_refresh_encrypted_secret_store`` would drop the merged refs again.
+    ``_refresh_encrypted_secret_store`` would refuse over the merged refs (it never drops one).
 
     A ref that exists on both sides with **different values is a conflict**, not a merge:
     :class:`SecretMergeConflict` is raised and nothing is written. Guessing which side is current
@@ -579,6 +579,9 @@ def _merge_secret_stores_from_files(
         load_secret_text_file(plaintext, key=resolved_key) if plaintext is not None else {}
     )
 
+    # 2.3: no ref is the node's own any more - its registration with dbabrain.dev (token, certificate, signed status,
+    # contact window) lives in the runtime store the master and the worker share (db.node_certificate), so every ref
+    # here is one a person typed, merged by the one rule.
     worker_conflicts = sorted(
         ref for ref, value in worker_secrets.items()
         if ref in master_secrets and master_secrets[ref] != value

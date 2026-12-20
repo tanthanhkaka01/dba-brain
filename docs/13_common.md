@@ -129,7 +129,9 @@ reading `ok` / `status` / `blockers` / `evidence_file` where they always did.
 
 **`format: "txt"` is how the human rendering survives a conversion.** `list-targets` and
 `check-credentials` still print their old listing on request, so pasted runbook lines keep working;
-what changed is the default.
+what changed is the default. `list-targets`' JSON `message` says how many it lists first, then how many of them are
+active and switched off, the numbers of its `metrics` (`target_count`, `active_count`) -
+`lib.data_sources.target_resolve.target_count_message`, which the MCP server's per-user list says too.
 
 The exit code is a *summary of the response*, never a second opinion: 0 when `success` is true, 1
 when it is not. A shell caller checking `$?` and a program parsing the JSON must never reach
@@ -331,9 +333,9 @@ as `run-sqlcmd` does (`exit_code`, `stdout`, `stderr`, `timed_out`), because the
 after each file: a log too recent to apply (Msg 4305) is skipped, a connection lost after the
 command went out is inspected rather than retried.
 
-**Which files, in which order, stays with the caller**: `restore-latest` from its staged share
-(latest, or every log up to the moment), `restore-by-id` through `list-backup-files` (the headers the
-instance reads). `restore-database`'s LSN-based chain went with it; nothing had called it.
+**Which files, in which order, stays with the caller**: `restore-by-id`, by LSN from the backup catalog
+(`lib.restore.position_chain`, 2.2.0) and through `list-backup-files` (the headers the instance reads);
+the share-driven `restore-latest`, which chose by the names on its staged share, went in 2.2.0. `restore-database`'s LSN-based chain went with it; nothing had called it.
 
 ### `list-backup-files` — one question, three engines that disagree
 
@@ -403,7 +405,9 @@ Ship a script to the host the database runs on, with the environment it needs, a
 actually completed. The scheduling, the config and the store rows stay in `backup_restore`; what
 came down here is the run itself.
 
-**Success means the script printed `RESULT=ok`, not that it exited 0.** Exit 0 says the shell
+**Success means the script's last `{"result": ...}` line says `"status": "ok"`, not that it exited 0** (a
+`RESULT=ok` text line until 2.2, 1.620; every receipt line is now one JSON object, `output_script_line`,
+loaded and checked against its declaration by `lib.script_receipt` - a line that breaks it fails the run). Exit 0 says the shell
 finished. A script fed to `bash -s` can end early with a clean status and no output, and one did:
 a `docker exec -i` inside it read the rest of the script as its own stdin, so the shell ran out of
 work and reported success having backed up nothing. A backup that lies about succeeding is worse
@@ -435,26 +439,30 @@ The plan (and the dry run) names `env_names` and never env values: it exists to 
 somebody, and half of them are passphrases.
 
 **`files` - what the run wrote, each file hashed where it lies (0.34.0).** Every engine script
-prints one receipt line per file it wrote, tab-separated, the path last:
+prints one receipt line per file it wrote, one compact JSON object (`output_receipt_backup_file`; a
+tab-separated `FILE` line until 2.2, 1.620 - a value holding a tab or a newline broke it):
 
 ```
-FILE<TAB>db=APPDB<TAB>type=FULL<TAB>size=123<TAB>sha256=<hex><TAB>verify=passed<TAB>path=/b/APPDB/FULL/APPDB_FULL_...bak
+{"backup_file":{"db":"APPDB","type":"FULL","size":123,"sha256":"<hex>","verify":"passed","encrypted":false,"start":"...","host_path":"...","container":"","path":"/b/APPDB/FULL/APPDB_FULL_...bak"}}
 ```
 
-(`host_path=` and `container=` before `path=` - the file on the server itself, through the
-container's mount; the bash scripts read the mounts once with `docker inspect`; `encrypted=yes|no`
-- what the script wrote the file with: SQL Server `WITH ENCRYPTION` and RMAN `SET ENCRYPTION ON`
-exactly when a passphrase was given, PostgreSQL always `no`), and the answer's
+None of the hosts' tools builds JSON (bash, PowerShell 2 on SQL Server 2008 R2, cmd + JScript on the 8i
+hosts), so each script carries its own helpers - `json_text` / `json_int` / `json_bool`, `Get-JsonText` /
+`Get-JsonInt`, the JScript `jt` / `jn` - that escape any text into a JSON string and print a number or null.
+(`host_path` and `container` - the file on the server itself, through the container's mount; the bash
+scripts read the mounts once with `docker inspect`; `encrypted` true / false - what the script wrote the
+file with: SQL Server `WITH ENCRYPTION` and RMAN `SET ENCRYPTION ON` exactly when a passphrase was given,
+PostgreSQL always false), and the answer's
 `files` is those lines read (`lib.integrity.parse_file_lines`): path, host path, container, name,
 folder, database, `file_type` (the catalog's words), size, `sha256` (null when the script could not
 hash it - kept, never dropped), `engine_verify` (`passed` / `failed` / `not_run`) and its text,
-and `encrypted` (1 / 0, null when the line does not say - an older script is unknown, not "no").
-**`start=`** (0.35.0, 1.254) is when that file's backup began, UTC `YYYY-MM-DDTHH:MM:SSZ`, read
+and `encrypted` (true / false, null when the line says null - unknown, not "no").
+**`start`** (0.35.0, 1.254) is when that file's backup began, UTC `YYYY-MM-DDTHH:MM:SSZ`, read
 into `backup_started_at` and kept in the catalog's `backup_files.backup_started_at`: the run's start
 is the first database's, and a run of twenty databases puts hours between the two. SQL Server stamps
 each `BACKUP` statement, PostgreSQL the `pg_basebackup` (again for a FULL taken after a refused
 incremental), Oracle the RMAN run that writes every piece; a WAL segment the server archived itself
-has none. Anything but a UTC stamp, and a line without one, is null - never the run's start, which
+has none. Anything but a UTC stamp, and an empty one, is null - never the run's start, which
 for a WAL segment would be later than the truth.
 The hash is taken by the script on the host, inside the container when there is one, right after
 the engine verified the file:
@@ -467,7 +475,7 @@ the engine verified the file:
 | `oracle_rman_database.sh` / `_archivelog.sh` | backup piece RMAN names (`piece handle=... tag=...`), its type from the tag (`DBOPS_L0` → `RMAN_L0`, `DBOPS_ARCH` → `ARCHIVELOG`, ...) | `VALIDATE BACKUPSET` on the sets this run completed |
 | `oracle_exp_windows.cmd` (2026-12-07) | the `exp` dump (`EXP_DUMP`, with the job's `EXP_PARAMS`; `ORACLE_BACKUP_METHOD` must be `exp`) of an Oracle 8i database on Windows Server 2003, run over `wmi` under cmd.exe; **its sha256 is empty** - NT 5 has none - and `run_backup` fills it over the share (`file-checksum`, above) before the run is done, the size checked against the line's | `imp` with `IMP_VERIFY_PARAMS` (`EXP_VERIFY imp_show`; `full=y show=y`) reads the whole dump back and writes nothing to the database; `none` leaves it `not_run` |
 
-A `verify=failed` fails the script (`RESULT=error`): the file is on disk and unusable.
+A `verify` of `failed` fails the script (its `{"result": {"status": "error"}}` line): the file is on disk and unusable.
 
 **`server_metadata` is refused since 0.23.0.** A SQL Server backup covers user databases only —
 the scripts select `database_id > 4` — so the logins, roles, Agent jobs and the rest are exported
@@ -481,13 +489,13 @@ caller that set it believes it is getting the export.
 
 `dbabrain/common/backup_scripts/sqlserver/mssql_backup_database.ps1` is the Windows half of the bash script: same
 levels, same `<DB>\FULL\<DB>_FULL_<stamp>.bak` layout, same encryption certificate export, same
-retention rule, same `RESULT=ok`. `tests/lib/test_mssql_backup_scripts.py` pins the two to one
+retention rule, same `{"result": ...}` receipt. `tests/lib/test_mssql_backup_scripts.py` pins the two to one
 contract, because the restore side reads a set without being told which script wrote it — the
 moment they disagree there are two backup formats and one of them has never been restored from.
 
 **A failure reaches the worker over WinRM** (2.1): there the script runs in a remoting pipeline with no console, where
 `$Host.UI.WriteErrorLine` writes nowhere and `exit 1` arrives as 0. Off the console its error lines (`ERROR backup
-failed ...`, `RESULT=error ...`) are non-terminating error records - stderr to the caller, the run failed, the loop
+failed ...`, the JSON error result) are non-terminating error records - stderr to the caller, the run failed, the loop
 still on to the next database; on the console they stay `WriteErrorLine`. `backup_stop.ps1` refuses the same way.
 `tests/lib/test_a_windows_backup_failure_reaches_the_caller_over_winrm.py` runs both in Windows PowerShell.
 
@@ -579,12 +587,19 @@ The request is the run's own `host` and `env`, as `backup-database` took them. O
 from configuration (R09). The scripts are `backup_scripts/stop/backup_stop.sh` / `.ps1`; the
 platform of the `host` picks one.
 
+Each step the stop takes is one JSON line, `{"stop_step": ...}` (`output_receipt_stop_step`: `step` -
+`pid_file`, `process_killed`, `process_checked`, `container_checked`, `session_killed`, `session_left` - and its
+`pid` / `found` / `alive` or `session_id` / `database`, null where they do not apply), and the stop ends with
+`{"result": {"status": "ok"}}`; a refusal is `{"result": {"status": "error", "reason": ...}}` on stderr (2.2,
+1.624 - `STOP<TAB>key=value` and `RESULT=ok` text until then). `lib.script_receipt` checks each line against
+`output_script_line`: one that breaks it is in the answer's `problems`, and the run is not `stopped`.
+
 How long the stop may take is the request's `timeout_seconds`, required since 2.1 (1.518): the backup entry's
 `stop_timeout_seconds` (`120` written, the command's own default until then). `timeout`, its earlier
 spelling, is refused by name.
 
-A SQL Server container that is not running holds no session: the stop says `container_running=0`
-and asks nothing of it.
+A SQL Server container that is not running holds no session: the stop says a `container_checked` step with
+`alive` false and asks nothing of it.
 
 **Not ended: an engine tool inside a container** (`pg_basebackup`, RMAN). Ending `docker exec` on
 the host does not end the process it started in the container. SQL Server's in-container sqlcmd is
@@ -834,7 +849,7 @@ to prove it is gone. A file already gone is `not_found` - success.
 OBSOLETE` for a piece RMAN owns.
 
 The app's cleanups use it only when an operator says so: `backup_restore prune-backups --apply
---force` and `delete-backup --force` delete each file the catalog does not know by its own forced
+--force` deletes each file the catalog does not know by its own forced
 command; without `--force` such a file is kept and named, and a scheduled run never forces (docs/08).
 
 ### `pack-backup` / `pull-file` / `push-file` — one archive, moved and proven
@@ -867,8 +882,18 @@ one sha256 (`7ed6a8d8…`) across all three.
  "host": {"runtime": "linux", "host": "192.0.2.20", "username": "u", "key_file": "/keys/id"},
  "timeout_seconds": 3600}     // required since 2.1 (1.518): the caller's entry's hash_timeout_seconds
 // data: {"algorithm": "sha256", "host", "files": [{"path", "sha256", "size_bytes", "mtime_utc"}],
-//        "missing": [...], "file_count", "bytes_total"}
+//        "missing": [...], "unreadable": [{"path", "sha256": null, "size_bytes", "mtime_utc", "reason"}],
+//        "file_count", "bytes_total"}
 ```
+
+**A file opened and not readable is that file's, not the batch's (2026-12-18).** A USB disk with bad
+blocks held one damaged log: `ComputeHash` threw a CRC error and the whole batch failed - every scrub of
+that host read nothing, and twelve sound files were said unreadable with it. Each file is hashed on its
+own now: a read that fails (`Data error (cyclic redundancy check)`, `Input/output error`) puts the file
+in `unreadable` with the host's words in `reason`, and the others are hashed. A file that cannot be
+**opened** (access denied, held open by another process) still fails the batch - that is the host's
+answer about the login, not about the bytes. A host over WMI is unchanged: its bytes are read over the
+share here, and a read that fails there fails its call.
 
 **How long it may take is the request's (1.518 phase 4).** `timeout_seconds` is required: a backup entry, a
 script-driven restore that stages and a share-driven restore state `hash_timeout_seconds` (`3600` written, this
@@ -1223,15 +1248,17 @@ calls, in order:
 | the listing | `list-backup-files` (unchanged) |
 | instance metadata | `sqlserver-replay-instance` (unchanged), before the databases and after them |
 | the restore | `restore-full` / `restore-diff` / `restore-log`. Without `overwrite_existing: true` a restore replaces nothing (0.26.0, G2.10; every engine and any state since 0.39.0): a SQL Server full starts its batch with a guard that raises when the target holds the database **in any state**, naming the state, and carries no `REPLACE`; a PostgreSQL full / diff reads the target's data directory first (`common/restorestep/target_holds.py`: a cluster with a database or relation of its own, OID 16384 and up) and an Oracle full asks the open database for segments owned by its own schemas - each stops before the target is touched, and what cannot be read is refused. The answer says what the target held (`target_held`) |
-| the check | `verify-restore`. Since 0.39.0 each SQL Server row also carries `restored_to` - what the target's own `msdb.dbo.restorehistory` recorded of that database's last restore (`stop_at`, `last_backup_finished`, `last_backup_type`, `restored_at`; the source's clock), absent for a database never restored there |
+| the check | `verify-restore` - its message names each unusable database and why (*cluster: ... pg_amcheck did not finish within 3600 s ...*), not only a count (2.2, 1.652). Since 0.39.0 each SQL Server row also carries `restored_to` - what the target's own `msdb.dbo.restorehistory` recorded of that database's last restore (`stop_at`, `last_backup_finished`, `last_backup_type`, `restored_at`; the source's clock), absent for a database never restored there |
 | the chain | `prepare-staging`'s `chain` takes `databases` (0.39.0): only those SQL Server databases' chains are chosen; one the folder does not hold is refused by name, and naming any for PostgreSQL or Oracle is refused |
 | the cleanup | `backup_restore` itself: `list-files` on the staging, then one verified delete per file a proven copy recorded (`delete-verified-files`) and `delete-empty-folders` for an emptied set - **after** the verify |
 
 **Every limit is the request's (1.518).** None of these commands waits on a number of its own where the
 request can state it: an Oracle or PostgreSQL `restore-full` / `-diff` / `-log` requires `timeout_seconds`
 (60 and up - RMAN, the rebuild or combine, and since 2.89.00 a copy into the container and the PostgreSQL
-swap, which had an hour and half an hour of their own), PostgreSQL into a container with `wal_dir` also
-`recovery_timeout_seconds`; an Oracle import requires `timeout_seconds`, `length_semantics` and
+swap, which had an hour and half an hour of their own), PostgreSQL with `wal_dir` also
+`recovery_timeout_seconds` (into a container, and since 2.2.0 onto the host itself, where the step stops the cluster,
+rebuilds it with its recovery configuration and the request's `port`, starts it with `pg_ctl` and waits; Oracle there
+takes `oracle_home`, exported before `sqlplus` / `rman`); an Oracle import requires `timeout_seconds`, `length_semantics` and
 `default_tablespace`; `verify-restore` requires `timeout_seconds` for the Oracle / PostgreSQL state query
 and, with `consistency`, `consistency_timeout_seconds` (and `consistency_jobs` on PostgreSQL);
 `list-backup-files` requires `timeout_seconds` on Oracle and PostgreSQL. A request without one is refused
@@ -1313,7 +1340,7 @@ never a reason to try the other.
 | a SQL Server connection: ODBC, then pymssql | `run-sql` -> `tool.actual`: `driver`, `encryption`, `fell_back`, every attempt | `sqlserver_driver` on the instance - a named ODBC driver that fails is an error; `pymssql` goes straight there |
 | ~~the copy between two hosts: one `tar` stream, then one SFTP transfer per file~~ - **no step down since 0.38.0**: the bytes travel by `copy-files` in the one `transfer` the entry's `copy_mode` names | the restore's copy answer -> `copy_mode` (`cat` / `sftp` / `none`) | `copy_mode` on a script-driven restore entry: `cat` or `sftp` pinned, `auto` (default) the cat stream; `tar` is refused by name |
 | a staged file taking its name: `posix-rename`, then remove + rename | `relay-file` and `send-file` -> `replace_mode` (`posix-rename` / `remove+rename`) | none - a server without the extension has no first way. The second is not atomic: between its two steps the destination does not exist |
-| a command over WinRM: `pypsrp`, else a local PowerShell driving `Invoke-Command` | `run-cmd` -> `backend` (`pypsrp` / `powershell`), over WinRM only | the install: `pypsrp` is used whenever the `[winrm]` extra is there. The second cannot authenticate to a WORKGROUP host and says so (`_name_the_missing_backend`) |
+| a command over WinRM: `pypsrp`, else a local PowerShell driving `Invoke-Command` | `run-cmd` -> `backend` (`pypsrp` / `powershell`; over WMI `powershell` from a Windows node, `impacket` from a Linux one - declared from 2.2, 1.647), absent over SSH and locally | the install: `pypsrp` is used whenever the `[winrm]` extra is there. The second cannot authenticate to a WORKGROUP host and says so (`_name_the_missing_backend`) |
 | `docker`, then `sudo docker` | **not reported yet** - the host's own shell decides, at the moment of use (`lib.shell.docker_cli`), and no answer reads it back | `"sudo": false` on the host block: plain `docker` only |
 
 The copy's words - `auto`, `cat`, `sftp` - are `dbabrain/lib/restore/copy_mode.py`, a restore
@@ -1430,7 +1457,7 @@ refuses a request without one.
 | `secret_check.py` | **Single source of truth** for *proving a secret still logs in somewhere* — the read-only sibling of `password_rotation`, sharing its target resolution so an audit and a rotation can never disagree about where a secret lives. Resolves a ref by walking **every** config that can name it (`db_instances` database login or `cmd_access`, `docker_db_connections` — which carries the published non-default port — `restore_config`, `users.json` `remote_credentials`) and never reads a host from the ref's own name (0.26.0). When `cmd_access` does not state a method the protocol is **probed** (SSH 22, then WinRM 5985/5986) rather than assumed. Distinguishes the four things that all used to read "unreachable": `UNREACHABLE` (nothing answers), `NO_MANAGEMENT_PORT` (host is up on RDP but has no scriptable way in), `AUTH_FAILED` (the credential is wrong), `NOT_A_LOGIN` (key material or a service token). **Input is a JSON object**; `{}` checks the whole store. | `check`, `check_ref`, `resolve_check_target`, `oracle_service_for_host`; `SecretCheckError`; `NOT_A_LOGIN`, `HTTP_LOGINS`, `SSH_PORT`, `WINRM_PORTS` |
 | `password_rotation.py` | **Single source of truth** for *changing a database login's password* — on the server **and** in the secret store, as one operation. A rotation done as two steps drifts: an `ALTER LOGIN` nobody records leaves dbabrain authenticating with a dead password; a store edit nobody applies leaves a password the server never accepted. Fixed order per target: connect with the current password (a target whose current password already fails is **skipped**, never guessed at), issue the engine's change statement, **re-authenticate on a new connection** (the session that issued the change stays valid, so checking on it proves nothing), then store. A failed verify is rolled back inline with the value the process still holds. Every target gets its **own** generated password. **Input is a JSON object**, like `sql_run` and `remote_exec`. See [the section below](#rotating-a-login-password-password_rotation). | `rotate`, `rotate_ref`, `persist_rotated`, `strip_secrets`, `generate_password`, `build_change_statement`, `select_refs`, `resolve_ref_target`, `target_from_ref_name`; `PasswordRotationError`; `SUPPORTED_ENGINES`, `DEFAULT_PASSWORD_LENGTH = 28`, `MIN_PASSWORD_LENGTH = 12` |
 | `evidence.py` | The **gate model** every runbook-style operation reports through, and its JSON evidence file. One named check, a verdict (`OK` / `WARN` / `FAIL`), a sentence an operator can act on, and two independent flags: `blocking` (a failure stops the run) and `override` (a blocking failure an operator may accept deliberately). Gates are echoed as they run — a 30-minute restart that speaks only at the end is indistinguishable from a hung one — and written to `runtime/evidence/<operation>/<run_id>.json`, one file per run, never overwriting an older one. | `GateReport` (`add`, `note`, `say`, `blockers`, `passed`, `status`, `to_dict`, `write`), `Gate`, `new_run_id`; `OK`, `WARN`, `FAIL`, `SKIP`, `DEFAULT_EVIDENCE_ROOT` |
-| `confirm.py` | **The one place dbabrain asks a human before doing something it cannot undo.** Every dangerous operation — restart, service stop, cumulative update, and whatever is added next — calls `require_confirmation`, so the control behaves identically everywhere. Two locks that answer different questions: `"confirm": true` is *intent* (this payload means to change a machine), typing `yes` at the prompt is *presence* (a human is reading **this** target now). The prompt names the target and the consequence — "are you sure?" with no content trains people to answer without reading. With no terminal the run is refused unless the request declares `"assume_yes": true`. See [the section below](#asking-before-something-irreversible-confirm). | `require_confirmation`, `banner`, `is_interactive`, `open_terminal`, `read_answer`; `CONFIRM_WORD = "yes"`, `ANSWER_DEADLINE_SECONDS = 120` |
+| `confirm.py` | **The one place dbabrain asks a human before doing something it cannot undo.** Every dangerous operation — restart, service stop, cumulative update, and whatever is added next — calls `require_confirmation`, so the control behaves identically everywhere. Two locks that answer different questions: `"confirm": true` is *intent* (this payload means to change a machine), typing `yes` at the prompt is *presence* (a human is reading **this** target now). The prompt names the target and the consequence — "are you sure?" with no content trains people to answer without reading. With no terminal the run is refused unless the request declares `"assume_yes": true`. A refusal that names what `confirm` takes says `CONFIRM_FORMS` - `"confirm": "yes"` (the answer, which the MCP schema offers) or `true` with yes typed - the reference's `true | "yes"` (run-cmd asked for `true` alone until 2026-12-17). See [the section below](#asking-before-something-irreversible-confirm). | `require_confirmation`, `banner`, `is_interactive`, `open_terminal`, `read_answer`; `CONFIRM_WORD = "yes"`, `CONFIRM_FORMS`, `ANSWER_DEADLINE_SECONDS = 120` |
 | `instance_principals.py` | The same three commands for **PostgreSQL, Oracle and MySQL** (ORD 516, E6): their physical backups carry their logins, but a logical copy (`copy-schema`, a dump, a lab built from nothing) does not. Each login travels with its password hash - PostgreSQL's verifier from `pg_authid` (superuser), MySQL's from `SHOW CREATE USER` printed as hex; Oracle's only for a login that reads `SYS.USER$`, so a user exported by `system` is created `NO AUTHENTICATION` and the report says a DBA sets its password. Artifacts in replay order, each with its phase: PostgreSQL `roles`, `memberships`, then `role_settings`; Oracle `roles`, `users`, `role_grants`, `system_grants`, then `object_grants`, `user_quotas`; MySQL `users`, then `grants` (a table grant needs its table) and `default_roles`. A login already on the target is left as it is; which logins were the target's own is recorded at the first replay onto it (`replay_state.json` in the bundle) because the post-database phase is a later call. An Oracle user whose tablespace the target lacks lands on its default, a quota on one is left out, both said. Verify names each login of the bundle the target lacks and, on MySQL, every routine, view, trigger and event whose definer is no account (error 1449 when it runs). Proven on PostgreSQL 16, MySQL 8.4 and Oracle 23ai Free labs, each login signing in on the target. | `export_principals`, `replay_principals`, `verify_principals`, `fit_to_tablespaces` |
 | `sqlserver_instance.py` | **Single source of truth** for *what a SQL Server backup leaves behind*. Oracle and PostgreSQL are backed up physically — RMAN `DUPLICATE` rebuilds from the datafiles and users live inside the database; `pg_basebackup` copies the cluster and roles live in `pg_authid` — so a restore answers as the source did. SQL Server is backed up per user database (`WHERE database_id > 4`), so `master`/`msdb`/`model` and everything in them are absent after a restore: logins, server roles and permissions, credentials, linked servers, endpoints, `sp_configure`, Database Mail and the whole of SQL Agent. This exports them as deterministic, guarded SQL and replays them onto a newly installed instance, including a newer major version. **Input is a JSON object.** See [the section below](#sql-server-instance-metadata-sqlserver_instance). | `export_instance`, `replay_instance`, `verify_instance`; `load_policy` (the `policy` the request states - the app fills it from `sqlserver_instance_policy.json`; a request without one is refused), `read_bundle`, `resolve_secrets`, `major_version`; `SqlServerInstanceError`. The bundle's *shape* — `PRE_DATABASE`, `POST_DATABASE`, `SERVER_DIR`, `MANIFEST_NAME`, `artifacts_in_order` — is `lib.instance_bundle` since 2026-08-15: `backup_restore` reads all five while validating config, before there is anything to connect to |
 | `host_ops.py` | **Single source of truth** for *operating on a host* — read its state, control its services, restart it and prove it came back — on **Windows and Linux alike**. `remote_exec` reaches a machine; this is what maintenance actually asks for on top. `cmd_access` resolution used to live here too and is `lib.cmd_access` since 2026-08-15 — pure functions over a config block that `metrics` reads while loading its target list; the names are re-exported here because operating on a host is where callers look for them. A host reached over WMI (`over_wmi`, Windows Server 2003, 2026-12-07) has no PowerShell: its facts are WQL queries plus one `cmd` script (`net session` for admin rights, `reg query` for a pending reboot), printed as the PowerShell 2.0 script's records and read by the same parser; services go through `net start` / `net stop /y`, every privileged command through `cmd`. **Input is a JSON object**; output is a `GateReport` dict. See [the section below](#operating-on-a-host-host_ops). | `over_wmi`, `host_facts`, `service_control`, `restart_host` (the JSON entry points); `resolve_host`, `open_host_session`, `read_facts`, `service_states`, `wait_for_services`, `wait_for_port`, `is_service_up`, `check_maintenance_window`, `maintenance_policy` (built-in defaults < the `policy` the request states < `wait`), `parse_json_output`; re-exported from `lib.cmd_access`: `resolve_cmd_access`, `resolve_cmd_credential`, `resolve_platform`, `SUPPORTED_CMD_ACCESS_METHODS`, `SUPPORTED_PLATFORMS`; `HostTarget`, `HostOpsError`; `DEFAULT_POLICY` |
@@ -1438,7 +1465,7 @@ refuses a request without one.
 | `table_load.py` | **Single source of truth** for *building a table from an uploaded file and loading it*, on any engine — an `.xlsx` **or** a delimited text file, decided by the file's first bytes and never by its name (a workbook is a zip; a renamed attachment is routine), then read through `xlsx_import` or `delimited_import` so nothing below this point knows which arrived. The file key is `file_base64` / `file_path`; `xlsx_base64` / `xlsx_path` still mean the same thing, because that is what the shipped Telegram command config and every saved shell payload say. Owns exactly three things `sql_run` does not: quoting an identifier per engine, binding values per driver, and the create-then-load transaction. **Every column is text** (`NVARCHAR(4000)` / `varchar(n)` / `VARCHAR2(n CHAR)` / `TEXT`) — a type guessed from the first twenty rows is wrong on row two thousand in a way nobody notices until a join returns nothing. Two hazards it exists to contain: a **column name comes out of a file somebody was emailed** and cannot be a bind parameter, so quoting with a doubled closing quote is the whole defence; and the **placeholder depends on the process, not the engine** — pg8000 reads `paramstyle` from a module global that `db/backend.py` sets to `qmark`, so PostgreSQL wants `?` in the daemon and `%s` in a bare CLI run (asked of `db_connect.parameter_style`, never assumed). An existing table is **never** overwritten unless `if_exists` says so, and an over-long value is refused naming its row and column rather than clipped. | `create_table_from_xlsx`, `read_source`, `quote_identifier`, `placeholder_style`, `build_placeholders`, `two_placeholders`, `build_create_table`; `TableLoadError`; `BATCH_SIZE`, `IF_EXISTS_CHOICES`, `DEFAULT_TEXT_LENGTH` |
 | `schema_copy.py` | **Single source of truth** for *reproducing one SQL Server schema on another instance*. `table_load.py` covers a file into one table; this covers "make schema `X` on instance B look like schema `X` on instance A". Nine phases in dependency order — partition function/scheme, change tracking on the database, tables, change tracking per table, indexes, checks, data, modules, foreign keys — with **FKs after data**, so load order cannot violate them. Every phase is **idempotent** (`IF OBJECT_ID(...) IS NULL`, `IF NOT EXISTS`, `CREATE OR ALTER`), because a run that dies in phase 4 has to resume by being run again rather than by being repaired. `plan` prints counts and statements and writes nothing; `apply` takes an `sp_getapplock` around the whole operation, because the "already has rows" guard is read-then-write and two appliers really did run against one target. Data moves **through the client** in batched `executemany` with `IDENTITY_INSERT` per table — `INSERT ... SELECT FROM [OtherDb]...` only works when both databases share an instance. **Input is a JSON object**, like `run-sql` and `rotate-password`. See [the section below](#copying-a-schema-between-instances-schema_copy). | `copy_schema`, `build_plan`, `apply_plan`, `plan_steps`, `verify_copy`, `copy_table_data`, `select_tables`, `select_modules`, `assert_destination`, `application_lock`, `format_plan`; `SchemaCopyError`; `SchemaCopyRequest`, `Endpoint`, `Step`; `PHASES`, `DEFAULT_BATCH_SIZE = 2000`, `DEFAULT_TIMEOUT_SECONDS = 900`, `DEFAULT_LOCK_TIMEOUT_SECONDS = 300`, `DEFAULT_MODULE_PASSES = 4` |
 | `schema_catalog.py` | **Single source of truth** for *what SQL Server's catalogue views say a schema contains* — the read half of `schema_copy`, kept apart because reading a catalogue and writing DDL fail differently and are worth testing separately. Also owns the answer to the question the feature request called worth as much as the copying: **`unsupported_features` lists what a copy will silently drop**. Scripting from `sys.tables` alone loses partitioning (a UAT hop shipped 0 of 32 partitioned indexes), change tracking (a `CREATE PROCEDURE` failed with Msg 22105 mid-deploy), filegroups, compression, temporal tables, extended properties and permissions. Reporting them is not the same as carrying them, and saying which is which is the point. | `unsupported_features`, and the per-object readers `schema_copy` plans from |
-| `backup_copy.py` | A restore's **staging** on its target (0.23.0, from `backup_restore.transfer`), which **moves no byte and deletes nothing** since 0.38.0 (1.329): which parts of a backup directory the restore needs (`chain_include` - PostgreSQL by name, Oracle by asking RMAN, SQL Server by its `FULL|DIFF|LOG` folders and the times in the names), the staging made ready and what still has to travel (`prepare_staging`; `prepare_target` for an `incoming` list), the same selection read from the source alone (`plan_backup_dir`, 0.34.0), the room the files to copy must find first (`check_room`, the entry's `space_check`), and the files' times and the engine's read access afterwards (`finish_staging`, `open_for_the_engine`). The bytes travel by `copy-files`. SSH clients arrive open, from values the caller resolved; the CLI face is `cli_backup_copy` (`prepare-staging`, `finish-staging`; `backup-chain`, `copy-backup-dir` and `prune-staged-backups` are refused). | `prepare_staging`, `prepare_target`, `finish_staging`, `chain_include`, `plan_backup_dir`, `check_room`, `open_for_the_engine`; `TransferResult`, `CopySpaceError`, `StagingDirError` |
+| `backup_copy.py` | A restore's **staging** on its target (0.23.0, from `backup_restore.transfer`), which **moves no byte and deletes nothing** since 0.38.0 (1.329): which parts of a backup directory the restore needs (`chain_include` - Oracle by asking RMAN only; a PostgreSQL or SQL Server chain is refused since 2.2.0: the restore reads it by LSN from the catalog and states it as `include`), the staging made ready and what still has to travel (`prepare_staging`; `prepare_target` for an `incoming` list), the same selection read from the source alone (`plan_backup_dir`, 0.34.0), the room the files to copy must find first (`check_room`, the entry's `space_check`), and the files' times and the engine's read access afterwards (`finish_staging`, `open_for_the_engine`). The bytes travel by `copy-files`. SSH clients arrive open, from values the caller resolved; the CLI face is `cli_backup_copy` (`prepare-staging`, `finish-staging`; `backup-chain`, `copy-backup-dir` and `prune-staged-backups` are refused). | `prepare_staging`, `prepare_target`, `finish_staging`, `chain_include`, `plan_backup_dir`, `check_room`, `open_for_the_engine`; `TransferResult`, `CopySpaceError`, `StagingDirError` |
 | `file_transfer.py` | **Single source of truth** for *moving one named file* between this host and a remote one, and for *packing a set into one archive* so it can be moved as one. The apps that move files did it inside a larger job — a restore's staging between two remote hosts, `backup_restore.copy_backup` pulling a window of backups off an SMB share — and neither answered "put **this** file **there**", so that kept being typed by hand as `ssh`/`scp`/`docker cp`. Every transfer is size-verified and a short copy deletes what it wrote; overwriting must be asked for and lands atomically; a same-size destination is skipped; mtime is preserved (the restore log-chain filter reads it). `pack_files` builds the archive **on the host that already holds the files** and returns its `sha256` — size catches a truncated copy, not a corrupted one. **Not** for staging a backup set: that is `copy-files`, each file held to its stated bytes and sha256. **Input is a JSON object.** | `fetch_file`, `send_file`, `pack_files`; `FileTransferError`; `STATUS_COPIED` / `STATUS_REPLACED` / `STATUS_SKIPPED_EXISTS`, `PARTIAL_SUFFIX` |
 | `sqlserver_patch.py` | The SQL-Server-specific half of a cumulative update: the "is this instance safe to patch" gate set, the unattended `setup.exe /Action=Patch` contract with its exit-code rules (**3010 = applied, restart required — never re-run**), and the build verification that reads `SERVERPROPERTY` first and registry **`PatchLevel`** (not `Version`) as corroboration. Everything platform-generic underneath is `host_ops`. See [the section below](#patching-a-sql-server-instance-sqlserver_patch). | `precheck`, `apply_cu`, `verify_build` (the JSON entry points); `patch_arguments`, `patch_exit_verdict`, `sqlserver_service_names`, `sqlserver_registry_key`, `setup_log_root`, `version_tuple`; `SqlServerPatchError`; `EXIT_SUCCESS_RESTART_REQUIRED = 3010` |
 | `oracle_bridge.py` | **Single source of truth** for *reaching a legacy Oracle (8i / 8.1.7)*, which no driver dbabrain can install speaks to — `oracledb` thin needs 12.1+, an 11.2 client refuses 8.1.7. The one combination that works (Oracle Client 10.2 + `cx_Oracle` 5.1.2 + Python 2.7 32-bit) lives apart as a self-contained tool — installed beside the project rather than shipped inside the package — that takes one JSON request on stdin; this module is everything that decides *what the tool is asked to do*. Two transports, per target via `sql_access.method`: **`subprocess`** runs the tool here (nothing to keep running, request never leaves the host — the request goes on **stdin**, never in argv, because an argument is readable in the process table) and **`api`** POSTs to the HTTP bridge that runs it on another host, sending `connect + mode + minute + nonce` as a short-lived (~90s) HMAC-signed token instead of the password. **The connect string is assembled per run** from the target's `users.json` credential + the encrypted store — never stored (`connect_ref` still overrides; the two that existed were deleted for duplicating a password). `schema_prelude` issues `ALTER SESSION SET CURRENT_SCHEMA` so an application's unqualified script runs under a DBA login instead of ORA-00942. | `run_query`, `run_bridge_query`, `normalize_sql_access`, `is_legacy`, `build_connect_string`, `resolve_connect`, `resolve_secret`, `connect_mode`, `schema_prelude`, `prepare_sql`, `subprocess_argv`, `encrypt_token`; `LegacyOracleError`; `SUPPORTED_SQL_ACCESS_METHODS`, `DEFAULT_TTL_SECONDS = 90`, `DEFAULT_TOOL_DIR` |
@@ -1486,9 +1513,19 @@ remote method) has a default:
   "password_ref": "vm_pw",    // or password_env (its old spelling), or password (literal)
   "timeout_seconds": 30,      // opening the session
   "command_timeout_seconds": null,  // running a command; null = unbounded
+  "output_after_exit_seconds": 5,   // ssh: output still read after the exit status (0 - 600)
   "ssl": false                // winrm
 }
 ```
+
+**An SSH command is over at its exit status** (2.6.0.1), in `run()` and in the streaming run alike - one
+loop, `SshSession._collect`. It used to read stdout and stderr to their end first, and the end comes only
+when every process holding the channel lets go: restore run 23605 waited 27 minutes on a database already
+open, because the Oracle instance RMAN had restarted inside the session inherited a descriptor on its
+stdout. After the status, what sshd still sends is read for `output_after_exit_seconds` (sshd may send
+the status before the last of the output) and no longer than the channel's EOF, which an ordinary command
+sends at once - so it costs nothing there. The channel is closed either way. The command's deadline
+(`timeout_seconds=` or `command_timeout_seconds`) is its whole run, not a gap between two reads.
 
 **`timeout_seconds` and `command_timeout_seconds` are different questions and never share a
 number.** Opening a session to a reachable host takes seconds; the command it then runs may
@@ -1738,7 +1775,7 @@ capability by capability; this is it.
 
 | Entry point | CLI | What it does | Platforms |
 | --- | --- | --- | --- |
-| `host_facts(request)` | `host-facts` | Read-only. Uptime, disks, services, pending reboot, identity — **one fact shape on both platforms** | Windows + Linux |
+| `host_facts(request)` | `host-facts` | Read-only. Uptime, disks, services, pending reboot, identity (`whoami`, the login the facts were read as - on Linux too since 2026-12-17, which answered it empty) — **one fact shape on both platforms** | Windows + Linux |
 | `service_control(request)` | `host-service` | `status` (read-only) / `start` / `stop` / `restart`, then wait for the end state | Windows services + systemd units |
 | `restart_host(request)` | `host-restart` | Restart and prove it came back: state before → wait down → wait up → wait services → state after | Windows + Linux |
 | `host_updates.host_updates(request)` | `host-updates` | The OS updates a host waits for: `list` (read-only) or `install`, then what is left and whether a reboot is needed (`restart: true` hands it to `host-restart`) | Windows (WinRM / SSH, PowerShell 3+) + Linux (apt, dnf, yum) |
@@ -2269,6 +2306,11 @@ python -m dbabrain.common.cli sql-target-add '{"sql_id": 30, "server_id": "ACME-
 `sql_text` in place of an existing `script_path` writes the file, so a task registered from Telegram
 and one registered from a checkout take the same path.
 
+A target writes the chats its request names and no other: `logging_on_run` / `alert_on_error`
+switched on with no `logging_chat` / `error_chat` (or `notify` block) is written with a blank chat,
+not sent, and listed in the answer's `warnings` - never routed to a level the request did not name
+(2026-12-14; before, `logging` / `error`, which a new install has no group for).
+
 Both refuse before writing anything: a script that does not exist, an `input.parameter` with no
 matching entry in `parameters` (the runner writes the `DECLARE` from it), a `{name}` in
 `input.args` that is neither a declared parameter nor one of the reserved `{target_server_id}` /
@@ -2327,6 +2369,20 @@ anything is written. It is judged from the request alone (rules R09). Nothing de
 which site a machine belongs to and whether it is production are its owner's to say - and
 `upgrade-config` writes nothing into an existing record for it. A `keep_default` request (below)
 writes no inventory field, so it carries neither.
+
+### `instance-add` - each engine's own required fields (2.2, item 1.604, rules R59)
+
+Which fields a record needs depends on its `db_type`, and the reference says so for every field: `describe-object
+db_instance` gives each one's `required_by` - per engine `required`, `required_on_host` (an engine on the host
+itself: no `container_name`), `optional` or `not_used` - and `lib.instance_fields` holds the same table. Every
+engine states `os`, `platform` and `owner`; SQL Server its `server_name` and `instance_name`; Oracle its
+`instance_name`, `service_name` and, on the host, `oracle_home`; PostgreSQL its `database_name`, `pg_data_dir` and,
+on the host, `pg_bin_dir`; every engine its `port`, `major_version` and `default_credential_name` (so a login - an
+engine with no login is refused). A host states `server_name` and `cmd_access`. `instance-add` refuses an active
+record with any gap, naming every one at once, before anything is written; a field its engine does not use is
+refused too. Only `cmd_access` of a host is left to `remote-credential-add`, which the answer's `warnings` names.
+An inactive record is written as given and held again when it is switched on. `check-objects` counts the same gaps
+in a file written by hand. The machine's facts are the instance's because a restore reads them there (docs/08).
 
 ### A second database login on a server - `instance-add` with `keep_default`
 
@@ -2570,6 +2626,12 @@ column is the only part allowed to fail: a store the bot cannot read arrives as 
 prints `(last run unknown: <why>)`; a request that states nothing prints *not stated* - never
 "never ran" - and the rest of the report stands.
 
+**The store is an object** (2.3): `data.store` is `output_self_status_store` - `backend`, and `host`, `port`,
+`database`, `schema`, `username` on PostgreSQL or `path` on SQLite, never a password - and the listing's `store` line
+is drawn from it. It was the line itself until 2.3, and since 2.2 every answer is held to its declared model before
+it is printed, so `read-node`'s status view failed with *store: Input should be a valid dictionary*. Named, never
+connected to: the command still answers when the store is down.
+
 Three things it takes care to get right rather than merely report:
 
 - **The product, before the version.** The published `dbabrain` wheel and a private build of this
@@ -2610,7 +2672,7 @@ pure rules an app imports - `time_window`, `notify`, `notify_route`, `data_sourc
 | Module | Public API |
 | --- | --- |
 | `config_admin` | `add_sql_task()`, `set_metric_toggle()`, `set_metric_severity_map()`, `known_metric_codes()`, `next_sql_id()`, `next_target_no()`, `normalize_time_window()`, `slugify()`; `ConfigAdminError`; `MANUAL_SCHEDULE`. Its CLI face is `common.cli add-sql` / `metric-toggle`, and both answer in the response envelope. `normalize_output()` and `OUTPUT_FORMATS` moved to `lib.task_output`, `resolve_target_from_server_id()` to `data_sources.resolve_sql_target_fields()` — 2026-08-15, so an app needs neither of them from here |
-| `confirm` | `require_confirmation()`, `banner()`, `is_interactive()`, `open_terminal()`, `read_answer()`; `CONFIRM_WORD`, `ANSWER_DEADLINE_SECONDS` |
+| `confirm` | `require_confirmation()`, `banner()`, `is_interactive()`, `open_terminal()`, `read_answer()`; `CONFIRM_WORD`, `CONFIRM_FORMS`, `ANSWER_DEADLINE_SECONDS` |
 | `evidence` | `GateReport` (`add()`, `note()`, `say()`, `blockers()`, `passed()`, `status()`, `counts()`, `to_dict()`, `render()`, `write()`), `Gate`, `new_run_id()`, `symbol()`; `OK`, `WARN`, `FAIL`, `SKIP`, `DEFAULT_EVIDENCE_ROOT` |
 | `host_ops` | `host_facts()`, `service_control()`, `restart_host()`, `resolve_host()`, `open_host_session()`, `read_facts()`, `service_states()`, `wait_for_services()`, `wait_for_port()`, `is_service_up()`, `check_maintenance_window()`, `maintenance_policy()`, `parse_json_output()`; `HostTarget`, `HostOpsError`; `DEFAULT_POLICY`. The `cmd_access` readers — `resolve_cmd_access()`, `resolve_cmd_credential()`, `resolve_platform()`, `infer_platform_from_os()`, `SUPPORTED_PLATFORMS`, `SUPPORTED_CMD_ACCESS_METHODS` — are `lib.cmd_access`, re-exported here |
 | `sqlserver_patch` | `precheck()`, `apply_cu()`, `verify_build()`, `patch_arguments()`, `patch_exit_verdict()`, `sqlserver_service_names()`, `sqlserver_registry_key()`, `setup_log_root()`, `version_tuple()`; `SqlServerPatchError`; `EXIT_SUCCESS`, `EXIT_SUCCESS_RESTART_REQUIRED` |
@@ -2876,31 +2938,73 @@ was allowed to write.
 
 ## A dbabrain key (`key-request`, `key-renew`, `key-status`, 1.0.0)
 
-Reports, backup / restore, SRE, the MCP server's tools that change something (1.1.0; the readers answer
-without a key) and the assistant need a dbabrain key; without one a node keeps its metrics, instant
-alerts, SLA and SQL tasks (plan
-`audits/20261121_plan_dbabrain_key_and_ai_relay.md`). `common/dbabrain_key_admin.py`:
+**Since 2.3 the key opens no premium feature: it links a node to dbabrain.dev** (`dbabrain mcp connect`, the one
+door it still holds - `lib.dbabrain_key.link_gate_here`). Reports, backup / restore, SRE, the MCP server's tools that
+change something and the assistant need the node's **registration certificate** - its admin runs
+`dbabrain mcp register` once the node is linked, and again before each certificate's term ends (14 days at most);
+a node without a valid one runs none of them whatever key it holds (the operator, 2026-12-17;
+[16](./16_mcp_app.md#the-certificate-opens-the-premium-features-23)). Without either a node keeps its metrics,
+SLA and SQL tasks - the instant alerts are reports and wait for the certificate (2.3) (plans `audits/20261121_plan_dbabrain_key_and_ai_relay.md`,
+`audits/20261217_plan_mcp_users_levels_grants.md` 0b item 10). `common/dbabrain_key_admin.py`:
 
-- **`dbabrain key-request`** - the device sign-in `mcp connect` uses, with `{"purpose": "key"}`: a code
+- **`dbabrain key-request`** - a device sign-in with `{"purpose": "key"}` (the one way a key is asked for; `mcp
+  connect` itself links only by the key since 2.3): a code
   and a link are printed, the person signs in on dbabrain.dev with their email and approves, and the
   signed key arrives once. The order is the point: the **store opens first** (a key handed over and
   then not storable is lost, and it has already replaced the account's earlier one); the key is
   **read before it is kept** (one this release cannot read is refused - upgrade first); it is stored
   as `DBABRAIN_KEY` (on a master also in `secrets/secret_text.json`, or the next deploy drops it) and
   **read back**. With no terminal it is refused unless the request says `"wait": true` (someone reads
-  the output - `worker-run`). A key lasts **14 days** (an account in the Worker's `OPERATOR_EMAILS`
-  365); `key-renew` is the same command. Request `{node, server, wait}`; answer `{ref, store,
-  replaced, key, state}` - never the key itself.
-- **`dbabrain key-status`** - the standing offline (signature, term, grace) and, when the node holds a
-  key, dbabrain.dev's answer (`GET /key/status`, the key as its own bearer), kept in
-  `runtime/dbabrain_key_status.json` beside `data/` for the gate; a check that fails is said and is
-  not a revocation. `{"online": false}` reads offline only. Answer `{standing, online, features,
-  how_to_get}`. The daemon runs it once a day ([03](./03_app_command_daemon.md#the-dbabrain-key-what-starts-without-one-and-the-warnings-100)).
-- Both need `DBABRAIN_SECRET_KEY`; both are configuration commands for R09 (they write the store and
-  the runtime file) and run on an empty root (`key-status`: `none`, and dbabrain.dev is not asked).
+  the output - `worker-run`). A key lasts **14 days** (dbabrain.dev's policy); `key-renew` is the same
+  command. Request `{server, node, wait}`; answer `{ref, store, replaced, key, state}` - never the key
+  itself. **`server` is required** (2.3, the operator 2026-12-17: *dbabrain.dev's address is a signed record*):
+  dbabrain.dev's address, an https origin (`https://host[:port]` - no path, query or credentials), with **no
+  default** in the code; anything else is refused before anything is asked. The key carries the address it was
+  issued for, signed (`srv` in its payload), and a key naming another address than `server` - or none - is
+  refused and nothing is stored. `dbabrain mcp connect` links at the key's `srv` and nowhere else
+  ([16](./16_mcp_app.md)).
+- **`dbabrain key-status`** - the standing offline (signature, term - no grace since 2.3) and, when the node holds a
+  key, dbabrain.dev's answer (`GET /key/status`, the key as its own bearer, **at the address the key names** - its
+  signed `srv`; a key without one is not asked about, `online.error` says why and names `key-request`) - **this
+  call's alone, never kept** (2.3: the key only links the node, and the link itself asks dbabrain.dev, `POST
+  /node/link/key`; until then `runtime/dbabrain_key_status.json` kept the answer for the gate and a failed check let
+  the last one stand). A check that fails is said under `online.error` beside the offline standing. `{"online":
+  false}` reads offline only. Answer `{standing, online, features, how_to_get}` - `features` is
+  `{"mcp_link": true|false}` since 2.3, the key's one door. **It says nothing of the node's certificate**: that, and
+  dbabrain.dev's signed word on it (`dbbs1`), live in the node's runtime store (2.3, `mcp_node_registration`), which a
+  `common.cli` command never reaches (R04) - the scheduler's watch keeps it (`db.node_certificate.keep_status_on`,
+  [03](./03_app_command_daemon.md#the-gate-what-starts-without-the-nodes-certificate-and-the-warnings-23)), and
+  `dbabrain mcp register` / `connect` ask for it. Earlier 2.3 candidates asked `GET /node/status` here
+  and kept the answer as a ref of the secret file.
+- Both need `DBABRAIN_SECRET_KEY`; both are configuration commands for R09 (`key-request` writes the encrypted
+  store) and run on an empty root (`key-status`: `none`, and dbabrain.dev is not asked).
 - **The operator's estate is one account**: the key is asked for on the master and reaches the worker
   in the secret union of a deploy. A key asked for on the worker as well would replace the master's
   on dbabrain.dev, and differ - the next deploy stops at `SecretMergeConflict`, as it should.
+
+## Which build this is (`build-digest`, 2.4.0.1)
+
+The operator, 2026-12-18 (plan `audits/20261217_plan_premium_features_hard_to_bypass.md`, layer 3): *record the
+build only*. A node states the build it runs to dbabrain.dev when it registers and at each status ask; dbabrain.dev
+records it as stated, and the operator's master compares it with the published release of the stated version
+(`connector/compare_builds.py`) and records `release`, `changed` (naming the files that differ) or `unknown_version`
+- **nothing is refused because of it**. `build-digest` is that measurement
+by hand (`common/cli_build_digest.py`, the rule in `lib.build_digest`):
+
+- **What is measured**: every file under the package folder `dbabrain/`, Python's `__pycache__` folders left out,
+  each as `dbabrain/<path>\t<size>\t<sha256>` - the bytes as they are on disk (a line ending changed is another
+  build) - sorted by the UTF-8 bytes of the path, after the line `dbabrain-build/1`; the digest is the SHA-256 of
+  that text. The version is the tree's own `lib/version.py` `__version__`, read without importing it. A symbolic
+  link anywhere is refused by name, never followed. The same text and digest are made from a published wheel by
+  `lib.build_digest.wheel_files` (the master's comparison); both are held to `tests/fixtures/build_digest_vector.json`.
+- **Request** `{}` (the package this command runs from) or `{"package_dir": ..., "with_files": true}` (another tree:
+  an unpacked wheel, an image's copy). **Answer** `{digest, version, file_count, package_dir[, files]}`.
+- It reads nothing but the package's own files - no store, no configuration, no secret - so it answers the same on
+  an empty root (R09).
+- **What it does not prove**: a `.pyc` inside `__pycache__` is not measured (Python writes those itself), so a
+  changed one beside an unchanged source is not seen; and the digest is what the node says of itself - a copy changed
+  to state another digest states it. The record makes a change visible and costly to hide, not impossible
+  ([security](./security.md#a-changed-build-and-the-data-key-2401)).
 
 ## The AI assistant's key (`ai-key`, 0.39.0)
 
@@ -2960,7 +3064,7 @@ meant decrypting two copies and comparing them by hand). The operator: *one secr
 the value must match* (`lib.secret_text.remove_secret_text`).
 
 ```powershell
-'{"ref": "DBABRAIN_MCP_NODE_TOKEN", "value": "<the value it holds>"}' | python -m dbabrain.common.cli secret-remove -
+'{"ref": "PROD_DB_PASSWORD", "value": "<the value it holds>"}' | python -m dbabrain.common.cli secret-remove -
 ```
 
 - **One ref, named and proven by its value.** A store holding a different value under the ref is
@@ -3300,6 +3404,16 @@ as a credential, and every `\u003e` on the page became `\CRED_9251` - sixteen in
 the 0.30.0 showcase's inventory page, one of them a `>` in SQL text. Each value is now decoded first
 (`showcase._json_string`), and a `<placeholder>` is not a name at all. The scrub's self-check counts
 identifiers, not escapes, which is why it passed that page.
+
+**A SQL Server on Developer is shown as Enterprise (ORD 534).** The estate's licensing is not the
+product's to publish: the 2.1.0 showcase showed six instances on Developer, four under a fleet card saying a
+production instance runs an edition not meant for production. `showcase.present_editions` restates every
+edition of `EDITION_SWAPS` (`Enterprise Developer Edition`, `Developer Edition` -> `Enterprise Edition`) and the
+inventory's short label (`SQL Server · Dev` -> `Ent`), and drops the finding that edition raised - from
+`editionFinding`, from the `findings` list and from the `wrong_edition` card, whose count and tags follow, the card
+removed when no server is left on it - because the sentence would otherwise contradict its own first words. A finding
+on an edition it does not restate (Express) stays. The product's own prose about editions ("Resource Governor, which
+counts it on Enterprise and Developer") is left as it is.
 
 The replacement is stable and shaped (`dbabrain.lib.pseudonym`), which is what makes the output worth
 having: one machine is the same fake machine on every page and on every day, so a reader can follow

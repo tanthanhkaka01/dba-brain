@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from dbabrain.backup_restore import workflow
-from conftest import run_restore_said, shipped_config
+from conftest import restore_entry, run_restore_said
 
 # Its restore targets are lab machines the tests do not list in an inventory; a target whose
 # environment nothing states is refused since 0.39.0 (D-39.6) - see tests/conftest.py.
@@ -88,71 +88,6 @@ def _run(monkeypatch, harness, *, outcome, output=None):
     )
 
 
-def test_a_successful_restore_announces_that_it_finished(monkeypatch, harness):
-    summary = _run(monkeypatch, harness, outcome="done")
-
-    assert summary["succeeded"] == 1
-    # Step 1 first and 11 last (0.40.0, 1.375); the inner run is stood in for, so the steps between it
-    # would say are said as not run.
-    assert harness.phases()[0] == "START" and harness.phases()[-1] == "END"
-    assert harness.events[-1]["message"].startswith("11. Restore process done")
-
-
-def test_a_failed_restore_reports_the_failure_rather_than_going_quiet(monkeypatch, harness):
-    """The silent case that matters most: without an ERROR event a failed restore was
-    indistinguishable from one still running."""
-    summary = _run(monkeypatch, harness, outcome="error")
-
-    assert summary["failed"] == 1
-    assert harness.phases() == ["START", "ERROR"]
-    end = harness.events[-1]
-    assert end["level"] == "error"
-    assert "media set" in (end["error_text"] or "")
-
-
-def test_a_restore_that_lost_a_database_is_not_reported_as_done(monkeypatch, harness):
-    """The 2026-08-08 02:00 drill. Five of six databases restored, APPDB_Prod did not, and the run
-    sent "✅ Restore workflow finished. status=done" - because a per-database failure is caught so
-    the other databases still run, and the workflow read "it did not raise" as "it worked". The
-    database sat unreachable in RESTORING with nothing anywhere saying so."""
-    summary = _run(monkeypatch, harness, outcome="done", output={
-        "status": "SUCCESS",
-        "per_database_restore_status": {
-            "SALESDB_Prod": "SUCCESS", "SALESDB_STG": "SUCCESS", "APPDB_BK": "SUCCESS",
-            "APPDB_STG": "SUCCESS", "VRS_Prod": "SUCCESS", "APPDB_Prod": "FAILED",
-        },
-    })
-
-    assert summary["failed"] == 1
-    assert harness.phases() == ["START", "ERROR"]
-    end = harness.events[-1]
-    assert end["level"] == "error"
-    # Naming the database is the point: "a restore failed" does not tell an operator what to fix.
-    assert "APPDB_Prod" in (end["error_text"] or "")
-
-
-def test_an_engine_verdict_of_failed_is_believed_over_a_clean_return(monkeypatch, harness):
-    """The engine says FAILED and returns normally. Reporting done here would mean the verdict
-    exists only for whoever reads the JSON, which is nobody at 2am."""
-    summary = _run(monkeypatch, harness, outcome="done", output={"status": "FAILED"})
-
-    assert summary["failed"] == 1
-    assert harness.phases() == ["START", "ERROR"]
-
-
-def test_a_restore_where_every_database_came_back_still_reports_done(monkeypatch, harness):
-    """The guard must not turn healthy runs red - a full per-database map of successes is done."""
-    summary = _run(monkeypatch, harness, outcome="done", output={
-        "status": "SUCCESS",
-        "per_database_restore_status": {"SALESDB_Prod": "SUCCESS", "APPDB_Prod": "SUCCESS_RESUMED"},
-    })
-
-    assert summary["succeeded"] == 1
-    # Step 1 first and 11 last (0.40.0, 1.375); the inner run is stood in for, so the steps between it
-    # would say are said as not run.
-    assert harness.phases()[0] == "START" and harness.phases()[-1] == "END"
-
-
 def test_the_copy_boundaries_are_announced_by_whoever_does_the_copy(monkeypatch):
     """These two events existed in run_script_restore and were left behind.
 
@@ -164,37 +99,38 @@ def test_the_copy_boundaries_are_announced_by_whoever_does_the_copy(monkeypatch)
     from dbabrain.backup_restore import restore_by_id as module
 
     seen = []
-    job = SimpleNamespace(
-        restore_id="R1", db_type="oracle", label="R1 (oracle)", server_id="SRC",
-        target_server_id="DST", target_container="", is_remote=True, env={}, env_secrets={},
-        backup_dir="/b", target_backup_dir="/t", target_visible_dir="/t",
-        cleanup_retention=86400,
-    )
+    # An Oracle duplicate onto another machine, its entry as the loader gives it (2.5.0, 2.2.0.5: its action and
+    # method choose the kind's list of steps).
+    job = restore_entry("oracle", restore_id="R1", label="R1 (oracle)", server_id="SRC", target_server_id="DST",
+                        backup_dir="/b", target_backup_dir="/t", target_visible_dir="/t", cleanup_retention=86400)
     # Patched at the source module: restore_by_id imports it inside the function, so patching the
     # name on restore_by_id would bind nothing.
     monkeypatch.setattr("dbabrain.backup_restore.restore_script.load_script_restores",
                         lambda _p=None: [job])
     monkeypatch.setattr(module, "_host_block", lambda job, **_: {"runtime": "linux", "host": "h"})
     monkeypatch.setattr(module, "assert_target_is_not_source", lambda *a, **k: None)
-    monkeypatch.setattr(module, "_PLANNERS", {"oracle": lambda *a, **k: []})
+    monkeypatch.setattr(module, "_PLANNERS", {"oracle": lambda *a, **k: [
+        {"op": "restore-full", "request": {"mode": "duplicate", "backup_location": "/t"}, "chain": [{"path": "/t/"}]},
+        {"op": "verify-restore", "request": {}}]})
+    monkeypatch.setattr(module, "_execute", lambda op, request: {"ok": True, "checked": 1, "failed": 0})
     monkeypatch.setattr("dbabrain.backup_restore.backup.resolve_ssh_target",
                         lambda *a, **k: SimpleNamespace(host="h", port=22, username="u",
                                                         container_name="", key_file=None))
     monkeypatch.setattr("dbabrain.backup_restore.restore_script.transfer_backup_to_target",
                         lambda *a, **k: {"copied": 3, "skipped": 1, "bytes_copied": 99, "pruned": 0})
     monkeypatch.setattr("dbabrain.backup_restore.restore_script.prune_staged_backups",
-                        lambda *a, **k: {"pruned": 0, "retention_seconds": 86400})
+                        lambda *a, **k: {"ran": True, "pruned": 0, "retention_seconds": 86400})
 
     said = []
-    run_restore_said(monkeypatch, {"restore_id": "R1"}, said, engine="oracle",
-                     target="DST", source="SRC")
+    run_restore_said(monkeypatch, {"restore_id": "R1"}, said, target="DST", source="SRC")
     seen.extend(phase for phase, _m, _e in said)
 
-    # An empty plan restores nothing, so no full, check or log; the metadata steps still say why
-    # they did nothing, the diff and the log say they are inside the duplicate, and the staging
-    # cleanup follows the (empty) restore - the whole order is in test_a_restore_reports_every_step_in_order.py.
-    assert seen == ["COPY_START", "COPY_DONE", "METADATA_DONE", "CERT_DONE", "STEP_SKIP", "STEP_SKIP",
-                    "METADATA_DONE", "PLAIN_DONE"]
+    # The copy is said by the step that does it, between the start and the chain; the metadata steps say they are
+    # off, and the staging cleanup follows the check - the whole order is in
+    # test_a_restore_reports_every_step_in_order.py.
+    assert seen == ["START", "RESTORE_COPY_START", "RESTORE_COPY_DONE", "RESTORE_METADATA_BEFORE_SKIP",
+                    "RESTORE_CHAIN_START", "RESTORE_CHAIN_DONE", "RESTORE_CHECK_START", "RESTORE_CHECK_DONE",
+                    "RESTORE_METADATA_AFTER_SKIP", "RESTORE_PLAIN_FILES_CLEARED_DONE"]
 
 
 def test_a_caller_that_wants_no_events_still_restores():
@@ -210,54 +146,6 @@ def test_a_caller_that_wants_no_events_still_restores():
 
     assert announce(None, "COPY_START", "x") is None
     announce(lambda *_a: 1 / 0, "COPY_START", "x")   # raises inside, swallowed
-
-
-def test_every_event_carries_the_restore_id(monkeypatch, harness):
-    """Project rule: every backup/restore message must name its id, or an operator watching
-    several restores cannot tell which one is talking."""
-    _run(monkeypatch, harness, outcome="done")
-
-    for event in harness.events:
-        assert event["metadata"]["restore_id"] == "R1"
-
-
-def test_the_entrys_own_notify_routing_is_used(monkeypatch, harness):
-    """Per-entry routing is the whole point of the shared `notify` object; passing None here
-    would quietly send every restore to the default group."""
-    _run(monkeypatch, harness, outcome="done")
-
-    assert all(e["notify"] == {"alert_on_error": {"enabled": 1}} for e in harness.events)
-
-
-def test_script_restores_report_too(monkeypatch, harness):
-    """Oracle/PostgreSQL/SQL Server script restores run through the same scheduler and were
-    equally silent."""
-    monkeypatch.setattr(workflow, "load_restore_configs", lambda _p: [])
-    job = SimpleNamespace(
-        restore_id="CLOUD_ORA_TO_CLOUD2", label="CLOUD_ORA_TO_CLOUD2 (oracle)", active=True,
-        db_type="oracle", server_id="SRV", target_container="c", job_code="jc",
-        # Mirrors the real ScriptRestore: the event metadata names the target, and a stub without
-        # this field would let the scheduler ship a message with no target in it again.
-        target_server_id="DST", notify={}, time_window=SimpleNamespace(timeout=7200), action="restore", restore_from="server",
-    )
-    monkeypatch.setattr(workflow, "load_script_restores", lambda _p: [job])
-    # The seam moved in 2.69.52: the scheduled restore drives dbabrain.common's primitives through
-    # restore_by_id instead of shipping a shell script. What this test is about - that a
-    # script-driven entry reports START and END like every other job - is unchanged.
-    # Since 0.40.0 (1.375) the workflow runs the restore's steps itself: its run of them is stood in for.
-    monkeypatch.setattr(workflow, "run_restore_by_id",
-                        lambda *a, **k: {"cleanup_retention": 691200, "restore_id": "X", "db_type": "oracle", "steps": []})
-
-    workflow.run_scheduled_restores(
-        app_config=SimpleNamespace(sqlite_path=":memory:"), config_path="x.json", force=True,
-    )
-
-    assert harness.phases()[0] == "START" and harness.phases()[-1] == "END"
-    assert all(e["metadata"]["restore_mode"] == "LATEST" for e in harness.events)
-    assert harness.events[0]["metadata"]["restore_id"] == "CLOUD_ORA_TO_CLOUD2"
-    # The two fields this branch used to omit, checked where they are actually produced.
-    assert harness.events[0]["metadata"]["target_id"] == "DST"
-    assert harness.events[-1]["metadata"]["status"] == "done"
 
 
 # --------------------------------------------------------------------------------------------
@@ -342,33 +230,3 @@ def test_the_excerpt_never_silently_stitches_two_unrelated_halves():
 # --------------------------------------------------------------------------------------------
 # Telegram routing is declared, not inherited silently.
 
-
-def test_a_point_in_time_script_restore_says_so_on_every_message(monkeypatch, harness):
-    """Every message of a point-in-time drill read `restore_mode=LATEST` - the formatter's default,
-    because this path never set the mode (the .251 -> .252 drill, 2026-09-25). The moment was
-    named only inside RESTORE_START's text."""
-    monkeypatch.setattr(workflow, "load_restore_configs", lambda _p: [])
-    job = SimpleNamespace(
-        restore_id="LAB_PG_A_TO_B", label="LAB_PG_A_TO_B (postgresql)", active=True,
-        db_type="postgresql", server_id="SRV", target_container="c", job_code="jc",
-        target_server_id="DST", notify={}, time_window=SimpleNamespace(timeout=7200), action="restore", restore_from="server",
-    )
-    monkeypatch.setattr(workflow, "load_script_restores", lambda _p: [job])
-    seen = {}
-
-    def fake_restore(request, **kwargs):
-        seen.update(request)
-        kwargs["say"].chain("full", "start", {"summary": "base backup B"})
-        return {"restore_id": "LAB_PG_A_TO_B", "db_type": "postgresql", "steps": [], "plan": "p"}
-
-    monkeypatch.setattr(workflow, "run_restore_by_id", fake_restore)
-
-    workflow.run_scheduled_restores(app_config=SimpleNamespace(sqlite_path=":memory:"), config_path="x.json",
-                                    force=True, point_in_time="2026-09-25 12:37:42 +08:00")
-
-    assert seen["point_in_time"] == "2026-09-25 12:37:42 +08:00"
-    assert harness.phases()[0] == "START" and "FULL_START" in harness.phases() and harness.phases()[-1] == "END"
-    for event in harness.events:
-        assert event["metadata"]["restore_mode"] == "POINT_IN_TIME", event["phase"]
-        assert event["metadata"]["point_in_time_original"] == "2026-09-25 12:37:42 +08:00"
-        assert event["metadata"]["point_in_time_utc"] == "2026-09-25T04:37:42+00:00"

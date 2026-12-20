@@ -122,7 +122,7 @@ if [ "$can_root" = yes ]; then
         comment=$(printf '%s' "$print" | awk '{$1=""; $2=""; $NF=""; print}' | sed 's/^ *//; s/ *$//')
       else
         # No ssh-keygen (or a line it cannot read): the line's own hash still names the key.
-        fingerprint="sha256-of-line:$(printf '%s' "$line" | sha256sum | cut -c1-32)"
+        fingerprint="sha256-of-line:$(printf '%s' "$line" | sha256sum | cut -c-32)"
         kind="unknown"
         comment=""
       fi

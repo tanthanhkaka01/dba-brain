@@ -19,7 +19,6 @@ from pathlib import Path
 
 from dbabrain.reports.server_diagnostics import (
     DIAGNOSTICS_CODES,
-    DIAGNOSTICS_DAYS,
     LABELS,
     build_diagnostics,
 )

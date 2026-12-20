@@ -45,7 +45,7 @@ from dbabrain.lib import store_reads
 from dbabrain.lib import timezone as display_clock
 
 #: The variable the engine hands the reading over in - ``metrics.collector.GRADER_READING_ENV`` says the same.
-READING_ENV = "DBABRAIN_READING"
+from dbabrain.lib.store_reads import GRADER_READING_ENV as READING_ENV  # noqa: E402
 #: The two items a clock reading writes.
 OFFSET_ITEM = "clock_offset"
 ZONE_ITEM = "time_zone"

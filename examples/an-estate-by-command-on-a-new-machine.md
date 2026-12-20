@@ -188,7 +188,8 @@ into the inventory: `metrics` and its overrides, `cmd_access`, `sql_access`, `no
 {
   "server_id": "ACME-192-0-2-10-SQL01",
   "db_type": "sqlserver", "ip": "192.0.2.10", "port": 1433,
-  "major_version": 16, "service_name": "MSSQLSERVER",
+  "major_version": 16, "service_name": "MSSQLSERVER", "instance_name": "MSSQLSERVER",
+  "server_name": "SQL01", "os": "Windows Server 2022", "owner": "DBA",
   "site": "ACME", "environment": "prod", "platform": "windows", "active": true,
   "metrics": {"enabled": true},
   "cmd_access": {"method": "winrm", "host": "192.0.2.10", "port": 5985,

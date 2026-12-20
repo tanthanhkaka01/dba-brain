@@ -94,6 +94,10 @@ def build_status(*, config_path: str | None = None, data_dir: Path | None = None
     out: dict[str, Any] = {"generated_at": now.isoformat(), "node_role": node_role,
                            "store": config.store.describe(),
                            "sqlite_path": str(config.sqlite_path), "apps": apps}
+    # The build this node runs and what dbabrain.dev recorded of it (2.4.0.1) - said, never a reason to refuse.
+    from dbabrain.db import data_keys
+
+    out["build"] = data_keys.build_report(store, key=key)
     if with_metrics:
         # Through the store layer, not by opening SQLite here: the store's backend decides.
         out["metrics"] = MetricStore.from_config(config, key=key).fetch_freshness()
@@ -123,9 +127,32 @@ def render(rep: dict[str, Any], *, as_json: bool) -> str:
                      f"{str(a['last_status'] or '-'):<13}{last:<26}{'yes' if a['due_now'] else 'no':<5}{err}{flag}")
         if not a["in_window"]:
             lines.append(f"{'':<32}(outside schedule window now)")
+    build = rep.get("build")
+    if build is not None:
+        lines.append("")
+        lines.extend(_build_lines(build))
     m = rep.get("metrics")
     if m:
         lines.append(f"\nmetric_results: newest={m['overall_last']}  rows={m['overall_rows']}")
         for t in m["per_target"]:
             lines.append(f"  {str(t['ip'] or t['server_id'] or '?'):<18} newest={t['last']}  rows={t['rows']}")
     return "\n".join(lines)
+
+
+def _build_lines(build: dict[str, Any]) -> list[str]:
+    measured = build.get("measured")
+    lines = [f"build: {measured['digest'][:12]}... ({measured['version']}, {measured['file_count']} files)" if measured
+             else f"build: not measured - {build.get('measured_why')}"]
+    stated = build.get("certificate")
+    lines.append(f"  certificate states: {stated['digest'][:12]}... ({stated['version']})" if stated
+                 else f"  certificate states: none - {build.get('certificate_why')}")
+    recorded = build.get("recorded")
+    if recorded:
+        verdict = recorded.get("state") or "no verdict"
+        lines.append(f"  dbabrain.dev recorded: {verdict}" + (f" - {recorded['why']}" if recorded.get("why") else "")
+                     + f" (received {recorded.get('received_at')})")
+        if recorded.get("differing"):
+            lines.append(f"  differing files: {', '.join(recorded['differing'])}")
+    elif measured:
+        lines.append(f"  dbabrain.dev recorded: nothing yet - {build.get('recorded_why')}")
+    return lines

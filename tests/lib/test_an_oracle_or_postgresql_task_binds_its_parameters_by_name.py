@@ -159,7 +159,7 @@ def test_named_values_are_refused_on_sql_server_which_reads_at_names():
 
 def test_named_and_positional_values_are_not_mixed_in_one_request():
     with pytest.raises(sql_run.SqlRunError, match="Pass one or the other"):
-        sql_run.SqlRunRequest.from_json({**_STATED, "sql": "select :a", "params": [1],
+        sql_run.SqlRunRequest.from_json({**_STATED, "sql_text": "select :a", "params": [1],
                                          "named_params": {"a": 1}})
 
 
@@ -188,14 +188,14 @@ def test_run_sql_refuses_an_unsaid_name_before_it_connects(monkeypatch):
 
     monkeypatch.setattr(sql_run, "connect_target", no_connect)
     with pytest.raises(sql_run.SqlRunError, match="never says :b"):
-        sql_run.run_sql({**_STATED, "sql": "select :a", "named_params": {"a": 1, "b": 2}})
+        sql_run.run_sql({**_STATED, "sql_text": "select :a", "named_params": {"a": 1, "b": 2}})
 
 
 def test_the_legacy_bridge_refuses_named_values_rather_than_dropping_them(monkeypatch):
     monkeypatch.setattr(sql_run, "resolve_connection_spec",
                         lambda _spec, **_kw: _resolved("oracle", {"method": "subprocess"}))
     with pytest.raises(sql_run.SqlRunError, match="binds no parameters"):
-        sql_run.run_sql({**_STATED, "sql": "select :a from dual", "named_params": {"a": 1}})
+        sql_run.run_sql({**_STATED, "sql_text": "select :a from dual", "named_params": {"a": 1}})
 
 
 # --------------------------------------------------------------------------- #

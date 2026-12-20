@@ -26,7 +26,9 @@ rename rules.
 """
 from __future__ import annotations
 
+import copy
 from typing import Any
+
 
 #: The certificate a SQL Server backup was encrypted with, and a restore imported, when a record
 #: named none - until 0.29.0.
@@ -239,3 +241,101 @@ def state_app_commands(document: Any) -> list[dict[str, str]]:
             record.clear()
             record.update(ordered)
     return changes
+
+
+#: 2.2 (1.594): the reports app as it ships now, and the shape every node was given before.
+REPORTS_APP = "APP-REPORTS-CREATE"
+REPORTS_RUN_MODE = ("async", 3)
+REPORTS_RUN_MODE_BEFORE = ("sync", 1)
+
+
+def state_reports_async(document: Any, _shipped: Any = None) -> list[dict[str, str]]:
+    """Bring a node's ``APP-REPORTS-CREATE`` from ``sync`` / 1 to ``async`` / 3 (2.2, 1.594).
+
+    A sync pass evaluated the reports in turn, and while it built the inventory pages (~20 minutes) no alert due
+    every 3 minutes was looked at. Since 2.2 a pass claims each report, so the daemon may start passes side by
+    side. Only the shape every node was shipped is moved: a node that chose another one keeps it."""
+    records = document.get("app_commands") if isinstance(document, dict) else document
+    if not isinstance(records, list):
+        return []
+    changes: list[dict[str, str]] = []
+    for record in records:
+        if not isinstance(record, dict) or record.get("app_command_id") != REPORTS_APP:
+            continue
+        mode = str(record.get("run_mode") or "sync").strip().lower()
+        if (mode, record.get("max_parallel", 1)) != REPORTS_RUN_MODE_BEFORE:
+            continue
+        record["run_mode"], record["max_parallel"] = REPORTS_RUN_MODE
+        changes.append({"where": f"app_commands[{REPORTS_APP}]", "field": "run_mode",
+                        "value": f"{REPORTS_RUN_MODE[0]}, max_parallel {REPORTS_RUN_MODE[1]}"})
+    return changes
+
+
+#: 2.3 (audit 2026-12-17 F2): how old a job_runs row was before the daemon moved it to job_runs_history - the
+#: constant ``JOB_RUNS_RETENTION_DAYS = 15`` in jobs/daemon.py until it became the store's field.
+JOB_RUNS_ARCHIVE_BEFORE_SECONDS = 15 * 86400
+
+#: The ``store_config.json`` field that states it - read by ``lib.config``, which imports the name from here: this
+#: module imports nothing that reads the config, and is imported by modules the ``common`` layer may use.
+JOB_RUNS_ARCHIVE_FIELD = "job_runs_archive_after_seconds"
+
+
+def state_job_runs_archive(document: Any, _shipped: Any = None) -> list[dict[str, str]]:
+    """Write into a ``store_config.json`` the move age its daemon ran on before 2.3: 1296000 s (15 days).
+
+    Since 2.3 nothing moves a ``job_runs`` row without the field; a node upgraded with this step goes on exactly as
+    before, and says so in the answer. A node that states its own value keeps it."""
+    if not isinstance(document, dict) or JOB_RUNS_ARCHIVE_FIELD in document:
+        return []
+    document[JOB_RUNS_ARCHIVE_FIELD] = JOB_RUNS_ARCHIVE_BEFORE_SECONDS
+    return [{"where": "store_config.json", "field": JOB_RUNS_ARCHIVE_FIELD,
+             "value": f"{JOB_RUNS_ARCHIVE_BEFORE_SECONDS} (15 days - the move age this node ran on before 2.3)"}]
+
+
+#: The notify rule a warning goes by since 2026-12-18, and the one it went by before - ``lib.notify``'s
+#: ``WARNING_RULE`` / ``WARNING_RAN_ON``, spelled here so the upgrade imports nothing that reads the node.
+NOTIFY_WARNING_RULE, NOTIFY_WARNING_RAN_ON = "alert_on_warning", "alert_on_error"
+
+
+def state_warning_rules(document: Any, *, where: str = "") -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Write ``alert_on_warning`` into every ``notify`` object of ``document`` that states none - a copy of that
+    object's own ``alert_on_error``, the rule its warnings went by until 2026-12-18 (``upgrade-config`` step
+    ``notify-warning``). ``(changes, conflicts)``, each item ``{where, field, value}`` / ``{where, reason}``.
+
+    In place. One whose ``alert_on_error`` is absent has nothing it ran on to copy: a conflict, named and left
+    unwritten - never a rule chosen for it. Every ``notify`` key whose value is an object is one, at any depth:
+    the files that hold them (``restore_config.json``, ``sql_targets.json``) put them on backup jobs, backup
+    entries, restore entries and SQL targets alike.
+    Here and not in ``lib.notify``: that module reads the node's chat levels, and ``upgrade-config`` works from its
+    request alone (rules R09) - the suite holds the two names to its."""
+    changes: list[dict[str, Any]] = []
+    conflicts: list[dict[str, Any]] = []
+    if isinstance(document, list):
+        for index, item in enumerate(document):
+            found = state_warning_rules(item, where=f"{where}[{index}]")
+            changes += found[0]
+            conflicts += found[1]
+        return changes, conflicts
+    if not isinstance(document, dict):
+        return changes, conflicts
+    for key, value in document.items():
+        here = f"{where}.{key}" if where else str(key)
+        if key == "notify" and isinstance(value, dict):
+            if NOTIFY_WARNING_RULE in value:
+                continue
+            if NOTIFY_WARNING_RAN_ON not in value:
+                conflicts.append({"where": here, "reason": f"states no {NOTIFY_WARNING_RULE} and no {NOTIFY_WARNING_RAN_ON} to copy "
+                                                           f"- write {NOTIFY_WARNING_RULE} by hand"})
+                continue
+            # Placed before alert_on_error, the order the reference lists the three in.
+            rules = {name: rule for name, rule in value.items() if name != NOTIFY_WARNING_RAN_ON}
+            rules[NOTIFY_WARNING_RULE] = copy.deepcopy(value[NOTIFY_WARNING_RAN_ON])
+            rules.update({name: rule for name, rule in value.items() if name not in rules})
+            value.clear()
+            value.update(rules)
+            changes.append({"where": here, "field": NOTIFY_WARNING_RULE, "value": value[NOTIFY_WARNING_RULE]})
+            continue
+        found = state_warning_rules(value, where=here)
+        changes += found[0]
+        conflicts += found[1]
+    return changes, conflicts

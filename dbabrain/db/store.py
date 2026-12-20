@@ -31,8 +31,10 @@ from dbabrain.db.store_schema import (  # noqa: F401 - re-exported
     _close_duplicate_running,
     _redacted_raw_json,
     _table_columns,
+    add_relay_request_columns,
     ensure_metric_results_table,
     ensure_sqlite_column,
+    mcp_schema_sql,
     migrate_report_send_state_table,
     migrate_reports_table,
     migrate_telegram_command_messages_table,
@@ -176,16 +178,27 @@ class DbaBrainStore(JobRunsMixin, TelegramMixin, ReportsMixin, SqlRunsMixin):
                     ON telegram_command_messages (command_id);
                 """
             )
+            # Schema 8 (2.3.0.1): the MCP users and every MCP request; 9 (2.3): the node's registration. New tables
+            # only, so an existing store gets them from the same IF NOT EXISTS script the next time its version is
+            # read as older.
+            conn.executescript(mcp_schema_sql(self.target.store.backend))
+            # 10 (2.3): dbabrain.dev's request id of a relayed call - a column added, never a table rebuilt.
+            add_relay_request_columns(conn)
+            # 12 (2.6.0.3): the store's own list CHECKs by a name of ours, held as the catalog's - never dropped here.
+            if not self.target.is_sqlite:
+                from dbabrain.db.backup_catalog import hold_store_checks
+
+                hold_store_checks(conn)
             # The same marker rule as every owner (G-09): the date moves with the version, never lowered.
             backend_mod.record_schema_version(conn, SCHEMA_ROW, SCHEMA_VERSION)
-            # The rebuild migrations above copy rows with their ids, which does not advance a
+            # Rows copied in with their ids (the rebuilds before 2.3, a migration tool) do not advance a
             # PostgreSQL identity sequence. Re-base them before anything inserts.
             backend_mod.resync_identity_sequences(conn)
-            # 2.0.0: every table has its primary key - a SQLite store's archives keyed here, once.
+            # 2.0.0: every table has its primary key - a SQLite store's archives held to it here (2.3: read, never rebuilt).
             if self.target.is_sqlite:
-                from dbabrain.db.archive_keys import key_sqlite_archives
+                from dbabrain.db.archive_keys import require_keyed_sqlite_archives
 
-                key_sqlite_archives(conn)
+                require_keyed_sqlite_archives(conn)
             # 1.531: a key not had in its lock wait leaves the version where it was - the next process tries again.
             if self.target.is_sqlite or store_keys.hold_foreign_keys(conn, store_keys.MAIN_TABLES):
                 backend_mod.record_schema_version(conn, SCHEMA_OWNER, SCHEMA_VERSION)

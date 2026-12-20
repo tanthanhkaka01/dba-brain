@@ -29,9 +29,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import receipt_result, stop_step
+
 from dbabrain.backup_restore import backup as backup_module
 from dbabrain.common.backup import stop
-from dbabrain.lib import backup_run
+from dbabrain.lib import backup_run, script_receipt
 from tests.backup_restore.test_every_backup_run_records_its_files_and_their_checksums import (  # noqa: F401 - the fixture
     _job, _scheduled, catalog)
 
@@ -84,9 +86,12 @@ def test_every_bash_script_still_parses(script):
 # common.cli backup-stop
 # --------------------------------------------------------------------------- #
 def test_the_stop_lines_read_as_one_answer():
-    answer = stop.parse_stop_lines(
-        "noise\nSTOP\tpid=11488\nSTOP\tkilled=14344\nSTOP\tkilled=11488\nSTOP\talive=0\n"
-        "STOP\tsession_killed=508\tdb=SALESDB\nSTOP\tsession_left=77\tdb=HR\nRESULT=ok\n")
+    answer = stop.parse_stop_lines("\n".join([
+        "noise", stop_step("pid_file", pid=11488, found=True), stop_step("process_killed", pid=14344),
+        stop_step("process_killed", pid=11488), stop_step("process_checked", pid=11488, alive=False),
+        stop_step("session_killed", session_id=508, database="SALESDB"),
+        stop_step("session_left", session_id=77, database="HR"), receipt_result()]))
+    assert answer["problems"] == []
     assert answer["pid"] == 11488 and answer["killed"] == [14344, 11488] and answer["process_alive"] is False
     assert answer["sessions_killed"] == [{"session_id": 508, "database": "SALESDB"}]
     assert answer["sessions_left"] == [{"session_id": 77, "database": "HR"}]
@@ -98,7 +103,8 @@ def test_the_hosts_platform_picks_the_stop_and_only_the_runs_login_travels(monke
 
     def run_script(host, script, *, env=None, timeout=None):
         sent.update(script=script, env=env, timeout=timeout)
-        return {"exit_code": 0, "stdout": "STOP\tpid_file=missing\nRESULT=ok\n", "stderr": ""}
+        return {"exit_code": 0, "stdout": stop_step("pid_file", found=False) + "\n" + receipt_result() + "\n",
+                "stderr": ""}
 
     monkeypatch.setattr(stop, "run_script", run_script)
     data = stop.stop_backup({"run_tag": "ACME_SALES_9", "db_type": "sqlserver", "timeout_seconds": 120,
@@ -112,7 +118,9 @@ def test_the_hosts_platform_picks_the_stop_and_only_the_runs_login_travels(monke
 
 def test_a_session_still_open_means_not_stopped(monkeypatch):
     monkeypatch.setattr(stop, "run_script", lambda *a, **k: {
-        "exit_code": 0, "stdout": "STOP\tpid=5\nSTOP\talive=0\nSTOP\tsession_left=77\tdb=HR\nRESULT=ok\n"})
+        "exit_code": 0, "stdout": "\n".join([stop_step("pid_file", pid=5, found=True),
+                                             stop_step("process_checked", pid=5, alive=False),
+                                             stop_step("session_left", session_id=77, database="HR"), receipt_result()])})
     data = stop.stop_backup({"run_tag": "T_1", "db_type": "sqlserver", "host": {"runtime": "linux"},
                              "timeout_seconds": 120})
     assert data["stopped"] is False and data["sessions_left"][0]["session_id"] == 77
@@ -225,3 +233,44 @@ def test_a_stop_closes_the_running_row_as_stopped_and_the_runner_leaves_it(tmp_p
     assert backup_module._stopped_by_operator(store, log_id) is True, \
         "the runner, returning from the killed script, finds the row closed and leaves it"
     assert backup_module.stop_backup_run(app_config=None, config_path="x", backup_id=job.backup_id)["running"] == 0
+
+
+def _stop_with_sqlcmd(tmp_path, sqlcmd_body: str):
+    import shutil
+    import subprocess
+
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("needs bash")
+    fake = tmp_path / "sqlcmd"
+    fake.write_text("#!/bin/bash\n" + sqlcmd_body + "\n", encoding="utf-8", newline="\n")
+    fake.chmod(0o755)
+    script = (Path(__file__).resolve().parents[2] / "dbabrain" / "common" / "backup_scripts" / "stop"
+              / "backup_stop.sh").read_text(encoding="utf-8")
+    # Run under its own PATH so `sqlcmd` is the fake; no pid file, no container.
+    env = {"DBABRAIN_RUN_TAG": "ENTRY_1.full.42", "DB_TYPE": "sqlserver", "MSSQL_USER": "u",
+           "MSSQL_PASSWORD": "p", "PATH": f"{tmp_path.as_posix()}:/usr/bin:/bin", "TMPDIR": tmp_path.as_posix()}
+    harness = script.replace("sleep 3", ":").replace(
+        "for candidate in /opt/mssql-tools18/bin/sqlcmd /opt/mssql-tools/bin/sqlcmd sqlcmd; do",
+        "for candidate in sqlcmd; do")
+    return subprocess.run([bash, "-s"], input=harness.encode(), capture_output=True, timeout=60, env=env)
+
+
+def test_a_login_that_fails_is_not_read_as_no_session_left(tmp_path):
+    # 2.2, 1.615: sqlcmd's exit code was never read - a failed login listed nothing, and the stop said every
+    # session was gone while they ran on.
+    result = _stop_with_sqlcmd(tmp_path, "echo \"Login failed for user 'u'.\"; exit 1")
+
+    assert result.returncode == 2
+    assert b'"status":"ok"' not in result.stdout
+    reason = script_receipt.error_reason(result.stderr.decode())
+    assert "could not list the run's sessions" in reason and "Login failed" in reason
+
+
+def test_a_session_on_a_database_with_a_space_is_one_row(tmp_path):
+    result = _stop_with_sqlcmd(tmp_path, 'case "$*" in *KILL*) exit 0;; *) echo "57|Sales DB";; esac')
+
+    answer = stop.parse_stop_lines(result.stdout.decode())
+    assert answer["problems"] == [] and script_receipt.ended_ok(result.stdout.decode())
+    assert answer["sessions_killed"] == [{"session_id": 57, "database": "Sales DB"}]
+    assert answer["sessions_left"] == [{"session_id": 57, "database": "Sales DB"}]

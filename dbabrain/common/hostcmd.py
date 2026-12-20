@@ -60,7 +60,7 @@ class HostCommandTimeout(HostCommandError):
     """The command **started** and was cut off at its deadline - its process may still be running.
 
     Distinct from a connect that never happened: the transport only stops *waiting*, and a script
-    started over WinRM or SSH goes on where it runs. 50.253's first LOG backup (2026-12-10) was cut at
+    started over WinRM or SSH goes on where it runs. A server's first LOG backup (2026-12-10) was cut at
     1800 s and its script backed up eight more databases beside the next run - files no catalog held.
     A caller that owns such a run stops it on the host (``backup-stop``); this is how it knows to.
     """

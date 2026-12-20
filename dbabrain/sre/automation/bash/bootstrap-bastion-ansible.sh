@@ -13,42 +13,36 @@ case "$target_group" in
     inventory_path="inventory/mysql/hosts.yml"
     ansible_host_group="mysql"
     playbook_path="automation/ansible/playbooks/mysql-cluster.yml"
-    target_nodes=("mysql-01:192.168.18.11" "mysql-02:192.168.18.12" "mysql-03:192.168.18.13")
     ;;
   postgresql)
     role_label="PostgreSQL"
     inventory_path="inventory/postgresql/hosts.yml"
     ansible_host_group="postgresql"
     playbook_path="automation/ansible/playbooks/postgresql-ha.yml"
-    target_nodes=("pg-01:192.168.18.21" "pg-02:192.168.18.22" "pg-03:192.168.18.23")
     ;;
   sqlserver)
     role_label="SQL Server"
     inventory_path="inventory/sqlserver/hosts.yml"
     ansible_host_group="sqlserver"
     playbook_path="automation/ansible/playbooks/sqlserver-ag.yml"
-    target_nodes=("mssql-01:192.168.18.31" "mssql-02:192.168.18.32" "mssql-03:192.168.18.33")
     ;;
   oracle_rac)
     role_label="Oracle RAC"
     inventory_path="inventory/oracle/rac/hosts.yml"
     ansible_host_group="oracle_rac"
     playbook_path="automation/ansible/playbooks/oracle-rac-os-prep.yml"
-    target_nodes=("rac01:192.168.18.41" "rac02:192.168.18.42")
     ;;
   oracle_dg)
     role_label="Oracle DataGuard"
     inventory_path="inventory/oracle/dataguard/hosts.yml"
     ansible_host_group="oracle_dg"
     playbook_path="automation/ansible/playbooks/oracle-dg-os-prep.yml"
-    target_nodes=("orapri:192.168.18.51" "orastb:192.168.18.52")
     ;;
   monitoring)
     role_label="Monitoring"
     inventory_path="inventory/monitoring/hosts.yml"
     ansible_host_group="monitoring"
     playbook_path="automation/ansible/playbooks/observability.yml"
-    target_nodes=("mon-01:192.168.18.4")
     ;;
   *)
     echo "Usage: $0 [mysql|postgresql|sqlserver|oracle_rac|oracle_dg|monitoring]"
@@ -56,8 +50,11 @@ case "$target_group" in
     ;;
 esac
 
-# Override target_nodes from DB_SRE_TARGET_NODES if injected (test configs use different IPs).
-# Format: "name1:ip1 name2:ip2 ..."
+# The nodes come from configuration, never from this file (the operator: no address is written into the logic - the copy
+# kept here had drifted from the inventory, naming the SQL Server nodes mssql-0N where hosts.yml names sql-0N).
+# DB_SRE_TARGET_NODES, injected by `sre.cli run-bastion-script` from the SRE config's inventory ("name1:ip1 name2:ip2
+# ..."), wins; without it they are read from the group's inventory file once ansible is installed (below).
+target_nodes=()
 if [ -n "${DB_SRE_TARGET_NODES:-}" ]; then
   IFS=' ' read -ra target_nodes <<< "$DB_SRE_TARGET_NODES"
 fi
@@ -94,6 +91,23 @@ sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::http::Pipeline-D
   jq \
   tmux \
   htop
+
+if [ ${#target_nodes[@]} -eq 0 ]; then
+  echo "[db-sre] Reading the $role_label nodes from $inventory_path..."
+  mapfile -t target_nodes < <(cd "$repo_root" && ansible-inventory -i "$inventory_path" --list \
+    | jq -r --arg group "$ansible_host_group" \
+        '. as $inv | ($inv[$group].hosts // [])[] | "\(.):\($inv._meta.hostvars[.].ansible_host // "")"')
+  for node in "${target_nodes[@]}"; do
+    if [ -z "${node##*:}" ]; then
+      echo "[db-sre] $inventory_path states no ansible_host for ${node%%:*}"
+      exit 1
+    fi
+  done
+  if [ ${#target_nodes[@]} -eq 0 ]; then
+    echo "[db-sre] $inventory_path names no host in the group $ansible_host_group"
+    exit 1
+  fi
+fi
 
 echo "[db-sre] Ensuring repository workspace ownership..."
 sudo_cmd install -d -m 0755 /opt/db-sre

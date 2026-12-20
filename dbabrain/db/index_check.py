@@ -24,6 +24,25 @@ _STATEMENT = re.compile(r"CREATE\s+(UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?
                         r"(\((?:[^()]|\([^()]*\))*\))(\s+WHERE\s+[^;\"\n]+)?", re.IGNORECASE)
 
 
+#: Indexes the code once declared and no longer does - ``{index: (table, why)}`` (2.2, ORD 559). The schema's
+#: ``IF NOT EXISTS`` no longer makes them, but a store made before keeps them, and each costs every write to its
+#: table: ``db.cli retire-index`` drops one (CONCURRENTLY on PostgreSQL), ``check`` names one still there. Read
+#: on the worker's store, 2026-12-16: none had been scanned once since the schema was made (03/12).
+RETIRED: dict[str, tuple[str, str]] = {
+    "ix_metric_results_importance": (
+        "metric_results", "281 MB on the most written table; the one query on importance is "
+        "`importance >= ? OR status IN (...)`, an OR no plan reads it for"),
+    # The operator, 2026-12-16: no read uses it (every one that filters the flag bounds collected_at first), and
+    # an indexed column is never a HOT update - the reports marking it rewrote all ten indexes of the table, 0
+    # HOT updates of 8 million.
+    "ix_metric_results_daily_report_created": (
+        "metric_results", "295 MB, read once since 2026-10-22; while it stands every marking of a reported row "
+        "rewrites all ten indexes of the table (0 HOT updates of 8 million)"),
+    "ix_sla_results_policy_id": ("sla_results", "63 MB; sla_results is read by sla_run_id only"),
+    "ix_sla_results_status": ("sla_results", "61 MB; sla_results is read by sla_run_id only"),
+}
+
+
 class IndexNotDeclared(LookupError):
     """``build-index`` builds only an index the code declares: anything else is a hand-made schema."""
 
@@ -102,7 +121,9 @@ def live_indexes(conn: Any, *, sqlite: bool) -> tuple[dict[str, bool], set[str]]
 def compare(declared: dict[str, str], live: dict[str, bool], tables: set[str]) -> dict[str, Any]:
     """What is there, what is missing, what is INVALID - and whose table is not made yet (a store made on
     first use: nothing to index, so not a fault)."""
-    report: dict[str, Any] = {"present": 0, "missing": [], "invalid": [], "table_not_made": []}
+    report: dict[str, Any] = {"present": 0, "missing": [], "invalid": [], "table_not_made": [], "retired": []}
+    report["retired"] = [{"index": name, "table": table, "why": why}
+                         for name, (table, why) in sorted(RETIRED.items()) if name in live]
     for name, table in sorted(declared.items()):
         if table not in tables:
             report["table_not_made"].append({"index": name, "table": table})
@@ -115,5 +136,5 @@ def compare(declared: dict[str, str], live: dict[str, bool], tables: set[str]) -
     return report
 
 
-__all__ = ["IndexNotDeclared", "compare", "concurrently", "declared_indexes", "declared_statement", "index_state",
+__all__ = ["IndexNotDeclared", "RETIRED", "compare", "concurrently", "declared_indexes", "declared_statement", "index_state",
            "live_indexes"]

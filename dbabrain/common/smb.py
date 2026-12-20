@@ -111,7 +111,7 @@ def smbclient_options(request: dict[str, Any]) -> list[str]:
             raise SmbError(f'"min_protocol" must be one of {", ".join(MIN_PROTOCOLS)}; got {value!r}.')
         options.append(f"--option=client min protocol={value}")
     # smbclient gives each SMB request 20 s and then fails the whole transfer with
-    # NT_STATUS_IO_TIMEOUT: over a slow link (50.253, ~3.6 MB/s) a 14 GB file's parallel reads
+    # NT_STATUS_IO_TIMEOUT: over a slow link a large file's parallel reads
     # outwaited it eight times. The caller states it, from the backup entry's offload_smb_timeout_seconds.
     raw = request.get("io_timeout_seconds")
     if raw is not None and raw != "":

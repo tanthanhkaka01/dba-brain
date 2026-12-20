@@ -11,10 +11,17 @@ This module is that shape, owned once, the same way ``common.time_window`` owns 
 An entry in any config file carries one ``notify`` object::
 
     "notify": {
-      "logging_on_run": {"enabled": false, "telegram_chat": "logging", "chat_id": ""},
-      "alert_on_error": {"enabled": true,  "telegram_chat": "error",   "chat_id": ""}
+      "logging_on_run":   {"enabled": false, "telegram_chat": "logging", "chat_id": ""},
+      "alert_on_warning": {"enabled": true,  "telegram_chat": "warning", "chat_id": ""},
+      "alert_on_error":   {"enabled": true,  "telegram_chat": "error",   "chat_id": ""}
     }
 
+* ``logging_on_run`` governs a message below warning, ``alert_on_warning`` a warning, ``alert_on_error`` an
+  error or a critical (:meth:`NotifyConfig.rule_for_level`). Until 2026-12-18 a warning went by
+  ``alert_on_error``: a scrub that could not reach a server sent its warning 46 times into the chat that
+  also carries the failures. ``alert_on_warning`` is stated on every notify object - ``upgrade-config``'s
+  ``notify-warning`` step writes the object's own ``alert_on_error`` into one that states none (what it ran
+  on; ``lib.earlier_defaults.state_warning_rules``), and ``check-objects`` names one still without it;
 * ``enabled``       — notify at all for this kind of event;
 * ``telegram_chat`` — the notify level whose group receives it;
 * ``chat_id``       — an explicit chat that wins over ``telegram_chat``, for a job that must
@@ -40,6 +47,8 @@ __all__ = [
     "DEFAULT_RUN_LEVEL",
     "NOTIFY_CHAT_LEVELS",
     "NOTIFY_RULE_NAMES",
+    "WARNING_RAN_ON",
+    "WARNING_RULE",
     "known_chat_levels",
     "NotifyConfig",
     "NotifyRule",
@@ -54,8 +63,10 @@ __all__ = [
 # change. See :func:`known_chat_levels`.
 NOTIFY_CHAT_LEVELS = ("logging", "warning", "critical", "error", "test", "private")
 
-# The two kinds of event a notify block answers for.
-NOTIFY_RULE_NAMES = ("logging_on_run", "alert_on_error")
+# The three kinds of event a notify block answers for: routine progress, a warning, a failure.
+NOTIFY_RULE_NAMES = ("logging_on_run", "alert_on_warning", "alert_on_error")
+# The rule a notify object that states no ``alert_on_warning`` ran on until 2026-12-18 - its ``alert_on_error``.
+WARNING_RULE, WARNING_RAN_ON = "alert_on_warning", "alert_on_error"
 
 DEFAULT_RUN_LEVEL = "logging"
 DEFAULT_ERROR_LEVEL = "error"
@@ -132,17 +143,27 @@ class NotifyConfig:
     """The ``notify`` object of one entry: one rule per kind of event."""
 
     logging_on_run: NotifyRule = field(default_factory=lambda: NotifyRule(enabled=True))
+    #: None: built without one - it is then its ``alert_on_error``, what a warning went by until 2026-12-18. A
+    #: caller's defaults built with two rules keep meaning what they meant.
+    alert_on_warning: NotifyRule = None  # type: ignore[assignment]
     alert_on_error: NotifyRule = field(default_factory=lambda: NotifyRule(enabled=True))
+
+    def __post_init__(self) -> None:
+        if self.alert_on_warning is None:
+            object.__setattr__(self, "alert_on_warning", self.alert_on_error)
 
     def rule_for_level(self, level: str) -> NotifyRule:
         """The rule that governs a message of severity ``level``.
 
-        Apps emit by severity, not by rule name, so the mapping is made once here:
-        anything at or above warning is a failure the operator is meant to act on
-        (``alert_on_error``); the rest is routine progress (``logging_on_run``).
+        Apps emit by severity, not by rule name, so the mapping is made once here: a warning is
+        ``alert_on_warning``; an error or a critical - a failure the operator is meant to act on - is
+        ``alert_on_error``; the rest is routine progress (``logging_on_run``). Until 2026-12-18 a warning was
+        ``alert_on_error``'s too.
         """
         normalized = str(level or "").strip().lower()
-        if normalized in {"warning", "error", "critical"}:
+        if normalized == "warning":
+            return self.alert_on_warning
+        if normalized in {"error", "critical"}:
             return self.alert_on_error
         return self.logging_on_run
 
@@ -220,18 +241,28 @@ def parse_notify_config(
         )
 
     resolved: dict[str, NotifyRule] = {}
-    for name in NOTIFY_RULE_NAMES:
+    # alert_on_error first: an object that states no alert_on_warning is read on its alert_on_error, the rule its
+    # warnings went by until 2026-12-18. That is what it RAN on, never a value chosen for it: check-objects names the
+    # object, a backup job or restore entry is refused in its run (R50), and upgrade-config writes it.
+    for name in sorted(NOTIFY_RULE_NAMES, key=lambda rule: rule == WARNING_RULE):
         # The nested block wins; the legacy top-level key is read only when it does not.
         raw = block.get(name, entry.get(name))
-        resolved[name] = parse_notify_rule(
-            raw, default=getattr(base, name), context=f"{context}.notify.{name}"
-        )
+        default = resolved[WARNING_RAN_ON] if name == WARNING_RULE else getattr(base, name)
+        resolved[name] = parse_notify_rule(raw, default=default, context=f"{context}.notify.{name}")
     return NotifyConfig(**resolved)
 
 
 def notify_rule_dict(*, enabled: bool, telegram_chat: str, chat_id: str | None) -> dict[str, Any]:
-    """Build one rule in its written JSON form, validating the level."""
+    """Build one rule in its written JSON form, validating the level.
+
+    A blank level is written as blank: the rule names no chat, and a registrar that was given none
+    must not pick one. Until 2026-12-14 `sql-target-add` and `add-sql` wrote `logging` / `error`
+    here for a request that named nothing - levels a new install has no group for - so a node that
+    followed the SQL task guide failed `check-references` with two DANGLING pointers it never wrote.
+    """
     level = str(telegram_chat or "").strip().lower()
+    if not level:
+        return {"enabled": bool(enabled), "telegram_chat": "", "chat_id": str(chat_id or "").strip()}
     known = known_chat_levels()
     if level not in known:
         raise NotifyConfigError(

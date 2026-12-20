@@ -1,4 +1,4 @@
-/* Site kit 1.19.2 - kit-bs: the kit on app pages built with Bootstrap 5.3 / Tabler 1.x (README "Bootstrap and Tabler apps").
+/* Site kit 1.22.0 - kit-bs: the kit on app pages built with Bootstrap 5.3 / Tabler 1.x (README "Bootstrap and Tabler apps").
    Load, in this order: ../kit.css, tabler.min.css, bootstrap-icons.min.css, kit-bs.css, then the app's own few rules;
    ../kit.js and kit-bs.js in <head> (no defer), bootstrap.bundle.min.js at the end of <body>.
    1. Tabler's tokens follow the kit's (type, colours light and dark, corners, shadows): every Bootstrap / Tabler
@@ -6,6 +6,7 @@
    2. The app frame for such pages (the "Shell Kit", sk- classes, from petweb 4.38.0 where it began): a side menu that
       folds to its icons and is a drawer on narrow screens, a top bar, page head, filter bar, stat cards, tables usable
       on a phone, floating buttons, "what's new". It looks like the kit's own .k-app frame.
+   3. App building blocks (1.15.0); 4. store blocks (1.20.0; the category bar 1.21.0): a shop's catalogue, cart and floating contact buttons.
    Light and dark: the kit's [data-theme] on <html> (kit.js), which Tabler 1.6 reads as its own. */
 
 /* ---------- 1. Tabler's tokens from the kit's ---------- */
@@ -148,31 +149,20 @@ html { scroll-padding-top: calc(var(--sk-topbar-height) + .5rem); }
    <aside … data-sk-sidebar data-sk-icon-tiles>, and on each menu item (the <li class="nav-item">) data-sk-color=
    orange | amber | yellow | lime | green | teal | cyan | blue | indigo | purple | pink | red | slate: its icon sits
    white on a rounded square of that colour, as app launchers show them, so a long menu is read by colour first (petweb
-   4.101.0; the owner, 26/11/2026: "thêm icon màu mè giống vậy cho đẹp hơn"). An item with no colour takes the accent.
+   4.101.0; the owner, 26/11/2026: "add colourful icons like that, it looks better"). An item with no colour takes the accent.
    The same in light and dark; folded, the tiles are the menu.
    1.7.0: any icon font sits on the tile (Bootstrap Icons, Tabler Icons' .ti, Font Awesome, an <svg>), and data-sk-color
-   works on any element, so .sk-tile below repeats a menu item's colour in the page (a card's head, the home page). */
-[data-sk-color=orange] { --sk-tile: #f97316; }
-[data-sk-color=amber] { --sk-tile: #f59e0b; }
-[data-sk-color=yellow] { --sk-tile: #eab308; }
-[data-sk-color=lime] { --sk-tile: #65a30d; }
-[data-sk-color=green] { --sk-tile: #16a34a; }
-[data-sk-color=teal] { --sk-tile: #0d9488; }
-[data-sk-color=cyan] { --sk-tile: #0891b2; }
-[data-sk-color=blue] { --sk-tile: #2563eb; }
-[data-sk-color=indigo] { --sk-tile: #4f46e5; }
-[data-sk-color=purple] { --sk-tile: #9333ea; }
-[data-sk-color=pink] { --sk-tile: #db2777; }
-[data-sk-color=red] { --sk-tile: #dc2626; }
-[data-sk-color=slate] { --sk-tile: #64748b; }
+   works on any element, so .sk-tile below repeats a menu item's colour in the page (a card's head, the home page).
+   1.22.0: the colours are kit.css's (data-k-color and data-sk-color are one list there, --k-tile from the kit's twenty);
+   until then this file held a second copy of kit.css's thirteen. */
 [data-sk-sidebar][data-sk-icon-tiles] .navbar-nav > .nav-item > .nav-link > .nav-link-icon {
     display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
     width: 1.75rem; height: 1.75rem; margin-right: .6rem; border-radius: 8px; font-size: 1rem; line-height: 1;
-    background: var(--sk-tile, var(--k-accent)); color: #fff !important;
+    background: var(--k-tile, var(--k-accent)); color: var(--k-on-tile) !important;
     background-image: linear-gradient(160deg, rgb(255 255 255 / .22), rgb(255 255 255 / 0) 55%);
     box-shadow: 0 1px 2px rgb(0 0 0 / .18), inset 0 -1px 0 rgb(0 0 0 / .12);
 }
-[data-sk-sidebar][data-sk-icon-tiles] .navbar-nav > .nav-item > .nav-link > .nav-link-icon > * { color: #fff; }
+[data-sk-sidebar][data-sk-icon-tiles] .navbar-nav > .nav-item > .nav-link > .nav-link-icon > * { color: var(--k-on-tile); }
 [data-sk-sidebar][data-sk-icon-tiles] .navbar-nav > .nav-item > .nav-link:is(:hover, .active) > .nav-link-icon,
 [data-sk-sidebar][data-sk-icon-tiles] .navbar-nav > .nav-item.active > .nav-link > .nav-link-icon { filter: saturate(1.15) brightness(1.05); }
 /* The tile is taller than the icon alone: the items keep a short menu short (as tall as before, about 2.5rem). */
@@ -180,11 +170,11 @@ html { scroll-padding-top: calc(var(--sk-topbar-height) + .5rem); }
 /* A tile anywhere in the page (1.7.0): <span class="sk-tile" data-sk-color="blue"><i class="ti ti-folder"></i></span>,
    .sk-tile-sm (1.5rem, beside a line of text), .sk-tile-lg (2.5rem, a card or a page head). No colour: the accent. */
 .sk-tile { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 2rem; height: 2rem;
-    border-radius: 9px; font-size: 1.1rem; line-height: 1; vertical-align: middle; color: #fff !important;
-    background: var(--sk-tile, var(--k-accent));
+    border-radius: 9px; font-size: 1.1rem; line-height: 1; vertical-align: middle; color: var(--k-on-tile) !important;
+    background: var(--k-tile, var(--k-accent));
     background-image: linear-gradient(160deg, rgb(255 255 255 / .22), rgb(255 255 255 / 0) 55%);
     box-shadow: 0 1px 2px rgb(0 0 0 / .18), inset 0 -1px 0 rgb(0 0 0 / .12); }
-.sk-tile > * { color: #fff; }
+.sk-tile > * { color: var(--k-on-tile); }
 .sk-tile-sm { width: 1.5rem; height: 1.5rem; border-radius: 7px; font-size: .85rem; }
 .sk-tile-lg { width: 2.5rem; height: 2.5rem; border-radius: 11px; font-size: 1.35rem; }
 /* The foot (the versions) keeps plain icons. */
@@ -202,7 +192,7 @@ html { scroll-padding-top: calc(var(--sk-topbar-height) + .5rem); }
 [data-sk-sidebar] .sk-group:not(.sk-group-open) > .nav-item:not(.sk-group-head) { display: none; }
 [data-sk-sidebar] .sk-group:not(.sk-group-open):has(.badge:not(.d-none):not(:empty)) > .sk-group-head .nav-link-title::after {
     content: ''; display: inline-block; width: .5rem; height: .5rem; margin-inline-start: .45rem; vertical-align: .1em;
-    border-radius: 50%; background: var(--tblr-danger, #d63939); }
+    border-radius: 50%; background: var(--k-bad); }
 [data-sk-sidebar] .sk-group > .nav-item:not(.sk-group-head) > .nav-link { padding-inline-start: 1.6rem; min-height: 2.15rem; font-size: .84rem; }
 [data-sk-sidebar][data-sk-icon-tiles] .sk-group > .nav-item:not(.sk-group-head) > .nav-link > .nav-link-icon { width: 1.45rem; height: 1.45rem;
     border-radius: 7px; font-size: .85rem; margin-right: .5rem; }
@@ -246,7 +236,7 @@ html { scroll-padding-top: calc(var(--sk-topbar-height) + .5rem); }
     padding-right: max(var(--sk-gutter), env(safe-area-inset-right)); }
 .sk-title { min-width: 0; display: flex; flex-direction: column; justify-content: center; }
 .sk-title .page-title { margin: 0; font: 700 1.05rem/1.3 var(--k-font-display); color: var(--k-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sk-title .page-pretitle { font: 600 .64rem/1.3 var(--k-font-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--k-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* .sk-title .page-pretitle: kit.css's rule for .k-topbar__title small (1.22.0; until then the same rule here). */
 .sk-title .page-pretitle a { color: inherit; }
 .sk-title .page-pretitle:empty, .sk-title .page-title:empty { display: none; }
 .sk-title > :not(.page-title):not(.page-pretitle) { display: none; }   /* the lead line stays in the page */
@@ -357,8 +347,7 @@ html:has(.sk-shell-fixed) > body { overflow: hidden; }
 .sk-main { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; }
 .sk-view { display: none; min-height: 0; }
 .sk-view.active { display: flex; }
-/* A page part that fills the rest of its column (a grid under its tools). */
-.sk-fill { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+/* A page part that fills the rest of its column (a grid under its tools): .sk-fill, kit.css's .k-fill rule (1.22.0). */
 
 /* Tabler's buttons are flex boxes, where the space after an icon is lost: a Bootstrap Icon keeps its distance from
    the words, as Tabler's own .icon does. */
@@ -390,21 +379,21 @@ html:has(.sk-shell-fixed) > body { overflow: hidden; }
    stay the app's. Cell states: td.editable (a click edits), .editing (the box in it), .wrap (line breaks shown),
    .open (a cut-short cell shown whole), .saving, .failed. */
 .sk-sheet-wrap { overflow: auto; position: relative; background: var(--k-surface); }
-.sk-sheet {
-    --sk-sheet-line: #d0d7de;
-    --sk-sheet-head: #c6e0b4;     /* the spreadsheet's green */
-    --sk-sheet-pink: #f8cbad;
-    --sk-sheet-yellow: #ffe699;
-    --sk-sheet-blue: #bdd7ee;
-    --sk-sheet-row-alt: #f3f8ee;
-    --sk-sheet-hover: #e7f0fb;
-    --sk-sheet-done: #e2efda;
-    --sk-sheet-edit: #217346;
-    border-collapse: separate; border-spacing: 0; font-size: 13px; min-width: 100%;
+/* The sheet's colours, light and dark in one place (1.22.0: until then the dark ones followed [data-theme=dark] only, not a
+   system in dark with no choice made; and on :root, so a button or a box of the sheet's kind outside a table has them). */
+:root {
+    --sk-sheet-line: light-dark(#d0d7de, #3a3f4b);
+    --sk-sheet-head: light-dark(#c6e0b4, #2c4a22);     /* the spreadsheet's green */
+    --sk-sheet-pink: light-dark(#f8cbad, #5a3622);
+    --sk-sheet-yellow: light-dark(#ffe699, #57481a);
+    --sk-sheet-blue: light-dark(#bdd7ee, #233f57);
+    --sk-sheet-row-alt: light-dark(#f3f8ee, #1d2420);
+    --sk-sheet-hover: light-dark(#e7f0fb, #1f2b3a);
+    --sk-sheet-done: light-dark(#e2efda, #22361d);
+    --sk-sheet-edit: light-dark(#217346, #4caf7a);
 }
-[data-theme=dark] .sk-sheet {
-    --sk-sheet-line: #3a3f4b; --sk-sheet-head: #2c4a22; --sk-sheet-pink: #5a3622; --sk-sheet-yellow: #57481a;
-    --sk-sheet-blue: #233f57; --sk-sheet-row-alt: #1d2420; --sk-sheet-hover: #1f2b3a; --sk-sheet-done: #22361d; --sk-sheet-edit: #4caf7a;
+.sk-sheet {
+    border-collapse: separate; border-spacing: 0; font-size: 13px; min-width: 100%;
 }
 .sk-sheet th, .sk-sheet td { border-right: 1px solid var(--sk-sheet-line); border-bottom: 1px solid var(--sk-sheet-line);
     padding: 2px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 22rem; vertical-align: middle; }
@@ -428,19 +417,19 @@ html:has(.sk-shell-fixed) > body { overflow: hidden; }
 .sk-sheet .sk-col-grip { position: absolute; top: 0; right: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 3; touch-action: none; }
 .sk-sheet .sk-col-grip:hover { background: color-mix(in srgb, var(--sk-sheet-edit) 35%, transparent); }
 /* − / + in a header folds its column to a thin one. */
-.sk-sheet .sk-col-fold { margin-right: .3rem; padding: 0 .3rem; border: 1px solid #8a9aa9; border-radius: 3px; background: var(--k-surface);
+.sk-sheet .sk-col-fold { margin-right: .3rem; padding: 0 .3rem; border: 1px solid var(--k-line-strong); border-radius: 3px; background: var(--k-surface);
     font-size: 11px; font-weight: 700; line-height: 1.2; cursor: pointer; }
 .sk-sheet .sk-col-fold:hover { border-color: var(--sk-sheet-edit); color: var(--sk-sheet-edit); }
 .sk-sheet th.sk-col-folded, .sk-sheet td.sk-col-folded { width: 26px; min-width: 26px; max-width: 26px; padding: 2px; text-align: center; }
 .sk-sheet th.sk-col-folded .sk-col-fold { margin: 0; }
 /* A small button in a cell (✎, ↻…), and a square + (.sk-plus-alt: a second action beside it, ⇄). */
 .sk-row-btn { border: 0; background: none; padding: 0 .25rem; font-size: 13px; line-height: 1.2; color: inherit; }
-.sk-row-btn:hover { background: #dde5ee; border-radius: 3px; }
-.sk-plus { border: 1px solid #555; background: var(--k-surface); width: 1.4rem; height: 1.4rem; line-height: 1; font-weight: 700;
+.sk-row-btn:hover { background: var(--sk-sheet-hover); border-radius: 3px; }
+.sk-plus { border: 1px solid var(--k-muted); background: var(--k-surface); width: 1.4rem; height: 1.4rem; line-height: 1; font-weight: 700;
     border-radius: 3px; padding: 0; color: inherit; }
-.sk-plus:hover { background: var(--sk-sheet-edit, #217346); color: #fff; border-color: var(--sk-sheet-edit, #217346); }
+.sk-plus:hover { background: var(--sk-sheet-edit); color: var(--k-on-tile); border-color: var(--sk-sheet-edit); }
 .sk-plus.sk-plus-alt { margin-left: .2rem; font-weight: 400; }
-.sk-plus.sk-plus-alt:hover { background: #2f6fd1; border-color: #2f6fd1; }
+.sk-plus.sk-plus-alt:hover { background: var(--k-c3); border-color: var(--k-c3); }
 /* "Nothing here" across the table. */
 .sk-sheet .sk-sheet-empty td { text-align: center; color: var(--k-muted); padding: 1rem; background: var(--k-surface) !important; }
 
@@ -449,8 +438,8 @@ html:has(.sk-shell-fixed) > body { overflow: hidden; }
 .sk-cell-input { border: 1px solid transparent; background: transparent; padding: 1px 4px; font: inherit; width: 100%; min-width: 6rem; border-radius: 3px; color: inherit; }
 .sk-cell-input.sk-cell-input-wide { min-width: 14rem; }
 .sk-cell-input:hover { border-color: var(--sk-sheet-line, var(--k-line)); }
-.sk-cell-input:focus { border-color: var(--sk-sheet-edit, #217346); background: var(--k-surface); outline: none; }
-.sk-cell-input.saved { background: var(--sk-sheet-done, #e2efda); }
+.sk-cell-input:focus { border-color: var(--sk-sheet-edit); background: var(--k-surface); outline: none; }
+.sk-cell-input.saved { background: var(--sk-sheet-done); }
 textarea.sk-cell-input { display: block; resize: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; height: 1.75em; line-height: 1.4; }
 textarea.sk-cell-input.open { white-space: pre-wrap; overflow: auto; position: relative; z-index: 3; min-height: 3.2em; box-shadow: var(--k-shadow-lg); }
 /* A copy button at a cell's right: <td class="sk-has-copy">…<button class="sk-cell-copy">. */
@@ -509,6 +498,126 @@ td.sk-has-copy { position: relative; padding-right: 1.6rem !important; }
 html.sk-embed [data-sk-sidebar], html.sk-embed .sk-topbar, html.sk-embed .sk-fab { display: none !important; }
 html.sk-embed .sk-shell > .page-wrapper { margin-left: 0 !important; }
 
+/* ---------- 4. Store blocks (1.20.0) ----------
+   A shop's catalogue on a Bootstrap / Tabler page (the owner, 16/12/2026, moving pomy.vn - petweb's shop/ - onto the kit:
+   "if the kit lacks something, fix it and raise the kit's version"). Plain markup, no script: the page draws the cards.
+   .sk-products            a grid of cards: 2 a row on a phone, 3 from 576 px, --sk-products-cols (5) from 992 px;
+                           .sk-products-row shows one row only (the first 4 below 992 px), for a home page's shelf
+   .sk-product             a card: .sk-product-pic (a square link, the picture contained) with .sk-product-tag (top left,
+                           e.g. "Sale") or .sk-product-tag.sk-product-tag-end (bottom right, e.g. "Sold out"), then
+                           .sk-product-body: .sk-product-name (two lines), .sk-price, .sk-product-actions (at the foot);
+                           .sk-product.sk-out dims the picture
+   .sk-price               a price (red, bold, figures aligned); --sk-price sets its colour
+   .sk-qty                 a number with − / + : <span class="sk-qty"><button>−</button><input type="number"><button>+</button></span>
+   .sk-shelf > .sk-shelf-item   picture tiles with a name under each (categories), as many as fit (3 a row on a phone)
+   .sk-gallery-main        a product's big picture, square, contained; thumbnails under it: .sk-thumbs > .sk-thumb.sk-thumb-contain
+   .sk-count-dot           a count on an icon button (the button position-relative): the cart's items
+   .sk-fab-stack > .sk-fab-round   round floating buttons, one above the other, bottom right (call, chat); colour by
+                           Tabler's btn-* (btn-blue, btn-green)
+   .sk-fitbar              (1.21.0) a bar of links that never cuts a link in two (the owner, 16/12/2026, on pomy.vn: the
+                           last category showed "Dụng c…"; "add a vertical menu that drops down"; "a dynamic design, so it
+                           can be reused"): drawn by skKit.fitbar(el, {label, icon, lead, links}) (kit-bs.js) into the
+                           .container of <nav class="sk-fitbar">: a menu of every link, one under the other, then the links
+                           on one line - one that does not fit whole wraps onto a second line never shown (the menu has
+                           it). Any links: categories, sections, tags. --sk-fitbar-bg (the accent), --sk-fitbar-ink
+                           (white), --sk-fitbar-h (2.75rem)
+   .sk-rail                (1.21.0) pictures that turn by themselves, drawn by skKit.rail(el, {side, title, items,
+                           interval, prev, next}) (the owner: "the shop page is too empty on both sides, add pictures that turn by themselves"):
+                           .sk-rail-start / .sk-rail-end fixed in the empty space beside a --sk-rail-page (1320px) page,
+                           half way down, from a 1640 px window only; .sk-rail-static in place, as wide as its box, on every
+                           screen. In it .sk-rail-head, .sk-rail-track of a.sk-rail-item (img, .sk-rail-name, .sk-price,
+                           .sk-rail-tag; the shown one .is-on), .sk-rail-arrow, .sk-rail-dots. --sk-rail-w (at most 11rem) */
+:root { --sk-products-cols: 5; --sk-price: var(--k-bad); }
+.sk-products { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
+@media (min-width: 576px) { .sk-products { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 992px) { .sk-products { grid-template-columns: repeat(var(--sk-products-cols), minmax(0, 1fr)); } }
+@media (max-width: 991.98px) { .sk-products.sk-products-row > :nth-child(n+5) { display: none; } }
+@media (min-width: 992px) { .sk-products.sk-products-row > :nth-child(n+6) { display: none; } }
+.sk-product { display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--k-surface);
+    border: 1px solid var(--k-line); border-radius: var(--k-radius-sm); transition: box-shadow .15s, border-color .15s; }
+.sk-product:hover { box-shadow: var(--k-shadow); border-color: var(--k-line-strong); }
+.sk-product-pic { position: relative; display: block; aspect-ratio: 1; overflow: hidden; background: #fff; }
+.sk-product-pic > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; padding: .5rem; }
+.sk-product.sk-out .sk-product-pic > img { opacity: .5; }
+.sk-product-tag { position: absolute; top: .5rem; left: .5rem; padding: .15rem .45rem; border-radius: .35rem; font-size: .72rem;
+    font-weight: 600; line-height: 1.3; color: #fff; background: var(--k-bad); }
+.sk-product-tag.sk-product-tag-end { top: auto; left: auto; right: .5rem; bottom: .5rem; border-radius: 1rem; background: rgb(24 24 27 / .82); }
+.sk-product-body { display: flex; flex-direction: column; gap: .25rem; flex-grow: 1; padding: .5rem .65rem .65rem; }
+.sk-product-name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 2.6em;
+    color: var(--k-ink); font-size: .9rem; line-height: 1.3; text-decoration: none; }
+.sk-product-name:hover { color: var(--k-accent); }
+.sk-product-actions { display: flex; align-items: center; gap: .4rem; margin-top: auto; }
+.sk-price { color: var(--sk-price); font-weight: 700; font-variant-numeric: tabular-nums; }
+.sk-qty { display: inline-flex; overflow: hidden; background: var(--k-surface); border: 1px solid var(--k-line); border-radius: var(--tblr-border-radius, .375rem); }
+.sk-qty > button { width: 2.2rem; border: 0; background: var(--k-surface-2); color: var(--k-ink); font-size: 1rem; }
+.sk-qty > button:hover { background: var(--k-line); }
+.sk-qty > input { width: 3.2rem; border: 0; background: transparent; color: var(--k-ink); text-align: center; -moz-appearance: textfield; appearance: textfield; }
+.sk-qty > input::-webkit-inner-spin-button, .sk-qty > input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.sk-shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: .6rem; }
+.sk-shelf-item { display: block; padding: .75rem .5rem; text-align: center; color: var(--k-ink); font-size: .88rem; font-weight: 500;
+    text-decoration: none; background: var(--k-surface); border: 1px solid var(--k-line); border-radius: var(--k-radius-sm); }
+.sk-shelf-item:hover { color: var(--k-accent); border-color: var(--k-accent); }
+.sk-shelf-item > img { display: block; width: 64px; height: 64px; margin: 0 auto .4rem; object-fit: contain; }
+@media (max-width: 575.98px) {
+    .sk-shelf { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .4rem; }
+    .sk-shelf-item { padding: .5rem .25rem; font-size: .78rem; }
+    .sk-shelf-item > img { width: 44px; height: 44px; }
+}
+.sk-gallery-main { display: grid; place-items: center; aspect-ratio: 1; overflow: hidden; background: #fff; border: 1px solid var(--k-line); border-radius: var(--k-radius-sm); }
+.sk-gallery-main > img { max-width: 100%; max-height: 100%; object-fit: contain; padding: 1rem; }
+.sk-thumb.sk-thumb-contain { background: #fff; }
+.sk-thumb.sk-thumb-contain > img { object-fit: contain; }
+.sk-count-dot { position: absolute; top: 0; right: 0; min-width: 1.2rem; height: 1.2rem; padding: 0 .25rem; border-radius: .6rem;
+    font-size: .72rem; font-weight: 600; line-height: 1.2rem; text-align: center; color: var(--k-on-accent); background: var(--k-accent); }
+.sk-fab-stack { position: fixed; z-index: 1030; right: calc(var(--sk-fab-offset) + env(safe-area-inset-right));
+    bottom: calc(var(--sk-fab-offset) + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: .5rem; }
+.sk-fab-round { display: grid; place-items: center; width: 3rem; height: 3rem; padding: 0; border-radius: 50%; font-size: 1.3rem; box-shadow: var(--k-shadow-lg); }
+html.sk-embed .sk-fab-stack { display: none !important; }
+:root { --sk-fitbar-h: 2.75rem; }
+.sk-fitbar { background: var(--sk-fitbar-bg, var(--k-accent)); }
+.sk-fitbar-in { display: flex; align-items: stretch; min-width: 0; }
+.sk-fitbar-links { flex: 1 1 auto; flex-wrap: wrap; min-width: 0; height: var(--sk-fitbar-h); overflow: hidden; }
+.sk-fitbar .sk-fitbar-links .nav-link, .sk-fitbar-toggle { display: flex; align-items: center; gap: .4rem; height: var(--sk-fitbar-h);
+    padding: 0 .8rem; color: var(--sk-fitbar-ink, #fff); font-size: .92rem; font-weight: 500; white-space: nowrap; }
+.sk-fitbar .sk-fitbar-links .nav-link:hover, .sk-fitbar .sk-fitbar-links .nav-link.active, .sk-fitbar-toggle:hover,
+.sk-fitbar-toggle[aria-expanded="true"] { color: var(--sk-fitbar-ink, #fff); background: rgb(0 0 0 / .12); }
+.sk-fitbar-toggle { border: 0; background: rgb(0 0 0 / .08); font-weight: 600; }
+.sk-fitbar-menu { min-width: 17rem; max-height: min(70vh, 34rem); overflow-y: auto; }
+.sk-fitbar-menu .dropdown-item { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+.sk-fitbar-menu .dropdown-item > small { color: var(--k-muted); }
+.sk-fitbar-menu .dropdown-item.active > small { color: inherit; }
+
+:root { --sk-rail-page: 1320px; --sk-rail-w: min(11rem, calc((100vw - var(--sk-rail-page)) / 2 - 1.5rem)); }
+.sk-rail { overflow: hidden; background: var(--k-surface); border: 1px solid var(--k-line); border-radius: var(--k-radius, .5rem); }
+.sk-rail[hidden], .sk-rail-start, .sk-rail-end { display: none; }
+@media (min-width: 1640px) {
+    .sk-rail-start:not([hidden]), .sk-rail-end:not([hidden]) { position: fixed; z-index: 1010; top: 50%; transform: translateY(-50%);
+        display: block; width: var(--sk-rail-w); box-shadow: var(--k-shadow); }
+    .sk-rail-start { left: calc((100vw - var(--sk-rail-page)) / 4 - var(--sk-rail-w) / 2); }
+    .sk-rail-end { right: calc((100vw - var(--sk-rail-page)) / 4 - var(--sk-rail-w) / 2); }
+}
+.sk-rail-head { padding: .45rem .6rem; color: var(--k-on-accent, #fff); background: var(--k-accent); font-size: .85rem; font-weight: 700; text-align: center; }
+.sk-rail-track { position: relative; display: grid; }
+.sk-rail-item { grid-area: 1 / 1; display: block; padding: .5rem .6rem .6rem; color: var(--k-ink); text-decoration: none;
+    opacity: 0; visibility: hidden; transition: opacity .5s ease, visibility .5s; }
+.sk-rail-item.is-on { opacity: 1; visibility: visible; }
+.sk-rail-item:hover { color: var(--k-accent); }
+.sk-rail-item > img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; background: #fff; margin-bottom: .4rem; }
+.sk-rail-name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 2.5em;
+    font-size: .82rem; line-height: 1.25; }
+.sk-rail-item .sk-price { display: block; margin-top: .2rem; font-size: .9rem; }
+.sk-rail-tag { display: inline-block; margin-top: .25rem; padding: .05rem .4rem; border-radius: .3rem; color: var(--k-on-accent, #fff);
+    background: var(--sk-price); font-size: .7rem; font-weight: 600; }
+.sk-rail-arrow { position: absolute; top: 35%; display: grid; place-items: center; width: 1.8rem; height: 1.8rem; padding: 0;
+    border: 0; border-radius: 50%; color: var(--k-ink); background: rgb(255 255 255 / .85); box-shadow: var(--k-shadow); }
+.sk-rail-prev { left: .25rem; }
+.sk-rail-next { right: .25rem; }
+.sk-rail-dots { display: flex; flex-wrap: wrap; justify-content: center; gap: .3rem; padding: 0 .5rem .55rem; }
+.sk-rail-dots > button { width: .45rem; height: .45rem; padding: 0; border: 0; border-radius: 50%; background: var(--k-line-strong, #cbd5e1); }
+.sk-rail-dots > button[aria-current="true"] { background: var(--k-accent); }
+@media (prefers-reduced-motion: reduce) { .sk-rail-item { transition: none; } }
+html.sk-embed .sk-rail-start, html.sk-embed .sk-rail-end { display: none !important; }
+
 /* Fingers, keyboards, motion, print. */
 @media (pointer: coarse) {
     [data-sk-sidebar] .nav-link, [data-sk-sidebar] .dropdown-item, .sk-topbar .btn, .sk-topbar .nav-link,
@@ -521,7 +630,7 @@ html.sk-embed .sk-shell > .page-wrapper { margin-left: 0 !important; }
     *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
 @media print {
-    [data-sk-sidebar], .sk-topbar, .sk-fab, .sk-actions, .sk-cell-copy { display: none !important; }
+    [data-sk-sidebar], .sk-topbar, .sk-fab, .sk-fab-stack, .sk-rail-start, .sk-rail-end, .sk-actions, .sk-cell-copy { display: none !important; }
     .sk-body { padding: 0 !important; }
     /* 1.15.0: on paper, black on white whatever the theme, and the fixed frame lets the page run on. */
     body { color: #000; background: #fff; }

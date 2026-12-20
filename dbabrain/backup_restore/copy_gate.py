@@ -30,7 +30,9 @@ with no network, and the restore paths (robocopy, smbclient + SFTP, ``copy-backu
 own copy in.
 
 **What raises instead of deciding:** a source that cannot be *asked* (its server unreachable). That
-is not a verdict about this file - it is a run that cannot proceed, and the caller ends the run.
+is not a verdict about this file - it is a run that cannot proceed, and the caller ends the run. And a catalogued
+file whose catalog row does not verify against the node's data key (2.4.0.1): :class:`CatalogRowRefused`, before
+anything is hashed or copied - a restore applies, and a repository keeps, only what this node signed.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from dbabrain.lib import errors
 from dbabrain.lib import integrity as I
 from dbabrain.db.backup_catalog import BackupCatalogStore
 from dbabrain.db.store import utc_now_text
@@ -47,11 +50,40 @@ from dbabrain.db.store import utc_now_text
 #: ``hash_*(path) -> (sha256, size_bytes) | None`` - None when the file is not there.
 Hasher = Callable[[str], "tuple[str, int | None] | None"]
 #: ``hash_*(paths) -> {path: (sha256, size_bytes)}`` - a path not in the answer is not there. One
-#: call per batch: on a real host each call is a ``common.cli file-checksum`` round trip, and 100.250's
+#: call per batch: on a real host each call is a ``common.cli file-checksum`` round trip, and one SQL Server's
 #: eight-day chain is about 1,500 files.
 BatchHasher = Callable[[list[str]], "dict[str, tuple[str, int | None]]"]
 #: ``copy(file) -> bytes_copied`` - raises on any failure (network, login, disk).
 Copier = Callable[["FileToCopy"], "int | None"]
+
+
+class CatalogRowRefused(errors.Refused):
+    """A file the run would copy whose catalog row does not verify against the node's data key - named, nothing was
+    copied (2.4.0.1, phase 2.5)."""
+
+
+#: How many refused files a refusal names; the rest are counted.
+REFUSED_NAMED = 5
+
+
+def refuse_unsigned(items: "list[FileToCopy]", catalog: Any) -> None:
+    """:class:`CatalogRowRefused` naming the files of ``items`` whose catalog row does not verify - each file's row as
+    written, its late checksum, its repository copy when it is read from the repository, each correction
+    (``BackupCatalogStore.file_verdicts``). A file the catalog does not hold keeps its own rule (``uncatalogued``)."""
+    read_from = {int(item.file_id): item.source_server_id for item in items if item.file_id is not None}
+    if not read_from or catalog is None:
+        return
+    verdicts = catalog.file_verdicts(read_from, read_from=read_from)
+    refused = [(item, verdicts[int(item.file_id)]) for item in items
+               if item.file_id is not None and int(item.file_id) in verdicts and not verdicts[int(item.file_id)].ok]
+    if not refused:
+        return
+    named = "; ".join(f"file_id {item.file_id} ({item.file_name}): {verdict.state} - {verdict.reason}"
+                      for item, verdict in refused[:REFUSED_NAMED])
+    more = f"; and {len(refused) - REFUSED_NAMED} more" if len(refused) > REFUSED_NAMED else ""
+    raise CatalogRowRefused(
+        f"{len(refused)} file(s) of this run have a catalog row not signed by this node's data key - {named}{more}. "
+        "Nothing was copied. The files themselves are untouched and restorable with the engine's own tools.")
 
 
 @dataclass(frozen=True)
@@ -191,6 +223,8 @@ def copy_verified_batch(
         # R50: the entry states it, or the gate does not run - never a silent 3.
         raise I.IntegrityConfigError("no integrity stated for this run.")
     record: Any = catalog if (catalog is not None and restore_run_id is not None) else _NoRecord()
+    # 0. Only what this node signed is copied (2.4.0.1): checked for the whole run before any file is touched.
+    refuse_unsigned(items, catalog)
     outcomes: list[FileOutcome] = [FileOutcome(verdict="copying") for _ in items]
 
     def base(item: FileToCopy) -> dict[str, Any]:
@@ -412,10 +446,11 @@ def close_restore_runs(catalog: Any, runs: list[tuple[int, bool]], *, phase: str
         return
     for restore_run_id, proven in runs:
         try:
+            # end=True: its end is its start plus its length on the clock it started with (2.2.0.13).
             if proven:
-                catalog.set_restore_run(restore_run_id, phase=phase, ended_at=utc_now_text(), error_text=error_text)
+                catalog.set_restore_run(restore_run_id, phase=phase, end=True, error_text=error_text)
             else:
-                catalog.set_restore_run(restore_run_id, ended_at=utc_now_text(), error_text=error_text)
+                catalog.set_restore_run(restore_run_id, end=True, error_text=error_text)
         except Exception:  # noqa: BLE001 - the record is not the restore
             continue
 

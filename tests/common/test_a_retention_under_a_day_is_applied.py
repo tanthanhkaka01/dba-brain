@@ -32,6 +32,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import whole
 
 from dbabrain.backup_restore import prune, spec_builder
 from dbabrain.lib.backup_scope import BackupScope
@@ -170,7 +171,7 @@ def test_the_backup_history_files_go_with_the_wal_they_describe():
 
 def test_oracle_removes_backups_through_rman_only_after_a_level_zero_that_succeeded():
     text = _script("oracle/oracle_rman_database.sh")
-    failed = text.index("RESULT=error backup_level=%s rman_rc=%s")
+    failed = text.index('{"result":{"status":"error","reason":"RMAN failed","level":%s,"rman_rc":%s}}')
     sweep = text.index('if [ -n "$retention_seconds" ] && [ "$level" = "0" ]; then')
     assert failed < sweep  # a failed backup has already left the script
     # the configured window, never a literal - and less the time this run took, so a backup that
@@ -190,9 +191,9 @@ def test_an_oracle_database_backup_carries_its_own_archived_logs():
     held only the new one. The backup now archives the current log and backs up every log not yet
     backed up - after the datafiles, before the controlfile that records them."""
     text = _script("oracle/oracle_rman_database.sh")
-    datafiles = text.index("BACKUP INCREMENTAL LEVEL ${level} DATABASE TAG 'DBOPS_L${level}';")
+    datafiles = text.index("BACKUP ${as_backupset}INCREMENTAL LEVEL ${level} DATABASE TAG 'DBOPS_L${level}';")
     switch = text.index("SQL 'ALTER SYSTEM ARCHIVE LOG CURRENT';")
-    logs = text.index("BACKUP ARCHIVELOG ALL NOT BACKED UP 1 TIMES TAG 'DBOPS_ARCH' "
+    logs = text.index("BACKUP ${as_backupset}FILESPERSET 1 ARCHIVELOG ALL NOT BACKED UP 1 TIMES TAG 'DBOPS_ARCH' "
                       "FORMAT '${backup_dir}/arch_%d_%T_%U.bkp';")
     controlfile = text.index("BACKUP CURRENT CONTROLFILE TAG 'DBOPS_CTL';")
     assert datafiles < switch < logs < controlfile
@@ -351,7 +352,8 @@ def test_sqlserver_asks_the_instance_for_its_own_now(monkeypatch):
 @pytest.fixture
 def lab(tmp_path):
     (tmp_path / "db_instances.json").write_text(json.dumps({"db_instances": [
-        {"server_id": "LAB-SQL", "db_type": "sqlserver", "ip": "192.0.2.10", "port": 1433}]}), encoding="utf-8")
+        whole("db_instance", {"server_id": "LAB-SQL", "db_type": "sqlserver", "ip": "192.0.2.10", "port": 1433,
+                              "active": True})]}), encoding="utf-8")
     return tmp_path
 
 

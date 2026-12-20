@@ -226,7 +226,13 @@ def _dispatch(operation: str, request: dict) -> tuple[dict, str]:
     from dbabrain.common.verifyrestore import verify
 
     data = verify(request)
-    return data, (f"{data['checked']} database(s) checked, {data['failed']} not usable."
-                  if data["failed"] else f"{data['checked']} database(s) usable.")
+    if not data["failed"]:
+        return data, f"{data['checked']} database(s) usable."
+    # Each unusable database says why (2.2, 1.652): the store's PIT drill of 2026-12-16 failed at step 8 as
+    # "1 database(s) checked, 1 not usable." while its row said pg_amcheck was stopped at 3600 s - a limit, not
+    # a broken database - and nobody reading the alert could tell the two apart.
+    why = "; ".join(f"{row.get('database_name')}: {row.get('detail')}" for row in data.get("databases") or []
+                    if not row.get("ok"))
+    return data, f"{data['checked']} database(s) checked, {data['failed']} not usable - {why[:700]}."
 
 

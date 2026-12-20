@@ -12,7 +12,7 @@
         "space_check: does the incoming copy fit? free >= bytes_to_copy x factor, checked before a share is prepared or a byte is moved. Defaults to on at 2.0 when the entry says nothing, on every engine: the copy is not the only thing that grows, and a restored log file can outgrow anything the backup size predicts. The database a backup restores to is not measured unless the entry adds \"measure_restore\": true (a share-driven SQL Server restore only). on_unknown says what to do when a number cannot be read; 'refuse' is the default, because an unmeasured restore is the one that fills a disk."
     ],
     "backup_restore": {
-        "_note": "Which files are worth copying off a backup share, and how far back to look. A wider window means recopying files that are already there; a narrower one means missing a backup taken late.",
+        "_note": "A restore reads its chain by LSN from the backup catalog (2.2): the full by its checkpoint, the diff that names it, the logs walked from them - from the folder the backup entry writes to (source_backup_host_dir), never by a file's name or time. SMB entries (source.backup_share) are not run since 2.2.",
         "backups": [
             {
                 "backup_id": "ACME_APPDB_FULL",
@@ -35,6 +35,7 @@
                         "job": "database",
                         "active": true,
                         "script": "assets/backup/sqlserver/mssql_backup_database.sh",
+                        "level": "full",
                         "time_window": {
                             "from_hour": 1,
                             "to_hour": 5,
@@ -65,6 +66,11 @@
                                 "telegram_chat": "backup",
                                 "chat_id": ""
                             },
+                            "alert_on_warning": {
+                                "enabled": true,
+                                "telegram_chat": "backup",
+                                "chat_id": ""
+                            },
                             "alert_on_error": {
                                 "enabled": true,
                                 "telegram_chat": "backup",
@@ -79,6 +85,7 @@
                         "job": "log",
                         "active": true,
                         "script": "assets/backup/sqlserver/mssql_backup_log.sh",
+                        "level": "log",
                         "_note": "A separate job because the log backup is what sets the recovery point objective. Every fifteen minutes, all day - if this schedule and backup_policy.json disagree, the report is right and one of them is wrong.",
                         "time_window": {
                             "from_hour": 0,
@@ -107,6 +114,11 @@
                         "notify": {
                             "logging_on_run": {
                                 "enabled": false,
+                                "telegram_chat": "backup",
+                                "chat_id": ""
+                            },
+                            "alert_on_warning": {
+                                "enabled": true,
                                 "telegram_chat": "backup",
                                 "chat_id": ""
                             },
@@ -154,7 +166,9 @@
                 "size_history_min": 5,
                 "backfill_settle_seconds": 600,
                 "stop_timeout_seconds": 120,
-                "hash_timeout_seconds": 3600
+                "hash_timeout_seconds": 3600,
+                "late_hash_window_seconds": 1500,
+                "unrecorded_recover_window_seconds": 86400
             },
             {
                 "backup_id": "ACME_SALESDB_BASEBACKUP",
@@ -169,6 +183,7 @@
                         "job": "database_full",
                         "active": false,
                         "script": "assets/backup/postgresql/pg_basebackup_database.sh",
+                        "level": "full",
                         "time_window": {
                             "from_hour": 1,
                             "to_hour": 5,
@@ -193,6 +208,11 @@
                                 "telegram_chat": "backup",
                                 "chat_id": ""
                             },
+                            "alert_on_warning": {
+                                "enabled": true,
+                                "telegram_chat": "backup",
+                                "chat_id": ""
+                            },
                             "alert_on_error": {
                                 "enabled": true,
                                 "telegram_chat": "backup",
@@ -210,6 +230,7 @@
                         "job": "database",
                         "active": false,
                         "script": "assets/backup/postgresql/pg_basebackup_database.sh",
+                        "level": "diff",
                         "time_window": {
                             "from_hour": 1,
                             "to_hour": 5,
@@ -235,6 +256,11 @@
                         },
                         "notify": {
                             "logging_on_run": {
+                                "enabled": true,
+                                "telegram_chat": "backup",
+                                "chat_id": ""
+                            },
+                            "alert_on_warning": {
                                 "enabled": true,
                                 "telegram_chat": "backup",
                                 "chat_id": ""
@@ -288,53 +314,40 @@
                 "backfill_settle_seconds": 600,
                 "listing_timeout_seconds": 300,
                 "stop_timeout_seconds": 120,
-                "hash_timeout_seconds": 3600
+                "hash_timeout_seconds": 3600,
+                "late_hash_window_seconds": 1500,
+                "unrecorded_recover_window_seconds": 86400
             }
         ],
         "restores": [
             {
                 "restore_id": "ACME_APPDB_TO_DRILL",
+                "active": true,
+                "db_type": "sqlserver",
                 "server_id": "ACME-192-0-2-10",
                 "target_server_id": "ACME-192-0-2-40-HOST",
-                "active": true,
+                "target_container": "MSSQL_DRILL_1433",
+                "backup_dir": "D:\\SQLBK\\dbops",
+                "source_backup_host_dir": "D:\\SQLBK\\dbops",
+                "target_backup_dir": "/opt/restore/import/ACME-192-0-2-10",
+                "target_visible_dir": "/opt/restore/import/ACME-192-0-2-10",
+                "script": "assets/restore/sqlserver/mssql_restore.sh",
+                "env": {
+                    "MSSQL_USER": "sa",
+                    "BACKUP_CERT_NAME": "dbabrain_backup_cert"
+                },
+                "env_secrets": {
+                    "MSSQL_PASSWORD": "MSSQL_192_0_2_40_SA",
+                    "BACKUP_ENCRYPTION_PASSWORD": "BACKUP_ENC_192_0_2_10"
+                },
                 "overwrite_existing": true,
                 "cleanup_retention": 86400,
                 "space_check": {
                     "enabled": true,
                     "factor": 2.0,
-                    "on_unknown": "refuse",
-                    "measure_restore": false
+                    "on_unknown": "refuse"
                 },
-                "note": "The drill. It restores yesterday's backup onto a disposable instance, verifies it, and drops the copy a day later. Scoped to the databases that matter - an empty list would go on restoring whatever it found, including files nobody produces any more. The backups are dbabrain's own and encrypted, so source.backup_certificate reads the certificate pair its backup job exports beside them (from the share, or from source_dir over the source host's login). The drill instance runs in a container on a host with no sqlcmd of its own: target.sql_container runs the container's, and the container binds the import path at the same path.",
-                "source": {
-                    "backup_share": "\\\\192.0.2.10\\SQLBK\\APPDB",
-                    "credential_target": "192.0.2.10",
-                    "username": "192.0.2.10\\svc_backup",
-                    "password_ref": "REMOTE_192_0_2_10_SVC_BACKUP",
-                    "backup_certificate": {
-                        "name": "dbabrain_backup_cert",
-                        "password_ref": "BACKUP_ENC_192_0_2_10",
-                        "source_dir": "D:\\SQLBK\\_cert"
-                    }
-                },
-                "target": {
-                    "vm_platform": "linux",
-                    "credential_target": "192.0.2.40",
-                    "username": "dba_user",
-                    "password_ref": "REMOTE_192_0_2_40_DBA_USER",
-                    "sql_instance": "localhost,1433",
-                    "sql_username": "sa",
-                    "sql_password_ref": "MSSQL_192_0_2_40_SA",
-                    "restore_data_dir": "/var/opt/mssql/data",
-                    "sql_container": "MSSQL_DRILL_1433",
-                    "sqlcmd_path": "/opt/mssql-tools18/bin/sqlcmd",
-                    "vm_import_linux_path": "/opt/restore/import/ACME-192-0-2-10",
-                    "vm_import_linux_log_path": "/opt/restore/import/ACME-192-0-2-10",
-                    "sql_login_timeout_seconds": 60,
-                    "sql_query_timeout_seconds": 0,
-                    "remote_command_timeout_seconds": 60,
-                    "restore_command_timeout_seconds": 0
-                },
+                "note": "The drill. It restores yesterday's backup onto a disposable instance, verifies it, and drops the copy a day later. Scoped to the databases that matter - an empty list would go on restoring whatever it found. The backups are dbabrain's own (ACME_APPDB_FULL writes D:\\SQLBK\\dbops) and catalogued with their LSNs, which is what the restore reads its chain by; they are encrypted, so env_secrets.BACKUP_ENCRYPTION_PASSWORD opens the certificate pair the backup job keeps. The drill instance runs in a container (target_container).",
                 "database_mappings": [
                     {
                         "source_database": "APPDB",
@@ -362,11 +375,14 @@
                     "uncatalogued": "compare_copy",
                     "engine_verify_before_restore": false
                 },
+                "staging_marker": ".dbabrain-staging",
                 "action": "restore",
                 "restore_from": "server",
                 "allow_production_target": false,
                 "checkdb": true,
                 "copy_selection": "chain",
+                "copy_mode": "auto",
+                "restore_onto_source": false,
                 "time_window": {
                     "from_hour": 2,
                     "to_hour": 5,
@@ -397,6 +413,11 @@
                         "telegram_chat": "",
                         "chat_id": ""
                     },
+                    "alert_on_warning": {
+                        "enabled": true,
+                        "telegram_chat": "",
+                        "chat_id": ""
+                    },
                     "alert_on_error": {
                         "enabled": true,
                         "telegram_chat": "",
@@ -406,14 +427,15 @@
                 "checkdb_timeout_seconds": 3600,
                 "checkdb_jobs": 1,
                 "tier": null,
-                "full_backup_subdir": "FULL",
-                "execution_mode": "sync",
-                "copy_file_patterns": [
-                    "*.bak",
-                    "*.trn"
-                ],
-                "copy_recent_hours": 24,
-                "hash_timeout_seconds": 3600
+                "hash_timeout_seconds": 3600,
+                "sql_runs_as": {
+                    "login": "sql",
+                    "username": "sa",
+                    "password_ref": "MSSQL_192_0_2_40_SA"
+                },
+                "staging_copy_timeout_seconds": 86400,
+                "staging_listing_timeout_seconds": 600,
+                "staging_stall_seconds": 300
             }
         ]
     }

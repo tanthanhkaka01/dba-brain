@@ -83,7 +83,8 @@ USAGE = (
     "  ai-key           Store the AI assistant's API key and switch the assistant on (see --help)\n"
     "  key-request      Get this node a dbabrain key from dbabrain.dev - an email sign-in (see --help)\n"
     "  key-renew        The same: a new key, the earlier one replaced (see --help)\n"
-    "  key-status       This node's dbabrain key: its term, dbabrain.dev's answer, what it unlocks (see --help)\n"
+    "  key-status       This node's dbabrain key: its term, dbabrain.dev's answer, the certificate's (see --help)\n"
+    "  build-digest     Which build this is: the files of the package, measured - what dbabrain.dev records (see --help)\n"
     "  probe-host       What a host listens on, and what dbabrain can do with it (see --help)\n"
     "  metric-severity  Remap one metric's statuses for one server_id, e.g. WARNING -> LOGGING; or a list (see --help)\n"
     "  instance-active  Switch one server_id on or off for every app: its active flag (see --help)\n"
@@ -477,7 +478,7 @@ SECRET_REMOVE_USAGE = (
     "\n"
     "The request is a JSON object ON STDIN ONLY (-): it carries the secret's value.\n"
     "\n"
-    '  {"ref": "DBABRAIN_MCP_NODE_TOKEN", "value": "<the value it holds>"}\n'
+    '  {"ref": "PROD_DB_PASSWORD", "value": "<the value it holds>"}\n'
     "\n"
     "  ref    required. The ref to remove\n"
     "  value  required. The value it holds now. Never echoed back\n"
@@ -887,8 +888,8 @@ RUN_SQL_USAGE = (
     "password, so never inline:\n"
     '  {"connection": {...},              // (required) the login - see Fields below\n'
     '   "target": "ACME-192-0-2-115",     // the label the answer carries (the server_id)\n'
-    '   "sql": "SELECT TOP 10 * FROM sys.objects",   // or "sql_file": "query.sql"\n'
-    '   "database": "SALESDB",            // optional; SQL Server default is master\n'
+    '   "sql_text": "SELECT TOP 10 * FROM sys.objects",   // or "sql_file": "query.sql"\n'
+    '   "database_name": "SALESDB",       // optional; SQL Server default is master\n'
     '   "secrets": {"<ref>": "..."},      // optional; the refs an 8i bridge\'s sql_access\n'
     "                                     // names (its signing secret) - no store is opened\n"
     '   "max_rows": 50000,                // optional; result is truncated past this\n'

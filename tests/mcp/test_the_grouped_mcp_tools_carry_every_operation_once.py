@@ -19,6 +19,7 @@ import re
 from pathlib import Path
 
 import pytest
+from conftest import run_locally_as_an_admin
 
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib import shared_objects
@@ -41,6 +42,7 @@ def _node(tmp_path, **settings):
     node = S.Node(data_dir=tmp_path, config_path=None,
                   settings=M.parse_mcp_tools({**M.DEFAULTS, "tool_set": "grouped", **settings}),
                   reference=shared_objects.load(), operations=_operations())
+    run_locally_as_an_admin(node)
     return S, node
 
 
@@ -128,8 +130,8 @@ def test_a_value_an_allow_always_would_carry_past_its_risk_is_a_tool_of_its_own(
     assert set(GROUPED[M.SQL_WRITE_TOOL].operations) == {"write", "script"}
     assert "run-command" not in GROUPED["manage-host"].operations and "run-cmd" in GROUPED
     assert set(GROUPED["manage-backup"].operations) == {"start", "stop", "pack"}
-    assert set(GROUPED["run-restore"].operations) == {"prepare-staging", "key", "full", "diff", "log", "metadata",
-                                                       "finish-staging"}
+    # 2.2 (1.593): a restore is its entry, run whole; the steps one by one are not offered.
+    assert set(GROUPED["run-restore"].operations) == {"prepare-staging", "entry", "finish-staging"}
     assert set(GROUPED["manage-files"].operations) == {"pack", "encrypt"}
     assert set(GROUPED["delete-files"].operations) == {"stray-file", "verified", "empty-folders", "share-file"}
 
@@ -203,10 +205,10 @@ def test_the_generic_remover_points_at_the_inventory_tool(tmp_path, ran, monkeyp
 # --------------------------------------------------------------------------- #
 def test_a_command_switched_off_keeps_exactly_its_value_off():
     settings = M.parse_mcp_tools({**M.DEFAULTS, "tool_set": "grouped",
-                                  "disabled_tools": ["restore-log", "run-sql-write", "pull-file"]})
+                                  "disabled_tools": ["restore-entry", "run-sql-write", "pull-file"]})
 
-    assert not settings.offers_operation("run-restore", "log")
-    assert settings.offers_operation("run-restore", "full")
+    assert not settings.offers_operation("run-restore", "entry")
+    assert settings.offers_operation("run-restore", "prepare-staging")
     assert not settings.offers_operation(M.SQL_WRITE_TOOL, "write") and settings.offers_operation(M.SQL_WRITE_TOOL, "script")
     assert settings.offers("run-select")
     assert not settings.offers_operation("copy-files", "fetch-archive") and settings.offers_operation("copy-files", "fetch")
@@ -215,7 +217,7 @@ def test_a_command_switched_off_keeps_exactly_its_value_off():
 def test_a_by_object_tool_name_switches_off_what_it_held_unless_the_grouped_set_uses_the_name():
     settings = M.parse_mcp_tools({**M.DEFAULTS, "tool_set": "grouped", "disabled_tools": ["manage-staging"]})
     assert not any(settings.offers_operation("run-restore", value) for value in ("prepare-staging", "finish-staging"))
-    assert settings.offers_operation("run-restore", "full")
+    assert settings.offers_operation("run-restore", "entry")
 
     # run-restore is a grouped tool's name since the 22: it switches the whole tool off, staging included.
     settings = M.parse_mcp_tools({**M.DEFAULTS, "tool_set": "grouped", "disabled_tools": ["run-restore"]})

@@ -29,6 +29,12 @@ from dbabrain.transport import common_cli
 #: knows what it is waiting for.
 _TIMEOUT_SECONDS = 1800
 
+#: The command a backup's export runs, and a restore's replay. Named once: the block of each entry is held
+#: to the request its command declares (``server_metadata.parse_server_metadata``), so the command sent and
+#: the command checked against must be the same one.
+EXPORT_COMMAND = "sqlserver-export-instance"
+REPLAY_COMMAND = "sqlserver-replay-instance"
+
 
 def run_metadata_command(command: str, request: dict[str, Any]) -> dict[str, Any]:
     """Run one ``sqlserver-*-instance`` command and return the gate report it answered with.
@@ -74,9 +80,9 @@ def run_metadata_command(command: str, request: dict[str, Any]) -> dict[str, Any
 
 def export_instance(request: dict[str, Any]) -> dict[str, Any]:
     """Export one instance's server-level metadata into a bundle directory."""
-    return run_metadata_command("sqlserver-export-instance", request)
+    return run_metadata_command(EXPORT_COMMAND, request)
 
 
 def replay_instance(request: dict[str, Any]) -> dict[str, Any]:
     """Replay one phase of a bundle onto a target instance."""
-    return run_metadata_command("sqlserver-replay-instance", request)
+    return run_metadata_command(REPLAY_COMMAND, request)

@@ -31,6 +31,10 @@ KIND_ENV = {"added": "CHANGE_ADDED_STATUS", "removed": "CHANGE_REMOVED_STATUS", 
 #: A kind the node did not state is not reported.
 NOT_REPORTED = "NONE"
 CAP_FIELD = "store_reads_max_reads"
+#: The key 2.2.0 added to every declaration, the one source there was before it, and the new one.
+SOURCE_FIELD = "source"
+OLD_SOURCE = "metric_results"
+CATALOG_SOURCE = "backup_catalog"
 
 
 def change_levels(change_alert: Any) -> dict[str, str]:
@@ -79,9 +83,47 @@ def state_store_reads(document: dict[str, Any], shipped: dict[str, Any] | None) 
         present.add(change_code)
         changes.append({"where": f"metrics[{change_code}]", "field": "(the metric)", "value": value})
     document["metrics"] = result
+    changes += state_read_sources(result, shipped_metrics)
     reads_store = any(isinstance(item, dict) and item.get("store_reads") for item in result)
     if reads_store:
         changes += state_cap(document, shipped)
+    return changes
+
+
+def state_read_sources(metrics: list[Any], shipped_metrics: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each ``store_reads`` in the 2.2.0 shape; the changes made.
+
+    2.2.0 (ORD 559) added ``source`` - ``metric_results`` or ``backup_catalog`` - and states it on every
+    declaration, no code default. **The record does what it did**: a declaration of a node read a metric's
+    results, the only source there was, so it says ``metric_results``. A metric the shipped catalogue grades
+    against the backup catalog (POSTGRES_BACKUP_LAST_RESULT) and that states no grader or reads of its own
+    takes the shipped ones, and the ``collector_env`` names its grader reads where the node states none.
+    """
+    changes: list[dict[str, Any]] = []
+    for item in metrics:
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("metric_code"))
+        reads = item.get("store_reads")
+        if isinstance(reads, dict) and SOURCE_FIELD not in reads:
+            item["store_reads"] = {SOURCE_FIELD: OLD_SOURCE, **reads}
+            changes.append({"where": f"metrics[{code}].store_reads", "field": SOURCE_FIELD,
+                            "value": f"{OLD_SOURCE} (the only source before 2.2.0)"})
+        template = shipped_metrics.get(code) or {}
+        shipped_reads = template.get("store_reads")
+        if (not isinstance(shipped_reads, dict) or shipped_reads.get(SOURCE_FIELD) != CATALOG_SOURCE
+                or "store_reads" in item or "grader" in item or not isinstance(template.get("grader"), dict)):
+            continue
+        item["store_reads"] = copy.deepcopy(shipped_reads)
+        item["grader"] = copy.deepcopy(template["grader"])
+        env = item.setdefault("collector_env", {})
+        for name, value in (template.get("collector_env") or {}).items():
+            if name not in env:
+                env[name] = copy.deepcopy(value)
+                changes.append({"where": f"metrics[{code}].collector_env", "field": name,
+                                "value": f"{value} (the shipped value)"})
+        changes.append({"where": f"metrics[{code}]", "field": "store_reads, grader",
+                        "value": f"{template['grader'].get('file')} reads the backup catalog (the shipped declaration)"})
     return changes
 
 

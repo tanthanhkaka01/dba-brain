@@ -2,15 +2,17 @@ from __future__ import annotations
 from dbabrain.lib.metric_score import target_score as _target_score  # noqa: F401 - one definition
 
 import argparse
+import re
 import sys
 
+from dbabrain.lib import severity_map
 from dbabrain.lib.policy_engine import status_rank
 from dbabrain.lib.timezone import format_display_text
 from dbabrain.lib.secret_text import add_key_argument, set_key_env
 from dbabrain.db.metric_definitions import definition_supports_db_type
 from dbabrain.db.metric_results import rows_by_target
 from dbabrain.lib.config import DEFAULT_CONFIG_PATH, load_config, resolve_config_path
-from dbabrain.logging_ops import log_event, log_function_call, log_function_error, setup_app_logger
+from dbabrain.logging_ops import log_command_failure, log_event, log_function_call, setup_app_logger
 from dbabrain.logging_ops.runtime_stdout import patch_stdout
 from dbabrain.metrics.collector import collect_metrics
 from dbabrain.metrics.definitions import DEFAULT_DEFINITIONS_PATH, load_metric_definitions
@@ -251,14 +253,25 @@ def main(argv: list[str]) -> int:
                 include_warning=bool(args.include_warning),
                 include_ok=str(args.include_ok).lower() == "true",
             )
-            print(_format_alert_summary(rows))
+            print(_format_alert_summary(_told_at_alert_level(rows, args)))
             return 0
     except Exception as exc:  # noqa: BLE001 - CLI system failure path.
         if logger:
-            log_function_error(logger, function_name=f"metrics.{getattr(args, 'command', 'cli')}", error_text=str(exc))
+            log_command_failure(logger, function_name=f"metrics.{getattr(args, 'command', 'cli')}", exc=exc)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     return 1
+
+
+def _told_at_alert_level(rows: list, args: argparse.Namespace) -> list:
+    """The alert summary's rows at each target's alert level (2.4.0.3): the store holds the grade, and a row a
+    ``severity_map`` lowers below the levels asked for is left out - as it was while the collector lowered it. A row
+    kept for its importance alone stays, as the store's query keeps it."""
+    wanted = {"ERROR", "CRITICAL", *(("WARNING",) if args.include_warning else ()),
+              *(("OK",) if str(args.include_ok).lower() == "true" else ())}
+    maps = {str(target.target_id): target.metrics_config for target in load_metric_targets(data_dir=DEFAULT_DATA_DIR)}
+    return [row for row in severity_map.told_rows(rows, maps)
+            if str(row["status"] or "").upper() in wanted or int(row["importance"] or 0) >= int(args.importance_min)]
 
 
 def _resolve_target_id_arg(*, target_ip: str | None, target_id: str | None, db_type: str | None = None,
@@ -366,14 +379,16 @@ def _format_daily_summary(
         return f"{title}\nNo metric results."
     critical_rows = [row for row in rows if str(row["status"] or "").upper() in ("ERROR", "CRITICAL")]
     warning_rows = [row for row in rows if str(row["status"] or "").upper() == "WARNING"]
-    ok_count = sum(1 for row in rows if str(row["status"] or "").upper() in {"OK", "LOGGING"})
+    ok_rows = [row for row in rows if str(row["status"] or "").upper() in {"OK", "LOGGING"}]
+    ok_metrics = len({str(row["metric_code"] or "") for row in ok_rows})
     labels = _target_labels(rows_by_target(rows), fallback_labels=target_labels)
 
     lines = [title, "", "[CRITICAL]"]
     lines.extend(_summary_bullets(critical_rows, labels=labels, limit=limit) or ["- none"])
     lines.extend(["", "[WARNING]"])
     lines.extend(_summary_bullets(warning_rows, labels=labels, limit=limit) or ["- none"])
-    lines.extend(["", "[OK]", f"- {ok_count} metrics OK"])
+    # 2.2 (ORD 535 P12): "794 metrics OK" counted rows - one metric writes a row per database or item.
+    lines.extend(["", "[OK]", f"- {len(ok_rows)} results OK ({ok_metrics} metrics)"])
     return "\n".join(lines)
 
 
@@ -398,7 +413,8 @@ def _summary_bullets(rows: list[object], *, labels: dict[str, str], limit: int) 
         if len(bullets) >= limit:
             remaining = len(rows) - len(bullets)
             if remaining > 0:
-                bullets.append(f"- ... {remaining} more")
+                # Said with how to see them (ORD 535 P11): the cut is --limit's, 20 unless stated.
+                bullets.append(f"- ... {remaining} more (--limit {limit + remaining} shows them)")
             break
     return bullets
 
@@ -408,6 +424,8 @@ def _summary_line(row: object, *, labels: dict[str, str]) -> str:
     metric = _friendly_metric_name(str(row["metric_code"] or ""))
     item = str(row["metric_item"] or "").strip()
     value = str(row["metric_value"] or "").strip()
+    if value.lower() in ("none", "null"):
+        value = ""
     unit = str(row["metric_unit"] or "").strip()
     message = str(row["message"] or "").strip()
     status = str(row["status"] or "").upper()
@@ -415,7 +433,7 @@ def _summary_line(row: object, *, labels: dict[str, str]) -> str:
     if status == "ERROR":
         return f"{target} / {_short_error_message(message)}"
     if value:
-        compact_value = f"{value}{_compact_unit(unit)}"
+        compact_value = _value_with_unit(value, unit)
         if item and item.lower() not in target.lower() and item.lower() not in ("server", "sql_agent", "availability_group", "availability"):
             return f"{target} / {item} / {metric} {compact_value}"
         return f"{target} / {metric} {compact_value}"
@@ -558,6 +576,21 @@ def _friendly_metric_name(metric_code: str) -> str:
         "STORAGE_TABLESPACE_USAGE": "Tablespace",
     }
     return names.get(metric_code, metric_code.replace("_", " ").title())
+
+
+#: Units written against the number (8574h, 92.17%, 120.65s); any other is a word, written after a space.
+_SYMBOL_UNITS = {"h", "s", "ms", "%", "d", "m", "b", "kb", "mb", "gb", "tb"}
+
+
+def _value_with_unit(value: str, unit: str) -> str:
+    """``8574h``, ``92.17%`` - but ``15 errors_24h``, ``UNREACHABLE objects`` (ORD 535 P12: a word unit, or a value
+    that is a word, was glued to it - ``UNREACHABLEobjects``)."""
+    short = _compact_unit(unit)
+    if not short:
+        return value
+    if short.lower() in _SYMBOL_UNITS and re.fullmatch(r"-?\d+(?:\.\d+)?", value):
+        return f"{value}{short}"
+    return f"{value} {short}"
 
 
 def _compact_unit(unit: str) -> str:

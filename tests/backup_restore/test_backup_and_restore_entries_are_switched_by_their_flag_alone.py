@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import whole
 
 from dbabrain.backup_restore import registration
 
@@ -24,24 +25,25 @@ REPO = Path(__file__).resolve().parents[2]
 WINDOW = {"from_hour": 1, "to_hour": 4, "repeat_interval": 72000,
           "retry_interval": 1800, "timeout": 7200}
 NOTIFY = {"logging_on_run": {"enabled": True, "telegram_chat": "backup"},
-          "alert_on_error": {"enabled": True, "telegram_chat": "backup"}}
+          "alert_on_warning": {"enabled": True, "telegram_chat": "backup"}, "alert_on_error": {"enabled": True, "telegram_chat": "backup"}}
 
 
 def _job(**over) -> dict:
     job = {"job": "database", "script": "assets/backup/x.sh",
            "time_window": dict(WINDOW), "notify": dict(NOTIFY)}
     job.update(over)
-    return job
+    return whole("backup_job", job)
 
 
 def _seed(tmp_path: Path, *, backups=None, restores=None) -> Path:
     document = {"backup_restore": {
         "backups": backups if backups is not None else [
-            {"backup_id": "LAB_FULL", "server_id": "ACME-192-0-2-10", "db_type": "sqlserver",
-             "active": True, "backup_dir": "/backup/lab", "cleanup_retention": 691200,
-             "note": "the lab's weekly full.", "jobs": [_job()]},
-            {"backup_id": "LAB_LOG", "server_id": "ACME-192-0-2-10", "db_type": "sqlserver",
-             "backup_dir": "/backup/lab", "cleanup_retention": 691200, "jobs": [_job(job="log")]},
+            whole("backup_entry", {"backup_id": "LAB_FULL", "server_id": "ACME-192-0-2-10", "db_type": "sqlserver",
+                                   "active": True, "backup_dir": "/backup/lab", "cleanup_retention": 691200,
+                                   "note": "the lab's weekly full.", "jobs": [_job()]}),
+            whole("backup_entry", {"backup_id": "LAB_LOG", "server_id": "ACME-192-0-2-10", "db_type": "sqlserver",
+                                   "backup_dir": "/backup/lab", "cleanup_retention": 691200,
+                                   "jobs": [_job(job="log")]}),
         ],
         "restores": restores if restores is not None else [
             {"restore_id": "LAB_TO_DRILL", "active": True, "server_id": "ACME-192-0-2-10",
@@ -107,12 +109,12 @@ def test_an_entry_the_scheduled_app_could_not_run_is_not_switched_on(tmp_path):
     # Off, it is skipped; on, it would fail every cycle. An entry with no cleanup_retention is one
     # the loader refuses - the same hold backup-add puts on a new entry.
     path = _seed(tmp_path, backups=[
-        {"backup_id": "LAB_FULL", "server_id": "ACME-192-0-2-10", "db_type": "sqlserver",
-         "active": False, "backup_dir": "/backup/lab",
-         "jobs": [_job()]},
+        whole("backup_entry", {"backup_id": "LAB_FULL", "server_id": "ACME-192-0-2-10", "db_type": "sqlserver",
+                               "active": False, "backup_dir": "/backup/lab",
+                               "jobs": [_job()]}),
     ], restores=[])
     before = path.read_bytes()
-    with pytest.raises(registration.RegistrationError, match="refused by the loader"):
+    with pytest.raises(registration.RegistrationError, match="refused by the loader.*cleanup_retention is required"):
         registration.set_entries_active({"backup_ids": ["LAB_FULL"], "active": True}, data_dir=tmp_path)
     assert path.read_bytes() == before
 
@@ -127,12 +129,18 @@ def test_a_backup_switched_back_on_is_scheduled_again(tmp_path):
     assert [job for job in load_backup_jobs(path) if job.backup_id == "LAB_FULL" and job.active]
 
 
-def test_the_command_answers_in_the_envelope_and_prints_its_help_without_a_request():
+def test_the_command_answers_in_the_envelope_and_prints_its_help_without_a_request(monkeypatch, capsys):
+    # The help is read on any node - this subprocess runs on one with no registration certificate it can read.
     out = subprocess.run([sys.executable, "-m", "dbabrain.backup_restore.cli", "entry-active"],
                          capture_output=True, text=True, encoding="utf-8", cwd=REPO)
     assert out.returncode == 2 and "entry-active" in out.stdout and "backup_ids" in out.stdout
-    out = subprocess.run([sys.executable, "-m", "dbabrain.backup_restore.cli", "entry-active",
-                          json.dumps({"active": False})],
-                         capture_output=True, text=True, encoding="utf-8", cwd=REPO)
-    answer = json.loads(out.stdout.strip().splitlines()[-1])
+    # 2.3: a request passes the node's registration certificate first (db.node_certificate.gate_here) - this node
+    # holds one, so what answers is the command's own envelope.
+    from dbabrain.backup_restore import cli
+    from dbabrain.db import node_certificate
+    from dbabrain.lib.dbabrain_key import Decision
+
+    monkeypatch.setattr(node_certificate, "gate_here", lambda feature, **_k: Decision(True, "ok", ""))
+    cli.main(["entry-active", json.dumps({"active": False})])
+    answer = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert answer["success"] is False and "name at least one entry" in answer["message"]

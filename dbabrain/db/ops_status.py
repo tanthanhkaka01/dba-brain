@@ -45,12 +45,15 @@ so a caller in Python, a scheduled app command and a shell operator all get the 
 
 from __future__ import annotations
 
+from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib.secret_text import resolve_key as resolve_store_key
 
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+from dbabrain.lib import coerce
 
 from dbabrain.lib.time_window import window_of
 
@@ -118,7 +121,7 @@ def load_app_commands(data_dir: Path) -> list[dict[str, Any]]:
     path = Path(data_dir) / "app_commands.json"
     if not path.exists():
         return []
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    data = load_json_file(path)
     items = data.get("app_commands") if isinstance(data, dict) else data
     return [item for item in (items or []) if isinstance(item, dict)]
 
@@ -190,6 +193,21 @@ def latest_runs(store: Any, codes: list[str], *, since: str) -> dict[str, dict[s
             for row in rows}
 
 
+def _scheduler_has_run(conn: Any, codes: list[str]) -> bool:
+    """Whether any configured app command has a run in the store, ever - False on a store with no ``job_runs`` yet."""
+    if not codes:
+        return False
+    try:
+        rows = list(conn.execute(
+            f"SELECT job_code FROM job_runs WHERE job_code IN ({', '.join('?' for _ in codes)}) LIMIT 1", codes))
+    except Exception as exc:  # noqa: BLE001 - a store nothing has written to yet has no table
+        text = str(exc).lower()
+        if "job_runs" in text and ("no such table" in text or "does not exist" in text):
+            return False
+        raise
+    return bool(rows)
+
+
 def _latest_run(conn: Any, code: str, since: str, *, failed_only: bool = False) -> dict[str, Any]:
     """The newest run of one app — optionally the newest *failed* one.
 
@@ -246,11 +264,17 @@ def build_ops_status(
     watermark = alerted_since or (now - timedelta(seconds=max(0, int(alert_lookback_seconds))))
     watermark_text = watermark.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    commands = [item for item in load_app_commands(data_dir) if bool(item.get("active", True))]
-    standing = _key_standing(data_dir, now)
+    commands = [item for item in load_app_commands(data_dir) if coerce.as_bool(item.get("active"), default=True)]
+    standing = _key_standing(data_dir, now, store=store)
     apps: list[dict[str, Any]] = []
+    codes = [str(c.get("app_command_id") or c.get("app_code") or "").strip() for c in commands]
     with store.connect() as conn:
-        totals = _summarize_runs(conn, since)
+        # ORD 535 P08 / P18 (the tanthanhkaka02 run): on a root whose scheduler never ran, this answered a raw
+        # `no such table: job_runs`, and once a hand collect had made the table, "8 overdue" - for apps nothing had
+        # ever been asked to run. A scheduler that never started is a state, said as one; an app that has not run
+        # while others have is still the one worth naming (overdue, as before).
+        started = _scheduler_has_run(conn, [code for code in codes if code])
+        totals = _summarize_runs(conn, since) if started else {}
         for command in commands:
             code = str(command.get("app_command_id") or command.get("app_code") or "").strip()
             if not code:
@@ -264,7 +288,7 @@ def build_ops_status(
             age_seconds = int((now - last_started).total_seconds()) if last_started else None
             # repeat_interval 0 means "run once and stay up" (the web host): it is not overdue, ever.
             overdue = False
-            if interval > 0:
+            if interval > 0 and started:
                 grace = max(interval * DEFAULT_OVERDUE_FACTOR, MIN_OVERDUE_GRACE_SECONDS)
                 overdue = age_seconds is None or age_seconds > grace
             # 1.5.0 (1.467): an app the dbabrain key holds back - reports, backup / restore on a node with no key
@@ -273,9 +297,6 @@ def build_ops_status(
             waiting = _waiting_for_key(standing, command)
             if waiting:
                 overdue = False
-            # 1.478: the reports command still runs its metric alerts with no key - said beside its name.
-            from dbabrain.lib.dbabrain_key import carries_the_alerts
-            alerts_run = bool(waiting) and carries_the_alerts(str(command.get("command_text") or command.get("command") or ""))
             from_hour, to_hour = _window_hours(command)
             failing = run_failed(last)
             # New failures are the ones this app has not reported yet. A standing failure is
@@ -297,7 +318,6 @@ def build_ops_status(
                 "age_seconds": age_seconds,
                 "overdue": overdue,
                 "waiting_for_key": waiting,
-                "alerts_run": alerts_run,
                 "failing": failing,
                 "just_failed": bool(just_failed),
                 "last_failure": last_failure,
@@ -322,6 +342,7 @@ def build_ops_status(
         "overdue": [item for item in apps if item["overdue"] and not item["failing"]],
         "waiting_for_key": [item for item in apps if item["waiting_for_key"]],
         "just_failed": [item for item in apps if item["just_failed"]],
+        "scheduler_not_started": bool(apps) and not started,
         "lockdown": active_lockdown(store),
         "metrics_silent": metrics_silence(store, now=now, after_seconds=metrics_silent_after_seconds,
                                           scheduled=_metrics_scheduled(commands)),
@@ -424,30 +445,36 @@ def lockdown_alert_is_due(*, last_sent: datetime | None, now: datetime | None = 
     return elapsed >= max(60, int(interval_seconds))
 
 
-def _key_standing(data_dir: Path, now: datetime) -> Any:
-    """This node's dbabrain key, as the scheduler reads it - or None when it cannot be read here."""
-    import os
-
+def _key_standing(data_dir: Path, now: datetime, *, store: Any = None) -> Any:
+    """What the scheduler decides a gated command by, as it reads it: the node's registration certificate (2.3 - every
+    premium feature) and its dbabrain key (only the link to dbabrain.dev) - or, when they cannot be read here, the
+    reason as text: the scheduler then refuses every gated command (``jobs.key_gate.KeyGate.unreadable``), and so this
+    says each is waiting, and why."""
+    from dbabrain.db import node_certificate
     from dbabrain.lib import dbabrain_key
-    from dbabrain.lib.secret_text import SECRET_KEY_ENV_VAR
 
     try:
-        return dbabrain_key.node_standing(data_dir, key=resolve_store_key() or None, now=now)
-    except Exception:  # noqa: BLE001 - no reading of the key is no claim about it; the app is judged by its runs.
-        return None
+        return (node_certificate.node_standing(data_dir, key=resolve_store_key() or None, now=now, store=store),
+                dbabrain_key.node_standing(data_dir, key=resolve_store_key() or None, now=now))
+    except Exception as exc:  # noqa: BLE001 - said per gated app, never taken for "nothing is gated"
+        return f"the gate cannot be read ({type(exc).__name__}: {str(exc)[:200]})"
 
 
 def _waiting_for_key(standing: Any, command: dict[str, Any]) -> str:
-    """The key's sentence when the scheduler holds this command back for it (new work), else ''."""
-    if standing is None:
-        return ""
+    """The gate's sentence when the scheduler holds this command back (new work), else '' - the certificate's for a
+    premium feature, the key's for the link (as ``jobs.key_gate`` decides)."""
     from dbabrain.lib import dbabrain_key
+    from dbabrain.lib import node_registration
 
     feature = dbabrain_key.feature_of_command(str(command.get("command_text") or command.get("command") or ""))
     if feature is None:
         return ""
-    decision = dbabrain_key.may_run(standing, feature, new_work=True)
-    return "" if decision.allowed else (decision.sentence or "needs a dbabrain key")
+    if isinstance(standing, str):
+        return standing
+    certificate, key = standing
+    decision = (dbabrain_key.may_run(key, feature) if feature == dbabrain_key.LINK_FEATURE
+                else node_registration.may_run(certificate, feature))
+    return "" if decision.allowed else (decision.sentence or "needs this node's registration certificate")
 
 
 def _age_text(seconds: int | None) -> str:

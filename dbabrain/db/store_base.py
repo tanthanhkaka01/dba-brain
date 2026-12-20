@@ -61,7 +61,21 @@ class RunAlreadyClaimed(errors.Refused):
 
 
 #: 7 (2.1.0, 1.531): the reports' and Telegram tables' foreign keys on PostgreSQL - dbabrain.db.store_keys.
-SCHEMA_VERSION = 7
+#: 8 (2.3.0.1): the MCP users, their ties to an email, their tunnel keys and every MCP request
+#:    (``store_schema.MCP_SCHEMA_SQL``, written through ``dbabrain.db.mcp_requests``).
+#: 9 (2.3): ``mcp_node_registration`` - the node token, account, server record, certificate, signed status and
+#:    contact window, sealed with the store's passphrase (``dbabrain.db.node_certificate``) - from the secret file.
+#: 10 (2.3, oracle/0005): ``relay_request_id`` on ``mcp_requests`` and ``mcp_unknown_account_frames`` - dbabrain.dev's
+#:    request id of a relayed call, from its signed pass (``store_schema.add_relay_request_columns``: ADD COLUMN only).
+#: 11 (2.4.0.1): ``mcp_node_data_identity``, ``mcp_node_data_keys`` (the node's age identity and the data keys its
+#:    certificates handed it - ``dbabrain.db.data_keys``) and ``mcp_node_builds`` (what dbabrain.dev recorded of its
+#:    build) - new tables only, made by the same CREATE ... IF NOT EXISTS script: nothing is rebuilt.
+#: 12 (2.6.0.3): ``mcp_user_keys.ended_why`` takes ``before_tie``, its CHECK named ``ck_mcp_user_keys_ended_why``
+#:    (``store_schema.STORE_WIDENED_CHECKS``). A PostgreSQL store holding the column CHECK stops the start until
+#:    ``db widen-catalog-check --name mcp_user_keys_ended_why_check --apply`` - a store step ``deploy-code`` reads first.
+#: 13 (2.90.07, ORD 568): ``mcp_user_clients`` - the apps (OAuth client_id) each tie may call from - a new table only,
+#:    made by the same script.
+SCHEMA_VERSION = 13
 
 #: Columns copied verbatim when a job_runs row ages into job_runs_history. Listed rather than
 #: `SELECT *` so a future column added to job_runs fails loudly here instead of silently
@@ -118,6 +132,28 @@ def _archive_requests_for_runs(conn: Any, ids: list[int], placeholders: str,
         f"DELETE FROM app_command_requests WHERE job_run_id IN ({placeholders})", tuple(ids)
     )
     return count
+
+
+def latest_row_per_key_sql(*, table: str, key: str, row_id: str, columns: str, row_filter: str = "") -> str:
+    """The newest row (largest ``row_id``) of every distinct ``key``, read by walking the key's index.
+
+    ``WHERE id IN (SELECT max(id) ... GROUP BY key)`` reads the whole table every time: on the worker's
+    store that was 1.8 M ``sql_runs`` rows (10 GB) for the SQL task scan, every second, and 1.2 M
+    ``job_runs`` rows for every daemon cycle (ORD 559, 2026-12-16 - the host's 8 CPUs at 94-98%). There
+    are only tens of keys (30 run_keys, 57 job_codes), so this steps from one key to the next on the
+    ``(key, ...)`` index and takes each key's newest row on the ``(key, row_id)`` index: a few probes per
+    key, whatever the table's size. The same text runs on SQLite and PostgreSQL. ``row_filter`` (SQL over
+    the alias ``m``) narrows which rows count as the newest, as the old inner ``WHERE`` did.
+    """
+    narrowed = f" AND {row_filter}" if row_filter else ""
+    return (
+        f"WITH RECURSIVE keys(k) AS ("
+        f" SELECT min({key}) FROM {table}"
+        f" UNION ALL"
+        f" SELECT (SELECT min(s.{key}) FROM {table} s WHERE s.{key} > keys.k) FROM keys WHERE keys.k IS NOT NULL"
+        f") SELECT {columns} FROM keys JOIN {table} r ON r.{row_id} = ("
+        f" SELECT max(m.{row_id}) FROM {table} m WHERE m.{key} = keys.k{narrowed})"
+    )
 
 
 def utc_now_text() -> str:

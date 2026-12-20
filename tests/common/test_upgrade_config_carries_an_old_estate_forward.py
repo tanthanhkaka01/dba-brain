@@ -59,7 +59,10 @@ def test_an_old_estate_is_carried_to_the_new_shapes(tmp_path):
 
     _, result = config_upgrade.upgrade({"data_dir": str(data), "dry_run": False})
 
-    assert result["conflicts"] == 0
+    # The old estate's restore is an SMB entry: carried to the new shapes, and named by `smb-entries` as the one
+    # conflict - it is not run since 2.2.0 (1.596) until it is restated as a script entry.
+    assert result["conflicts"] == 1
+    assert [step["step"] for step in result["steps"] if step["conflicts"]] == ["smb-entries"]
     assert _read(data, "db_instances.json")["db_instances"][1] == {
         "sort_order": 2, "server_id": "TGT-1", "active": False}
     restore = _read(data, "restore_config.json")["backup_restore"]["restores"][0]

@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import pytest
 
+from conftest import receipt_result
+
 from dbabrain.common import backup as backup_api
 from dbabrain.common.backup import parse_backup_spec, plan_backup, run_backup
 from dbabrain.common.backup.spec import RECEIPT, BackupSpecError, backup_level_for
@@ -42,7 +44,7 @@ def ran(monkeypatch):
 
     def fake_run_script(host, script, *, env=None, timeout=None):
         captured.update({"host": host, "script": script, "env": env, "timeout": timeout})
-        return captured.get("answer", {"exit_code": 0, "stdout": f"{RECEIPT} backup_level=0\n",
+        return captured.get("answer", {"exit_code": 0, "stdout": receipt_result(level="0") + "\n",
                                        "stderr": ""})
 
     monkeypatch.setattr(backup_api, "run_script", fake_run_script)
@@ -70,6 +72,23 @@ def test_exit_zero_without_the_receipt_is_an_error_that_says_so(ran):
     assert result["status"] == "error"
     assert result["receipt"] is False
     assert "did not run to completion" in result["error"]
+
+
+@pytest.mark.parametrize("stdout", [
+    '{"result":{"status":"ok"}}\n{"result":{"status":"error","rman_rc":1}}\n',   # an early ok, then the verdict
+    'step 1 {"result":{"status":"ok"}} inside a tool\'s own line\n',              # not a line of its own
+    '{"result":{"status":"okay"}}\n',                                            # a word it does not declare
+    '{"result":{"status":"ok","level":0}}\n',                                    # a level that is no text
+    '{"result":{"status":"ok"}\n',                                               # no JSON
+    "RESULT=ok\n",                                                              # the text receipt before 1.620
+])
+def test_only_the_last_result_line_of_its_own_is_the_receipt(ran, stdout):
+    # 2.2, 1.615: the receipt was RECEIPT anywhere in stdout; 1.620: a declared JSON line, held to its declaration.
+    ran["answer"] = {"exit_code": 0, "stdout": stdout, "stderr": ""}
+
+    result = run_backup(parse_backup_spec(_request()))
+
+    assert result["status"] == "error" and result["receipt"] is False
 
 
 def test_a_nonzero_exit_reports_what_the_engine_said(ran):
@@ -208,3 +227,12 @@ def test_a_backup_states_how_long_hashing_its_new_files_may_take(limit):
     entry's hash_timeout_seconds says, never 3600 of the code's."""
     with pytest.raises(BackupSpecError, match="hash_timeout_seconds is required"):
         parse_backup_spec(_request(hash_timeout_seconds=limit))
+
+
+def test_a_plan_with_no_level_says_null_not_a_sentence():
+    # 2.2, 1.617: "level" answered "(the script decides)" - a sentence in a field that names a level.
+    request = _request()
+    request.pop("level", None)
+    request.get("env", {}).pop("BACKUP_LEVEL", None)
+
+    assert plan_backup(parse_backup_spec(request))["level"] is None

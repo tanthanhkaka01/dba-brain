@@ -17,6 +17,7 @@ from pathlib import Path
 
 from dbabrain.lib import health_model, interval_rates, report_windows
 from dbabrain.reports import inventory_health
+from dbabrain.reports.page_texts import page_rules
 from dbabrain.reports.server_health import build_areas, build_problems
 from dbabrain.reports.server_series import _apply_report_window
 
@@ -51,10 +52,10 @@ def _slow_history_fast_hour():
 
 
 def test_a_file_slow_since_boot_and_fast_this_hour_is_graded_on_the_hour():
-    judged = report_windows.rejudge("PERFORMANCE_IO_LATENCY", _slow_history_fast_hour())
+    judged = report_windows.rejudge("PERFORMANCE_IO_LATENCY", _slow_history_fast_hour(), rules=page_rules())
 
     assert judged["value"] == 2.0
-    assert health_model.current_severity(code="PERFORMANCE_IO_LATENCY", status="OK",
+    assert health_model.current_severity(code="PERFORMANCE_IO_LATENCY", status="OK", rules=page_rules(),
                                          value=judged["value"]) == "OK"
     # The since-boot figure is printed, for what it is, and graded nowhere.
     assert "Since the engine started (2026-10-18 10:11:44), not graded: read 6" in judged["summary"]
@@ -67,11 +68,11 @@ def test_a_stall_this_hour_is_found_though_the_average_since_boot_is_low():
         rows.append(_io_row(minute, reads=reads, writes=1000, stall_read=stall, stall_write=1000))
         reads += 400
         stall += 400 * 300
-    judged = report_windows.rejudge("PERFORMANCE_IO_LATENCY", rows)
+    judged = report_windows.rejudge("PERFORMANCE_IO_LATENCY", rows, rules=page_rules())
 
     assert float(rows[-1]["metric_value"]) < 3
     assert judged["value"] == 300.0
-    assert health_model.current_severity(code="PERFORMANCE_IO_LATENCY", status="OK",
+    assert health_model.current_severity(code="PERFORMANCE_IO_LATENCY", status="OK", rules=page_rules(),
                                          value=judged["value"]) == "CRITICAL"
 
 
@@ -80,7 +81,7 @@ def test_a_direction_with_too_few_ios_is_not_graded():
     rows = [_io_row(0, reads=1000, writes=10, stall_read=2000, stall_write=10),
             _io_row(30, reads=2000, writes=13, stall_read=4000, stall_write=3010),
             _io_row(60, reads=3000, writes=15, stall_read=6000, stall_write=5010)]
-    judged = report_windows.rejudge("PERFORMANCE_IO_LATENCY", rows)
+    judged = report_windows.rejudge("PERFORMANCE_IO_LATENCY", rows, rules=page_rules())
 
     assert judged["windows"]["hour"]["writeMs"] == 1000.0
     assert judged["value"] == 2.0
@@ -89,7 +90,7 @@ def test_a_direction_with_too_few_ios_is_not_graded():
 def test_an_idle_hour_has_no_grade_and_says_why():
     rows = [_io_row(0, reads=1000, writes=1000, stall_read=90_000, stall_write=90_000),
             _io_row(60, reads=1005, writes=1002, stall_read=90_500, stall_write=90_200)]
-    judged = report_windows.rejudge("PERFORMANCE_IO_LATENCY", rows)
+    judged = report_windows.rejudge("PERFORMANCE_IO_LATENCY", rows, rules=page_rules())
 
     assert judged["value"] is None
     assert judged["text"] == "under 20 I/Os in 60 min"
@@ -99,7 +100,7 @@ def test_counters_across_a_restart_are_never_graded_and_never_fall_back_to_the_a
     rows = [_io_row(0, reads=500_000, writes=1000, stall_read=50_000_000, stall_write=1000),
             _io_row(45, reads=600, writes=100, stall_read=600, stall_write=100,
                     since="2026-10-26 09:30:00")]
-    judged = report_windows.rejudge("PERFORMANCE_IO_LATENCY", rows)
+    judged = report_windows.rejudge("PERFORMANCE_IO_LATENCY", rows, rules=page_rules())
 
     assert judged["value"] is None
     assert judged["text"] == "no interval yet"
@@ -109,7 +110,7 @@ def test_counters_across_a_restart_are_never_graded_and_never_fall_back_to_the_a
 
 def test_the_chart_draws_each_interval_not_the_running_average():
     rows = _slow_history_fast_hour()
-    points = report_windows.io_interval_points(rows)
+    points = report_windows.io_interval_points(rows, 20)
 
     assert [value for _epoch, value in points] == [2.0, 2.0, 2.0, 2.0]
 
@@ -122,15 +123,15 @@ def test_page_life_expectancy_is_graded_on_the_hours_average_not_one_reading():
              "metric_unit": "seconds", "status": "OK", "message": "Buffer Manager Page Life Expectancy",
              "collected_at": f"2026-10-26T09:{minute:02d}:00+00:00"}
             for minute, value in zip(range(0, 50, 10), readings)]
-    judged = report_windows.rejudge("PAGE_LIFE_EXPECTANCY", rows)
+    judged = report_windows.rejudge("PAGE_LIFE_EXPECTANCY", rows, rules=page_rules())
 
     assert judged["windows"]["now"]["latest"] == 120
     assert judged["value"] == 2434
-    assert health_model.current_severity(code="PAGE_LIFE_EXPECTANCY", status="OK",
+    assert health_model.current_severity(code="PAGE_LIFE_EXPECTANCY", status="OK", rules=page_rules(),
                                          value=judged["value"]) == "OK"
 
 
-def test_the_server_page_tile_and_problem_read_the_window():
+def test_the_server_page_problem_reads_the_window_and_the_tile_reads_the_interval_metrics():
     rows = [_io_row(0, reads=10_000, writes=1000, stall_read=100_000, stall_write=1000),
             _io_row(15, reads=10_400, writes=1000, stall_read=124_000, stall_write=1000),
             _io_row(30, reads=10_800, writes=1000, stall_read=148_000, stall_write=1000),
@@ -143,11 +144,9 @@ def test_the_server_page_tile_and_problem_read_the_window():
     _apply_report_window(entry, rows, {})
 
     assert entry["last"] == 60.0
-    area = next(a for a in build_areas([entry]) if a["key"] == "disk_latency")
-    assert area["status"] == "CRITICAL"
-    assert area["value"] == "60 ms"
-    # An hour of rows fills no 24-hour window, and the line does not pretend it does.
-    assert area["capacity"] == "latest 60.0 / — ms · 1 h 60.0 / — ms (read / write)"
+    # The tile reads the engine's interval metrics since 2.2 (ORD 559) - never this one, windowed or not.
+    area = next(a for a in build_areas([entry], db_type="sqlserver") if a["key"] == "disk_latency")
+    assert (area["status"], area["value"]) == ("UNKNOWN", "not collected")
     detail = build_problems([entry], now=0)[0]["items"][0]["detail"]
     assert detail.startswith("Graded on the last hour")
     assert "| database=SALESDB" in detail
@@ -155,7 +154,7 @@ def test_the_server_page_tile_and_problem_read_the_window():
 
 def test_the_inventory_judges_its_snapshot_row_on_the_same_window():
     rows = _slow_history_fast_hour()
-    history = report_windows.history_by_item(rows)
+    history = report_windows.history_by_item(rows, page_rules())
     windowed = inventory_health._windowed("SRV-1", rows[-1], history)
 
     assert rows[-1]["metric_value"] == "70.0" or float(rows[-1]["metric_value"]) > 60

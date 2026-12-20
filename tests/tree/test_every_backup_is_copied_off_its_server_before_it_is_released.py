@@ -214,7 +214,29 @@ def _hosts(entry, share=None):
     return hosts
 
 
-def _backup(catalog, net, files, *, ended="2026-10-30T01:00:00Z", windows=False):
+def chain_of(file_type, ended, *, base=None, since=None):
+    """A SQL Server file's LSNs, read from its end time - what the catalog holds for every SQL Server backup since
+    2.1.0, and what the repository's retention reads (2.2.0, 1.597). A stand-in chain: positions are milliseconds.
+    A full ends just before its moment; a log holds the hour before its moment and its moment itself, so the log
+    of a run holds that run's full; a diff names the full ended at ``base``. A log taken after a pause holds
+    everything from ``since`` on - the end of the log before it."""
+    from datetime import datetime
+
+    def ms(moment):
+        return int(datetime.strptime(moment[:19], "%Y-%m-%dT%H:%M:%S").timestamp() * 1000)
+
+    at = ms(ended)
+    if file_type == "LOG":
+        return {"chain_first": str(ms(since) if since else at - 3_600_000), "chain_last": str(at + 1)}
+    if file_type == "FULL":
+        return {"chain_first": str(at - 100_000), "chain_last": str(at - 100), "chain_checkpoint": str(at - 100_000)}
+    if file_type == "DIFF":
+        stated = {"chain_first": str(at - 100_000), "chain_last": str(at - 100), "chain_checkpoint": str(at - 100_000)}
+        return {**stated, **({"chain_diff_base": chain_of("FULL", base)["chain_checkpoint"]} if base else {})}
+    return {}
+
+
+def _backup(catalog, net, files, *, ended="2026-10-30T01:00:00Z", windows=False, base=None):
     """One backup run of ``files`` [(database, type, name, bytes)], written on the source and catalogued."""
     rows = []
     for database, file_type, name, data in files:
@@ -229,7 +251,8 @@ def _backup(catalog, net, files, *, ended="2026-10-30T01:00:00Z", windows=False)
         rows.append({"backup_id": "SRC01_MSSQL", "server_id": SRC, "database_name": database, "engine": "sqlserver",
                      "file_name": name, "file_type": file_type, "file_path": path, "host_path": host_path,
                      "backup_ended_at": ended, "size_bytes": len(data), "checksum_after_backup": _sha(data),
-                     "verdict": "ok", "offload_state": "pending", "on_disk": 1, "checksum_matches": 1})
+                     "verdict": "ok", "offload_state": "pending", "on_disk": 1, "checksum_matches": 1,
+                     **chain_of(file_type, ended, base=base)})
     catalog.record_backup(run={"backup_id": "SRC01_MSSQL", "server_id": SRC, "engine": "sqlserver",
                                "started_at": ended, "status": "DONE"}, files=rows)
 
@@ -655,7 +678,7 @@ def test_what_is_not_built_or_not_safe_is_refused_by_name(overrides, words):
 # --------------------------------------------------------------------------- #
 def test_a_pass_writes_nothing_for_an_entry_with_nothing_to_copy_and_retries_a_failure_only_later(
         catalog, net, monkeypatch):
-    entry = _entry(jobs=(SimpleNamespace(active=True, time_window=SimpleNamespace(retry_interval=3600, timeout=600),
+    entry = _entry(jobs=(SimpleNamespace(job="full", active=True, time_window=SimpleNamespace(retry_interval=3600, timeout=600),
                                          notify=None),))
     started = []
     monkeypatch.setattr(O, "entries_to_offload", lambda _path: [entry])
@@ -717,14 +740,16 @@ def test_a_backup_of_an_offloading_entry_is_recorded_as_waiting_for_its_copy(cat
 def test_a_catalog_from_before_the_offload_gains_its_columns_once_and_twice_changes_nothing(tmp_path):
     conn = sqlite3.connect(tmp_path / "v1.sqlite")
     conn.row_factory = sqlite3.Row
-    conn.execute("CREATE TABLE backup_files (file_id INTEGER PRIMARY KEY, backup_id TEXT NOT NULL DEFAULT '')")
+    # backup_ended_at is the catalog's own from version 1; version 19's backfill reads it (2.2.0.1).
+    conn.execute("CREATE TABLE backup_files (file_id INTEGER PRIMARY KEY, backup_id TEXT NOT NULL DEFAULT '', "
+                 "backup_ended_at TEXT NULL)")
     _migrate(conn, "sqlite")
     _migrate(conn, "sqlite")
     columns = [r["name"] for r in conn.execute("PRAGMA table_info(backup_files)")]
     # Later versions add columns of their own after these (row_hash, 1.224): the offload's are there,
     # in order, and none twice.
     offload = [name for name, _sql in OFFLOAD_COLUMNS]
-    assert columns[2:2 + len(offload)] == offload and len(columns) == len(set(columns))
+    assert columns[3:3 + len(offload)] == offload and len(columns) == len(set(columns))
 
 
 def test_the_live_postgresql_catalog_is_widened_in_place_and_new_rules_are_not_reproven_over_old_rows():
@@ -739,7 +764,8 @@ def test_the_live_postgresql_catalog_is_widened_in_place_and_new_rules_are_not_r
     text = "\n".join(statements)
     for name, _sql in OFFLOAD_COLUMNS:
         assert f"ADD COLUMN IF NOT EXISTS {name} " in text
-    assert "DROP CONSTRAINT IF EXISTS restore_runs_action_check" in text
+    # 2.3: a CHECK the table lacks is added, never one dropped first (the operator: never drop anything).
+    assert "DROP" not in text
     assert "ADD CONSTRAINT ck_restore_runs_action CHECK (action IN ('restore', 'copy_only', 'offload'))" in text
     assert "ADD CONSTRAINT ck_backup_file_checks_location CHECK (location IN ('source', 'vault', 'repository'))" in text
     for _table, name, _check, validate in ADDED_CONSTRAINTS:

@@ -1,11 +1,10 @@
-"""Which of the two kinds a restore entry is: script-driven, or share-driven.
+"""Which kind a restore entry is: a script entry, or an SMB entry (``source.backup_share``).
 
-``backup_restore.restores[]`` holds both in one list, and every reader has to tell them apart the
-same way: the two loaders (each takes its own kind and steps over the other), the registrar, and -
-since 0.38.0 - the runbook that tells a person which command restores an entry by hand
-(:mod:`dbabrain.lib.backup_runbook`). ``restore-latest`` refuses a script-driven entry and
-``restore-by-id`` a share-driven one, so a second copy of this rule is an answer naming the command
-that refuses. It lived in ``backup_restore.config`` until then; that module still exports the names.
+Since 2.2.0 (1.596) only a script entry is run - its chain read by LSN from the backup catalog. An SMB
+entry chose its files by the names and times on a share; it is named and never run, with
+:data:`SMB_RETIRED` saying how to restate it. Every reader tells the two apart the same way - the
+loader, the scheduled pass, the registrar, ``upgrade-config`` and the runbook
+(:mod:`dbabrain.lib.backup_runbook`) - so the rule and the sentence live here, once.
 """
 
 from __future__ import annotations
@@ -40,3 +39,15 @@ def is_script_restore(item: dict[str, Any]) -> bool:
     if str(entry.get("script") or "").strip():
         return True
     return str(entry.get("db_type") or "").strip().lower() in SCRIPT_RESTORE_DB_TYPES
+
+
+#: Why an SMB entry no longer runs (2.2, item 1.596; the operator, 2026-12-14: *every backup and restore by LSN* -
+#: *drop the SMB route*). It chose its files by the stamp in each name and the files' times on the share, in the copy
+#: and again in the restore; a script entry reads its chain by LSN from the backup catalog (1.592).
+SMB_RETIRED = (
+    "{restore_id}: an SMB entry (source.backup_share - copy-backup, then restore-latest) is not run since 2.2: it "
+    "chose its files by the names and times on the share, and a restore reads its chain by LSN from the backup "
+    "catalog. Restate it as a script entry - server_id (the source), source_backup_host_dir (the folder on the source "
+    "host the share serves, where dbabrain's own backups are catalogued), target_server_id, script, restore_from, "
+    "sql_runs_as and the rest a script entry states (docs/08_backup_restore_app.md, *An SMB entry, restated*). "
+    "Nothing was run.")

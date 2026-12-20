@@ -35,6 +35,7 @@ different facts and must not read the same afterwards.
 
 from __future__ import annotations
 
+from dbabrain.lib.json_io import load_json_file
 import json
 import sys
 import threading
@@ -48,6 +49,7 @@ from dbabrain.lib.timezone import format_display
 
 __all__ = [
     "ANSWER_DEADLINE_SECONDS",
+    "CONFIRM_FORMS",
     "CONFIRM_WORD",
     "ask_request",
     "authorize_operation",
@@ -64,6 +66,12 @@ __all__ = [
 
 # The whole word, nothing shorter. "y" is what a hand types while reading something else.
 CONFIRM_WORD = "yes"
+
+#: What ``confirm`` takes, said the way the reference states it (``true | "yes"``) and the MCP schema offers it
+#: (``"yes"``, the only form that passes with no terminal to ask on) - one sentence for every refusal that names it.
+#: Until 2026-12-17 run-cmd's refusal asked for ``"confirm": true`` while its MCP parameter takes only ``"yes"``.
+CONFIRM_FORMS = (f'"confirm": "{CONFIRM_WORD}" (a person\'s answer, carried in the request), or "confirm": true '
+                 f'with {CONFIRM_WORD} typed at a terminal ("assume_yes": true when unattended)')
 
 #: How long a prompt waits for a typed answer before silence is read as "no".
 #:
@@ -108,7 +116,7 @@ def load_operation(
             f"confirmation ladder {source} does not exist; name one that does, or none for the "
             "ladder the package ships.")
     try:
-        document = json.loads(source.read_bytes().decode("utf-8-sig"))
+        document = load_json_file(source)
     except (OSError, ValueError):
         return dict(confirmation_ladder.STRICTEST)
     return confirmation_ladder.operation_rules(document, operation)
@@ -176,6 +184,31 @@ def open_terminal_write() -> TextIO | None:
         except OSError:
             continue
     return None
+
+
+def stdin_is_a_console() -> bool:
+    """True only when stdin is a console a person types into - never the null device.
+
+    ``sys.stdin.isatty()`` answers true on Windows for a stdin on ``NUL`` (measured 2026-09-16, see
+    :func:`read_answer`), so a caller that must refuse when nobody is there cannot ask it alone. ORD 535
+    P03 (2026-12-15): ``key-request`` run by an agent with a null stdin never met its refusal - it printed
+    the link to stderr and waited ten minutes for an approval nobody had been shown. On Windows the
+    console is the handle ``GetConsoleMode`` answers for; the null device is a character device it
+    refuses.
+    """
+    try:
+        if sys.stdin is None or not sys.stdin.isatty():
+            return False
+        if sys.platform != "win32":
+            return True
+        import ctypes
+        import msvcrt
+
+        handle = msvcrt.get_osfhandle(sys.stdin.fileno())
+        mode = ctypes.c_uint32()
+        return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+    except (AttributeError, ValueError, OSError):  # closed, replaced, or no file descriptor
+        return False
 
 
 def is_interactive() -> bool:
@@ -318,8 +351,8 @@ def require_confirmation(
         report.add(
             gate_name,
             FAIL,
-            'this operation changes a live system; the request must declare intent with '
-            '"confirm": true (or "dry_run": true to rehearse it). Nothing was executed.',
+            f"this operation changes a live system; the request must carry {CONFIRM_FORMS} - or "
+            '"dry_run": true to rehearse it. Nothing was executed.',
         )
         report.note("authorization", {"authorized": False, "by": "none",
                                       "reason": "confirm not set", "at": decided_at})

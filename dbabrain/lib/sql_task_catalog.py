@@ -448,7 +448,8 @@ def load_input_definition(item: dict[str, Any], *, command_name: str) -> dict[st
 
     source = task_input.parse(block, command_name=command_name)
     declared = {str(p.get("name") or "").strip() for p in (item.get("parameters") or [])}
-    if source.parameter not in declared:
+    # A program whose rows are the run's result binds nothing, so it names no parameter.
+    if not source.rows_as_result and source.parameter not in declared:
         raise errors.InvalidConfig(
             f"SQL command {command_name} binds each batch to @{source.parameter}, which is not in "
             "its parameters. Declare it there with type nvarchar(max): that entry is what writes "

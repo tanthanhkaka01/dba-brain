@@ -18,6 +18,7 @@ import copy
 import json
 
 import pytest
+from conftest import whole
 
 from dbabrain.backup_restore.backup import load_backup_jobs
 from dbabrain.lib import cleanup_retention as R
@@ -33,12 +34,13 @@ def _job(name, level, retention=None, script="assets/backup/sqlserver/mssql_back
            "all_databases": False, "time_window": dict(WINDOW)}
     if retention is not None:
         job[R.FIELD] = retention
-    return job
+    # Whole, so the loader (P4) keeps the job: a partial one is left out before its retention is read.
+    return whole("backup_job", job)
 
 
 def _entry(jobs, **over):
-    return {"backup_id": "ACME_APPDB", "server_id": "ACME-1", "db_type": "sqlserver", "backup_dir": "/b",
-            "jobs": jobs, **over}
+    return whole("backup_entry", {"backup_id": "ACME_APPDB", "server_id": "ACME-1", "db_type": "sqlserver",
+                                  "backup_dir": "/b", "jobs": jobs, **over})
 
 
 def test_jobs_that_agree_fold_into_the_integer_and_nothing_changes():

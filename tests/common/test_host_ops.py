@@ -16,6 +16,7 @@ import socket
 from types import SimpleNamespace
 
 import pytest
+from conftest import whole
 
 from dbabrain.common import host_ops
 from dbabrain.common.evidence import FAIL, OK, WARN
@@ -100,8 +101,9 @@ def data_dir(tmp_path):
         json.dumps(
             {
                 "db_instances": [
-                    {
+                    whole("db_instance", {
                         "server_id": "TEST-10-0-0-5",
+                        "active": True,
                         "ip": "10.0.0.5",
                         "port": 1433,
                         "db_type": "sqlserver",
@@ -112,13 +114,14 @@ def data_dir(tmp_path):
                             "auth_type": "password",
                             "credential_name": "win_admin",
                         },
-                    },
-                    {
+                    }),
+                    whole("db_instance", {
                         "server_id": "TEST-NO-ACCESS",
+                        "active": True,
                         "ip": "10.0.0.9",
                         "db_type": "postgresql",
                         "platform": "linux",
-                    },
+                    }),
                 ]
             }
         ),
@@ -177,6 +180,28 @@ def test_windows_and_linux_report_the_same_fact_shape(data_dir):
     assert linux["disks"] == [{"mount": "/", "free_gb": 50.0, "total_gb": 100.0}]
     assert host_ops.is_service_up(windows["services"][0]["status"])
     assert host_ops.is_service_up(linux["services"][0]["status"])
+
+
+class _LinuxHostRunningTheScript(FakeSession):
+    """A Linux host that prints a record only when the facts script asks for it - each `printf '<record>\\t` line
+    the script carries is answered with that host's value, so a record the script never prints stays unanswered."""
+
+    VALUES = {"hostname": "pg-01", "whoami": "tuser", "os": "Ubuntu 24.04.4 LTS", "uptime_seconds": "86400",
+              "is_admin": "false"}
+
+    def run_script(self, script, *, shell=None, timeout_seconds=None, env=None, check=False):
+        self.commands.append(str(script))
+        printed = [f"{key}\t{value}" for key, value in self.VALUES.items() if f"printf '{key}\\t" in str(script)]
+        return RemoteResult(method="ssh", host="10.0.0.5", command="facts", exit_code=0, stdout="\n".join(printed))
+
+
+def test_a_linux_hosts_facts_name_the_login_they_were_read_as():
+    """The ttkk03 run (2026-12-17): read-host on Linux answered `whoami: ""` beside `is_admin: false`, while every
+    Windows host named its login - the Linux facts script never printed the record."""
+    facts = host_ops.read_facts(_LinuxHostRunningTheScript(["unused"], platform="linux", username="tuser"),
+                                platform="linux")
+
+    assert (facts["whoami"], facts["is_admin"], facts["hostname"]) == ("tuser", False, "pg-01")
 
 
 def test_a_single_windows_service_still_arrives_as_a_list():

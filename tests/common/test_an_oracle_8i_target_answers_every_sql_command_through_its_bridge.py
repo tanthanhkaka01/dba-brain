@@ -19,6 +19,7 @@ import json
 import re
 
 import pytest
+from conftest import whole
 
 from dbabrain.common import db_catalog, db_inspect, sql_run
 from dbabrain.lib.data_sources import request_fill
@@ -35,9 +36,10 @@ SQL_COMMANDS = sorted(command for command, needs in request_fill.FILLS.items()
 @pytest.fixture
 def data_dir(tmp_path):
     (tmp_path / "db_instances.json").write_text(json.dumps({"db_instances": [
-        {"server_id": "LAB-8I", "ip": "192.0.2.5", "port": 1521, "db_type": "oracle", "platform": "windows",
-         "service_name": "ORCL", "instance_name": "ORCL", "database": "ORCL", "default_credential_name": "lab",
-         "sql_access": BRIDGE}]}), encoding="utf-8")
+        whole("db_instance", {
+            "server_id": "LAB-8I", "ip": "192.0.2.5", "port": 1521, "db_type": "oracle", "platform": "windows",
+            "service_name": "ORCL", "instance_name": "ORCL", "database_name": "ORCL", "default_credential_name": "lab",
+            "active": True, "sql_access": BRIDGE})]}), encoding="utf-8")
     (tmp_path / "users.json").write_text(json.dumps({"database_credentials": [
         {"server_id": "LAB-8I", "db_type": "oracle", "credentials": [
             {"credential_name": "lab", "username": "u", "password_ref": "P_REF", "role": "DBA"}]}],
@@ -53,7 +55,7 @@ def sent(monkeypatch):
 
     def run_sql(request):
         calls.append(request)
-        rows = next((rows for word, rows in rows_for.items() if word in request["sql"]), [])
+        rows = next((rows for word, rows in rows_for.items() if word in request["sql_text"]), [])
         columns = list(rows[0]) if rows else ["x"]
         values = [list(row.values()) for row in rows]
         return {"columns": columns, "rows": values, "result_sets": [{"columns": columns, "rows": values}]}
@@ -93,7 +95,7 @@ def test_the_requests_secrets_reach_sql_run(data_dir, sent, run):
 def test_an_8i_view_reads_only_what_8i_has(data_dir, sent, view):
     calls, _rows = sent
     db_inspect.db_activity({**_filled("db-activity", data_dir), "view": view})
-    sql = calls[-1]["sql"].lower()
+    sql = calls[-1]["sql_text"].lower()
     for later in ("wait_class", "blocking_session", "sql_id", "cpu_time", "elapsed_time", "fetch first", "join"):
         assert not re.search(rf"\b{later}\b", sql), (view, later)
 

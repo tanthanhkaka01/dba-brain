@@ -14,7 +14,11 @@ What it must do now, and what it must never do:
 * a gap before the moment (or before the newest log, to the latest) refuses the restore naming the file after it -
   never a restore quietly stopped short of what was asked;
 * a diff of another full is passed over and said, never applied;
-* a listing where a file the chain needs gave no LSN plans exactly as before, and the plan line says so.
+* a listing where a file the chain needs gave no LSN refuses the restore by name (2.2.0, 1.592) - it used to plan
+  by the order the backups finished, and the operator ruled that out: *never a fallback in dbabrain* (2026-12-14);
+* since 2.5.0.1 the shared reading has no order rule left to fall back to (the operator, 2026-12-18: *read by LSN
+  only*): every file handed that carries no number its place needs is named in ``RestoreSet.unplaced``, and the
+  planner refuses on any of them - a full with no last LSN, a diff naming no base, a log after the moment.
 """
 
 from __future__ import annotations
@@ -87,7 +91,7 @@ def test_one_log_after_three_fulls_restores_from_any_of_them():
     log = [(L, coords.Coordinates(first=900, last=9000), True)]
     for full in (A, B, C):
         found = coords.restore_set("sqlserver", (full, restore_by_id._lsns(full)), [], log, cumulative=True)
-        assert found is not None and list(found.logs) == [L] and found.why == ""
+        assert list(found.logs) == [L] and found.why == "" and found.unplaced == ()
 
 
 def test_a_restore_after_the_log_picks_the_newest_full_and_the_log(monkeypatch):
@@ -145,23 +149,71 @@ def test_a_log_copied_twice_is_applied_once(monkeypatch):
     assert _applied(steps) == ["SALES_FULL_C.bak", "SALES_LOG_1.trn", "SALES_LOG_2.trn"]
 
 
-def test_a_listing_without_lsns_plans_exactly_as_before(monkeypatch):
+def test_a_full_without_its_checkpoint_lsn_refuses_the_restore_by_name(monkeypatch):
     bare = [{k: v for k, v in f.items() if not k.endswith("_lsn")} for f in (A, B, C, L)]
 
-    steps = _plan(monkeypatch, bare, point_in_time="2026-12-11 02:00:00")
+    with pytest.raises(restore_by_id.RestoreByIdError) as refused:
+        _plan(monkeypatch, bare, point_in_time="2026-12-11 02:00:00")
 
-    assert _applied(steps) == ["SALES_FULL_C.bak", "SALES_LOG_L.trn"]
-    assert _full_step(steps)["read_by"] == "catalog order"
-    assert restore_by_id._plan_summary(steps).endswith("(read by catalog order)")
+    said = str(refused.value)
+    assert "3 full backup(s) gave no checkpoint LSN" in said and "SALES_FULL_C.bak" in said
+    assert "read by LSN only" in said and "Nothing was restored" in said
 
 
-def test_one_log_without_its_lsns_sends_the_whole_chain_back_to_the_order(monkeypatch):
-    # By LSN this would be a gap; one file without numbers and the planner reads as before - the header check
-    # then judges the chain, as it always did.
+def test_one_log_without_its_lsns_refuses_the_restore_and_is_named(monkeypatch):
+    # Read by the order the backups finished, this chain was planned and left to the header check: never again.
     files = [C, _log("1", "2026-12-10 02:00:00", 7080, 7200),
              {"path": "/b/SALES/LOG/SALES_LOG_2.trn", "finished_at": "2026-12-10 03:00:00"}]
 
-    steps = _plan(monkeypatch, files)
+    with pytest.raises(restore_by_id.RestoreByIdError) as refused:
+        _plan(monkeypatch, files)
 
-    assert _applied(steps) == ["SALES_FULL_C.bak", "SALES_LOG_1.trn", "SALES_LOG_2.trn"]
-    assert _full_step(steps)["read_by"] == "catalog order"
+    said = str(refused.value)
+    assert "gave no LSN in their header (SALES_LOG_2.trn)" in said and "Nothing was restored" in said
+
+
+def test_the_newest_full_is_the_newest_checkpoint_not_the_last_to_finish(monkeypatch):
+    # A full that finished last but whose checkpoint is older (a long backup started before another): the
+    # chain is the newer checkpoint's.
+    late = {**A, "path": "/b/SALES/FULL/SALES_FULL_LATE.bak", "finished_at": "2026-12-10 23:00:00"}
+
+    steps = _plan(monkeypatch, [late, C, L])
+
+    assert _applied(steps)[0] == "SALES_FULL_C.bak"
+
+
+def _refusal(monkeypatch, files, **kwargs) -> str:
+    with pytest.raises(restore_by_id.RestoreByIdError) as refused:
+        _plan(monkeypatch, files, **kwargs)
+    return str(refused.value)
+
+
+def test_a_full_with_no_last_lsn_refuses_the_restore_by_name(monkeypatch):
+    # Its checkpoint chose it, but no log can be placed after a full whose end is not known - never one by its time.
+    bare = {k: v for k, v in C.items() if k != "last_lsn"}
+
+    said = _refusal(monkeypatch, [bare, L], point_in_time="2026-12-11 02:00:00")
+
+    assert "1 backup(s) of the chain gave no LSN in their header (SALES_FULL_C.bak)" in said
+    assert "read by LSN only" in said and "Nothing was restored" in said
+
+
+def test_a_log_with_no_lsn_after_the_moment_still_refuses_the_restore_by_name(monkeypatch):
+    # The moment is met by LOG_1; the log after it gave no LSN. Strict on every file handed: it is never placed by
+    # the order it finished in, and the restore is refused rather than planned around it.
+    files = [C, _log("1", "2026-12-10 02:00:00", 7080, 7200), _log("2", "2026-12-10 03:00:00", 7200, 7300),
+             {"path": "/b/SALES/LOG/SALES_LOG_3.trn", "finished_at": "2026-12-10 04:00:00"}]
+
+    said = _refusal(monkeypatch, files, point_in_time="2026-12-10 01:30:00")
+
+    assert "1 backup(s) of the chain gave no LSN in their header (SALES_LOG_3.trn)" in said
+    assert "Nothing was restored" in said
+
+
+def test_a_diff_that_names_no_base_refuses_the_restore_by_name(monkeypatch):
+    bare = {k: v for k, v in _diff("BARE", "2026-12-10 06:00:00", base=7050, first=7500, last=7600).items()
+            if k != "differential_base_lsn"}
+
+    said = _refusal(monkeypatch, [C, bare, _log("1", "2026-12-10 07:00:00", 7080, 7700)])
+
+    assert "gave no LSN in their header (SALES_DIFF_BARE.bak)" in said and "Nothing was restored" in said

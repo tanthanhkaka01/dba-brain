@@ -25,10 +25,13 @@ def test_load_metric_definitions_reads_default_timeout():
                         "db_type": "sqlserver",
                         "category": "availability",
                         "default_importance": 5,
-                        "interval_seconds": 60,
-                        "default_timeout": 7,
+                        # The declared forms (P4): interval and timeout in time_window, the file in
+                        # `file` - `interval_seconds`, `default_timeout` and `sql_file` are older
+                        # spellings the model leaves out.
+                        "time_window": {"repeat_interval": 60, "timeout": 7},
                         "active": True,
-                        "sql_file": "metric.sql",
+                        "collector_type": "sql",
+                        "file": "metric.sql",
                     }
                 ]
             }

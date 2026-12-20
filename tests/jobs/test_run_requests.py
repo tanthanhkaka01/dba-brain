@@ -26,6 +26,8 @@ from pathlib import Path
 
 import pytest
 
+from conftest import whole
+
 from dbabrain.lib.config import DbaBrainConfig
 from dbabrain.db import DbaBrainStore
 from dbabrain.db.run_requests import (
@@ -59,7 +61,8 @@ _CLOSED_TO_HOUR = (datetime.now().hour + 7) % 24
 
 #: An app command that is emphatically *not* due: it repeats daily, and only inside a window that
 #: is shut right now. Anything that starts it in a test can only have come from the request queue.
-NOT_DUE_COMMAND = {
+#: A whole record: one that breaks its model is left out of app_commands.json (P4).
+NOT_DUE_COMMAND = whole("app_command", {
     "app_command_id": "APP-TEST",
     "app_code": "APP-TEST",
     "app_name": "test",
@@ -70,9 +73,11 @@ NOT_DUE_COMMAND = {
     "node_role": "worker",
     "log_scope": "app",
     "app_ord": 1,
+    "run_mode": "sync",
+    "max_parallel": 1,
     "time_window": {"repeat_interval": 86400, "retry_interval": 60, "timeout": 60,
                     "from_hour": _CLOSED_FROM_HOUR, "to_hour": _CLOSED_TO_HOUR},
-}
+})
 
 
 @pytest.fixture()

@@ -115,3 +115,21 @@ def test_a_request_that_does_not_name_one_file_in_full_is_refused_before_the_hos
     monkeypatch.setattr(R, "run", unreachable)
     with pytest.raises(R.ReadFileError, match=words):
         R.read_file({"host": {"runtime": "linux", "host": "192.0.2.1"}, **request_})
+
+
+def test_read_file_with_no_host_on_windows_reads_as_windows(monkeypatch):
+    """ORD 535 P06 (2026-12-15): no host is this machine; on Windows it was taken as Linux and every path refused."""
+    from dbabrain.common import hostcmd
+    from dbabrain.common import readfile
+
+    seen = []
+
+    def refuse(host, _script, **_kwargs):
+        seen.append(host)
+        raise hostcmd.HostCommandError("stopped here")
+
+    monkeypatch.setattr(readfile.sys, "platform", "win32")
+    monkeypatch.setattr(readfile, "run", refuse)
+    with pytest.raises(readfile.ReadFileError, match="could not be reached"):
+        readfile.read_file({"path": "V:\\root\\data/db_instances.json"})
+    assert seen[0].runtime == hostcmd.WINDOWS and seen[0].is_local

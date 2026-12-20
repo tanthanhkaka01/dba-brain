@@ -21,9 +21,15 @@ from dbabrain.reports import backup_restore_report as report
 NOW = datetime(2026, 12, 11, 6, 0, tzinfo=timezone.utc)
 
 
-def _row(kind: str, at: str, database: str) -> dict:
+def _row(kind: str, at: str, database: str, **chain) -> dict:
     return {"file_type": kind, "ended_at": at, "verdict": "ok", "offload_state": "verified",
-            "engine": "sqlserver", "database_name": database}
+            "engine": "sqlserver", "database_name": database,
+            **{f"chain_{key}": str(value) for key, value in chain.items()}}
+
+
+def _pos(at: str) -> int:
+    """The LSN at a moment: a chain is read by its LSNs only (2.5.0.1), so the rows carry them as a catalog does."""
+    return int(datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()) * 1000
 
 
 def _window(**fields) -> time_window.TimeWindow:
@@ -37,8 +43,12 @@ def _limits(monkeypatch):
 
 
 def _units(full_and_logs: str, simple: str) -> list:
-    rows = {full_and_logs: [_row("FULL", "2026-12-11T01:00:00Z", full_and_logs)]
-            + [_row("LOG", f"2026-12-11T0{h}:{m}:00Z", full_and_logs) for h in (1, 2, 3, 4, 5) for m in ("15", "30", "45")],
+    full = "2026-12-11T01:00:00Z"
+    ends = [f"2026-12-11T0{h}:{m}:00Z" for h in (1, 2, 3, 4, 5) for m in ("15", "30", "45")]
+    # Each log begins where the one before ends, the first at the full's last LSN.
+    logs = [_row("LOG", at, full_and_logs, first=_pos(before), last=_pos(at)) for before, at in zip([full, *ends], ends)]
+    rows = {full_and_logs: [_row("FULL", full, full_and_logs, first=_pos(full) - 2, last=_pos(full),
+                                 checkpoint=_pos(full) - 1), *logs],
             simple: [_row("FULL", "2026-12-10T22:00:00Z", simple)]}
     return [(name, "sqlserver", True, rows[name]) for name in sorted(rows)]
 

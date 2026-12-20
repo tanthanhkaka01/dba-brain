@@ -42,6 +42,7 @@ check", and the two must not be blurred.
 
 from __future__ import annotations
 
+from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib import errors
 import json
 import re
@@ -104,7 +105,7 @@ def _load(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
     try:
-        return json.loads(path.read_bytes().decode("utf-8-sig"))
+        return load_json_file(path)
     except Exception:  # noqa: BLE001 - a broken side-config must not stop the whole check.
         return {}
 
@@ -197,12 +198,7 @@ def resolve_check_target(
                 "database_name": db_connect.default_database(engine),
                 "service_name": "", "sqlserver_driver": "", "server_id": entry.get("id")}
 
-    # 3. a backup/restore job
-    hit = _restore_config_target(base, ref, remotes)
-    if hit:
-        return hit
-
-    # 4. an OS account declared with a host but wired to no instance
+    # 3. an OS account declared with a host but wired to no instance
     for group in remotes:
         for cred in group.get("credentials", []):
             if str(cred.get("password_ref") or "") == ref and group.get("host"):
@@ -249,27 +245,6 @@ def _engine_from_name(ref: str) -> str:
     prefix = ref.split("_", 1)[0]
     return {"MSSQL": "sqlserver", "SQLSERVER": "sqlserver", "POSTGRE": "postgresql",
             "PG": "postgresql", "ORACLE": "oracle", "MYSQL": "mysql"}.get(prefix, "sqlserver")
-
-
-def _restore_config_target(base: Path, ref: str, remotes: list[dict[str, Any]]) -> dict[str, Any] | None:
-    config = _load(base / "restore_config.json").get("backup_restore", {})
-    for job in list(config.get("backups", [])) + list(config.get("restores", [])):
-        for side in ("source", "target"):
-            block = job.get(side) or {}
-            object_name = "restore_source" if side == "source" else "restore_target"
-            if str(field_names.read(block, object_name, "password_ref", "") or "") == ref:
-                return {"kind": "remote", "source": f"restore_config.json {side}", "method": "",
-                        "host": str(block.get("host") or ""), "port": None,
-                        "username": str(block.get("username") or "")}
-            if str(field_names.read(block, "restore_target", "sql_password_ref", "") or "") == ref:
-                engine = _engine_from_name(ref)
-                return {"kind": "db", "source": f"restore_config.json {side}", "db_type": engine,
-                        "ip": str(block.get("host") or ""), "port": block.get("sql_port"),
-                        "username": str(block.get("sql_username")
-                                         or (job.get("sql_runs_as") or {}).get("username") or ""),
-                        "database_name": db_connect.default_database(engine),
-                        "service_name": "", "sqlserver_driver": "", "server_id": job.get("restore_id")}
-    return None
 
 
 def check_ref(ref: str, *, data_dir: str | Path | None = None, key: str | None = None,
@@ -662,7 +637,7 @@ def check_credentials(requested_dir: str = "") -> dict[str, Any]:
     groups = data_sources.load_all_credentials(data_dir)
     targets_file = data_dir / "sql_targets.json"
     if targets_file.exists():
-        entries = json.loads(targets_file.read_bytes().decode("utf-8-sig")).get("sql_targets", [])
+        entries = load_json_file(targets_file).get("sql_targets", [])
         for entry in entries:
             if str(entry.get("active", 1)) in ("0", "false", "False"):
                 continue
@@ -682,7 +657,7 @@ def check_credentials(requested_dir: str = "") -> dict[str, Any]:
 
     commands_file = data_dir / "telegram_support_commands.json"
     if commands_file.exists():
-        commands = json.loads(commands_file.read_bytes().decode("utf-8-sig"))
+        commands = load_json_file(commands_file)
         for command in commands.get("telegram_support_commands", []):
             if str(command.get("action_type")) != "sql_execute":
                 continue

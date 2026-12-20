@@ -118,20 +118,32 @@ def test_the_shipped_catalog_declares_its_store_reads_and_their_cap(definitions)
     busy = definitions["OS_CPU_BUSY_INTERVAL"]
     assert busy.collector_type == "store"
     assert next(item["metric_id"] for item in _shipped()["metrics"] if item["metric_code"] == "OS_CPU_BUSY_INTERVAL") == 330
-    assert busy.store_reads == {"metric_code": "OS_CPU_COUNTERS", "target": "same",
+    assert busy.store_reads == {"source": "metric_results", "metric_code": "OS_CPU_COUNTERS", "target": "same",
                                 "items": ["host_busy_ms", "host_idle_ms"],
                                 "fields": ["metric_value", "counters_since", "logical_cpus", "boot_id"], "reads": 3,
                                 "max_age_seconds": 5400, "statuses": ["OK", "LOGGING"]}
     assert _shipped()["collection"]["store_reads_max_reads"] == 12
 
 
+# Since P4 a declaration its model (metric_store_reads) refuses never reaches the loader's own checks: the metric
+# that states it is left out of the catalog and said on stderr, in the model's words.
 @pytest.mark.parametrize("change, said", [
-    (lambda doc, busy: busy["store_reads"].pop("statuses"), "every key is stated - missing statuses"),
-    (lambda doc, busy: busy["store_reads"].update(read=2), "unknown key(s) read"),
-    (lambda doc, busy: busy["store_reads"].update(target="elsewhere"), "target must be one of same, same_server"),
+    (lambda doc, busy: busy["store_reads"].pop("statuses"), "statuses: Field required"),
+    (lambda doc, busy: busy["store_reads"].update(read=2), "read: Extra inputs are not permitted"),
+    (lambda doc, busy: busy["store_reads"].update(target="elsewhere"),
+     "target: Input should be 'same' or 'same_server'; got 'elsewhere'"),
+    (lambda doc, busy: busy["store_reads"].update(reads=0), "reads: Input should be greater than or equal to 1; got 0"),
+])
+def test_a_declaration_its_model_refuses_leaves_the_metric_out(tmp_path, capsys, change, said):
+    codes = [item.metric_code for item in load_metric_definitions(_catalog(tmp_path, change))]
+
+    assert codes == ["OS_CPU_COUNTERS"]
+    assert f"is left out - it breaks metric_store_reads: {said}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("change, said", [
     (lambda doc, busy: busy["store_reads"].update(fields=[]), "fields must not be empty"),
     (lambda doc, busy: busy["store_reads"].update(items=[]), "items must be null (every item) or a list"),
-    (lambda doc, busy: busy["store_reads"].update(reads=0), "reads must be a whole number, 1 or more"),
     (lambda doc, busy: busy["store_reads"].update(statuses=["FINE"]), "statuses must list stored statuses"),
     (lambda doc, busy: busy["store_reads"].update(reads=13), "is above collection.store_reads_max_reads (12)"),
     (lambda doc, busy: doc["collection"].pop("store_reads_max_reads"), "store_reads_max_reads is not stated"),

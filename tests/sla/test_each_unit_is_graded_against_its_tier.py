@@ -25,7 +25,7 @@ from dbabrain.sla.compliance import validate_sla_policies
 from dbabrain.sla.models import SlaPolicy, SlaValidationSummary
 from dbabrain.sla.policies import parse_sla_policy
 from dbabrain.sla.publish import render_html
-from conftest import metric_run
+from conftest import metric_run, whole
 from conftest import present_copies
 
 REPO = Path(__file__).resolve().parents[2]
@@ -52,8 +52,8 @@ def _data_dir(tmp_path: Path, *servers: str) -> Path:
     data_dir = tmp_path / "data"
     data_dir.mkdir(exist_ok=True)
     (data_dir / "db_instances.json").write_text(json.dumps({"db_instances": [
-        {"server_id": server, "db_type": "sqlserver", "service_name": "app", "ip": "192.0.2.1", "enabled": True,
-         "metrics": {"enabled": True}} for server in servers]}), encoding="utf-8")
+        whole("db_instance", {"server_id": server, "db_type": "sqlserver", "service_name": "app", "ip": "192.0.2.1",
+                              "active": True, "metrics": {"enabled": True}}) for server in servers]}), encoding="utf-8")
     return data_dir
 
 

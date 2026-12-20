@@ -11,6 +11,7 @@ import sqlite3
 from typing import Any
 
 from dbabrain.db.store_base import utc_now_text
+from dbabrain.lib import errors
 
 
 
@@ -50,6 +51,19 @@ CREATE INDEX IF NOT EXISTS ix_job_runs_created_at
 
 CREATE INDEX IF NOT EXISTS ix_job_runs_job_code_created_at
     ON job_runs (job_code, created_at DESC);
+
+-- The same reads for jobs (ORD 559): the newest row of each job_code (every daemon cycle), "did a run
+-- start since" before every claim, and every row still running - that one asks lower(status), which no
+-- (status, ...) index answers, so each call read all 1.2 M rows (4.2 M sequential scans). The running
+-- rows are a handful, so their index is a few entries. Built first on a live store, as above.
+CREATE INDEX IF NOT EXISTS ix_job_runs_job_code_log_id
+    ON job_runs (job_code, log_id DESC);
+
+CREATE INDEX IF NOT EXISTS ix_job_runs_job_code_started_at
+    ON job_runs (job_code, started_at DESC);
+
+CREATE INDEX IF NOT EXISTS ix_job_runs_running
+    ON job_runs (log_id) WHERE lower(status) = 'running';
 
 -- The same claim for app commands, backup jobs and restores. A second restore started 47 minutes
 -- into the first on 2026-09-14 because the check that should have stopped it was a read taken
@@ -127,6 +141,17 @@ CREATE TABLE IF NOT EXISTS sql_runs
 
 CREATE INDEX IF NOT EXISTS ix_sql_runs_run_key_created_at
     ON sql_runs (run_key, created_at DESC);
+
+-- The scan's reads by task-and-target (ORD 559, 2026-12-16): the newest run of each key, walked key by
+-- key (store_base.latest_row_per_key_sql), and "did a run start since" (sql_run_started_since). On
+-- (run_key, created_at) alone the first read every whole table and the second every row of its key:
+-- 1.56 M sequential scans of a 10 GB table by the day the worker's CPUs were found saturated. On a live
+-- store build them first with `db.cli build-index --name <index> --apply` (CONCURRENTLY).
+CREATE INDEX IF NOT EXISTS ix_sql_runs_run_key_run_id
+    ON sql_runs (run_key, sql_run_id DESC);
+
+CREATE INDEX IF NOT EXISTS ix_sql_runs_run_key_started_at
+    ON sql_runs (run_key, started_at DESC);
 
 -- **The claim.** At most one running row per (task+target, host). A scheduler takes its turn by
 -- INSERTing this row: whoever the index accepts owns the run, and whoever it refuses skips the
@@ -545,9 +570,16 @@ def ensure_metric_results_table(conn: sqlite3.Connection) -> None:
         -- a scan of the whole table on PostgreSQL (see metric_store.py, 2026-12-05).
         CREATE INDEX IF NOT EXISTS ix_metric_results_target_metric_time
             ON metric_results(target_id, metric_code, collected_at);
+        -- SLA counts each target's minutes over its window from these columns alone (sla_store.minute_counts and
+        -- minute_details), so with all of them in the index PostgreSQL reads it without the table: through the
+        -- three-column one it fetched every row from the heap - 280 thousand rows over 23 GB for one 30-day policy,
+        -- 22.6 s, and SLA ran every five minutes for 211 s on average (ORD 559, 2026-12-16). Key columns, not
+        -- INCLUDE: SQLite reads the same statement.
+        CREATE INDEX IF NOT EXISTS ix_metric_results_server_metric_time_status
+            ON metric_results(server_id, metric_code, collected_at, target_id, status, error_type);
         CREATE INDEX IF NOT EXISTS ix_metric_results_status ON metric_results(status);
-        CREATE INDEX IF NOT EXISTS ix_metric_results_importance ON metric_results(importance);
-        CREATE INDEX IF NOT EXISTS ix_metric_results_daily_report_created ON metric_results(daily_report_created);
+        -- ix_metric_results_importance is retired (index_check.RETIRED, ORD 559).
+        -- ix_metric_results_daily_report_created is retired (index_check.RETIRED, ORD 559).
         """
     )
     ensure_sqlite_column(
@@ -688,350 +720,52 @@ def seed_report_types(conn: sqlite3.Connection) -> None:
     )
 
 
+class StoreTableNotAsBuilt(errors.Refused):
+    """A store table found without what this version builds it with. dbabrain never rebuilds a table itself - a refusal
+    (``errors.Refused``, still a ``RuntimeError``): the start stops and names what the operator runs."""
+
+
+# Until 2.3 these three checks rebuilt their table when they thought it old: a copy into `<table>_new`, then DROP TABLE
+# and a rename. On PostgreSQL `PRAGMA foreign_key_list` answered nothing, so every schema bump rebuilt two of them, and
+# when 2.89.91 bumped the schema the drop was refused only because another table's foreign key pointed at it - the
+# daemon could not start (the worker, 2026-12-17 09:23Z). The operator, that day: *never drop anything, and the code
+# must never drop or delete on its own.* So a table that lacks what it is built with stops the start with what is
+# missing; the operator decides what is done to it. Every store since the PostgreSQL cutover is built whole.
+def _not_as_built(table: str, missing: str) -> StoreTableNotAsBuilt:
+    return StoreTableNotAsBuilt(
+        f"store table {table} lacks {missing}; dbabrain does not rebuild or drop a table itself - "
+        f"bring {table} to this version's definition (dbabrain.db.store_schema) by hand, then start again")
+
+
 def rebuild_reports_table_if_needed(conn: sqlite3.Connection) -> None:
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(reports);")}
     if not columns:
         return
     fk_rows = conn.execute("PRAGMA foreign_key_list(reports);").fetchall()
-    has_report_type_fk = any(row["table"] == "report_types" and row["from"] == "report_type" for row in fk_rows)
-    if has_report_type_fk:
-        return
-
-    conn.executescript(
-        """
-        DROP INDEX IF EXISTS ix_reports_status_created;
-        DROP INDEX IF EXISTS ix_reports_type_level_created;
-        DROP INDEX IF EXISTS ix_reports_code_created;
-
-        -- An interrupted rebuild leaves this table behind while the original is still in
-        -- place, and the next startup then fails forever with
-        -- 'relation "reports_new" already exists' -- which is exactly how the worker's daemon
-        -- ended up in a crash loop on the first PostgreSQL cutover. The copy and the rename are two
-        -- separate transactions, so that gap is reachable. Dropping any leftover first makes the
-        -- rebuild resumable instead of fatal; nothing of value is in it, because the rename that
-        -- would have made it the real table never happened.
-        DROP TABLE IF EXISTS reports_new;
-
-        CREATE TABLE reports_new
-        (
-            report_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            report_code VARCHAR(4000) NOT NULL,
-            report_name VARCHAR(4000) NOT NULL,
-            report_type VARCHAR(4000) NOT NULL,
-            report_level VARCHAR(4000) NOT NULL CHECK (report_level IN ('logging', 'warning', 'critical')),
-            status VARCHAR(4000) NOT NULL DEFAULT 'created' CHECK (status IN ('created', 'pushed', 'skipped', 'failed')),
-            report_text TEXT NOT NULL,
-            source_type VARCHAR(4000) NULL,
-            source_id VARCHAR(4000) NULL,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-            pushed_at TIMESTAMPTZ NULL,
-            telegram_send_message_id INTEGER NULL,
-            metadata_json JSON NOT NULL DEFAULT '{}',
-            CHECK (json_valid(metadata_json)),
-            FOREIGN KEY (report_type) REFERENCES report_types (report_type)
-        );
-        """
-    )
-
-    insert_columns = [
-        "report_id",
-        "report_code",
-        "report_name",
-        "report_type",
-        "report_level",
-        "status",
-        "report_text",
-        "source_type",
-        "source_id",
-        "created_at",
-        "pushed_at",
-        "telegram_send_message_id",
-        "metadata_json",
-    ]
-    select_expressions = [
-        source_expr(columns, "report_id"),
-        source_expr(columns, "report_code", default="''"),
-        source_expr(columns, "report_name", default="''"),
-        source_expr(columns, "report_type", default="'instancely_logging'"),
-        source_expr(columns, "report_level", default="'logging'"),
-        source_expr(columns, "status", default="'created'"),
-        source_expr(columns, "report_text", default="''"),
-        source_expr(columns, "source_type", default="NULL"),
-        source_expr(columns, "source_id", default="NULL"),
-        source_expr(columns, "created_at", default="strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"),
-        source_expr(columns, "pushed_at", default="NULL"),
-        source_expr(columns, "telegram_send_message_id", default="NULL"),
-        source_expr(columns, "metadata_json", default="'{}'"),
-    ]
-    conn.execute(
-        f"""
-        INSERT INTO reports_new ({", ".join(insert_columns)})
-        SELECT {", ".join(select_expressions)}
-        FROM reports;
-        """
-    )
-    conn.executescript(
-        """
-        DROP TABLE reports;
-        ALTER TABLE reports_new RENAME TO reports;
-
-        CREATE INDEX IF NOT EXISTS ix_reports_status_created
-            ON reports (status, created_at ASC);
-
-        CREATE INDEX IF NOT EXISTS ix_reports_type_level_created
-            ON reports (report_type, report_level, created_at DESC);
-
-        CREATE INDEX IF NOT EXISTS ix_reports_code_created
-            ON reports (report_code, created_at DESC);
-        """
-    )
+    if not any(row["table"] == "report_types" and row["from"] == "report_type" for row in fk_rows):
+        raise _not_as_built("reports", "its foreign key report_type -> report_types")
 
 
 def migrate_telegram_send_messages_table(conn: sqlite3.Connection) -> None:
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(telegram_send_messages);")}
-    if {"send_tlgmsg_id", "row_ins_date", "tlgchat_id", "message_text"}.issubset(columns):
-        return
-
-    conn.executescript(
-        """
-        DROP INDEX IF EXISTS ix_telegram_send_messages_status_created;
-        DROP INDEX IF EXISTS ix_telegram_send_messages_chat_created;
-        DROP INDEX IF EXISTS ix_telegram_send_messages_message_id;
-
-        -- An interrupted rebuild leaves this table behind while the original is still in
-        -- place, and the next startup then fails forever with
-        -- 'relation "telegram_send_messages_new" already exists' -- which is exactly how the worker's daemon
-        -- ended up in a crash loop on the first PostgreSQL cutover. The copy and the rename are two
-        -- separate transactions, so that gap is reachable. Dropping any leftover first makes the
-        -- rebuild resumable instead of fatal; nothing of value is in it, because the rename that
-        -- would have made it the real table never happened.
-        DROP TABLE IF EXISTS telegram_send_messages_new;
-
-        CREATE TABLE telegram_send_messages_new
-        (
-            send_tlgmsg_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            row_ins_date TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-            tlgchat_id VARCHAR(4000) NULL,
-            list_tlguser_id VARCHAR(4000) NULL,
-            message_text TEXT NOT NULL,
-            entities JSON NULL,
-            note TEXT NOT NULL DEFAULT '',
-            host VARCHAR(4000) NOT NULL DEFAULT '',
-            os_user VARCHAR(4000) NOT NULL DEFAULT '',
-            ip_address VARCHAR(4000) NOT NULL DEFAULT '',
-            send_status INTEGER NOT NULL DEFAULT 0 CHECK (send_status IN (-1, 0, 1, 2)),
-            send_date TIMESTAMPTZ NULL,
-            message_id INTEGER NULL,
-            reply_message_id INTEGER NULL,
-            source_type VARCHAR(4000) NULL,
-            source_id VARCHAR(4000) NULL,
-            metadata_json JSON NOT NULL DEFAULT '{}',
-            CHECK (json_valid(metadata_json))
-        );
-        """
-    )
-
-    insert_columns = [
-        "send_tlgmsg_id",
-        "row_ins_date",
-        "tlgchat_id",
-        "list_tlguser_id",
-        "message_text",
-        "entities",
-        "note",
-        "host",
-        "os_user",
-        "ip_address",
-        "send_status",
-        "send_date",
-        "message_id",
-        "reply_message_id",
-        "source_type",
-        "source_id",
-        "metadata_json",
-    ]
-    select_expressions = [
-        source_expr(columns, "send_tlgmsg_id", "telegram_send_message_id"),
-        source_expr(columns, "row_ins_date", "created_at", "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"),
-        source_expr(columns, "tlgchat_id", "chat_id", "NULL"),
-        source_expr(columns, "list_tlguser_id", default="NULL"),
-        source_expr(columns, "message_text", "text", "''"),
-        source_expr(columns, "entities", default="NULL"),
-        source_expr(columns, "note", default="''"),
-        source_expr(columns, "host", default="''"),
-        source_expr(columns, "os_user", default="''"),
-        source_expr(columns, "ip_address", default="''"),
-        source_expr(columns, "send_status", default="0"),
-        source_expr(columns, "send_date", "sent_at", "fail_at", "NULL"),
-        source_expr(columns, "message_id", default="NULL"),
-        source_expr(columns, "reply_message_id", "reply_to_message_id", "NULL"),
-        source_expr(columns, "source_type", default="NULL"),
-        source_expr(columns, "source_id", default="NULL"),
-        source_expr(columns, "metadata_json", default="'{}'"),
-    ]
-    conn.execute(
-        f"""
-        INSERT INTO telegram_send_messages_new ({", ".join(insert_columns)})
-        SELECT {", ".join(select_expressions)}
-        FROM telegram_send_messages;
-        """
-    )
-    conn.executescript(
-        """
-        DROP TABLE telegram_send_messages;
-        ALTER TABLE telegram_send_messages_new RENAME TO telegram_send_messages;
-
-        CREATE INDEX IF NOT EXISTS ix_telegram_send_messages_status_created
-            ON telegram_send_messages (send_status, row_ins_date ASC);
-
-        CREATE INDEX IF NOT EXISTS ix_telegram_send_messages_chat_created
-            ON telegram_send_messages (tlgchat_id, row_ins_date DESC);
-        """
-    )
+    missing = sorted({"send_tlgmsg_id", "row_ins_date", "tlgchat_id", "message_text"} - columns)
+    if missing:
+        raise _not_as_built("telegram_send_messages", "the columns " + ", ".join(missing))
 
 
 def migrate_telegram_command_messages_table(conn: sqlite3.Connection) -> None:
     fk_rows = conn.execute("PRAGMA foreign_key_list(telegram_command_messages);").fetchall()
-    has_message_fk = any(row["table"] == "telegram_messages" for row in fk_rows)
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(telegram_command_messages);")}
     required_columns = {
-        "telegram_command_message_id",
-        "telegram_message_id",
-        "update_id",
-        "message_id",
-        "message_date",
-        "chat_id",
-        "chat_type",
-        "user_id",
-        "text",
-        "command_prefix",
-        "command_payload",
-        "command_id",
-        "command_status",
-        "reply_message_id",
-        "processed_at",
-        "process_note",
-        "raw_json",
-        "created_at",
+        "telegram_command_message_id", "telegram_message_id", "update_id", "message_id", "message_date", "chat_id",
+        "chat_type", "user_id", "text", "command_prefix", "command_payload", "command_id", "command_status",
+        "reply_message_id", "processed_at", "process_note", "raw_json", "created_at",
     }
-    if has_message_fk and required_columns.issubset(columns):
-        return
-
-    conn.executescript(
-        """
-        DROP INDEX IF EXISTS ix_telegram_command_messages_update_id;
-        DROP INDEX IF EXISTS ix_telegram_command_messages_chat_date;
-        DROP INDEX IF EXISTS ix_telegram_command_messages_user_date;
-        DROP INDEX IF EXISTS ix_telegram_command_messages_prefix_date;
-        DROP INDEX IF EXISTS ix_telegram_command_messages_status_date;
-        DROP INDEX IF EXISTS ix_telegram_command_messages_command_id;
-
-        -- An interrupted rebuild leaves this table behind while the original is still in
-        -- place, and the next startup then fails forever with
-        -- 'relation "telegram_command_messages_new" already exists' -- which is exactly how the worker's daemon
-        -- ended up in a crash loop on the first PostgreSQL cutover. The copy and the rename are two
-        -- separate transactions, so that gap is reachable. Dropping any leftover first makes the
-        -- rebuild resumable instead of fatal; nothing of value is in it, because the rename that
-        -- would have made it the real table never happened.
-        DROP TABLE IF EXISTS telegram_command_messages_new;
-
-        CREATE TABLE telegram_command_messages_new
-        (
-            telegram_command_message_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            telegram_message_id INTEGER NULL,
-            update_id INTEGER NULL,
-            message_id INTEGER NOT NULL,
-            message_date TIMESTAMPTZ NULL,
-            chat_id VARCHAR(4000) NOT NULL,
-            chat_type VARCHAR(4000) NULL,
-            user_id VARCHAR(4000) NULL,
-            text TEXT NULL,
-            command_prefix VARCHAR(4000) NOT NULL,
-            command_payload VARCHAR(4000) NULL,
-            command_id INTEGER NULL,
-            command_status INTEGER NOT NULL DEFAULT 0 CHECK (command_status IN (-2, -1, 0, 1)),
-            reply_message_id INTEGER NULL,
-            processed_at TIMESTAMPTZ NULL,
-            process_note VARCHAR(4000) NULL,
-            raw_json JSON NOT NULL DEFAULT '{}',
-            created_at TIMESTAMPTZ NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-            CHECK (json_valid(raw_json)),
-            FOREIGN KEY (telegram_message_id) REFERENCES telegram_messages (telegram_message_id),
-            UNIQUE (chat_id, message_id)
-        );
-        """
-    )
-    insert_columns = [
-        "telegram_command_message_id",
-        "telegram_message_id",
-        "update_id",
-        "message_id",
-        "message_date",
-        "chat_id",
-        "chat_type",
-        "user_id",
-        "text",
-        "command_prefix",
-        "command_payload",
-        "command_id",
-        "command_status",
-        "reply_message_id",
-        "processed_at",
-        "process_note",
-        "raw_json",
-        "created_at",
-    ]
-    select_expressions = [
-        source_expr(columns, "telegram_command_message_id"),
-        source_expr(columns, "telegram_message_id"),
-        source_expr(columns, "update_id"),
-        source_expr(columns, "message_id", default="0"),
-        source_expr(columns, "message_date"),
-        source_expr(columns, "chat_id", default="''"),
-        source_expr(columns, "chat_type"),
-        source_expr(columns, "user_id"),
-        source_expr(columns, "text"),
-        source_expr(columns, "command_prefix", default="''"),
-        source_expr(columns, "command_payload"),
-        source_expr(columns, "command_id"),
-        source_expr(columns, "command_status", default="0"),
-        source_expr(columns, "reply_message_id"),
-        source_expr(columns, "processed_at"),
-        source_expr(columns, "process_note"),
-        source_expr(columns, "raw_json", default="'{}'"),
-        source_expr(columns, "created_at", default="strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"),
-    ]
-    conn.execute(
-        f"""
-        INSERT INTO telegram_command_messages_new ({", ".join(insert_columns)})
-        SELECT {", ".join(select_expressions)}
-        FROM telegram_command_messages;
-        """
-    )
-    conn.executescript(
-        """
-        DROP TABLE telegram_command_messages;
-        ALTER TABLE telegram_command_messages_new RENAME TO telegram_command_messages;
-
-        CREATE INDEX IF NOT EXISTS ix_telegram_command_messages_update_id
-            ON telegram_command_messages (update_id);
-
-        CREATE INDEX IF NOT EXISTS ix_telegram_command_messages_chat_date
-            ON telegram_command_messages (chat_id, message_date DESC);
-
-        CREATE INDEX IF NOT EXISTS ix_telegram_command_messages_user_date
-            ON telegram_command_messages (user_id, message_date DESC);
-
-        CREATE INDEX IF NOT EXISTS ix_telegram_command_messages_prefix_date
-            ON telegram_command_messages (command_prefix, message_date DESC);
-
-        CREATE INDEX IF NOT EXISTS ix_telegram_command_messages_status_date
-            ON telegram_command_messages (command_status, message_date ASC);
-
-        CREATE INDEX IF NOT EXISTS ix_telegram_command_messages_command_id
-            ON telegram_command_messages (command_id);
-        """
-    )
+    missing = sorted(required_columns - columns)
+    if missing:
+        raise _not_as_built("telegram_command_messages", "the columns " + ", ".join(missing))
+    if not any(row["table"] == "telegram_messages" for row in fk_rows):
+        raise _not_as_built("telegram_command_messages", "its foreign key telegram_message_id -> telegram_messages")
 
 
 def source_expr(columns: set[str], *candidates: str, default: str = "NULL") -> str:
@@ -1057,3 +791,446 @@ def _redacted_raw_json(raw: Any, replacement: str) -> str:
         return node
 
     return json.dumps(scrub(payload), ensure_ascii=False)
+
+
+# --------------------------------------------------------------------------- #
+# MCP users and every MCP request (schema 8, 2.3.0.1 - audits/20261217_plan_mcp_users_levels_grants.md 2.4, 2.5);
+# the node's registration with dbabrain.dev (schema 9, 2.3 - the same plan, 0b.15)
+# --------------------------------------------------------------------------- #
+#: The operator, 2026-12-17: *each time dbabrain receives an MCP request it must store the whole request ... after it
+#: runs, store its result too; each request with a primary key entirely its own, a foreign key to the users table* -
+#: and *never delete: these requests are much needed*. Nothing in dbabrain deletes from these eight tables (held by
+#: tests/db/test_the_mcp_users_table.py); a user or role taken away is a soft delete, a tie undone keeps its row.
+#:
+#: ``mcp_requests.job_run_id`` has no foreign key on purpose: a ``job_runs`` row ages into ``job_runs_history``
+#: (``store_keys`` says why no ``job_run_id`` of the store carries one - the key would stop the archive sweep).
+#:
+#: A key's stated end may not lie beyond its issue plus its lifetime. PostgreSQL and SQLite say that in different
+#: words (a ``timestamptz`` against SQLite's UTC text), so the CHECK is the one place this script differs per backend:
+#: :func:`mcp_schema_sql` puts the right one in. SQLite's reads the two moments as Julian days, a float: it holds the
+#: line to within a millisecond; ``db.mcp_requests.key_seen`` holds it exactly before any key is written.
+MCP_SCHEMA_SQL = """
+-- This dbabrain's node_id (the operator, 2026-12-17: *one node_id, shared by the master and the worker*): one row, made
+-- once by whichever process asks first; the master and the worker share this store, so they share the id - nothing
+-- copies it. dbabrain.dev binds it to the node token at `mcp register`, so a copy of the store impersonates nobody.
+CREATE TABLE IF NOT EXISTS mcp_node_identity
+(
+    one_row INTEGER NOT NULL PRIMARY KEY CHECK (one_row = 1),
+    node_id VARCHAR(36) NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL,
+    created_on_host VARCHAR(4000) NOT NULL
+);
+
+-- What this node holds from dbabrain.dev (schema 9, 2.3 - the operator, 2026-12-17: *one place, not two*): the node
+-- token, the linked account, the server record (dbabrain.dev's signed address), the registration certificate, the
+-- signed status and the contact window N - until then five refs of the secret FILE while the node_id was here. A table
+-- of its own rather than columns of mcp_node_identity: that row is made once and never changes, and these are sealed
+-- with the store's passphrase, so a passphrase change copies them into a new row and retires the old one, as it does
+-- repository_keys and backup_certificates (db.envelope_generations) - one ACTIVE row per node_id, the retired ones
+-- kept. ONE envelope holds all six: one key derivation per read (the gate reads it at every premium call), and
+-- state_version - raised by each write, written only over the version it read - keeps two writers (the scheduler's
+-- status, the admin's register) from losing one another's change.
+CREATE TABLE IF NOT EXISTS mcp_node_registration
+(
+    registration_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    node_id VARCHAR(36) NOT NULL,
+    state_envelope JSON NOT NULL,
+    state_version INTEGER NOT NULL CHECK (state_version >= 1),
+    created_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL,
+    retired_at TIMESTAMPTZ NULL,
+    replaced_by INTEGER NULL,
+    retired_reason VARCHAR(4000) NULL,
+    CONSTRAINT fk_mcp_node_registration_node FOREIGN KEY (node_id) REFERENCES mcp_node_identity (node_id),
+    CONSTRAINT fk_mcp_node_registration_replaced_by FOREIGN KEY (replaced_by)
+        REFERENCES mcp_node_registration (registration_id),
+    CHECK (json_valid(state_envelope)),
+    CHECK ((retired_at IS NULL) = (retired_reason IS NULL))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_mcp_node_registration_active
+    ON mcp_node_registration (node_id) WHERE retired_at IS NULL;
+
+-- Schema 11 (2.4.0.1, layer 2 - the operator, 2026-12-18: *every registered node gets its data key*, wrapped with
+-- age). The node's data identity: an age X25519 key pair made once by `mcp register`, shared by the master and the
+-- worker through this store, kept across a relink. dbabrain.dev wraps each certificate's data key to its recipient;
+-- only this identity opens it. Its private half is sealed with the store's passphrase as mcp_node_registration's
+-- envelope is, so a passphrase change re-seals it into a new row and retires the old (db.envelope_generations).
+-- Tables of their own: db.node_certificate refuses a field it does not know, so a new field in its envelope would
+-- stop an older node that shares the store.
+CREATE TABLE IF NOT EXISTS mcp_node_data_identity
+(
+    identity_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    node_id VARCHAR(36) NOT NULL,
+    recipient VARCHAR(62) NOT NULL CHECK (length(recipient) = 62 AND recipient LIKE 'age1%'),
+    identity_envelope JSON NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    retired_at TIMESTAMPTZ NULL,
+    replaced_by INTEGER NULL,
+    retired_reason VARCHAR(4000) NULL,
+    CONSTRAINT fk_mcp_node_data_identity_node FOREIGN KEY (node_id) REFERENCES mcp_node_identity (node_id),
+    CONSTRAINT fk_mcp_node_data_identity_replaced_by FOREIGN KEY (replaced_by)
+        REFERENCES mcp_node_data_identity (identity_id),
+    CHECK (json_valid(identity_envelope)),
+    CHECK ((retired_at IS NULL) = (retired_reason IS NULL))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_mcp_node_data_identity_active
+    ON mcp_node_data_identity (node_id) WHERE retired_at IS NULL;
+
+-- The keyring (schema 11): every data key a certificate handed this node, by its dkid, with the certificate as received
+-- - its own proof: dbabrain.dev's signature over the dkid, the recipient and the wrapped key. The key itself is only
+-- ever in that certificate, wrapped to the identity above; it is opened in a process's memory and never written.
+-- Never deleted: a key from before a rotation or a relink still verifies what it signed.
+CREATE TABLE IF NOT EXISTS mcp_node_data_keys
+(
+    dkid VARCHAR(16) NOT NULL PRIMARY KEY CHECK (length(dkid) = 16),
+    node_id VARCHAR(36) NOT NULL,
+    cert_id VARCHAR(36) NOT NULL UNIQUE,
+    certificate TEXT NOT NULL,
+    recipient VARCHAR(62) NOT NULL CHECK (length(recipient) = 62 AND recipient LIKE 'age1%'),
+    received_at TIMESTAMPTZ NOT NULL,
+    CONSTRAINT fk_mcp_node_data_keys_node FOREIGN KEY (node_id) REFERENCES mcp_node_identity (node_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_mcp_node_data_keys_node
+    ON mcp_node_data_keys (node_id, received_at);
+
+-- What dbabrain.dev recorded of this node's builds (schema 11, 2.4.0.1, layer 3 - the operator, 2026-12-18: *record
+-- the build only*): its answer to a status ask that stated the build this process runs - release, changed (and the
+-- files that differ), unknown_version, or no verdict and why - as received. A row when the answer changes, not one per
+-- ask. Nothing is decided by it: `node-status` and `mcp register` say it.
+CREATE TABLE IF NOT EXISTS mcp_node_builds
+(
+    build_record_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    node_id VARCHAR(36) NOT NULL,
+    cert_id VARCHAR(36) NULL,
+    build_digest VARCHAR(64) NOT NULL CHECK (length(build_digest) = 64),
+    stated_version VARCHAR(40) NOT NULL,
+    state VARCHAR(20) NULL CHECK (state IS NULL OR state IN ('release', 'changed', 'unknown_version')),
+    why TEXT NULL,
+    answer_json JSON NOT NULL,
+    received_at TIMESTAMPTZ NOT NULL,
+    CONSTRAINT fk_mcp_node_builds_node FOREIGN KEY (node_id) REFERENCES mcp_node_identity (node_id),
+    CHECK (json_valid(answer_json)),
+    CHECK (state IS NOT NULL OR why IS NOT NULL)
+);
+
+CREATE INDEX IF NOT EXISTS ix_mcp_node_builds_node
+    ON mcp_node_builds (node_id, build_digest, received_at);
+
+-- The users and roles live here, not in a file (the operator, 2026-12-17): written only by the admin's commands,
+-- each write with its mcp_user_changes row. A role or user taken away is soft-deleted.
+CREATE TABLE IF NOT EXISTS mcp_roles
+(
+    role_id VARCHAR(4000) NOT NULL PRIMARY KEY,
+    grants_json JSON NOT NULL,
+    note TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL,
+    deleted_at TIMESTAMPTZ NULL,
+    CHECK (json_valid(grants_json))
+);
+
+-- A user's email is not here: it is the user's live tie in mcp_user_accounts.
+CREATE TABLE IF NOT EXISTS mcp_users
+(
+    user_id VARCHAR(4000) NOT NULL PRIMARY KEY,
+    level INTEGER NOT NULL CHECK (level >= 0),
+    roles_json JSON NOT NULL,
+    grants_json JSON NOT NULL,
+    allowed_apps_json JSON NOT NULL,
+    -- NULL: the node's default lifetime of a tunnel key.
+    tunnel_key_seconds INTEGER NULL CHECK (tunnel_key_seconds IS NULL OR tunnel_key_seconds >= 1),
+    active BOOLEAN NOT NULL,
+    added_by VARCHAR(4000) NOT NULL,
+    note TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL,
+    deleted_at TIMESTAMPTZ NULL,
+    CHECK (json_valid(roles_json)),
+    CHECK (json_valid(grants_json)),
+    CHECK (json_valid(allowed_apps_json))
+);
+
+-- Every change of a user, a role, a tie or an invite, by whom and from what to what - kept for ever. Its row count
+-- only grows, so it is the version the node re-reads the users and roles by.
+CREATE TABLE IF NOT EXISTS mcp_user_changes
+(
+    change_id VARCHAR(36) NOT NULL PRIMARY KEY,
+    changed_at TIMESTAMPTZ NOT NULL,
+    changed_by VARCHAR(4000) NOT NULL,
+    object VARCHAR(4000) NOT NULL CHECK (object IN ('user', 'role', 'tie', 'invite')),
+    object_id VARCHAR(4000) NOT NULL,
+    action VARCHAR(4000) NOT NULL,
+    before_json JSON NULL,
+    after_json JSON NULL,
+    CHECK (json_valid(before_json)),
+    CHECK (json_valid(after_json))
+);
+
+CREATE INDEX IF NOT EXISTS ix_mcp_user_changes_object
+    ON mcp_user_changes (object, object_id, changed_at);
+
+CREATE INDEX IF NOT EXISTS ix_mcp_user_changes_changed_at
+    ON mcp_user_changes (changed_at);
+
+CREATE TABLE IF NOT EXISTS mcp_user_accounts
+(
+    binding_id VARCHAR(36) NOT NULL PRIMARY KEY,
+    user_id VARCHAR(4000) NOT NULL,
+    account VARCHAR(4000) NOT NULL,
+    bound_at TIMESTAMPTZ NOT NULL,
+    unbound_at TIMESTAMPTZ NULL,
+    bound_by VARCHAR(4000) NOT NULL,
+    unbound_by VARCHAR(4000) NULL,
+    CONSTRAINT fk_mcp_user_accounts_user FOREIGN KEY (user_id) REFERENCES mcp_users (user_id),
+    -- What a request's composite key points at: the tie it names is a tie of the user it names.
+    CONSTRAINT uq_mcp_user_accounts_binding_user UNIQUE (binding_id, user_id),
+    CHECK ((unbound_at IS NULL) = (unbound_by IS NULL)),
+    CHECK (unbound_at IS NULL OR unbound_at >= bound_at)
+);
+
+-- One user is tied to one email at a time, and the reverse (the operator, 2026-12-17). Untied and tied again is a
+-- new row; the old one keeps its moments.
+CREATE UNIQUE INDEX IF NOT EXISTS ux_mcp_user_accounts_live_account
+    ON mcp_user_accounts (account) WHERE unbound_at IS NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_mcp_user_accounts_live_user
+    ON mcp_user_accounts (user_id) WHERE unbound_at IS NULL;
+
+-- An email tied by an invite instead of the users file (the operator, 2026-12-17): an admin makes one for a user, a
+-- person opens its URL and signs in at Access with their own email, and the node ties that email. Only the token's
+-- SHA-256 is kept; an invite is redeemed once, and kept for ever.
+CREATE TABLE IF NOT EXISTS mcp_user_invites
+(
+    invite_id VARCHAR(36) NOT NULL PRIMARY KEY,
+    user_id VARCHAR(4000) NOT NULL,
+    token_sha256 VARCHAR(64) NOT NULL CHECK (length(token_sha256) = 64),
+    created_by VARCHAR(4000) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    redeemed_at TIMESTAMPTZ NULL,
+    redeemed_account VARCHAR(4000) NULL,
+    binding_id VARCHAR(36) NULL,
+    revoked_at TIMESTAMPTZ NULL,
+    revoked_by VARCHAR(4000) NULL,
+    CONSTRAINT uq_mcp_user_invites_token UNIQUE (token_sha256),
+    CONSTRAINT fk_mcp_user_invites_user FOREIGN KEY (user_id) REFERENCES mcp_users (user_id),
+    -- The tie it made is a tie of the invite's own user.
+    CONSTRAINT fk_mcp_user_invites_binding FOREIGN KEY (binding_id, user_id)
+        REFERENCES mcp_user_accounts (binding_id, user_id),
+    -- One time: redeemed whole or not at all, and never both redeemed and revoked.
+    CONSTRAINT ck_mcp_user_invites_redeemed CHECK (
+        (redeemed_at IS NULL AND redeemed_account IS NULL AND binding_id IS NULL)
+        OR (redeemed_at IS NOT NULL AND redeemed_account IS NOT NULL AND binding_id IS NOT NULL)),
+    CONSTRAINT ck_mcp_user_invites_revoked CHECK ((revoked_at IS NULL) = (revoked_by IS NULL)),
+    CONSTRAINT ck_mcp_user_invites_once CHECK (redeemed_at IS NULL OR revoked_at IS NULL),
+    CHECK (expires_at > created_at)
+);
+
+CREATE INDEX IF NOT EXISTS ix_mcp_user_invites_user
+    ON mcp_user_invites (user_id, created_at);
+
+-- The apps a tie may call from (2.90.07, ORD 568 - the operator, 2026-12-19: *pin the client_id*): a key is taken only
+-- from an app (OAuth client_id, which dbabrain.dev's Worker assigns at registration and signs into each pass) listed
+-- here for the tie. The first app a tie's keys come from is listed by the node itself; any other app waits for the
+-- admin (`dbabrain mcp client-allow`). The app's name is the one it gave itself - kept to be read, never judged.
+CREATE TABLE IF NOT EXISTS mcp_user_clients
+(
+    binding_id VARCHAR(36) NOT NULL,
+    oauth_client_id VARCHAR(4000) NOT NULL,
+    oauth_client_name VARCHAR(4000) NULL,
+    allowed_at TIMESTAMPTZ NOT NULL,
+    allowed_by VARCHAR(4000) NOT NULL,
+    revoked_at TIMESTAMPTZ NULL,
+    revoked_by VARCHAR(4000) NULL,
+    CONSTRAINT pk_mcp_user_clients PRIMARY KEY (binding_id, oauth_client_id),
+    CONSTRAINT fk_mcp_user_clients_binding FOREIGN KEY (binding_id) REFERENCES mcp_user_accounts (binding_id),
+    CONSTRAINT ck_mcp_user_clients_revoked CHECK ((revoked_at IS NULL) = (revoked_by IS NULL))
+);
+
+CREATE TABLE IF NOT EXISTS mcp_user_keys
+(
+    key_id VARCHAR(4000) NOT NULL PRIMARY KEY,
+    binding_id VARCHAR(36) NOT NULL,
+    oauth_client_id VARCHAR(4000) NOT NULL,
+    issued_at TIMESTAMPTZ NOT NULL,
+    lifetime_seconds INTEGER NOT NULL CHECK (lifetime_seconds >= 1),
+    expires_at TIMESTAMPTZ NOT NULL,
+    first_seen_at TIMESTAMPTZ NOT NULL,
+    ended_at TIMESTAMPTZ NULL,
+    ended_why VARCHAR(4000) NULL,
+    -- Named (2.6.0.3), so its list can grow by the operator's widen-catalog-check: a column CHECK's could not.
+    CONSTRAINT ck_mcp_user_keys_ended_why CHECK (__KEY_END_REASONS__),
+    CONSTRAINT fk_mcp_user_keys_binding FOREIGN KEY (binding_id) REFERENCES mcp_user_accounts (binding_id),
+    CHECK ((ended_at IS NULL) = (ended_why IS NULL)),
+    -- A key the Worker stated longer than the user's lifetime is recorded (its requests name it) and never live.
+    -- COALESCE: with ended_why NULL a bare `ended_why = ...` is NULL, and a NULL CHECK lets every row pass.
+    CONSTRAINT ck_mcp_user_keys_lifetime CHECK (COALESCE(ended_why, '') = 'too_long' OR (__KEY_WITHIN_LIFETIME__))
+);
+
+-- One live key per user and app (2.6a): a new sign-in of one app rotates that app's key only.
+CREATE UNIQUE INDEX IF NOT EXISTS ux_mcp_user_keys_live
+    ON mcp_user_keys (binding_id, oauth_client_id) WHERE ended_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS mcp_requests
+(
+    request_id VARCHAR(36) NOT NULL PRIMARY KEY,
+    user_id VARCHAR(4000) NOT NULL,
+    account VARCHAR(4000) NOT NULL,
+    binding_id VARCHAR(36) NOT NULL,
+    host_name VARCHAR(4000) NOT NULL,
+    received_at TIMESTAMPTZ NOT NULL,
+    pass_issued_at TIMESTAMPTZ NULL,
+    frame_id VARCHAR(4000) NULL,
+    oauth_client_id VARCHAR(4000) NULL,
+    oauth_client_name VARCHAR(4000) NULL,
+    client_ip VARCHAR(4000) NULL,
+    client_country VARCHAR(4000) NULL,
+    client_user_agent VARCHAR(4000) NULL,
+    via VARCHAR(4000) NOT NULL CHECK (via IN ('relay', 'local')),
+    security_level VARCHAR(4000) NOT NULL CHECK (security_level IN ('account', 'signed')),
+    key_id VARCHAR(4000) NULL,
+    tool_sent VARCHAR(4000) NOT NULL,
+    tool VARCHAR(4000) NULL,
+    operation VARCHAR(4000) NULL,
+    command VARCHAR(4000) NULL,
+    server_ids JSON NOT NULL,
+    request_json JSON NOT NULL,
+    verdict VARCHAR(4000) NOT NULL CHECK (verdict IN ('pending', 'allowed') OR verdict LIKE 'refused_%'),
+    verdict_detail VARCHAR(4000) NULL,
+    started_at TIMESTAMPTZ NULL,
+    finished_at TIMESTAMPTZ NULL,
+    duration_ms INTEGER NULL CHECK (duration_ms IS NULL OR duration_ms >= 0),
+    status VARCHAR(4000) NOT NULL
+        CHECK (status IN ('received', 'running', 'done', 'failed', 'refused', 'interrupted')),
+    result_json JSON NULL,
+    result_chars INTEGER NULL CHECK (result_chars IS NULL OR result_chars >= 0),
+    error_text TEXT NULL,
+    job_run_id INTEGER NULL,
+    CONSTRAINT fk_mcp_requests_user FOREIGN KEY (user_id) REFERENCES mcp_users (user_id),
+    CONSTRAINT fk_mcp_requests_binding FOREIGN KEY (binding_id, user_id)
+        REFERENCES mcp_user_accounts (binding_id, user_id),
+    CONSTRAINT fk_mcp_requests_key FOREIGN KEY (key_id) REFERENCES mcp_user_keys (key_id),
+    -- Only the machine's owner over stdio (plan 1.3) comes with no tunnel key.
+    CONSTRAINT ck_mcp_requests_key CHECK (key_id IS NOT NULL OR via = 'local'),
+    -- A refusal is the row's end; only an allowed call runs.
+    CONSTRAINT ck_mcp_requests_refused CHECK ((status = 'refused') = (verdict LIKE 'refused_%')),
+    CONSTRAINT ck_mcp_requests_ran CHECK (status NOT IN ('running', 'done', 'failed') OR verdict = 'allowed'),
+    CHECK (json_valid(server_ids)),
+    CHECK (json_valid(request_json)),
+    CHECK (json_valid(result_json))
+);
+
+CREATE INDEX IF NOT EXISTS ix_mcp_requests_user_received
+    ON mcp_requests (user_id, received_at);
+
+CREATE INDEX IF NOT EXISTS ix_mcp_requests_received
+    ON mcp_requests (received_at);
+
+CREATE INDEX IF NOT EXISTS ix_mcp_requests_not_allowed
+    ON mcp_requests (verdict) WHERE verdict <> 'allowed';
+
+-- relay_request_id (schema 10, dbabrain.dev's DBB_REQUESTS.request_id of a relayed call) is added by
+-- add_relay_request_columns, after this script, to this table and mcp_unknown_account_frames - one definition for a
+-- new store and an old one.
+
+-- A frame id seen twice is a replay made visible, never refused by the store: both requests are kept.
+CREATE INDEX IF NOT EXISTS ix_mcp_requests_frame
+    ON mcp_requests (frame_id);
+
+-- What a restart closes as interrupted: the handful of rows still open.
+CREATE INDEX IF NOT EXISTS ix_mcp_requests_open
+    ON mcp_requests (host_name) WHERE status IN ('received', 'running');
+
+-- A frame whose email belongs to no user: refused before a request exists, so no user and no foreign key.
+CREATE TABLE IF NOT EXISTS mcp_unknown_account_frames
+(
+    frame_key VARCHAR(36) NOT NULL PRIMARY KEY,
+    account VARCHAR(4000) NOT NULL,
+    host_name VARCHAR(4000) NOT NULL,
+    received_at TIMESTAMPTZ NOT NULL,
+    pass_issued_at TIMESTAMPTZ NULL,
+    frame_id VARCHAR(4000) NULL,
+    oauth_client_id VARCHAR(4000) NULL,
+    oauth_client_name VARCHAR(4000) NULL,
+    client_ip VARCHAR(4000) NULL,
+    client_country VARCHAR(4000) NULL,
+    client_user_agent VARCHAR(4000) NULL,
+    request_json JSON NOT NULL,
+    verdict VARCHAR(4000) NOT NULL CHECK (verdict LIKE 'refused_%'),
+    verdict_detail VARCHAR(4000) NULL,
+    CHECK (json_valid(request_json))
+);
+
+CREATE INDEX IF NOT EXISTS ix_mcp_unknown_account_frames_received
+    ON mcp_unknown_account_frames (received_at);
+
+CREATE INDEX IF NOT EXISTS ix_mcp_unknown_account_frames_account
+    ON mcp_unknown_account_frames (account, received_at);
+"""
+
+#: Why a tunnel key ended (``mcp_user_keys.ended_why``). ``before_tie`` (2.6.0.3): issued before the tie it would open
+#: was made - recorded ended at its first sight, never live (``mcp_requests.key_seen``).
+KEY_END_REASONS = ("expired", "rotated", "revoked", "too_long", "before_tie")
+
+#: The store's list CHECKs by a name of ours, ``(table, column, allowed)`` - ``ck_<table>_<column>``, held and widened as
+#: the backup catalog's (:data:`dbabrain.db.backup_catalog.WIDENED_CHECKS`): a PostgreSQL store still holding the column
+#: CHECK ``<table>_<column>_check`` stops the start, and ``db widen-catalog-check --name <it> --apply`` replaces it in one
+#: transaction (``deploy-code`` reads it first as a store step). 2.6.0.3: ``mcp_user_keys.ended_why`` takes ``before_tie``.
+#: A SQLite store made before keeps its column CHECK and refuses such a key by that constraint's name: the call is
+#: refused, the key unrecorded.
+STORE_WIDENED_CHECKS = (("mcp_user_keys", "ended_why", KEY_END_REASONS),)
+
+#: The tables :data:`MCP_SCHEMA_SQL` makes, parents first.
+MCP_TABLES = ("mcp_node_identity", "mcp_node_registration", "mcp_node_data_identity", "mcp_node_data_keys",
+              "mcp_node_builds", "mcp_roles", "mcp_users", "mcp_user_changes", "mcp_user_accounts",
+              "mcp_user_invites", "mcp_user_clients", "mcp_user_keys", "mcp_requests", "mcp_unknown_account_frames")
+
+#: "The stated end is within issue + lifetime", in each backend's words (see :data:`MCP_SCHEMA_SQL`).
+_KEY_WITHIN_LIFETIME = {
+    "postgresql": "extract(epoch FROM expires_at) <= extract(epoch FROM issued_at) + lifetime_seconds",
+    "sqlite": "(julianday(expires_at) - julianday(issued_at)) * 86400.0 <= lifetime_seconds + 0.001",
+}
+
+
+#: Schema 10 (2.3, oracle/0005 - the operator, 2026-12-17: *store both ids in both places*): dbabrain.dev's request id of
+#: a relayed call, from the verified pass (``lib.frame_pass``), on the node's two rows of a frame. Added to a store that
+#: has the tables - ALTER TABLE ... ADD COLUMN, nullable, on SQLite and PostgreSQL alike; nothing is rebuilt or copied,
+#: every row before keeps NULL - and made the same way on a new store, so the column has one definition. NULL is also a
+#: local call's (stdio): it came through no dbabrain.dev request. dbabrain.dev keeps the other way round: the frame's id
+#: and the node's ``request_id`` on its ``DBB_REQUESTS`` row.
+RELAY_REQUEST_COLUMNS = (
+    ("mcp_requests", "relay_request_id",
+     "relay_request_id VARCHAR(36) NULL CHECK (relay_request_id IS NULL OR length(relay_request_id) = 36)"),
+    ("mcp_unknown_account_frames", "relay_request_id",
+     "relay_request_id VARCHAR(36) NULL CHECK (relay_request_id IS NULL OR length(relay_request_id) = 36)"),
+)
+
+#: Built after the column, so it is never asked of a store that does not have it yet.
+RELAY_REQUEST_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS ix_mcp_requests_relay_request ON mcp_requests (relay_request_id);",
+    "CREATE INDEX IF NOT EXISTS ix_mcp_unknown_account_frames_relay_request "
+    "ON mcp_unknown_account_frames (relay_request_id);",
+)
+
+
+def add_relay_request_columns(conn) -> None:
+    """:data:`RELAY_REQUEST_COLUMNS` and their indexes, on a store whose MCP tables are made - only what is missing."""
+    for table, column, column_sql in RELAY_REQUEST_COLUMNS:
+        ensure_sqlite_column(conn, table_name=table, column_name=column, column_sql=column_sql)
+    for statement in RELAY_REQUEST_INDEXES:
+        conn.execute(statement)
+
+
+def mcp_schema_sql(backend: str) -> str:
+    """:data:`MCP_SCHEMA_SQL` for ``backend`` (``postgresql`` or ``sqlite``)."""
+    try:
+        check = _KEY_WITHIN_LIFETIME[str(backend)]
+    except KeyError:
+        raise ValueError(f"no MCP schema for the store backend {backend!r}") from None
+    from dbabrain.lib.integrity import check_list
+
+    return (MCP_SCHEMA_SQL.replace("__KEY_WITHIN_LIFETIME__", check)
+            .replace("__KEY_END_REASONS__", check_list("ended_why", KEY_END_REASONS)))

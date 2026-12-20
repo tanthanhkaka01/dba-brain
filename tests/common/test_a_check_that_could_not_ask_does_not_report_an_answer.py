@@ -13,7 +13,7 @@ is what the workflow counts; **the word is what a person reads**, in the summary
 message, and it said the cluster was accepting connections.
 
 The other two engines were checked at the same time and are honest already: SQL Server raises when
-it cannot connect, so no row is invented; Oracle falls back to ``UNKNOWN`` when no open mode was
+it cannot connect, so no row is invented; Oracle's state is null (it was ``UNKNOWN`` until 2.2) when no open mode was
 matched. Only PostgreSQL had a default that read as good news.
 """
 
@@ -22,6 +22,7 @@ from __future__ import annotations
 import pytest
 
 from dbabrain.common import verifyrestore
+from tests.conftest import ORACLE_MOUNTED, ORACLE_OPEN
 
 
 def _run(monkeypatch, *, stdout: str, exit_code: int) -> dict:
@@ -32,7 +33,7 @@ def _run(monkeypatch, *, stdout: str, exit_code: int) -> dict:
 
 def test_a_cluster_that_answered_is_accepting(monkeypatch):
     """The live store, as measured: not in recovery, four databases."""
-    answer = _run(monkeypatch, stdout="f\n4\n", exit_code=0)
+    answer = _run(monkeypatch, stdout="{\"in_recovery\" : false, \"replay_paused\" : false, \"databases\" : 4}\n4\n", exit_code=0)
 
     row = answer["databases"][0]
     assert row["ok"] is True
@@ -40,7 +41,7 @@ def test_a_cluster_that_answered_is_accepting(monkeypatch):
 
 
 def test_a_cluster_still_in_recovery_is_not_usable_and_says_which(monkeypatch):
-    answer = _run(monkeypatch, stdout="t\n4\n", exit_code=0)
+    answer = _run(monkeypatch, stdout="{\"in_recovery\" : true, \"replay_paused\" : false, \"databases\" : 4}\n4\n", exit_code=0)
 
     row = answer["databases"][0]
     assert row["ok"] is False
@@ -78,11 +79,17 @@ def test_silence_is_reported_as_silence_rather_than_as_an_empty_detail(monkeypat
     assert row["detail"] == "exit code 1, no output"
 
 
-@pytest.mark.parametrize("stdout", ["t", "true", "T\n4"])
-def test_recovery_is_read_only_from_a_command_that_worked(monkeypatch, stdout):
-    """A failed command whose output happens to start with `t` must not be read as a state either."""
+def test_recovery_is_read_only_from_a_command_that_worked(monkeypatch):
+    """A failed command must not be read as a state, even when its output carries the word."""
+    stdout = "{\"in_recovery\" : true, \"replay_paused\" : false, \"databases\" : 4}\n4"
     assert _run(monkeypatch, stdout=stdout, exit_code=1)["databases"][0]["state"] == "NO ANSWER"
     assert _run(monkeypatch, stdout=stdout, exit_code=0)["databases"][0]["state"] == "IN RECOVERY"
+
+
+@pytest.mark.parametrize("stdout", ["t", "true", "T\n4", "f"])
+def test_a_bare_letter_is_no_state(monkeypatch, stdout):
+    """Until 2.2 (1.614) a first letter decided the state; only the query's own word does now."""
+    assert _run(monkeypatch, stdout=stdout, exit_code=0)["databases"][0]["state"] == "NO ANSWER"
 
 
 # --------------------------------------------------------------------------- #
@@ -96,7 +103,7 @@ def _oracle(monkeypatch, *, stdout: str, exit_code: int, stderr: str = "", **ove
 
 
 def test_an_open_oracle_database_answers(monkeypatch):
-    row = _oracle(monkeypatch, stdout="READ WRITE 1", exit_code=0)["databases"][0]
+    row = _oracle(monkeypatch, stdout=ORACLE_OPEN, exit_code=0)["databases"][0]
 
     assert row["ok"] is True
     assert row["state"] == "READ WRITE"
@@ -104,10 +111,17 @@ def test_an_open_oracle_database_answers(monkeypatch):
 
 def test_a_mounted_oracle_database_is_the_trap_and_is_caught(monkeypatch):
     """RMAN finished, the instance is up, and the database is not open."""
-    row = _oracle(monkeypatch, stdout="MOUNTED", exit_code=0)["databases"][0]
+    row = _oracle(monkeypatch, stdout=ORACLE_MOUNTED, exit_code=0)["databases"][0]
 
     assert row["ok"] is False
     assert row["state"] == "MOUNTED"
+
+
+def test_the_words_read_write_in_other_output_are_no_state(monkeypatch):
+    # 2.2, 1.615: open_mode was found by searching the text, so any output holding "READ WRITE" answered for it.
+    row = _oracle(monkeypatch, stdout="SP2-0310: unable to open file - tablespace READ WRITE\n", exit_code=0)["databases"][0]
+
+    assert row["ok"] is False and row["state"] is None
 
 
 def test_an_sid_that_is_not_there_is_reported_with_oracle_s_own_error(monkeypatch):
@@ -129,7 +143,8 @@ def test_a_container_that_cannot_be_reached_says_why(monkeypatch):
                   )["databases"][0]
 
     assert row["ok"] is False
-    assert row["state"] == "UNKNOWN"
+    # No state read is null, not a word standing for one (2.2, 1.615).
+    assert row["state"] is None and row["oracle_state"] == {"instance": None, "database": None}
     assert "No such container" in row["detail"]
 
 
@@ -148,3 +163,20 @@ def test_postgres_reports_its_stderr_too(monkeypatch):
 
     assert row["state"] == "NO ANSWER"
     assert "No such container" in row["detail"]
+
+
+@pytest.mark.parametrize("stdout, state, ok", [("{\"in_recovery\" : true, \"replay_paused\" : false, \"databases\" : 4}\n4\n", "IN RECOVERY", False),
+                                               ("{\"in_recovery\" : false, \"replay_paused\" : false, \"databases\" : 4}\n4\n", "ACCEPTING", True)])
+def test_a_warning_on_connecting_does_not_decide_the_state(monkeypatch, stdout, state, ok):
+    # 100.115's store restored onto Ubuntu 24.04 warned on every connection of a collation version mismatch
+    # (2026-12-15; 2.2, 1.614). Read off merged output, the warning came first: a bare `t` after it read as
+    # ACCEPTING. The state is now the query's own word, whatever the server warns.
+    monkeypatch.setattr(verifyrestore, "run", lambda host, command, timeout: {
+        "stdout": stdout, "exit_code": 0,
+        "stderr": 'WARNING:  database "postgres" has a collation version mismatch\n'})
+    answer = verifyrestore.verify({"timeout_seconds": 300, "db_type": "postgresql", "host": {}, "database": "db_ops"})
+
+    row = answer["databases"][0]
+    assert (row["state"], row["ok"]) == (state, ok)
+
+

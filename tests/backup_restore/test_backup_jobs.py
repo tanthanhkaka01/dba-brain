@@ -9,14 +9,14 @@ from dbabrain.backup_restore.backup import (
     select_due_backup_jobs,
 )
 from dbabrain.lib.time_window import TimeWindow
-from conftest import shipped_config
+from conftest import shipped_config, whole
 
 
 def _config(tmp_path, jobs=None, *, active=True):
     payload = {
         "backup_restore": {
             "backups": [
-                {
+                whole("backup_entry", {
                     "backup_id": "ORA_PRIMARY",
                     "active": active,
                     "db_type": "oracle",
@@ -24,20 +24,20 @@ def _config(tmp_path, jobs=None, *, active=True):
                     "backup_dir": "/opt/oracle/backup/dbops",
                     # One window per file type, on the entry (1.232; one place since 1.518).
                     "cleanup_retention": {"RMAN_L0": 1209600, "ARCHIVELOG": 604800, "default": 1209600},
-                    "jobs": jobs
-                    or [
-                        {
-                            "job": "database",
-                            "script": "assets/backup/oracle/oracle_rman_database.sh",
-                            "time_window": {"repeat_interval": 86400, "timeout": 7200},
-                        },
-                        {
-                            "job": "archivelog",
-                            "script": "assets/backup/oracle/oracle_rman_archivelog.sh",
-                            "time_window": {"repeat_interval": 900, "timeout": 1800},
-                        },
-                    ],
-                }
+                    "jobs": [whole("backup_job", job) for job in jobs
+                             or [
+                                 {
+                                     "job": "database",
+                                     "script": "assets/backup/oracle/oracle_rman_database.sh",
+                                     "time_window": {"repeat_interval": 86400, "timeout": 7200},
+                                 },
+                                 {
+                                     "job": "archivelog",
+                                     "script": "assets/backup/oracle/oracle_rman_archivelog.sh",
+                                     "time_window": {"repeat_interval": 900, "timeout": 1800},
+                                 },
+                             ]],
+                })
             ]
         }
     }
@@ -88,13 +88,24 @@ def test_load_backup_jobs_entry_active_false_disables_every_job(tmp_path):
     assert jobs and all(not item.active for item in jobs)
 
 
+@pytest.mark.parametrize("word", ["false", "no", "0", "off"])
+def test_an_entry_switched_off_in_a_word_runs_nothing(tmp_path, word):
+    # 2.2, 1.617: bool("false") is True - an entry written "active": "false" ran every job. It was then read
+    # as off; since P4 the entry's model takes only true or false, so the worded one is left out, by name.
+    jobs = load_backup_jobs(_config(tmp_path, active=word))
+
+    assert list(jobs) == []
+    [refused] = jobs.refused
+    assert refused["backup_id"] == "ORA_PRIMARY" and "active: Input should be a valid boolean" in refused["reason"]
+
+
 def test_load_backup_jobs_rejects_duplicate_job_names(tmp_path):
     duplicate = [
         {"job": "database", "script": "a.sh", "time_window": {"repeat_interval": 60}},
         {"job": "database", "script": "b.sh", "time_window": {"repeat_interval": 60}},
     ]
     with pytest.raises(ValueError, match="Duplicate backup job"):
-        load_backup_jobs(_config(tmp_path, duplicate))
+        load_backup_jobs(_config(tmp_path, duplicate), strict=True)
 
 
 def test_load_backup_jobs_requires_backup_dir(tmp_path):
@@ -113,7 +124,7 @@ def test_load_backup_jobs_requires_backup_dir(tmp_path):
     path.write_text(json.dumps(payload), encoding="utf-8")
 
     with pytest.raises(ValueError, match="requires backup_dir"):
-        load_backup_jobs(path)
+        load_backup_jobs(path, strict=True)
 
 
 def test_a_config_without_backups_falls_back_to_the_canonical_file(tmp_path, monkeypatch):
@@ -127,14 +138,14 @@ def test_a_config_without_backups_falls_back_to_the_canonical_file(tmp_path, mon
             {
                 "backup_restore": {
                     "backups": [
-                        {
+                        whole("backup_entry", {
                             "backup_id": "FROM_CANONICAL",
                             "server_id": "S1",
                             "backup_dir": "/backup",
                             "cleanup_retention": 1209600,
-                            "jobs": [{"job": "database", "script": "a.sh",
-                                      "time_window": {"repeat_interval": 60}}],
-                        }
+                            "jobs": [whole("backup_job", {"job": "database", "script": "a.sh",
+                                                          "time_window": {"repeat_interval": 60}})],
+                        })
                     ]
                 }
             }
@@ -417,8 +428,12 @@ def test_every_engine_script_job_states_its_level_and_its_days():
             assert len(minutes) == len(set(minutes)), f"{backup_id} overlaps its minute windows"
             continue
 
-        for job in entry_jobs:
-            assert job.time_window.from_hour == 1 and job.time_window.to_hour == 5, job.label
+        # The nightly split: every level of the entry in one window of the night - which hours is the
+        # entry's own word (rac01 runs 01-03), not this test's.
+        hours = {(job.time_window.from_hour, job.time_window.to_hour) for job in entry_jobs}
+        assert len(hours) == 1, f"{backup_id} runs its levels in different windows: {sorted(hours)}"
+        [(from_hour, to_hour)] = hours
+        assert from_hour is not None and to_hour is not None and from_hour < to_hour, backup_id
         # Together they must cover all seven days exactly once: a gap is a day with no backup, and
         # an overlap is two levels racing for the same night.
         covered = [day for job in entry_jobs for day in job.time_window.weekdays]

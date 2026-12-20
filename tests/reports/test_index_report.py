@@ -38,7 +38,7 @@ def _collect(rows, monkeypatch):
         def __init__(self, *_a, **_k):
             pass
 
-        def fetch_health_metrics(self, **_k):
+        def fetch_newest_collections(self, **_k):
             return rows
 
     monkeypatch.setattr(ir, "MetricStore", _Store)
@@ -525,3 +525,14 @@ def test_the_banner_renders_as_a_banner_not_a_paragraph(tmp_path, monkeypatch):
     assert page.index('class="banner"') < page.index("<table>")
     # `## ` must not be mistaken for the `### ` section headings
     assert "<h3>Usage counters" not in page
+
+
+def test_the_picker_lists_the_servers_in_the_order_the_server_metrics_page_does():
+    """ORD 559 (2026-12-16): this picker sorted by name, the server metrics page's by the inventory's order
+    (server_order, then server_id) - one estate listed two ways on two pages. It follows the inventory's order;
+    a server the order does not name comes after it, by name."""
+    entry = {"totals": {"indexes_total": 1}, "databases": [], "disabled": [], "droppable": [], "fragmented": []}
+    servers = {name: dict(entry, server_id=name) for name in ("ACME-A", "ACME-B", "ACME-C", "ACME-D")}
+    order = ["ACME-C", "acme-a", "ACME-X"]
+    assert [peer["server_id"] for peer in ir.build_peer_links(servers, order)] == ["ACME-C", "ACME-A", "ACME-B", "ACME-D"]
+    assert [peer["server_id"] for peer in ir.build_peer_links(servers)] == ["ACME-A", "ACME-B", "ACME-C", "ACME-D"]

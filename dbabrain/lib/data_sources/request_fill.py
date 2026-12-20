@@ -17,6 +17,7 @@ The requests it builds carry passwords, so they go to ``common.cli`` on stdin, w
 
 from __future__ import annotations
 
+from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib import errors
 import json
 from pathlib import Path
@@ -208,7 +209,7 @@ def maintenance_policy(server_id: str, *, data_dir: str | Path | None = None) ->
     if not path.exists():
         return {}
     try:
-        raw = json.loads(path.read_bytes().decode("utf-8-sig"))
+        raw = load_json_file(path)
     except (OSError, ValueError) as exc:
         raise RequestFillError(f"{path} is not readable JSON: {exc}") from exc
     block = raw.get("maintenance_policy", raw) if isinstance(raw, dict) else {}
@@ -227,7 +228,7 @@ def operation_rules(operation: str, *, data_dir: str | Path | None = None) -> di
     own = _resolve_data_dir(data_dir) / EMERGENCY_OPERATIONS_FILE
     source = own if own.exists() else PACKAGED_CATALOGUE / EMERGENCY_OPERATIONS_FILE
     try:
-        document = json.loads(source.read_bytes().decode("utf-8-sig"))
+        document = load_json_file(source)
     except (OSError, ValueError):
         return dict(confirmation_ladder.STRICTEST)
     return confirmation_ladder.operation_rules(document, operation)

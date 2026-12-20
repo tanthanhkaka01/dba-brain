@@ -135,3 +135,25 @@ def test_the_imported_helper_is_not_shadowed() -> None:
         "for the whole function and raises UnboundLocalError at the call:\n  "
         + "\n  ".join(shadowed)
     )
+
+
+def test_a_word_value_or_a_word_unit_is_not_glued_to_the_other() -> None:
+    """ORD 535 P12 (2026-12-15): `UNREACHABLEobjects`, `15errors_24h`, `Nonehours` - a short unit stays against its number."""
+    assert metrics_cli._value_with_unit("UNREACHABLE", "objects") == "UNREACHABLE objects"
+    assert metrics_cli._value_with_unit("15", "errors_24h") == "15 errors_24h"
+    assert metrics_cli._value_with_unit("8574", "hours") == "8574h"
+    assert metrics_cli._value_with_unit("92.17", "pct") == "92.17%"
+    rows = [_Row("T1", "BACKUP_AGE", "WARNING", metric_item="Export", metric_value="None", metric_unit="hours",
+                 message="No full or differential backup found for database Export.")]
+    text = metrics_cli._format_daily_summary(rows, run_id=1, limit=20, latest=True)
+    assert "Nonehours" not in text and "No full or differential backup" in text
+
+
+def test_the_ok_line_counts_results_and_metrics_apart_and_a_cut_says_how_to_see_the_rest() -> None:
+    """ORD 535 P11, P12: "794 metrics OK" counted rows; "... 3 more" did not say how to see them."""
+    rows = [_Row("T1", "DATABASE_STATUS", "OK", metric_item=f"db{n}") for n in range(5)]
+    rows += [_Row("T1", "BACKUP_AGE", "WARNING", metric_item=f"db{n}", metric_value=str(n), metric_unit="hours")
+             for n in range(4)]
+    text = metrics_cli._format_daily_summary(rows, run_id=1, limit=2, latest=True)
+    assert "- 5 results OK (1 metrics)" in text
+    assert "- ... 2 more (--limit 4 shows them)" in text

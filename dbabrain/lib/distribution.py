@@ -337,6 +337,8 @@ def private_docs() -> tuple[str, ...]:
 PRIVATE_TESTS: dict[str, str] = {
     "test_legacy_oracle_tool_is_python2_safe.py":
         "checks tools/python32_legacy, a Win32 Python 2.7 payload that never ships",
+    "test_the_master_compares_each_stated_build_with_pypi.py":
+        "checks connector/compare_builds.py, dbabrain.dev's operator tool - connector never ships",
 }
 
 
@@ -356,4 +358,4 @@ PRIVATE_TESTS: dict[str, str] = {
 #: version is immutable** — it cannot be re-uploaded after deletion, so the mistake is permanent.
 #: The public tree starts where a first release starts.
 PUBLIC_DISTRIBUTION_NAME = "dbabrain"
-PUBLIC_VERSION = "2.1.0"
+PUBLIC_VERSION = "2.6.0"

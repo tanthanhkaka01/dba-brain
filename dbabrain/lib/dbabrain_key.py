@@ -1,4 +1,13 @@
-"""A dbabrain key, read offline - and the one answer to "may this feature run" (1.0.0, plan K2).
+"""A dbabrain key, read offline - what links a node to dbabrain.dev the first time (1.0.0, plan K2; 2.3).
+
+**Since 2.3 the key opens no premium feature** (the operator, 2026-12-17, plan
+``audits/20261217_plan_mcp_users_levels_grants.md`` 0b item 10: *the node's key, with the admin email, is the key
+that runs the premium features*; *a node not registered does not run them at all*). Reports, backup / restore, SRE,
+the MCP tools that change something and the assistant are decided by the node's registration certificate
+(``lib.node_registration.may_run``, read by ``db.node_certificate.gate_here``) - whatever key the node holds. The key
+stays what links a node to dbabrain.dev (``dbabrain mcp connect``, :func:`link_gate_here`, :data:`LINK_FEATURE`):
+the node must be linked before its admin can register it. What follows is the key's rule as 1.0.0 wrote it; where it
+says "a gated feature", read "linking" since 2.3.
 
 The operator, 2026-11-21 (translated): *dbabrain needs the email verified through dbabrain.dev and a
 key issued for a term; when it ends a new key is fetched* - and *without a key dbabrain still does
@@ -13,6 +22,10 @@ sides are tested against ``tests/fixtures/dbabrain_key_vector.json``)::
 dbabrain ships the public half of the signing key (:data:`SIGNING_PUBLIC_KEYS`), so the signature
 and the term are checked here with no network: a node off the internet still knows its key.
 
+Since 2.3 the payload carries ``srv`` - the https origin of the dbabrain.dev that signed it (the operator,
+2026-12-17: *dbabrain.dev's address is a signed record, not a constant*). Linking goes there and nowhere else
+(:func:`link_server`); a key without it was issued before and links nothing - a new key is asked for.
+
 The rules, pure:
 
 * **no key, or not one dbabrain.dev signed** - a gated feature (:data:`FEATURES`) does not run; it
@@ -22,11 +35,10 @@ The rules, pure:
   end (:data:`WARN_DAYS`, the last day CRITICAL) - only the steps shorter than the key's own term, so a
   14-day key is not warned on the day it is issued (the operator, 2026-11-21, after the worker's first
   hour on 1.0.0: its new key warned at once);
-* **a grace of 3 days after it** (:data:`GRACE_DAYS`): gated features still run, CRITICAL every day;
-* **after the grace: new work stops, the existing never breaks** - a restore that was asked for still
-  runs (``new_work=False``), nothing already backed up becomes unreadable;
-* **revoked**, learnt at the daily online check: as after the grace. A check that failed (no network,
-  dbabrain.dev down) is not a revocation - the offline answer stands.
+* **no grace** (the operator, 2026-12-17: *everything must be exact: no exceptions, no fallback*): from the end of
+  its term the link is refused - until 2.3 a key had three more days, and an asked-for run went on after them;
+* **revoked**, learnt at the daily online check: refused as an ended key. A check that failed (no network,
+  dbabrain.dev down) is not a revocation.
 
 dbabrain is open source: a check here can be removed by whoever runs a modified copy. The signature
 stops forged keys, not patched code; what cannot be patched away is dbabrain.dev's own check of the
@@ -43,19 +55,16 @@ import base64
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
 from dbabrain.lib import errors
 
 PREFIX = "dbbk1"
-#: dbabrain.dev's service: where a key is asked for and checked, and the MCP connector's node link.
-DEFAULT_SERVER = "https://mcp.dbabrain.dev"
 #: The secret-store ref the node keeps its key under - a bearer credential for the AI relay, so
 #: never a file in clear, never in an image, never on an argv.
 KEY_REF = "DBABRAIN_KEY"
-GRACE_DAYS = 3
 #: Days before the end a warning is said - once each; the last one CRITICAL (D1).
 WARN_DAYS = (14, 7, 3, 1)
 
@@ -64,14 +73,28 @@ FEATURES: dict[str, str] = {
     "reports": "the reports and the console's report pages",
     "backup_restore": "backups and restores",
     "sre": "the SRE commands",
-    "mcp": "the MCP server (local and the dbabrain.dev connector)",
+    # 2.2.0 (ORD 535 B6): said "the MCP server (local and the dbabrain.dev connector)", read as every MCP tool -
+    # yet the read-only tools of `mcp serve` answer with no key (1.1.0); the gate holds only these two.
+    # 2.3: the connector's link is the key's own (LINK_FEATURE); this name is the MCP tools that change something,
+    # decided by the node's registration certificate like the rest.
+    "mcp": "the MCP tools that change something",
     "assistant": "the assistant (with your own Anthropic key)",
     "ai_relay": "the AI through dbabrain.dev",
 }
 
 #: The features named in the singular, for the verb beside them (1.5.0, 1.471: "the AI through
 #: dbabrain.dev need a dbabrain key", a new install's walk).
-SINGULAR_FEATURES = frozenset({"mcp", "assistant", "ai_relay"})
+SINGULAR_FEATURES = frozenset({"assistant", "ai_relay", "mcp_link"})
+
+#: What the key still decides (2.3): linking this node to dbabrain.dev - ``dbabrain mcp connect``, the scheduled
+#: ``mcp connect --wait-for-link`` and, after it, ``mcp register``. A node must be linked before it can register, so
+#: linking cannot wait for the certificate. Checked against the key's plan feature ``mcp`` (the Worker's name).
+LINK_FEATURE = "mcp_link"
+LINK_WHAT = "linking this node to dbabrain.dev (`dbabrain mcp connect`)"
+_LINK_PLAN_FEATURE = "mcp"
+#: Said where a premium feature is asked of the key: since 2.3 the certificate decides it, never the key.
+NOT_THE_KEYS = ("this node's registration certificate, not a dbabrain key - the node's admin runs "
+                "`dbabrain mcp register`")
 
 
 def _verb(feature: str, plural: str, singular: str) -> str:
@@ -87,8 +110,14 @@ SIGNING_PUBLIC_KEYS: dict[str, str] = {
     "787d82afaa9608f3": "FNLvesDgRbOtCxSG57RiNuylcRsYxawsW41DKRCOTCY",
 }
 
+#: dbabrain.dev's address is never a constant here (plan 0b.15, the operator 2026-12-17): it is what a record
+#: dbabrain.dev signed says - a key's ``srv`` (:attr:`DbabrainKey.server`, where the node links) and, once linked, the
+#: node's server record (``dbbu1``, ``lib.node_registration.verify_server_record``) for every later call. A key with
+#: no ``srv`` links nothing (:func:`link_server`); ``dbabrain key-request`` is told the address in its request.
+
 #: How to get one, said wherever a gated feature is refused.
-HOW_TO_GET = "run `dbabrain key-request` (an email sign-in on dbabrain.dev, free)"
+HOW_TO_GET = ("run `dbabrain key-request` with dbabrain.dev's https address as its \"server\" (an email sign-in on "
+              "dbabrain.dev, free)")
 
 
 class KeyInvalid(errors.RequestError):
@@ -105,16 +134,15 @@ class DbabrainKey:
     expires_at: datetime
     node: str
     skid: str
-
-    @property
-    def grace_ends_at(self) -> datetime:
-        return self.expires_at + timedelta(days=GRACE_DAYS)
+    #: ``srv``: the https origin of the dbabrain.dev that signed it - where this key links a node. '' on a key issued
+    #: before 2.3, which therefore links nothing (:func:`link_server`).
+    server: str = ""
 
     def describe(self) -> dict[str, Any]:
         return {
             "kid": self.kid, "email": self.email, "plan": self.plan, "features": list(self.features),
             "issued_at": iso_utc(self.issued_at), "expires_at": iso_utc(self.expires_at),
-            "grace_ends_at": iso_utc(self.grace_ends_at), "node": self.node,
+            "node": self.node, "srv": self.server,
         }
 
 
@@ -128,6 +156,30 @@ def _unb64(text: str) -> bytes:
 
 def skid_of(public_x: str) -> str:
     return hashlib.sha256(_unb64(public_x)).hexdigest()[:16]
+
+
+def https_origin(text: Any) -> str:
+    """``text`` as an https origin - ``https://host[:port]``, lower case, nothing after it - or :class:`ValueError`
+    saying why. dbabrain.dev's address is only ever what a signed record says, and a record naming a path, a query, a
+    user or plain http is refused rather than cut down to an origin: an address read in two ways is two addresses."""
+    from urllib.parse import urlsplit
+
+    said = str(text if text is not None else "").strip()
+    if not said:
+        raise ValueError("no address")
+    try:
+        parts = urlsplit(said)
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError(f"{said[:80]!r} is not an address ({exc})") from None
+    if parts.scheme.lower() != "https":
+        raise ValueError(f"{said[:80]!r} is not https")
+    if not parts.hostname or parts.username is not None or parts.password is not None:
+        raise ValueError(f"{said[:80]!r} names no host, or a user")
+    if parts.path not in ("", "/") or parts.query or parts.fragment or said.endswith(("?", "#")):
+        raise ValueError(f"{said[:80]!r} is more than an origin")
+    host = parts.hostname.lower()
+    return f"https://{host}" + (f":{port}" if port is not None else "")
 
 
 def _verify(public_x: str, signature: bytes, message: bytes) -> bool:
@@ -165,16 +217,36 @@ def parse_key(token: str, *, public_keys: Mapping[str, str] | None = None) -> Db
         raise KeyInvalid("signed by a key this release does not know - a newer dbabrain may read it")
     if not _verify(public_x, signature, f"{parts[0]}.{parts[1]}".encode("ascii")):
         raise KeyInvalid("the signature does not match - the key was changed")
+    server = ""
+    if "srv" in payload:
+        # Signed, so dbabrain.dev's own word - but one this release cannot read as an origin is no address at all.
+        try:
+            server = https_origin(payload["srv"])
+        except ValueError as exc:
+            raise KeyInvalid(f"a signed key whose dbabrain.dev address (srv) is not an https origin: {exc}") from None
     try:
         return DbabrainKey(
             kid=str(payload["kid"]), email=str(payload["sub"]), plan=str(payload["plan"]),
             features=tuple(str(f) for f in payload.get("features") or ()),
             issued_at=datetime.fromtimestamp(int(payload["iat"]), timezone.utc),
             expires_at=datetime.fromtimestamp(int(payload["exp"]), timezone.utc),
-            node=str(payload.get("node") or ""), skid=skid,
+            node=str(payload.get("node") or ""), skid=skid, server=server,
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise KeyInvalid("a signed key without the fields of one") from exc
+
+
+#: Said of a key with no ``srv`` wherever it is asked to link.
+NO_SERVER = ("this dbabrain key names no dbabrain.dev address (srv) - it was issued before 2.3 and links nothing; "
+             "run `dbabrain key-request` for a new key")
+
+
+def link_server(key: DbabrainKey) -> str:
+    """Where ``key`` links a node: its signed ``srv``. :class:`KeyInvalid` for a key that names none - never a
+    default address in its place (the operator, 2026-12-17: dbabrain.dev's address is a signed record)."""
+    if not key.server:
+        raise KeyInvalid(NO_SERVER)
+    return key.server
 
 
 #: An online answer that ends a key now, whatever its term says (``GET /key/status``).
@@ -185,11 +257,11 @@ REVOKING_STATES = frozenset({"revoked", "replaced"})
 class KeyStanding:
     """Where a node's key stands at one moment."""
 
-    #: none, invalid, active, grace, ended, revoked
+    #: none, invalid, active, ended, revoked
     state: str
     key: DbabrainKey | None
     reason: str
-    #: Days to the end of the term (negative in the grace) - None without a key.
+    #: Days to the end of the term (negative once past) - None without a key.
     days_left: float | None = None
 
     @property
@@ -239,9 +311,7 @@ def standing(
         return KeyStanding("revoked", key, reason, days_left)
     if now < key.expires_at:
         return KeyStanding("active", key, f"valid until {iso_utc(key.expires_at)}", days_left)
-    if now < key.grace_ends_at:
-        return KeyStanding("grace", key, f"ended {iso_utc(key.expires_at)}; grace until {iso_utc(key.grace_ends_at)}", days_left)
-    return KeyStanding("ended", key, f"ended {iso_utc(key.expires_at)}; the grace ended {iso_utc(key.grace_ends_at)}", days_left)
+    return KeyStanding("ended", key, f"ended {iso_utc(key.expires_at)}", days_left)
 
 
 @dataclass(frozen=True)
@@ -254,100 +324,55 @@ class Decision:
     state: str = ""
 
 
-def may_run(standing_: KeyStanding, feature: str, *, new_work: bool = True) -> Decision:
-    """May ``feature`` run now - :func:`_may_run`, with the standing it was decided from."""
-    from dataclasses import replace
+def may_run(standing_: KeyStanding, feature: str) -> Decision:
+    """May ``feature`` run now on this key - since 2.3 only :data:`LINK_FEATURE` is the key's to answer.
 
-    decision = _may_run(standing_, feature, new_work=new_work)
-    return replace(decision, state=standing_.state) if feature in FEATURES else decision
-
-
-def _may_run(standing_: KeyStanding, feature: str, *, new_work: bool = True) -> Decision:
-    """May ``feature`` run now - the one place that answers it (K4's gate asks only this).
-
-    ``new_work=False`` is work already asked for that must not be stranded by a key's end - a restore
-    the operator requested; it runs after the grace and after a revocation too, said CRITICAL.
-    A feature not in :data:`FEATURES` is not gated and always runs.
-    """
-    if feature not in FEATURES:
+    A premium feature (:data:`FEATURES`) is refused here whatever the key: the node's registration certificate
+    decides it (``lib.node_registration.may_run``), and a valid key alone opens nothing. Any other name is not
+    gated and always runs. No grace and no asked-for exception: a key past its term or revoked links nothing."""
+    if feature in FEATURES:
+        return Decision(False, "warning", f"{FEATURES[feature]} {_verb(feature, 'need', 'needs')} {NOT_THE_KEYS}")
+    if feature != LINK_FEATURE:
         return Decision(True, "ok", "")
-    what = FEATURES[feature]
+    what = LINK_WHAT
     state = standing_.state
     if state in ("none", "invalid"):
         why = standing_.reason if state == "invalid" else "no dbabrain key on this node"
-        if not new_work:
-            # 1.5.0 (1.455): said "ran without a valid dbabrain key" - before the run, so a reader took it for
-            # a run already done (a restore-latest with no key and no entry printed it, then that no entry
-            # was configured). Said as what happens now, the way an ended key's asked-for run is.
-            return Decision(True, "critical",
-                            f"no valid dbabrain key ({why}) - this asked-for run goes on; {HOW_TO_GET}")
-        return Decision(False, "warning", f"{what} {_verb(feature, 'need', 'needs')} a dbabrain key ({why}) - {HOW_TO_GET}")
+        return Decision(False, "warning", f"{what} {_verb(feature, 'need', 'needs')} a dbabrain key ({why}) - "
+                        f"{HOW_TO_GET}", state=state)
     key = standing_.key
-    assert key is not None
-    if feature not in key.features:
-        return Decision(False, "warning", f"{what} {_verb(feature, 'are', 'is')} not in this key's plan ({key.plan})")
+    if key is None:
+        return Decision(False, "critical", f"{what} stopped: the key's standing {state} carries no key", state=state)
+    if _LINK_PLAN_FEATURE not in key.features:
+        return Decision(False, "warning", f"{what} {_verb(feature, 'are', 'is')} not in this key's plan ({key.plan})",
+                        state=state)
     renew = "run `dbabrain key-renew`"
-    if state in ("ended", "revoked"):
-        if not new_work:
-            return Decision(True, "critical", f"the dbabrain key {standing_.reason} - this asked-for run goes on; {renew}")
-        return Decision(False, "critical", f"{what} stopped: the dbabrain key {standing_.reason} - {renew}")
-    if state == "grace":
-        return Decision(True, "critical", f"the dbabrain key {standing_.reason} - {what} {_verb(feature, 'stop', 'stops')} after it; {renew}")
+    if state != "active":
+        return Decision(False, "critical", f"{what} stopped: the dbabrain key {standing_.reason} - {renew}", state=state)
+    if not key.server:
+        return Decision(False, "critical", f"{what} stopped: {NO_SERVER}", state=state)
     due = standing_.warning_due
     if due is not None:
         level = "critical" if due == 1 else "warning"
         days = max(0, int(standing_.days_left or 0))
-        return Decision(True, level, f"the dbabrain key ends in {days} day(s) ({iso_utc(key.expires_at)}) - {renew}")
-    return Decision(True, "ok", "")
+        return Decision(True, level, f"the dbabrain key ends in {days} day(s) ({iso_utc(key.expires_at)}) - {renew}",
+                        state=state)
+    return Decision(True, "ok", "", state=state)
 
 
 # --------------------------------------------------------------------------- #
 # A node's key: where its pieces are kept, and which scheduled command needs it (K4)
 # --------------------------------------------------------------------------- #
-#: The last online answer about the node's key, beside data/ (data/ is what a deploy ships).
-STATUS_FILENAME = "dbabrain_key_status.json"
-
 #: A scheduled command's module -> the feature it needs. The assistant's queue is not here: it
 #: answers a question without a key by saying so, one question at a time (plan A2); the console
 #: (webhost) is free (D2) - the report pages it serves are built by `reports`, which is gated.
+#: 2.3: the scheduled ``mcp connect --wait-for-link`` is the link - the key's, not the certificate's.
 COMMAND_FEATURES: dict[str, str] = {
     "dbabrain.reports.cli": "reports",
     "dbabrain.backup_restore.cli": "backup_restore",
     "dbabrain.sre.cli": "sre",
-    "dbabrain.mcp.cli": "mcp",
+    "dbabrain.mcp.cli": LINK_FEATURE,
 }
-
-#: The scheduled reports that ARE the instant alerts - the metric WARNING / CRITICAL pushes to
-#: Telegram every few minutes. They run with no key (the operator, 2026-11-21: *without a key
-#: dbabrain still does the metrics and the instant alerts*). 1.5.0 (1.478, the operator 2026-11-30):
-#: a new install's walk with no key collected CRITICAL metrics and sent nothing - these live in
-#: `reports run-scheduled`, and the whole command was held back for the key.
-ALERT_REPORTS: frozenset[str] = frozenset({"rp_metric_hourly_warning", "rp_metric_hourly_critical"})
-
-#: The gated command that carries the alerts: started with no key, it runs ALERT_REPORTS alone.
-_ALERTS_COMMAND = ("dbabrain.reports.cli", "run-scheduled")
-
-
-def carries_the_alerts(command_text: str) -> bool:
-    """A scheduled command that still runs with no key, for the alerts in it (``reports run-scheduled``)."""
-    words = str(command_text or "").split()
-    module, verb = _ALERTS_COMMAND
-    return any(word == "-m" and words[index + 1] == module for index, word in enumerate(words[:-1])) and verb in words
-
-
-def status_file(data_dir: str | Path) -> Path:
-    """``<tool root>/runtime/dbabrain_key_status.json`` - the tool root being data/'s parent."""
-    return Path(data_dir).resolve().parent / "runtime" / STATUS_FILENAME
-
-
-def read_status(data_dir: str | Path) -> dict[str, Any] | None:
-    """The last online answer kept, or None - a missing or unreadable file is no answer, not a fault."""
-    try:
-        raw = json.loads(status_file(data_dir).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return raw if isinstance(raw, dict) else None
-
 
 def feature_of_command(command_text: str) -> str | None:
     """The gated feature a scheduled command needs, read from the module it runs; None when free."""
@@ -360,7 +385,10 @@ def feature_of_command(command_text: str) -> str | None:
 
 def node_standing(data_dir: str | Path, *, key: str | None, now: datetime,
                   public_keys: Mapping[str, str] | None = None) -> KeyStanding:
-    """This node's standing: the key from its encrypted store, the last online answer beside it.
+    """This node's standing: the key from its encrypted store, read offline (signature, term). No online answer is
+    kept beside it since 2.3 (the operator, 2026-12-17: *no fallback*) - the key only links the node, and linking asks
+    dbabrain.dev itself (``POST /node/link/key`` reads the key's row every time), so an answer kept from before would
+    only ever be an old one standing in for a new one.
 
     A store that does not open is said as the reason (``invalid``) - never raised: the gate's
     caller is a scheduler, and one unreadable store must not stop the metrics that need no key.
@@ -371,7 +399,7 @@ def node_standing(data_dir: str | Path, *, key: str | None, now: datetime,
         token = secret_text.load_secret_text(data_dir, key=key).get(KEY_REF)
     except Exception as exc:  # noqa: BLE001 - the reason is the answer
         return KeyStanding("invalid", None, f"the secret store did not open ({type(exc).__name__})")
-    return standing(token, now=now, online=read_status(data_dir), public_keys=public_keys)
+    return standing(token, now=now, public_keys=public_keys)
 
 
 #: The exit code of a hand run refused because its key ENDED (or was revoked, or is not one) - not
@@ -380,26 +408,23 @@ def node_standing(data_dir: str | Path, *, key: str | None, now: datetime,
 EXIT_NEEDS_KEY = 3
 
 
-def gate_here(feature: str, *, new_work: bool = True, data_dir: str | Path | None = None,
-              now: datetime | None = None) -> Decision:
-    """:func:`may_run` for this process's node - the data folder it resolves, the passphrase it holds.
+def link_gate_here(*, data_dir: str | Path | None = None, now: datetime | None = None) -> Decision:
+    """May this node be linked to dbabrain.dev now (``dbabrain mcp connect``) - the one door the key still holds.
 
-    What a gated app's CLI asks first, so a run by hand (or by the bot) obeys the key the way the
-    scheduler does; the app prints the sentence, this decides.
-    """
-    import os
-
+    2.3: ``gate_here`` was the door of every gated feature; it moved to ``db.node_certificate.gate_here``, which reads
+    the node's registration certificate (its node_id and users are in the store, which ``lib`` does not reach). The
+    link stays on the key, since a node is linked before it can register."""
     from dbabrain.lib.paths import resolve_data_dir
-    from dbabrain.lib.secret_text import SECRET_KEY_ENV_VAR
 
     here = node_standing(data_dir if data_dir is not None else resolve_data_dir(),
                          key=resolve_store_key() or None,
                          now=now or datetime.now(timezone.utc))
-    return may_run(here, feature, new_work=new_work)
+    return may_run(here, LINK_FEATURE)
 
 
 def said_at_the_door(decision: Decision, *, app: str, stream: Any = None) -> int | None:
-    """What a gated CLI does with :func:`gate_here`'s answer: refused -> the sentence and
+    """What a gated CLI does with a gate's answer (``db.node_certificate.gate_here``, :func:`link_gate_here`): refused
+    -> the sentence and
     :data:`EXIT_NEEDS_KEY`; allowed with a warning -> the sentence, and None (go on)."""
     import sys
 

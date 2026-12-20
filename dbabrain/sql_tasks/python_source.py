@@ -164,7 +164,9 @@ def run(source: PythonSource, *, tool_root: Path,
         parameter_values: dict[str, Any] | None = None,
         target: dict[str, str] | None = None,
         connection: dict[str, Any] | None = None,
-        source_connection: dict[str, Any] | None = None) -> PythonResult:
+        source_connection: dict[str, Any] | None = None,
+        host_connection: dict[str, Any] | None = None,
+        sql_secrets: dict[str, str] | None = None) -> PythonResult:
     """Run the script and return its rows. Raises :class:`PythonSourceError` with the reason.
 
     ``target`` fills the reserved ``{target_server_id}`` / ``{target_database}`` placeholders from
@@ -177,6 +179,13 @@ def run(source: PythonSource, *, tool_root: Path,
 
     ``source_connection`` is the same for the second server ``input.source_connection`` names, written
     beside it as ``{"source_connection": ...}``.
+
+    ``sql_secrets`` go with ``connection`` when the target is reached through a bridge (an 8i host):
+    the secrets its ``connection.sql_access`` names - the bridge's signing secret - so the program can
+    state a whole ``run-sql`` request (rules R09). Only those secrets, never the store.
+
+    ``host_connection`` is the target host's login, the ``access`` block ``run-cmd`` takes, written
+    as ``{"host_connection": ...}`` when the command says ``input.host_connection: true``.
     """
     import time
 
@@ -199,6 +208,8 @@ def run(source: PythonSource, *, tool_root: Path,
                 f"{script.name} asks for its target's connection (input.target_connection) and "
                 "the runner has none to give it, so it did not run.")
         handed["connection"] = connection
+        if sql_secrets:
+            handed["sql_secrets"] = sql_secrets
     if source.source_connection is not None:
         if not source_connection:
             raise PythonSourceError(
@@ -206,6 +217,12 @@ def run(source: PythonSource, *, tool_root: Path,
                 "(input.source_connection) and the runner has no connection to give it, so it did "
                 "not run.")
         handed["source_connection"] = source_connection
+    if source.host_connection:
+        if not host_connection:
+            raise PythonSourceError(
+                f"{script.name} asks for its target host's login (input.host_connection) and the "
+                "runner has none to give it, so it did not run.")
+        handed["host_connection"] = host_connection
     stdin_text = json.dumps(handed, ensure_ascii=False, default=str) if handed else ""
     # Pinned for the same reason `transport.common_cli.spawn` pins it, and this end matters more: the
     # script prints JSON with `ensure_ascii=False`, so a Vietnamese name reaches stdout as UTF-8

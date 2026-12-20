@@ -314,12 +314,11 @@ def test_a_database_filter_narrows_a_shared_directory():
     from dbabrain.common.backupfiles import list_backup_files as walk
     import dbabrain.common.backupfiles.postgresql as pg
 
-    rows = [
-        {"path": "appdb.bak", "kind": FULL, "database_name": "APPDB", "size_bytes": None,
-         "finished_at": "2026-08-07 01:00:00"},
-        {"path": "app.bak", "kind": FULL, "database_name": "APP", "size_bytes": None,
-         "finished_at": "2026-08-07 02:00:00"},
-    ]
+    from dbabrain.common.backupfiles import row
+
+    # Built by row(), as every engine's listing is: its answer is held to output_backup_file_listing.
+    rows = [row(path="appdb.bak", kind=FULL, database="APPDB", finished_at="2026-08-07 01:00:00"),
+            row(path="app.bak", kind=FULL, database="APP", finished_at="2026-08-07 02:00:00")]
     original = pg.list_files
     pg.list_files = lambda request: rows
     try:
@@ -345,3 +344,69 @@ def test_every_engine_reports_the_same_timestamp_format():
     assert row(path="c", kind=FULL, finished_at="2026-08-05 08:51:33")["finished_at"] == \
         "2026-08-05 08:51:33"
     assert row(path="d", kind=FULL, finished_at=None)["finished_at"] is None
+
+
+# --------------------------------------------------------------------------- #
+# SQL Server through the checked door (2.6.0.6)
+# --------------------------------------------------------------------------- #
+def _sqlserver_headers(monkeypatch, header):
+    """The instance answers one FULL whose header is ``header`` - as pyodbc gives it: LSNs as Decimal or int."""
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from dbabrain.common.backupfiles import sqlserver
+
+    def rows(_cursor, statement):
+        if "dm_os_enumerate_filesystem" in statement:
+            return [{"path": "/b/APPDB/FULL/APPDB_FULL_1.bak", "size": 100}]
+        if "GETDATE()" in statement:
+            return [{"server_now": datetime(2026, 12, 19, 9, 0, 0)}]
+        return [{"BackupType": 1, "DatabaseName": "APPDB", "BackupFinishDate": datetime(2026, 12, 19, 8, 0, 0),
+                 **header}]
+
+    connection = SimpleNamespace(cursor=lambda: object(), close=lambda: None)
+    monkeypatch.setattr("dbabrain.common.db_connect.connect_engine", lambda **kwargs: connection)
+    monkeypatch.setattr(sqlserver.sql_run, "query_rows", rows)
+
+
+def _listed_sqlserver():
+    return list_backup_files({"db_type": "sqlserver", "timeout_seconds": 300, "path": "/b",
+                              "target": {"host": "h", "username": "backup_op", "password": "p"}})["files"]
+
+
+def test_a_sqlserver_listing_of_real_lsns_is_its_declared_answer_digits_as_text(monkeypatch):
+    """Restore run 23677 (2026-12-19): 239 files copied for three hours, then refused - the listing answered its
+    LSNs as integers where ``output_backup_file_listing`` declares digits as text, and no test had sent a SQL
+    Server header through ``list_backup_files``, the door that holds the answer to its declaration."""
+    from decimal import Decimal
+
+    _sqlserver_headers(monkeypatch, {"FirstLSN": Decimal("2709000002757900036"),
+                                     "LastLSN": Decimal("2709000002759500001"),
+                                     "CheckpointLSN": 2709000002757900036, "DifferentialBaseLSN": 0})
+
+    (listed,) = _listed_sqlserver()
+
+    assert (listed["first_lsn"], listed["last_lsn"], listed["checkpoint_lsn"]) == (
+        "2709000002757900036", "2709000002759500001", "2709000002757900036"), "every digit, as text"
+    assert listed["differential_base_lsn"] is None, "a header's 0 is 'not known', as every reader reads it"
+
+
+def test_an_lsn_longer_than_a_64_bit_integer_is_kept_to_its_last_digit(monkeypatch):
+    from decimal import Decimal
+
+    _sqlserver_headers(monkeypatch, {"FirstLSN": Decimal("41000000012345600001"), "LastLSN": None})
+
+    (listed,) = _listed_sqlserver()
+
+    assert listed["first_lsn"] == "41000000012345600001" and listed["last_lsn"] is None
+
+
+def test_the_chain_check_reads_the_text_lsns_of_a_listing():
+    """``integrity.sqlserver_chain_break`` and the retention read the listing's LSNs: as text they still judge."""
+    from dbabrain.lib import integrity
+
+    full = {"path": "F.bak", "checkpoint_lsn": "100", "last_lsn": "120"}
+    logs = [{"path": "L1.trn", "first_lsn": "110", "last_lsn": "130"},
+            {"path": "L2.trn", "first_lsn": "131", "last_lsn": "140"}]
+
+    assert "a log backup is missing before L2.trn" in integrity.sqlserver_chain_break(full, None, logs)

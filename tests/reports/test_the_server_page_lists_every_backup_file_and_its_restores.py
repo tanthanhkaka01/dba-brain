@@ -8,8 +8,10 @@ was restored OK. Backup and restore go in one report, not two, filterable by fil
 for a restore".
 
 A restore marks each file it used, on the file's own row, and the mark follows the run to its end.
-A file "restored OK" is one a restore copied intact, restored, and verified. A copy-only run proves a
-copy, never a restore.
+A file "restored OK" is one a restore copied intact, APPLIED, and verified. A copy-only run proves a
+copy, never a restore; and a file a restore copied but never applied - one a `window` copy added, a log that holds
+nothing past its differential - is not restored either (2.2.0, 1.592: drill 5 of ORD 531 counted such a log; the
+operator, 2026-12-14). What a run applied is the file's place in the chain it read by position (`chain_position`).
 """
 
 from __future__ import annotations
@@ -18,11 +20,13 @@ import json
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
 from dbabrain.db.backup_catalog import BackupCatalogStore
+from dbabrain.lib.run_clock import RunClock
 from dbabrain.reports import backup_catalog_sections as sections
 from dbabrain.reports.server_report import build_payload
 
@@ -47,20 +51,21 @@ def _backup(catalog, name, *, file_type="FULL", ended="2026-10-29T01:00:00Z", sh
 
 
 def _use(catalog, file_id, name, *, action="restore", phase="done", verdict="copied", started=None,
-         target=TARGET, file_type="FULL"):
+         target=TARGET, file_type="FULL", applied=True):
     run = catalog.start_restore_run(action=action, source_server_id=SERVER, target_server_id=target,
                                     copy_max_retry=3, restore_id="APPDB_TO_LAB",
-                                    **({"started_at": started} if started else {}))
+                                    **({"clock": RunClock(started, time.monotonic())} if started else {}))
     catalog.add_run_file(restore_run_id=run, file_id=file_id, source_server_id=SERVER, target_server_id=target,
                          file_name=name, file_type=file_type, source_path=f"/b/{name}", target_path=f"/t/{name}",
                          copy_max_retry=3, checksum_after_backup=SHA_A, checksum_source_before_copy=SHA_A,
-                         size_source_bytes=4096, verdict="copying")
+                         size_source_bytes=4096, verdict="copying", chain_position=1 if applied else None)
     run_file = catalog.run_files(run)[0]["run_file_id"]
     if verdict != "copying":
         catalog.set_run_file(run_file, verdict=verdict, copy_attempts=1,
                              **({"checksum_target_after_copy": SHA_A} if verdict in ("copied", "match", "recopied")
                                 else {}))
-    catalog.set_restore_run(run, phase=phase, ended_at="2026-10-29T03:00:00Z")
+    # Ended on the clock it started on: a fixed end fell before the later starts some cases give (2.2.0.13).
+    catalog.set_restore_run(run, phase=phase, end=True)
     return run
 
 
@@ -134,6 +139,22 @@ def test_a_file_is_restored_ok_only_by_a_restore_that_finished(catalog, action, 
     _use(catalog, file_id, "APPDB_FULL_1.bak", action=action, phase=phase, verdict=verdict)
     row = _row(catalog, "APPDB_FULL_1.bak")
     assert (row["used_count"], row["restored_ok_count"]) == (used, restored_ok)
+
+
+def test_a_file_copied_and_never_applied_is_used_but_not_restored(catalog):
+    """Drill 5 of ORD 531 (2026-12-13): APP's log 82519 ended at its differential's last LSN; SQL Server did not
+    apply it, and the run counted it restored because it had been copied. Copied without a chain position, a
+    file is used - it travelled - and never restored ok, nor the file's last restore."""
+    full = _backup(catalog, "APP_FULL_1.bak")
+    log = _backup(catalog, "APP_LOG_20261129_200649Z.trn", file_type="LOG", ended="2026-11-29T20:06:50Z")
+    _use(catalog, full, "APP_FULL_1.bak")
+    _use(catalog, log, "APP_LOG_20261129_200649Z.trn", file_type="LOG", applied=False, started="2026-11-29T21:00:00Z")
+
+    applied, extra = _row(catalog, "APP_FULL_1.bak"), _row(catalog, "APP_LOG_20261129_200649Z.trn")
+
+    assert (applied["used_count"], applied["restored_ok_count"]) == (1, 1)
+    assert (extra["used_count"], extra["restored_ok_count"]) == (1, 0)
+    assert extra.get("last_restored_ok_at") in (None, "")
 
 
 # --------------------------------------------------------------------------- #

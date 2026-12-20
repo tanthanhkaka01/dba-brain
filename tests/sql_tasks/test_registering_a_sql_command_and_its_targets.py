@@ -15,8 +15,10 @@ for — three copies of the command is the state they were written to end.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
+from conftest import whole
 
 from dbabrain.common import sql_task_admin
 
@@ -204,6 +206,50 @@ def test_a_target_writes_the_notify_object_in_its_canonical_nested_form(estate):
     assert target["notify"]["logging_on_run"]["enabled"] is False
     assert target["notify"]["alert_on_error"]["enabled"] is True
     assert "logging_on_run" not in target, "never the old top-level spelling"
+
+
+def test_a_target_whose_request_names_no_chat_points_at_nothing_and_says_so(estate):
+    """ORD 535 F14 (2026-12-14): the SQL task guide's request switches the alerts on and names no chat, and the
+    registrar wrote `logging` / `error` for it - levels a new install has no group for - so the node that followed
+    the guide failed `check-references` with two DANGLING pointers it never wrote. The operator: no fallback, no
+    example value. The target names no chat, the answer says which stream is not sent, and nothing dangles."""
+    from dbabrain.lib import config_references
+
+    rules = Path(__file__).resolve().parents[2] / "data" / config_references.FILENAME
+    if not rules.is_file():
+        rules = rules.with_name(config_references.FILENAME.replace(".json", ".example.json"))
+    data = estate / "data"
+    (data / config_references.FILENAME).write_bytes(rules.read_bytes())
+    for name, payload in {
+        "db_instances.json": {"db_instances": [whole("db_instance", {"server_id": "ACME-192-0-2-111",
+                                                                     "db_type": "sqlserver", "active": True})]},
+        "users.json": {"database_credentials": [], "remote_credentials": []},
+        "restore_config.json": {"backup_restore": {"backups": [], "restores": []}},
+        "telegram_groups.json": {"telegram_groups": []},
+        "telegram_config.json": {"level_chat_map": {}},
+    }.items():
+        (data / name).write_text(json.dumps(payload), encoding="utf-8")
+    add_command(estate)
+
+    outcome = add_target(estate, logging_on_run=False, alert_on_error=True)
+
+    notify = read(estate, "sql_targets.json")["sql_targets"][0]["notify"]
+    assert notify["logging_on_run"]["telegram_chat"] == "" and notify["alert_on_error"]["telegram_chat"] == ""
+    assert notify["alert_on_error"]["enabled"] is True, "the switch is what the request said"
+    assert len(outcome["warnings"]) == 1 and outcome["warnings"][0].startswith("alert_on_error is on but names no chat")
+    result = config_references.check(data)
+    assert result["dangling"] == [], result["dangling"]
+
+
+def test_a_chat_the_request_names_is_the_chat_written(estate):
+    """The other half: a named level is written as named, and no warning is raised for it."""
+    add_command(estate)
+
+    outcome = add_target(estate, logging_chat="sql", error_chat="sql")
+
+    notify = read(estate, "sql_targets.json")["sql_targets"][0]["notify"]
+    assert notify["logging_on_run"]["telegram_chat"] == "sql" == notify["alert_on_error"]["telegram_chat"]
+    assert outcome["warnings"] == []
 
 
 # --------------------------------------------------------------------------- #

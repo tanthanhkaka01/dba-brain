@@ -26,7 +26,7 @@
 #      BACKUP_ENCRYPTION_PASSWORD (from env_secrets; needed for encrypted backups),
 #      BACKUP_CERT_NAME (default dbabrain_backup_cert), RESTORE_ID,
 #      MSSQL_DATABASES (optional comma list; default = every database found in the backup set).
-# Exit: 0 on success. Prints RESULT=ok only after every restored database answers a query.
+# Exit: 0 on success. Prints its {"result": {"status": "ok"}} line only after every restored database answers a query.
 set -u
 
 target_container="${TARGET_CONTAINER:-}"
@@ -40,8 +40,25 @@ cert_name="${BACKUP_CERT_NAME:-dbabrain_backup_cert}"
 databases_csv="${MSSQL_DATABASES:-}"
 target_mode="${TARGET_MODE:-docker}"
 
-die() { printf 'RESULT=error phase=%s reason=%s\n' "${PHASE:-init}" "$1" >&2; exit 1; }
-phase() { PHASE="$1"; printf '\nPHASE=%s %s\n' "$1" "${2:-}"; }
+# Compact JSON, one object per line (2.2, 1.625; dbabrain.lib.script_receipt): a text quoted and escaped,
+# a whole number or null, true / false / null. Each phase is a {"restore_phase": ...} line, the end one
+# {"result": ...} line - RESULT= / PHASE= text until 1.625.
+json_text() {
+    local s="$1"
+    s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/}"; s="${s//$'\n'/\\n}"
+    printf '"%s"' "$s"
+}
+json_int() { case "$1" in ''|*[!0-9]*) printf 'null' ;; *) printf '%s' "$1" | sed 's/^0*\([0-9]\)/\1/' ;; esac; }
+json_bool() { case "$1" in yes|true) printf 'true' ;; no|false) printf 'false' ;; *) printf 'null' ;; esac; }
+
+die() {
+    printf '{"result":{"status":"error","phase":%s,"reason":%s}}\n' "$(json_text "${PHASE:-init}")" "$(json_text "$1")" >&2
+    exit 1
+}
+phase() {
+    PHASE="$1"
+    printf '{"restore_phase":{"phase":%s,"note":%s}}\n' "$(json_text "$1")" "$(json_text "${2:-}")"
+}
 
 [ -n "$backup_dir" ]     || die "BACKUP_DIR is not set."
 [ -n "$mssql_password" ] || die "MSSQL_PASSWORD is not set (declare it in the entry's env_secrets)."
@@ -279,5 +296,5 @@ for db in $databases; do
     printf 'db=%s state=%s user_tables=%s\n' "$db" "$state" "${tables:-0}"
 done
 
-printf '\nRESULT=ok restore_id=%s target=%s databases=%s\n' \
-    "$restore_id" "$target_container" "$restored"
+printf '{"result":{"status":"ok","phase":"verify","restore_id":%s,"target":%s,"restored":{"database_count":%s}}}\n' \
+    "$(json_text "$restore_id")" "$(json_text "$target_container")" "$(json_int "$restored")"

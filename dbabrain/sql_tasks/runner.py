@@ -2,6 +2,7 @@ from __future__ import annotations
 from dbabrain.lib import errors
 from dbabrain.lib.text_format import format_log_value, format_message_time  # noqa: F401 - one definition, see that module
 from dbabrain.lib.data_sources import _server_id_from_instance  # noqa: F401 - one definition, see that module
+from dbabrain.lib.data_sources import request_fill
 import argparse
 import json
 import os
@@ -56,7 +57,7 @@ from dbabrain.lib.time_window import MANUAL_ONLY, TimeWindow, due_from_row, is_t
 from dbabrain.lib.timezone import display_now, file_stamp
 from dbabrain.db import DbaBrainStore
 from dbabrain.db.store import RunAlreadyClaimed, utc_now_text
-from dbabrain.logging_ops import log_event, log_function_error, setup_app_logger
+from dbabrain.logging_ops import log_command_failure, log_event, log_function_error, setup_app_logger
 from dbabrain.logging_ops.runtime_stdout import patch_stdout
 from dbabrain.lib.paths import DEFAULT_DATA_DIR, REPO_ROOT, TOOL_ROOT  # noqa: F401 - one definition, see that module
 from dbabrain.lib.paths import asset_candidates
@@ -101,6 +102,8 @@ from dbabrain.sql_tasks.runner_execute import (  # noqa: F401 - re-exported: eve
     _deprecation_logger,
     _run_python_source,
     _surrogate_context,
+    host_connection_for,
+    program_result,
     check_sql_text_is_encodable,
     credential_problem,
     diagnose_connect_failure,
@@ -132,6 +135,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
     run_sql_id = subparsers.add_parser("run-sql-id", help="Run all SQL task targets matching one sql_id.")
     run_sql_id.add_argument("--sql-id", type=int, required=True, help="SQL task ID from sql_commands.json.")
+    run_sql_id.add_argument(
+        "--server-id", default="",
+        help="Run only this task's target on this server. Without it every target of the task runs - "
+             "--force skips the active flag, so a task on two servers runs on both.")
     run_sql_id.add_argument(
         "--param", action="append", default=[], metavar="NAME=VALUE",
         help="Value for a parameter the task declares in sql_commands.json. Repeatable. The "
@@ -219,6 +226,7 @@ def authorize_forced_run(
     assume_yes: bool = False,
     channel: str = "",
     echo: Any = None,
+    server_id: str = "",
 ) -> bool:
     """One typed ``yes`` before a forced run — asked wherever the run was started from.
 
@@ -252,7 +260,8 @@ def authorize_forced_run(
         task = tasks[0]
         name = str(task.get("display_name") or task.get("sql_code") or "").strip()
         label = f"sql_id {sql_id} {name}".strip()
-        targets = list(task.get("targets") or [])
+        targets = [item for item in task.get("targets") or []
+                   if not server_id or str(item.get("server_id") or "") == server_id]
         where = ", ".join(str(item.get("server_id") or "?") for item in targets)
         effects.insert(0, f"runs on {len(targets)} target(s): {where or 'none configured'}")
         if not task.get("active", True):
@@ -356,6 +365,7 @@ def main(argv: list[str]) -> int:
                 assume_yes=bool(args.assume_yes),
                 channel="telegram" if _opt_str(args.output_chat_id) else "",
                 echo=lambda line: print(line, file=sys.stderr, flush=True),
+                server_id=_opt_str(args.server_id),
             ):
                 log_event(logger, level="logging", message=f"sql_tasks.runner.refused|scope=sql_tasks|mode=force|sql_id={args.sql_id}|reason=not_confirmed")
                 print(f"Forced run of sql_id {args.sql_id} was not authorized. Nothing ran.", file=sys.stderr)
@@ -366,6 +376,7 @@ def main(argv: list[str]) -> int:
                 store=store,
                 data_dir=data_dir,
                 sql_id=int(args.sql_id),
+                server_id=_opt_str(args.server_id),
                 force=bool(args.force),
                 dry_run=bool(args.dry_run),
                 telegram_groups=telegram_groups(),
@@ -395,7 +406,7 @@ def main(argv: list[str]) -> int:
         return 0
     except Exception as exc:  # noqa: BLE001 - command-line failure path.
         if logger:
-            log_function_error(logger, function_name="sql_tasks.runner", error_text=str(exc))
+            log_command_failure(logger, function_name="sql_tasks.runner", exc=exc)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
@@ -547,6 +558,7 @@ def run_sql_id_tasks(
     logger: Any,
     output_chat_id: str = "",
     parameter_values: dict[str, str] | None = None,
+    server_id: str = "",
 ) -> SqlScanResult:
     if not force:
         raise errors.InvalidRequest("run-sql-id requires --force.")
@@ -561,6 +573,15 @@ def run_sql_id_tasks(
     selected_targets = [target for target in targets if target.sql_id == sql_id and target.db_type.lower() == command.db_type.lower()]
     if not selected_targets:
         raise errors.NotConfigured(f"No SQL targets found for sql_id={sql_id}.")
+    if server_id:
+        # One server of a task that runs on several: --force skips the active flag, so without this a
+        # hand run meant for one host reaches every host the task names (2.2.0, task 42 on .235/.236).
+        on_server = [target for target in selected_targets if target.server_id == server_id]
+        if not on_server:
+            raise errors.InvalidRequest(
+                f"sql_id={sql_id} has no target on {server_id}; its targets are on "
+                f"{sorted({target.server_id for target in selected_targets})}. Nothing ran.")
+        selected_targets = on_server
 
     secrets = data_sources.load_secret_text(data_dir)
     inventory = data_sources.load_inventory(data_dir)
@@ -598,6 +619,7 @@ def run_sql_id_tasks(
             secrets=secrets,
             logger=logger,
             output_chat_id=output_chat_id,
+            trigger="forced",
         )
         if success:
             success_count += 1
@@ -855,6 +877,7 @@ def run_one_sql_task(
     output_chat_id: str = "",
     parameter_values: dict[str, str] | None = None,
     source_credentials: list[dict[str, Any]] | None = None,
+    trigger: str = "scheduled",
 ) -> bool:
     started = datetime.now(timezone.utc)
     started_text = started.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -872,6 +895,9 @@ def run_one_sql_task(
     credential = find_database_credential(target, credentials)
     file_results: list[dict[str, Any]] = []
     metadata = {
+        # Scheduled by the scan or forced by a person (run-sql-id --force, /spbot_run_sql_task): an SLA graded from
+        # this task's runs counts the schedule only (2.2, dbabrain.sla.sql_run_sli).
+        "trigger": trigger,
         "host_name": socket.gethostname(),
         "script_type": command.script_type,
         "sql_files": [str(path) for path in sql_paths],
@@ -968,17 +994,35 @@ def run_one_sql_task(
             # (input.target_connection); built only when asked, so no other script's run carries it.
             # The second server the program reads from (input.source_connection), resolved here
             # like the target: an unknown instance or login fails the task before the program runs.
-            source = command.python_source.source_connection
+            # The host's login (input.host_connection) the same way: only when asked, and with
+            # the target's bridge secrets beside its connection, so the program can state a whole
+            # run-sql request for an 8i host (rules R09) - those secrets, never the store.
+            python_source = command.python_source
+            source = python_source.source_connection
+            program_rows: list[Any] | None = [] if python_source.rows_as_result else None
             payloads = _run_python_source(
                 command=command, target=target, data_dir=data_dir, metadata=metadata,
                 parameter_values=parameter_values, logger=logger,
                 connection=(task_connection(target=target, database=database,
                                             credential=credential, password=password)
-                            if command.python_source.target_connection else None),
+                            if python_source.target_connection else None),
                 source_connection=(source_connection_for(
                     source, inventory=inventory, credentials=source_credentials or [],
                     secrets=secrets) if source is not None else None),
+                host_connection=(host_connection_for(target, data_dir=data_dir, secrets=secrets or {})
+                                 if python_source.host_connection else None),
+                sql_secrets=(request_fill.bridge_secrets(target.sql_access, secrets or {})
+                             if python_source.target_connection else None),
+                rows_out=program_rows,
             )
+            if program_rows is not None:
+                # What the program did is the run's first table; its SQL runs once, bound to nothing.
+                payloads = None
+                file_results.append(program_result(
+                    program_rows, script=python_source.script_path,
+                    duration_ms=int((metadata.get("input") or {}).get("duration_ms") or 0)))
+                metadata["file_results"] = file_results
+                total_row_count += len(program_rows)
         steps = build_execution_plan(
             sql_paths=sql_paths,
             configured_names=command.script_files,

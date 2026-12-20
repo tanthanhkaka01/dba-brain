@@ -519,8 +519,9 @@ def deploy(*, host: str, user: str, password: str, port: int = 22,
         #
         # Secrets go first, and specifically *after* the caller has refreshed the master's
         # encrypted store from its plaintext source (`cli._refresh_encrypted_secret_store`):
-        # that refresh REPLACES the encrypted store with exactly the plaintext content, so a
-        # merge done before it would be silently thrown away. A ref that differs on both sides
+        # that refresh REPLACES the encrypted store with exactly the plaintext content (and refuses
+        # first when that would lose a ref only the encrypted store holds - 2.3, audit 2026-12-17 F1),
+        # so a merge done before it would be silently thrown away. A ref that differs on both sides
         # raises SecretMergeConflict, which aborts the deploy here — nothing has been built or
         # shipped yet, so stopping costs nothing, and continuing could overwrite a production
         # credential with a lab one.

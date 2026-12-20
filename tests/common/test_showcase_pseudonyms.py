@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from conftest import whole
 
 from dbabrain.lib import pseudonym
 
@@ -736,7 +737,7 @@ def test_force_clears_the_output_rather_than_writing_over_it(tmp_path) -> None:
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     (data_dir / "db_instances.json").write_text(json.dumps({"db_instances": [
-        {"server_id": "ACME-192-0-2-10", "ip": "192.0.2.10", "db_type": "sqlserver"},
+        whole("db_instance", {"server_id": "ACME-192-0-2-10", "ip": "192.0.2.10", "db_type": "sqlserver"}),
     ]}), encoding="utf-8")
 
     showcase.build({"source": str(source), "output": str(output),

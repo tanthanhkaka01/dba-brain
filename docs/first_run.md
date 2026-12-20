@@ -27,9 +27,10 @@ and nowhere else, so deleting the directory leaves nothing behind.
 **`dbabrain init` makes one.** Do not build it by hand:
 
 ```bash
-pip install 'dbabrain[mssql]'      # or [postgres], [oracle], [mysql]
-                                   # add [ssh] or [winrm] for the OS metrics (2.8)
 mkdir my-estate && cd my-estate
+python -m venv .venv && . .venv/bin/activate     # Windows: py -m venv .venv; .venv\Scripts\Activate.ps1
+pip install "dbabrain[all]"        # or only the extras you need: [mssql], [postgres], [ssh] ...
+dbabrain                           # proves this venv's dbabrain runs: no tool root yet, it names init
 dbabrain init
 ```
 
@@ -39,17 +40,25 @@ you edit immediately afterwards, so a second `init` cannot destroy your work (`A
 the one it replaces).
 
 **The first thing to do: get this node a dbabrain key** (1.0.0) - free, an email sign-in on
-dbabrain.dev. Reports, backup / restore, SRE, `dbabrain mcp connect` and the AI assistant need it
-(a local `dbabrain mcp serve` starts without one: its read-only tools answer, a destructive one says
-how to get a key); metrics, instant alerts, SLA and SQL tasks run without one. The assistant then answers **through dbabrain.dev**
+dbabrain.dev - **and register the node** (2.3). The key links the node to dbabrain.dev (`dbabrain mcp connect`);
+the node's admin then runs `dbabrain mcp register`, which gives the node its **registration certificate** - and
+reports, backup / restore, SRE, the MCP tools that change something and the AI assistant run on that certificate,
+not on the key (a node without one runs none of them, whatever key it holds). It lives 14 days at most: **register
+again before it ends** (the admin is warned on Telegram a few days before). A local `dbabrain mcp serve` starts
+without it: its read-only tools answer, a destructive one says how to register. Metrics, instant alerts, SLA and
+SQL tasks run without either. The assistant then answers **through dbabrain.dev**
 - no Anthropic key of yours, $1 of AI a month free (Claude Haiku 5.5) - and walks you through
 everything below: the passphrase, the clock, the first database, Telegram, backups. It only reads,
 and proposes each command for you to run. With the passphrase set (`DBABRAIN_SECRET_KEY`):
 
 ```bash
-pip install "dbabrain[ai]"
-dbabrain key-request                               # open the link it prints, sign in with your email, approve
+export DBABRAIN_SECRET_KEY='<passphrase>'          # yours to choose and keep; PowerShell: $env:DBABRAIN_SECRET_KEY = '...'
+dbabrain key-request '{"server": "https://mcp.dbabrain.dev"}'   # dbabrain.dev's address, stated - no default;
+                                                   # open the link it prints, sign in with your email, approve
+dbabrain mcp connect                               # link the node with that key (stop it once linked, or schedule it)
+dbabrain mcp register @admin.json                  # the node and its admin (the linked email): the certificate
 dbabrain telegram ai-ask "What do I set up next?"
+dbabrain db --config config.json timezone --set <Area/City>   # the clock, before anything is scheduled - init writes UTC
 ```
 
 `key-request` stores the key (14 days; `dbabrain key-renew` for the next) in
@@ -59,7 +68,7 @@ email:** asking again on a second node replaces the first node's key at once (it
 stop at its next daily check) - copy `DBABRAIN_KEY` to the other node with `secret-set` instead. `init` prints the
 same lines first. **With your own Anthropic key instead** - another model, another budget - run
 `dbabrain ai-key` (paste the key; it is not shown): it stores it and sets `provider: anthropic` in
-`data/ai_assist.json`. The dbabrain key is still needed.
+`data/ai_assist.json`. The node's registration certificate is still needed.
 
 One of them is **`AGENTS.md`, written into the tool root rather than into any repository**: an
 agent that has just run `init` is standing in that directory, and a guide in a repository it never
@@ -98,21 +107,22 @@ Written as a contract: each step says what to write, what to run, and how to kno
 agent should check the verification of each step before starting the next one, because every
 failure below is silent in a different way.
 
-### 2.1 What `init` wrote, and which two files you edit
+### 2.1 What `init` wrote, and which files a command writes
 
 | File | Decides | You edit it |
 | --- | --- | :---: |
 | `AGENTS.md` | how to drive this tool root — written for whatever comes next | — |
 | `config.json` | where logs, runtime and the other config files live, and **`timezone`** | **the timezone** |
 | `data/store_config.json` | which database holds the results. **SQLite, always, on a first run** — the file is created for you. (On PostgreSQL later, the database and schema must already exist; only the tables are created.) | — |
-| `data/db_instances.json` | **the estate**: one record per monitored instance | **yes** |
-| `data/users.json` | credentials by name — never a password, only a `password_ref` | **yes** |
-| `secrets/secret_text.json` | the plaintext passwords, encrypted in 2.3 and then deletable | **yes** |
-| `data/metric_definitions.json` | which metrics exist and how each grades — **all 108** | only to add metrics |
+| `data/db_instances.json` | **the estate**: one record per monitored instance | by `instance-add` (2.2) |
+| `data/users.json` | credentials by name — never a password, only a `password_ref` | by `instance-add` / `remote-credential-add` |
+| `data/encrypted_secret_text.json` | the encrypted store: passwords, the bot token, the dbabrain key | by `instance-add`, `secret-set`, `key-request` (2.3) |
+| `secrets/secret_text.json` | a plaintext file for loading many secrets at once; holds none after `init` | **no** - see 2.3 |
+| `data/metric_definitions.json` | which metrics exist and how each grades — **the whole catalogue** | only to add metrics |
 | `data/reports_config.json` | which reports exist and how often — daily, hourly warning, hourly critical | only to retime them |
 | `data/telegram_support_commands.json` | the bot commands the toolkit answers in a chat | — |
 | `data/app_commands.json` | **what the daemon runs and how often** | to enable or retime |
-| `data/telegram_config.json`, `data/telegram_groups.json` | delivery — only if you want alerts | for 2.5 |
+| `data/telegram_config.json`, `data/telegram_groups.json` | delivery — only if you want alerts | by `telegram group-add` (2.5) |
 
 **Set `timezone` before the first scheduled run.** `init` writes `"timezone": "UTC"`, because it
 runs wherever you happen to be standing and the daemon runs wherever it is deployed — a default
@@ -124,6 +134,7 @@ printed), and what a `time_window`'s `from_hour`/`to_hour` mean. Give it an IANA
 Stored timestamps are UTC and stay UTC either way.
 
 ```bash
+dbabrain db --config config.json timezone --set Asia/Ho_Chi_Minh   # your Area/City, or +07:00
 dbabrain db timezone --format txt              # what this node resolved (db.cli's since 0.24.0)
 ```
 
@@ -137,40 +148,42 @@ discovery of which fields exist.
 example when you want to know what a field is for; edit the scaffold when you want to run.
 
 **Four of those files are product data and arrive complete**, because they describe what the
-toolkit can do rather than what you monitor: the metric catalogue and its 108 metrics, the report
+toolkit can do rather than what you monitor: the whole metric catalogue (`metrics list` counts it), the report
 definitions, the bot commands, and the schedule. You never write them from scratch. Before
 2026-08-23 three of the four were missing after `init`, and the daemon failed on every cycle
 against a file nobody had been told to create.
 
-### 2.2 Name the instance
+### 2.2 Name the instance - one command
 
-`data/db_instances.json`. The minimum that collects, from a verified install:
+`instance-add` writes the inventory record, its login and the encrypted password in one call; the
+password never reaches the disk in the clear. Write the request to a file, run it, delete the file:
 
 ```json
 {
-  "db_instances": [
-    {
-      "sort_order": 1,
-      "db_instance_name": "prod_sqlserver",
-      "server_id": "ACME-192-0-2-115-MSSQL-1433",
-      "site": "HQ",
-      "environment": "prod",
-      "ip": "192.0.2.115",
-      "port": 1433,
-      "db_type": "sqlserver",
-      "instance_name": "MSSQLSERVER",
-      "major_version": 16,
-      "service_name": "SALESDB-PROD",
-      "database_names": ["master", "msdb", "SALESDB"],
-      "default_credential_name": "sqlserver_prod_monitor",
-      "active": true,
-      "metrics": { "enabled": true, "disabled_collector_types": ["cmd", "docker"], "metric_overrides": {} },
-      "reports": { "enabled": true },
-      "alerts": { "enabled": false }
-    }
-  ]
+  "server_id": "ACME-192-0-2-115-MSSQL-1433",
+  "db_type": "sqlserver",
+  "ip": "192.0.2.115",
+  "port": 1433,
+  "site": "HQ",
+  "environment": "prod",
+  "instance_name": "MSSQLSERVER",
+  "major_version": 16,
+  "service_name": "SALESDB-PROD",
+  "username": "monitor_user",
+  "password": "<the password>"
 }
 ```
+
+```bash
+dbabrain common instance-add @instance.json      # then delete instance.json: it holds a password
+dbabrain common instance-add --help              # every field, per engine
+```
+
+On PostgreSQL and MySQL `database_name` is required too - the database to connect to (`postgres` /
+`information_schema` to monitor the instance itself); without it the record is refused. A second
+login beside the default, a host with no database (`db_type: "host"`), a password already in the
+store (`password_ref`): `--help` says how. **Do not hand-edit `db_instances.json` / `users.json`
+and run `encrypt-secret`** - 2.3 says why.
 
 Four fields are easy to get wrong, and each fails in a way that does not name itself:
 
@@ -185,76 +198,57 @@ Four fields are easy to get wrong, and each fails in a way that does not name it
   the machine (`cmd_access`, below); a target without one **skips** those metrics with a line
   saying so, so leaving them enabled costs nothing but tells you nothing either.
 
-Then the credential, in `data/users.json` — a name and a reference, never a password:
-
-```json
-{
-  "database_credentials": [
-    {
-      "server_id": "ACME-192-0-2-115-MSSQL-1433",
-      "db_type": "sqlserver",
-      "service_name": "SALESDB-PROD",
-      "instance_name": "MSSQLSERVER",
-      "credentials": [
-        {
-          "credential_name": "sqlserver_prod_monitor",
-          "username": "monitor_user",
-          "password_ref": "MSSQL_PROD_MONITOR",
-          "role": "MONITOR"
-        }
-      ]
-    }
-  ],
-  "remote_credentials": []
-}
-```
-
-`credential_name` is the handle `db_instances.json` points at, and `password_ref` is a key in the
-encrypted store. Renaming either silently breaks the join.
+`instance-add` writes the credential into `data/users.json` - a `credential_name` (derived from
+`server_id` and `db_type` when you give none) and a `password_ref`, never the password - and points
+the record's `default_credential_name` at it. Renaming either by hand silently breaks the join.
 
 **Grant the login as little as possible.** [`security.md`](./security.md) has the measured
 least-privilege set per engine — two server permissions on SQL Server, `pg_monitor` on PostgreSQL,
 and the two that are not guessable on Oracle and MySQL.
 
 
-### 2.3 Put the password in the store, not in a file
+### 2.3 The secret store, and one secret at a time
 
-`secrets/secret_text.json` is a **flat map of reference to secret**, and nothing else:
-
-```json
-{ "MSSQL_PROD_MONITOR": "the real password" }
-```
-
-A key beginning with `_` is skipped, so `_notes` is commentary rather than a secret.
+The store is `data/encrypted_secret_text.json`, opened with the passphrase you chose. Every command
+that touches it reads the passphrase from **`DBABRAIN_SECRET_KEY`** - set it in the shell, never on a
+command line (argv is readable by every process on the machine):
 
 ```bash
-dbabrain encrypt-secret --key-base64 <your passphrase, base64>
+export DBABRAIN_SECRET_KEY='<passphrase>'          # PowerShell: $env:DBABRAIN_SECRET_KEY = '<passphrase>'
+export PYTHONIOENCODING=utf-8                      # a Windows console is cp1252
 ```
 
-`encrypt-secret` is a top-level command, so the key flag follows it. **The app CLIs are the other
-way round** — see 2.4. Prefer `--key-base64` on Windows: a passphrase containing `$` or `#` is
-shell-hostile in PowerShell.
-
-That writes `data/encrypted_secret_text.json` — ciphertext, a random per-file salt and the
-key-derivation parameters, and nothing else, which is why it is safe to commit while
-`secrets/secret_text.json` is git-ignored and can be deleted afterwards.
-
-**Verify before moving on**, because a wrong key produces an empty store rather than an error:
+`instance-add` (2.2) and `key-request` (§1) already wrote theirs. Any other secret - an OS login, the
+bot token - goes in **one at a time with `secret-set`, the request on stdin**:
 
 ```bash
-dbabrain check-credentials          # does every configured target resolve to a real login
+dbabrain common secret-set - <<'JSON'
+{"ref": "TELEGRAM_BOT_TOKEN", "value": "<the token>"}
+JSON
+# PowerShell: '{"ref": "TELEGRAM_BOT_TOKEN", "value": "<the token>"}' | dbabrain common secret-set -
+```
+
+**`encrypt-secret` is for one thing: loading many secrets at once from `secrets/secret_text.json`
+into an empty store.** It *replaces* the store with that file, so once `key-request`, `instance-add`
+or `secret-set` has put a secret in the store it refuses and names what would be lost - the file
+does not hold them. Keep to `secret-set`.
+
+**Verify before moving on:**
+
+```bash
+dbabrain check-credentials            # every target has a login; connects to nothing
+dbabrain common check-secret '{}'     # each login really signs in
 ```
 
 ### 2.4 Create the store and collect
 
 ```bash
 dbabrain metrics collect --dry-run
-dbabrain metrics --key-base64 <your passphrase, base64> collect
+dbabrain metrics collect
+dbabrain metrics summary-latest
 ```
 
-**`--key-base64` goes before the subcommand**, not after it. The app parses it, its subparser does
-not, so `metrics collect --key-base64 …` fails with `unrecognized arguments` — which reads like a
-wrong flag rather than a wrong position.
+Both read the passphrase from `DBABRAIN_SECRET_KEY` (2.3).
 
 `--dry-run` resolves targets, credentials and metric variants and connects to nothing. Run it first:
 it is where a wrong `server_id`, a missing credential or an unmatched metric variant shows up with
@@ -277,9 +271,16 @@ says a target is misconfigured rather than healthy.
 
 ### 2.5 Deliver it
 
-Put the bot token in the secret store the same way the database password went in, name it in
-`data/telegram_config.json`, and put your chat id in `data/telegram_groups.json`. A bot cannot open
-a conversation, so message it once first — then `dbabrain telegram get-updates` shows the chat id.
+Put the bot token in the store with `secret-set` (2.3, ref `TELEGRAM_BOT_TOKEN`), message the bot
+once from the group (a bot cannot open a conversation), read the chat id with `dbabrain telegram
+get-updates`, and register the group at the level its messages are for:
+
+```bash
+dbabrain telegram group-add --group-id <chat id> --level error    # warning, critical, sql, control ...
+```
+
+`group-add` checks the id with Telegram before writing `data/telegram_groups.json`; a hand-edited
+record is checked by nothing.
 
 **The direct way — build the alert from what was collected, and send it:**
 
@@ -293,7 +294,7 @@ collection found and costs the monitored instance nothing.
 
 **Or the scheduled way**, which is what you want once this runs unattended — it dedupes, splits
 messages over Telegram's 4096-character limit, and routes by severity level. It is the reports app,
-so it needs the dbabrain key from §1:
+so it needs the node's registration certificate from §1:
 
 ```bash
 dbabrain reports  --config config.json queue-metrics-reports
@@ -314,13 +315,13 @@ the commands above by hand first — the daemon runs *those same commands*, so a
 easier to read in the foreground — then start it:
 
 ```bash
-dbabrain daemon --config config.json --delay-seconds 10 --key-base64 <your passphrase, base64>
+dbabrain daemon --config config.json --delay-seconds 10       # DBABRAIN_SECRET_KEY set, as in 2.3
 ```
 
 Each entry is one app on its own interval, inside its own allowed hours. Trim the list to what you
 actually run: the default includes SQL tasks, SLA, backup/restore, the assistant and the web
-console. An app you have not configured finishes `done` saying what is missing, and on a node with
-no dbabrain key the reports and backup/restore entries are skipped, said once - quiet, but a line
+console. An app you have not configured finishes `done` saying what is missing, and on a node not
+registered (no certificate) the reports and backup/restore entries are skipped, said once - quiet, but a line
 in every cycle's log for something you never meant to run.
 
 **Two things to know when it appears to do nothing.**
@@ -345,8 +346,8 @@ minute, in output nobody reads.
 | After | Assert |
 | --- | --- |
 | 2.1 | `dbabrain init` reported the files it wrote, and `AGENTS.md` is one of them |
-| 2.2 | `dbabrain metrics collect --dry-run` resolves **1 target**, not 0, and names a credential |
-| 2.3 | `dbabrain check-credentials` resolves every target to a real login |
+| 2.2 | `instance-add` answered `success: true`; `dbabrain metrics collect --dry-run` resolves **1 target**, not 0 |
+| 2.3 | `dbabrain check-credentials` reports no problem, and `check-secret` says `authenticated` for each login |
 | 2.4 | `error_count: 0`, and `result_count` equals the metrics you expect |
 | 2.5 | `alert-summary` prints the target you configured; the send returns a `message_id` |
 | 2.6 | the daemon logs a run for each app command, and `err=0` |
@@ -359,7 +360,7 @@ That is one database, monitored and delivering. **2.8 adds the other kind of tar
 itself, which needs no database credential at all.
 ### 2.8 The OS metrics: monitoring a host with no database on it
 
-`dbabrain init` writes the whole catalogue — 108 metrics, of which **14 read the operating system
+`dbabrain init` writes the whole catalogue, and **some of its metrics read the operating system
 rather than a database**: CPU, memory, disk, uptime, load, service state, the top processes by
 memory. They are worth doing early for a reason that is easy to miss: **they need no database
 credential and no database at all.** A host you cannot log into yet still answers them, and "the
@@ -373,7 +374,18 @@ pip install 'dbabrain[ssh]'        # or [winrm] for Windows targets
 
 Without it every OS metric warns `paramiko is required for SSH`, naming this command.
 
-And **a way onto the machine**, which is a `cmd_access` block on the target:
+And **a way onto the machine**: an OS login and the `cmd_access` block that uses it, written
+together by one command (the password goes straight into the encrypted store):
+
+```bash
+dbabrain common remote-credential-add - <<'JSON'
+{"server_id": "ACME-192-0-2-115-MSSQL-1433", "username": "dbaops", "password": "<the password>",
+ "auth_type": "password", "method": "ssh", "platform": "linux"}
+JSON
+dbabrain common remote-credential-add --help     # winrm, wmi, key files, ports
+```
+
+It writes this block on the instance, and the login under `remote_credentials` in `data/users.json`:
 
 ```json
 {
@@ -385,7 +397,7 @@ And **a way onto the machine**, which is a `cmd_access` block on the target:
     "host": "192.0.2.115",
     "port": 22,
     "shell": "bash",
-    "credential_name": "acme_linux_ssh",
+    "credential_name": "remote_2_115_dbaops",
     "auth_type": "password"
   }
 }
@@ -393,39 +405,13 @@ And **a way onto the machine**, which is a `cmd_access` block on the target:
 
 **`platform` sits on the target, not inside `cmd_access`** — it is a fact about the machine, and
 it is what picks the Linux or Windows variant of each OS metric. Leave it out and every `cmd`
-metric fails with `Target platform is required`. An `os` field of `"Ubuntu 22.04"` or
-`"Windows Server 2022"` is enough on its own; `platform` is the explicit form.
+metric fails with `Target platform is required`.
 
-**`auth_type` is the field that catches people, and it defaults to `key`.** A block that names a
-`credential_name` holding a password but leaves `auth_type` out sends paramiko no credential at
-all, and the failure comes back as `No authentication methods available` — which sounds like the
-server refusing you and is really this file. Set it explicitly: `"password"` with a
-`credential_name`, or `"key"` with a `key_file` (a bare name resolves inside `data/ssh_keys/`).
-
-The credential itself goes in `data/users.json` under `remote_credentials`, **nested under the
-`server_id`** — not in a flat list:
-
-```json
-{
-  "remote_credentials": [
-    {
-      "server_id": "ACME-192-0-2-115-MSSQL-1433",
-      "credentials": [
-        {"credential_name": "acme_linux_ssh", "username": "dbaops",
-         "password_ref": "ACME_LINUX_SSH_PASSWORD"}
-      ]
-    }
-  ]
-}
-```
-
-`password_ref` names an entry in `secrets/secret_text.json` — and, exactly like a database
-password, **it is not read from there at run time**. Add it to that file and encrypt, or the
-collection warns `Password ref not found in environment or the secret store`:
-
-```bash
-dbabrain encrypt-secret --key-base64 <your passphrase, base64>
-```
+**`auth_type` is the field that catches people, and it defaults to `key`.** A password login without
+`"auth_type": "password"` is encrypted, stored and never read: paramiko is sent no credential and
+answers `No authentication methods available`, which sounds like the server refusing you. The
+command requires it with a password for that reason; `"key"` takes a `key_file` instead (a bare
+name resolves inside `data/ssh_keys/`).
 
 Then collect, and check that the OS rows arrived:
 
@@ -434,8 +420,8 @@ dbabrain metrics collect
 dbabrain metrics summary-latest
 ```
 
-**Windows targets take the same shape** with `"method": "winrm"`, `"platform": "windows"` and
-`"shell": "powershell"`; the catalogue carries a PowerShell variant of every OS metric and picks
+**Windows targets take the same command** with `"method": "winrm"` and `"platform": "windows"`
+(the shell is `powershell`); the catalogue carries a PowerShell variant of every OS metric and picks
 it from `platform`, so nothing else changes.
 
 If a target has no `cmd_access`, nothing breaks — collection skips those metrics and says why:
@@ -479,8 +465,9 @@ never read this page can get a first collection.
 console that edits configuration today — but the add-an-instance flow above, which is what turns
 the console into something a person can start from.
 
-Until then a person configures the same way an agent does — by copying an example tool root and
-editing JSON — which is why [§2](#2-the-agent-path) is written to be readable by both.
+Until then a person configures the same way an agent does — `init`, then one registrar command per
+thing (`instance-add`, `remote-credential-add`, `secret-set`, `group-add`) — which is why
+[§2](#2-the-agent-path) is written to be readable by both.
 
 ---
 

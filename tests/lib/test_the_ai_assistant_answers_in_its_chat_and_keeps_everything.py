@@ -21,6 +21,7 @@ from dbabrain.db.store_base import epoch_moment
 from dbabrain.db.ai_assist_store import AiAssistStore
 from dbabrain.db.store import DbaBrainStore
 from dbabrain.lib import ai_assist as A
+from dbabrain.lib import mcp_tools as M
 from dbabrain.telegram import ai_assist as job
 
 CHAT = "-500"
@@ -31,10 +32,12 @@ NOW = datetime(2026, 10, 31, 6, 0, tzinfo=timezone.utc)
 #: What the replies call the assistant: the shipped file's ``assistant_name`` (0.38.0) - read here
 #: as the job reads it, so these tests hold the wording around the name, not the name.
 NAME = A.shipped_document()["assistant_name"]
+#: The shipped MCP settings - a node states its own.
+SHIPPED_MCP = Path(M.__file__).resolve().parents[1] / "mcp" / "catalogue" / M.FILE_NAME
 
 
 class Model:
-    """Asks for one store_query, then answers."""
+    """Asks for one read-store query, then answers."""
 
     def __init__(self):
         self.calls = []
@@ -43,8 +46,8 @@ class Model:
         self.calls.append(params)
         if not any(block.get("type") == "tool_result" for block in params["messages"][-1]["content"]):
             return {"model": "claude-sonnet-5-5", "stop_reason": "tool_use", "request_id": "req_a",
-                    "content": [{"type": "tool_use", "id": f"t{len(self.calls)}", "name": "store_query",
-                                 "input": {"sql": "SELECT COUNT(*) AS n FROM telegram_messages"}}],
+                    "content": [{"type": "tool_use", "id": f"t{len(self.calls)}", "name": "read-store",
+                                 "input": {"view": "query", "sql": "SELECT COUNT(*) AS n FROM telegram_messages"}}],
                     "usage": {"input_tokens": 1000, "output_tokens": 100, "cache_read_input_tokens": 0,
                               "cache_creation_input_tokens": 3000}}
         return {"model": "claude-sonnet-5-5", "stop_reason": "end_turn", "request_id": "req_b",
@@ -57,14 +60,17 @@ def _root(tmp_path: Path, **changes) -> Path:
     data = tmp_path / "data"
     data.mkdir()
     document = A.shipped_document()
+    # A node whose assistant has its group: telegram_chat names that level (shipped empty since 2.2.0, G01).
     document.update({"enabled": True, "api_key_ref": "KEY", "cooldown_seconds": 0,
-                     "require_mention": False,
+                     "telegram_chat": A.AI_ASSIST_LEVEL, "require_mention": False,
                      "max_message_age_seconds": 10 ** 9, **changes})
     document["users"] = [A.shipped_user(OPERATOR, "Op", active=True), A.shipped_user("300", "Off", active=False)]
     (data / "ai_assist.json").write_text(json.dumps(document), encoding="utf-8")
     (data / "telegram_users.json").write_text(json.dumps({"telegram_users": [
         {"user_id": OPERATOR, "user_type": 100, "active": True}]}), encoding="utf-8")
     (data / "telegram_support_commands.json").write_text('{"telegram_support_commands": []}', encoding="utf-8")
+    # The assistant's tools are the node's MCP tools that only read (2.6.0.5): the node states its MCP settings.
+    (data / "mcp_tools.json").write_text(SHIPPED_MCP.read_text(encoding="utf-8"), encoding="utf-8")
     DbaBrainStore(str(tmp_path / "store.sqlite")).initialize()
     return tmp_path
 
@@ -98,6 +104,16 @@ def _rows(root: Path, sql: str):
         return [dict(row) for row in conn.execute(sql).fetchall()]
 
 
+def test_an_asker_below_the_store_admin_level_reads_the_open_tables_only(tmp_path):
+    """2.6.0.5 / 2.6.0.2: read-store holds the asker to their Telegram level - telegram_messages is the admin's."""
+    root = _root(tmp_path, store_admin_level=101)
+    _message(root, 1, OPERATOR, "Hôm nay backup thế nào?")
+    _run(root, Model())
+    tool = _rows(root, "SELECT * FROM ai_tool_runs")[0]
+    assert tool["tool_name"] == "read-store" and tool["is_error"] == 1
+    assert "telegram_messages is the admin's" in tool["output_text"]
+
+
 def test_a_question_is_answered_and_every_step_is_kept(tmp_path):
     root = _root(tmp_path)
     _message(root, 1, OPERATOR, "Hôm nay backup thế nào?")
@@ -113,7 +129,7 @@ def test_a_question_is_answered_and_every_step_is_kept(tmp_path):
     calls = _rows(root, "SELECT * FROM ai_api_calls ORDER BY turn_no")
     assert [call["anthropic_request_id"] for call in calls] == ["req_a", "req_b"]
     tool = _rows(root, "SELECT * FROM ai_tool_runs")[0]
-    assert tool["tool_name"] == "store_query" and tool["is_error"] == 0 and tool["ai_api_call_id"] == calls[0]["ai_api_call_id"]
+    assert tool["tool_name"] == "read-store" and tool["is_error"] == 0 and tool["ai_api_call_id"] == calls[0]["ai_api_call_id"]
     assert [row["role"] for row in _rows(root, "SELECT role FROM ai_messages ORDER BY seq")] == [
         "user", "assistant", "user", "assistant"]
     sent = _rows(root, "SELECT * FROM telegram_send_messages ORDER BY send_tlgmsg_id")
@@ -121,7 +137,7 @@ def test_a_question_is_answered_and_every_step_is_kept(tmp_path):
     answer = sent[-1]
     assert answer["source_type"] == "ai_requests" and answer["source_id"] == str(request["ai_request_id"])
     assert answer["reply_message_id"] == 1 and "Mọi thứ ổn." in answer["message_text"]
-    assert "store_query" in answer["message_text"], "the cost footer names the tools"
+    assert "read-store" in answer["message_text"], "the cost footer names the tools"
     # The month shown is what was spent - the question's held cap is not counted on top of it.
     assert f"month ${request['cost_usd']:.4f}/$5.00" in answer["message_text"]
     # The question carries its context; the system prompt carries no time, so it caches.
@@ -412,7 +428,10 @@ def test_every_call_asks_the_api_to_drop_a_stale_thinking_block_rather_than_refu
 
     monkeypatch.setattr(anthropic, "Anthropic", Client)
     settings = A.parse_ai_assist({**A.shipped_document(), "users": []})
-    job.sdk_call(settings, "k")({"model": "m", "max_tokens": 10, "messages": []})
+    # The shipped provider is dbabrain.dev's relay, reached only at the address of the node's server record (2.3: no
+    # default address) - the caller hands it in, as relay_url_here does from the record.
+    job.sdk_call(settings, "k", relay_url="https://relay.example.test" + A.RELAY_PATH)(
+        {"model": "m", "max_tokens": 10, "messages": []})
     assert sent["betas"] == ["thinking-binding-controls-2026-08-01"]
     assert sent["thinking"] == {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
 

@@ -37,7 +37,8 @@ def test_the_markers_name_the_c3rb3r_wave_and_the_generic_notes():
 def test_a_marker_in_the_folder_is_critical_and_engages_the_lockdown(monkeypatch, catalog):
     engaged = []
     monkeypatch.setattr(backup_module, "_ransom_markers",
-                        lambda item, **k: ["read-me3.txt", "APPDB_FULL_1.bak.L0CK3D"])
+                        lambda item, **k: {"checked": True, "error": None,
+                                           "markers": ["read-me3.txt", "APPDB_FULL_1.bak.L0CK3D"]})
     monkeypatch.setattr(backup_module, "_engage_lockdown",
                         lambda app_config, metadata, *, reason, by: engaged.append(reason) or " - LOCKDOWN ON")
     row = receipts._scheduled(monkeypatch, catalog, receipts._job(), [receipts._line("A", "FULL", "/b/a.bak")])
@@ -47,13 +48,27 @@ def test_a_marker_in_the_folder_is_critical_and_engages_the_lockdown(monkeypatch
 
 
 def test_a_clean_folder_says_nothing(monkeypatch, catalog):
-    monkeypatch.setattr(backup_module, "_ransom_markers", lambda item, **k: [])
+    monkeypatch.setattr(backup_module, "_ransom_markers",
+                        lambda item, **k: {"checked": True, "markers": [], "error": None})
     row = receipts._scheduled(monkeypatch, catalog, receipts._job(), [receipts._line("A", "FULL", "/b/a.bak")])
     assert "RANSOM" not in row["message"]
 
 
+def test_a_folder_that_could_not_be_listed_is_not_a_clean_one(monkeypatch, catalog):
+    # 2.2, 1.615: a listing that failed answered [] - no marker - and nobody was told the folder went unread.
+    monkeypatch.setattr(backup_module.common_cli, "run", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("ssh refused")))
+    monkeypatch.setattr(backup_module, "resolve_backup_target",
+                        lambda item, **k: type("T", (), {"key_file": "k", "password_ref": "", "container_name": ""})())
+    monkeypatch.setattr("dbabrain.backup_restore.spec_builder.host_block", lambda target, **k: {"host": "h"})
+
+    answer = backup_module._ransom_markers(receipts._job(), data_dir=None, key=None, key_base64=None)
+
+    assert answer["checked"] is False and answer["markers"] == [] and "ssh refused" in answer["error"]
+
+
 def test_a_full_three_times_its_history_is_a_warning(monkeypatch, catalog):
-    monkeypatch.setattr(backup_module, "_ransom_markers", lambda item, **k: [])
+    monkeypatch.setattr(backup_module, "_ransom_markers",
+                        lambda item, **k: {"checked": True, "markers": [], "error": None})
     job = receipts._job()
     for n in range(6):      # the history: six earlier FULLs of about the same size, one a day
         backup_module.record_in_catalog(

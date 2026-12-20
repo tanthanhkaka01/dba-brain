@@ -38,16 +38,19 @@ MAX_SQL_FILE_BYTES = 1_000_000
 
 
 def load_catalog(*, data_dir: Path) -> tuple[M.McpSettings, list[dict[str, Any]], set[str]]:
-    """The node's settings (``data/mcp_tools.json``, the shipped one where the node has none yet), the reference and
-    the emergency-operations catalogue - what every call is decided against."""
+    """The node's settings (its own ``data/mcp_tools.json``), the reference and the emergency-operations catalogue -
+    what every call is decided against. A node with no ``mcp_tools.json`` is :class:`McpToolError` naming the file and
+    how to get it: until 2.3 the shipped file was read in its place, so a node served on settings nobody stated (the
+    operator, 2026-12-17: *no exceptions, no fallback*)."""
     from dbabrain.lib import shared_objects
     from dbabrain.lib.json_io import load_json_file
     from dbabrain.lib.paths import reference_file
 
     path = Path(data_dir) / M.FILE_NAME
     if not path.is_file():
-        # The MCP app ships the file (its catalogue), as the telegram app ships ai_assist.json.
-        path = Path(__file__).resolve().parents[1] / "mcp" / "catalogue" / M.FILE_NAME
+        raise McpToolError(f"this node has no {path} - its MCP settings are its own, never the shipped file's: "
+                           "`dbabrain init` (a new root) or `dbabrain common upgrade-config` writes it, then state "
+                           "its values.")
     settings = M.parse_mcp_tools(load_json_file(path))
     operations = M.operation_commands(load_json_file(reference_file("emergency_operations.json", Path(data_dir))))
     return settings, shared_objects.load(Path(data_dir)), operations
@@ -116,6 +119,18 @@ def own_fields(settings: M.McpSettings, entries: dict[str, dict[str, Any]], tool
     return {value: {str(field.get("field")) for field in M.fields_for(
                 entry_of(operation.command), entries.get(entry_of(operation.command), {})).get("fields") or []}
             | {"server_id", "target"} for value, operation in settings.tools[tool].operations.items()}
+
+
+def store_arguments(settings: M.McpSettings, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """A store tool's arguments, also when wrapped as a command tool's are (``{"request": {...}}``). A client sends
+    them flat, as the tool's schema has them; a person at ``mcp call`` wraps them as the help shows for every other
+    tool - and read-store answered `got None` for a `view` it had been given (ORD 535 P09, the tanthanhkaka02 run).
+    Both now mean the same; a call naming the field flat is left as it is."""
+    spec = settings.tools.get(tool)
+    wrapped = arguments.get("request")
+    if spec is None or spec.kind != "store" or spec.field in arguments or not isinstance(wrapped, dict):
+        return arguments
+    return {**{k: v for k, v in arguments.items() if k != "request"}, **wrapped}
 
 
 def resolve(settings: M.McpSettings, entries: dict[str, dict[str, Any]], tool: str,
@@ -254,6 +269,10 @@ def command_call(settings: M.McpSettings, entries: dict[str, dict[str, Any]], op
     if tool_reads_only and M.written_outside(request):
         raise McpToolError(f"{', '.join(M.written_outside(request))}: a tool that only reads writes its file under "
                            f"{' or '.join(M.OUTPUT_FOLDERS)} of the node's root - a relative path there.")
+    if command in M.ENTRY_COMMANDS:
+        # Not a common.cli command: the node's MCP server starts it (dbabrain.mcp.entry_restore) - never a process
+        # here, so the assistant's read-only list cannot run a restore's plan behind the node's back.
+        raise McpToolError(f"{command} runs on the node's MCP server (check-instance restore, run-restore entry).")
     if command not in entries:
         raise McpToolError(f"{command} is not a common.cli command (list-targets, run-sql, db-status, ...).")
     from dbabrain.lib.data_sources import request_fill

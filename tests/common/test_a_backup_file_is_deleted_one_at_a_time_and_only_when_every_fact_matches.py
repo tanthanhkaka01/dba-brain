@@ -658,7 +658,9 @@ def _cli(capsys, command, request):
 
 def test_the_cli_answers_a_list_with_a_failed_response_and_deletes_nothing(capsys, host_never_reached):
     code, body = _cli(capsys, "delete-verified-file", {**_file_request(_P, _R, _DATA), "paths": [_P]})
-    assert code != 0 and body["success"] is False and "ONE file per command" in body["error"]
+    # 2.2: `paths` is not a field of the request, and its model refuses it - before the command, by name.
+    assert code != 0 and body["success"] is False and body["error_kind"] == "request"
+    assert "request.paths" in body["error"]
 
 
 def test_the_cli_answers_a_refused_file_with_a_failed_response_carrying_what_the_host_found(capsys, monkeypatch):

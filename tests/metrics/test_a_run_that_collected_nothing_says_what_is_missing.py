@@ -107,3 +107,18 @@ def _summary(*, message):
         critical_count=0, no_data_count=0, started_at="", finished_at="", duration_seconds=1.0,
         message=message,
     )
+
+
+def test_a_long_run_summary_takes_each_target_in_turn_and_says_the_cut():
+    """ORD 535 P11 (2026-12-15): the twenty lines were all one target's and the cut was silent - the second target's
+    skips (what its SQL Server 2008 does not run) never showed."""
+    from dbabrain.metrics import collector
+
+    lines = [f"SKIP unsupported M{n} target=FIRST/sqlserver/SALES: version" for n in range(25)]
+    lines += [f"SKIP unsupported M{n} target=SECOND/sqlserver/MSSQLSERVER: version" for n in range(4)]
+
+    said = collector._summary_message(lines).splitlines()
+
+    assert sum("target=SECOND/" in line for line in said) == 4
+    assert len(said) == collector.SUMMARY_LINES + 1
+    assert said[-1].startswith("... 9 more lines not shown") and "collect --dry-run" in said[-1]

@@ -68,9 +68,9 @@ def test_sqlserver_disables_through_the_agent(monkeypatch, executed):
 
     job_control.disable_job(_request())
 
-    assert "sp_update_job" in executed["sql"]
-    assert "@enabled = 0" in executed["sql"]
-    assert executed["database"] == "msdb"       # sysjobs lives in msdb, not the user database
+    assert "sp_update_job" in executed["sql_text"]
+    assert "@enabled = 0" in executed["sql_text"]
+    assert executed["database_name"] == "msdb"       # sysjobs lives in msdb, not the user database
     assert executed["commit"] is True
 
 
@@ -83,7 +83,7 @@ def test_oracle_scheduler_job_uses_dbms_scheduler_naming_its_owner(monkeypatch, 
 
     job_control.disable_job(_request(job_name="NIGHTLY_STATS"))
 
-    assert executed["sql"] == """BEGIN DBMS_SCHEDULER.DISABLE('"APPUSER"."NIGHTLY_STATS"'); END;"""
+    assert executed["sql_text"] == """BEGIN DBMS_SCHEDULER.DISABLE('"APPUSER"."NIGHTLY_STATS"'); END;"""
 
 
 def test_an_old_dbms_job_uses_broken_not_the_scheduler(monkeypatch, executed):
@@ -95,7 +95,7 @@ def test_an_old_dbms_job_uses_broken_not_the_scheduler(monkeypatch, executed):
 
     job_control.disable_job(_request(job_name="DBMS_JOB:42"))
 
-    assert executed["sql"] == "BEGIN DBMS_JOB.BROKEN(42, TRUE); END;"
+    assert executed["sql_text"] == "BEGIN DBMS_JOB.BROKEN(42, TRUE); END;"
 
 
 def test_postgresql_disables_the_pg_cron_row(monkeypatch, executed):
@@ -105,7 +105,7 @@ def test_postgresql_disables_the_pg_cron_row(monkeypatch, executed):
 
     job_control.disable_job(_request(job_name="vacuum_nightly"))
 
-    assert executed["sql"] == (
+    assert executed["sql_text"] == (
         "UPDATE cron.job SET active = false WHERE jobname = 'vacuum_nightly';")
 
 
@@ -188,7 +188,7 @@ def test_a_mysql_event_is_disabled_keeping_its_definer(monkeypatch, executed):
 
     job_control.disable_job(_request(job_name="ord516_lab.ord516_tick"))
 
-    assert executed["sql"] == ("ALTER DEFINER = 'ord516_noproc'@'%' EVENT `ord516_lab`.`ord516_tick` DISABLE")
+    assert executed["sql_text"] == ("ALTER DEFINER = 'ord516_noproc'@'%' EVENT `ord516_lab`.`ord516_tick` DISABLE")
     assert executed["commit"] is True
 
 
@@ -216,8 +216,8 @@ def oracle_started(monkeypatch):
     seen = {"sql": [], "running": 0}
 
     def fake_run_sql(request):
-        seen["sql"].append(request["sql"])
-        if "running" in request["sql"]:
+        seen["sql"].append(request["sql_text"])
+        if "running" in request["sql_text"]:
             return {"columns": ["N"], "rows": [[seen["running"]]]}
         seen["commit"] = request.get("commit")
         return {"columns": [], "rows": [], "row_count": 0}

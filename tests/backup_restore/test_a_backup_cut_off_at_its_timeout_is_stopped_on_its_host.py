@@ -11,9 +11,11 @@ be stopped is CRITICAL: the next run would start beside it.
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 
 from dbabrain.backup_restore import backup as backup_module
+from dbabrain.lib.run_clock import RunClock
 from tests.backup_restore.test_an_async_run_never_repeats_a_job_another_run_finished import _backup_job
 
 
@@ -35,7 +37,8 @@ def _run(monkeypatch, *, result, stop_answer=None, stop_raises=None):
 
     monkeypatch.setattr(backup_module.common_cli, "run_allowing_failure", stop)
     outcome = backup_module.run_claimed_backup_job(
-        job, log_id=41, started_at="2026-12-10T12:19:46Z", app_config=SimpleNamespace(sqlite_path=":memory:"),
+        job, log_id=41, clock=RunClock("2026-12-10T12:19:46Z", time.monotonic()),
+        app_config=SimpleNamespace(sqlite_path=":memory:"),
         config_path="x", store=SimpleNamespace(fetch_job_run=lambda _id: None),
         catalog=SimpleNamespace(record_backup=lambda **_k: 1, last_file_name=lambda **_k: ""))
     return outcome, asked
@@ -49,7 +52,7 @@ def _timed_out(item):
 
 def test_a_run_cut_off_at_its_timeout_is_stopped_on_its_host_by_its_run_tag(monkeypatch):
     outcome, asked = _run(monkeypatch, result=_timed_out,
-                          stop_answer={"stopped": True, "killed": [4242, 4243], "sessions_killed": [77]})
+                          stop_answer={"stopped": True, "killed": [4242, 4243], "sessions_killed": [{"session_id": 77, "database": "APPDB"}]})
 
     assert [command for command, _ in asked] == ["backup-stop"]
     assert asked[0][1]["run_tag"] == "SRV_LOG_41"

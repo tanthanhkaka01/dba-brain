@@ -266,7 +266,7 @@ def test_a_compose_file_of_another_layout_is_refused_not_half_rewritten():
 def test_deploy_code_runs_its_one_off_containers_through_the_runner_on_a_sealed_worker():
     sealed = switch_script("/opt/dbabrain", "dbabrain", sealed=True, before_compose="b/docker-compose.yml.before")
     clear = switch_script("/opt/dbabrain", "dbabrain", before_compose="b/docker-compose.yml.before")
-    assert sealed.count("python -m dbabrain.jobs.sealed_node dbabrain") == 3
+    assert sealed.count("python -m dbabrain.jobs.sealed_node dbabrain") == 4
     assert "sealed_node" not in clear
 
 

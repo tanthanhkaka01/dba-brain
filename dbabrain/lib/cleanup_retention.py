@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from dbabrain.lib import errors
+from dbabrain.lib.declared import declared
 
 #: The canonical field name. One spelling, both halves of the app.
 FIELD = "cleanup_retention"
@@ -114,6 +115,10 @@ ENGINE_FILE_TYPES: dict[str, tuple[str, ...]] = {
 #: How an Oracle entry backs up - ``oracle_backup_method`` (2.88.28; the operator: *dbabrain reads the
 #: config and runs RMAN or the export accordingly*): RMAN, ``exp`` (8i on) or Data Pump ``expdp``.
 ORACLE_BACKUP_METHODS = ("rman", "exp", "expdp")
+#: Whether an RMAN entry's pieces are compressed - ``oracle_rman_compression`` (2.2, 1.607; the operator,
+#: 2026-12-15: *ok, do it*): ``basic`` (``AS COMPRESSED BACKUPSET``, the algorithm that needs no Advanced
+#: Compression licence) or ``none``. LOW / MEDIUM / HIGH are not offered: each needs that licence.
+ORACLE_RMAN_COMPRESSIONS = ("basic", "none")
 #: What each method writes. An entry that states no method ran on RMAN, the only one there was.
 ORACLE_METHOD_FILE_TYPES: dict[str, tuple[str, ...]] = {
     "rman": ("RMAN_L0", "RMAN_L1", "ARCHIVELOG", "CONTROLFILE", "SPFILE"),
@@ -175,6 +180,16 @@ class Retention:
         value: dict[str, Any] = {kind: (KEEP if w is None else w) for kind, w in self.windows.items()}
         value[DEFAULT_KEY] = KEEP if self.default is None else self.default
         return value
+
+    @declared(answers="output_retention_record")
+    def as_record(self) -> dict[str, Any]:
+        """The windows as a backup run records them: the declared ``output_retention_record`` (2.2, 1.632).
+
+        One form, typed. The run recorded :meth:`as_config` - an integer, or an object whose windows were seconds
+        or the word ``keep`` - so its reader had two shapes to tell apart and a word to read. Here a window is
+        seconds, or ``null`` for keep; ``uniform`` says every type takes the default, CERT included."""
+        return {"default_seconds": self.default, "uniform": bool(self.uniform),
+                "by_type": [{"file_type": kind, "seconds": window} for kind, window in sorted(self.windows.items())]}
 
 
 def _window(value: Any, *, where: str) -> int | None:
@@ -458,6 +473,23 @@ def removed_by_retention(retention: Retention, file_type: str, ended_at: str | N
     except ValueError:
         return ""
     return f"retention: past its {file_type} window ({describe(window)})" if past else ""
+
+
+@declared(answers="output_retention_record")
+def record_of_seconds(seconds: int) -> dict[str, Any]:
+    """One window for every type, as :meth:`Retention.as_record` records it (2.2, 1.632)."""
+    return Retention(windows={}, default=int(seconds), uniform=True).as_record()
+
+
+def describe_record(value: Any) -> str:
+    """A recorded retention in words, for a page: a run's ``output_retention_record`` (2.2, 1.632), or what a run
+    recorded before it - the integer or the config object (:func:`describe_config`)."""
+    if isinstance(value, dict) and "uniform" in value:
+        default = describe_window(value.get("default_seconds"))
+        windows = [f"{item.get('file_type')} {describe_window(item.get('seconds'))}"
+                   for item in value.get("by_type") or [] if isinstance(item, dict)]
+        return ", ".join([*windows, f"{DEFAULT_KEY} {default}"]) if windows else default
+    return describe_config(value)
 
 
 def describe_config(value: Any) -> str:

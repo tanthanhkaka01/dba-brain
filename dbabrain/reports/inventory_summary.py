@@ -145,11 +145,12 @@ def build_inventory_workflow(*, sqlite_path, config=None, days=2, date=None,
         # already on disk, so building them the other way round hides the link on every run that
         # publishes it - the link would only appear one cycle late, forever.
         from dbabrain.reports.index_report import create_index_reports
-        result["index_usage"] = create_index_reports(
-            sqlite_path=sqlite_path, days=int(days), output_dir=out_dir)
-
         # Imported lazily so the default workflow path never loads the report renderer.
-        from dbabrain.reports.inventory_report import build_inventory_report
+        from dbabrain.reports.inventory_report import build_inventory_report, display_order, on_the_report
+        result["index_usage"] = create_index_reports(
+            sqlite_path=sqlite_path, days=int(days), output_dir=out_dir,
+            order=display_order(on_the_report(data, reportable_ids)))
+
         # sqlite_path also gives the report the metric history behind each server, so every
         # server row links to its own page of charts over the same window.
         result["report"] = build_inventory_report(inventory=inv_path, output_dir=out_dir, date=stamp,

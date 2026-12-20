@@ -1,6 +1,7 @@
-/* Site kit 1.19.2: the shared design of a family of static sites (and, from 1.2.0, of app pages: .k-app; from 1.3.0, of
+/* Site kit 1.22.0: the shared design of a family of static sites (and, from 1.2.0, of app pages: .k-app; from 1.3.0, of
    Bootstrap / Tabler app pages too: bs/, README "Bootstrap and Tabler apps").
-   Fonts: Manrope, Space Grotesk, JetBrains Mono, Noto Serif (SIL OFL 1.1, fonts/), latin, latin-ext and Vietnamese. Icons: Phosphor (MIT, icons/).
+   Fonts: Manrope, Space Grotesk, JetBrains Mono, Noto Serif, Nunito (SIL OFL 1.1, fonts/), latin, latin-ext and Vietnamese. Icons: Phosphor (MIT, icons/).
+   Colours (1.22.0): one set of twenty, --k-c1 .. --k-c20 ("Colours" below); LinkPoint's three sets and its labels for colour-blind readers.
    Works with no framework and under a Content-Security-Policy of 'self': no inline styles needed.
    Light and dark: [data-theme] on <html> (set by kit.js), else the system's choice.
    A site overrides the --k-accent-* variables (and any other --k-* token) in its own stylesheet. */
@@ -39,6 +40,15 @@
 @font-face { font-family: 'Noto Serif'; font-style: normal; font-weight: 400; font-display: swap; src: url(fonts/noto-serif/noto-serif-latin-ext-400-normal.woff2) format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
 @font-face { font-family: 'Noto Serif'; font-style: normal; font-weight: 600; font-display: swap; src: url(fonts/noto-serif/noto-serif-latin-ext-600-normal.woff2) format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
 @font-face { font-family: 'Noto Serif'; font-style: normal; font-weight: 700; font-display: swap; src: url(fonts/noto-serif/noto-serif-latin-ext-700-normal.woff2) format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Nunito'; font-style: normal; font-weight: 400; font-display: swap; src: url(fonts/nunito/nunito-latin-400-normal.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Nunito'; font-style: normal; font-weight: 600; font-display: swap; src: url(fonts/nunito/nunito-latin-600-normal.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Nunito'; font-style: normal; font-weight: 700; font-display: swap; src: url(fonts/nunito/nunito-latin-700-normal.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Nunito'; font-style: normal; font-weight: 400; font-display: swap; src: url(fonts/nunito/nunito-vietnamese-400-normal.woff2) format('woff2'); unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB; }
+@font-face { font-family: 'Nunito'; font-style: normal; font-weight: 600; font-display: swap; src: url(fonts/nunito/nunito-vietnamese-600-normal.woff2) format('woff2'); unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB; }
+@font-face { font-family: 'Nunito'; font-style: normal; font-weight: 700; font-display: swap; src: url(fonts/nunito/nunito-vietnamese-700-normal.woff2) format('woff2'); unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB; }
+@font-face { font-family: 'Nunito'; font-style: normal; font-weight: 400; font-display: swap; src: url(fonts/nunito/nunito-latin-ext-400-normal.woff2) format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Nunito'; font-style: normal; font-weight: 600; font-display: swap; src: url(fonts/nunito/nunito-latin-ext-600-normal.woff2) format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Nunito'; font-style: normal; font-weight: 700; font-display: swap; src: url(fonts/nunito/nunito-latin-ext-700-normal.woff2) format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
 
 /* ---------- Tokens ---------- */
 :root {
@@ -53,26 +63,27 @@
     --k-font-display: 'Space Grotesk', 'Manrope', 'Segoe UI', system-ui, sans-serif;
     --k-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-    --k-accent: var(--k-accent-light);
-    --k-on-accent: var(--k-on-accent-light);
-    --k-bg: #fafafa;
-    --k-bg-alt: #f4f4f5;
-    --k-surface: #ffffff;
-    --k-surface-2: #f4f4f5;
-    --k-ink: #18181b;
-    --k-text: #3f3f46;
-    --k-muted: #6b6b76;
-    --k-line: #e4e4e7;
-    --k-line-strong: #d4d4d8;
-    --k-ok: #15803d;
-    --k-warn: #b45309;
-    --k-bad: #c02626;
-    --k-code-bg: #111116;
+    --k-accent: light-dark(var(--k-accent-light), var(--k-accent-dark));
+    --k-on-accent: light-dark(var(--k-on-accent-light), var(--k-on-accent-dark));
+    --k-bg: light-dark(#fafafa, #07070b);
+    --k-bg-alt: light-dark(#f4f4f5, #0c0c12);
+    --k-surface: light-dark(#ffffff, #121218);
+    --k-surface-2: light-dark(#f4f4f5, #1a1a22);
+    --k-ink: light-dark(#18181b, #fafafa);
+    --k-text: light-dark(#3f3f46, #d4d4d8);
+    --k-muted: light-dark(#6b6b76, #a1a1ab);
+    --k-line: light-dark(#e4e4e7, #26262f);
+    --k-line-strong: light-dark(#d4d4d8, #363640);
+    --k-ok: light-dark(#15803d, #4ade80);
+    --k-warn: light-dark(#b45309, #fbbf24);
+    --k-bad: light-dark(#c02626, #f87171);
+    --k-code-bg: light-dark(#111116, #0b0b10);
     --k-code-ink: #e4e4e7;
     --k-code-muted: #8d8d99;
-    --k-header-bg: rgb(255 255 255 / .86);
-    --k-shadow: 0 1px 2px rgb(24 24 27 / .04), 0 8px 24px rgb(24 24 27 / .06);
-    --k-shadow-lg: 0 2px 6px rgb(24 24 27 / .05), 0 28px 64px rgb(24 24 27 / .14);
+    --k-header-bg: light-dark(rgb(255 255 255 / .86), rgb(9 9 13 / .84));
+    --k-shadow: 0 1px 2px light-dark(rgb(24 24 27 / .04), rgb(0 0 0 / .3)), 0 8px 24px light-dark(rgb(24 24 27 / .06), rgb(0 0 0 / .3));
+    --k-on-tile: #ffffff;   /* the icon on a coloured tile (a menu's, kit-bs's .sk-tile), the same in light and dark */
+    --k-shadow-lg: 0 2px 6px light-dark(rgb(24 24 27 / .05), rgb(0 0 0 / .3)), 0 28px 64px light-dark(rgb(24 24 27 / .14), rgb(0 0 0 / .5));
     --k-glow: .14;
 
     --k-radius-sm: 10px;
@@ -82,53 +93,78 @@
     --k-gutter: 16px;
     --k-header-h: 64px;
 }
-:root[data-theme="dark"]:not([data-theme-lock="light"]) {
-    color-scheme: dark;
-    --k-accent: var(--k-accent-dark);
-    --k-on-accent: var(--k-on-accent-dark);
-    --k-bg: #07070b;
-    --k-bg-alt: #0c0c12;
-    --k-surface: #121218;
-    --k-surface-2: #1a1a22;
-    --k-ink: #fafafa;
-    --k-text: #d4d4d8;
-    --k-muted: #a1a1ab;
-    --k-line: #26262f;
-    --k-line-strong: #363640;
-    --k-ok: #4ade80;
-    --k-warn: #fbbf24;
-    --k-bad: #f87171;
-    --k-code-bg: #0b0b10;
-    --k-header-bg: rgb(9 9 13 / .84);
-    --k-shadow: 0 1px 2px rgb(0 0 0 / .3), 0 8px 24px rgb(0 0 0 / .3);
-    --k-shadow-lg: 0 2px 6px rgb(0 0 0 / .3), 0 28px 64px rgb(0 0 0 / .5);
-    --k-glow: .1;
-}
+/* Dark (1.22.0): the tokens above carry both values (light-dark()); a scope only says which one shows, chosen on the page
+   ([data-theme], kit.js) or, with no choice, by the system. --k-glow is a share, not a colour, so it is stated here. */
+:root[data-theme="dark"]:not([data-theme-lock="light"]) { color-scheme: dark; --k-glow: .1; }
 @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]):not([data-theme-lock="light"]) {
-        color-scheme: dark;
-        --k-accent: var(--k-accent-dark);
-        --k-on-accent: var(--k-on-accent-dark);
-        --k-bg: #07070b;
-        --k-bg-alt: #0c0c12;
-        --k-surface: #121218;
-        --k-surface-2: #1a1a22;
-        --k-ink: #fafafa;
-        --k-text: #d4d4d8;
-        --k-muted: #a1a1ab;
-        --k-line: #26262f;
-        --k-line-strong: #363640;
-        --k-ok: #4ade80;
-        --k-warn: #fbbf24;
-        --k-bad: #f87171;
-        --k-code-bg: #0b0b10;
-        --k-header-bg: rgb(9 9 13 / .84);
-        --k-shadow: 0 1px 2px rgb(0 0 0 / .3), 0 8px 24px rgb(0 0 0 / .3);
-        --k-shadow-lg: 0 2px 6px rgb(0 0 0 / .3), 0 28px 64px rgb(0 0 0 / .5);
-        --k-glow: .1;
-    }
+    :root:not([data-theme="light"]):not([data-theme-lock="light"]) { color-scheme: dark; --k-glow: .1; }
 }
 @media (min-width: 768px) { :root { --k-gutter: 24px; } }
+
+/* ---------- Colours (1.22.0) ----------
+   One set of twenty for whatever a page tells apart by colour - a chart's series, a calendar's kinds of day, a menu's tiles -
+   each with its light and its dark value. Built from LinkPoint's three sets (below), each colour stepped into the light and
+   the dark band and the order chosen so the set passes the dataviz checks (validate_palette.js; light on #ffffff and
+   #eff1f5, dark on #121218 and #1e1e2e):
+   - --k-c1 .. --k-c7: every pair stays apart, for colour-blind readers (protan / deutan Delta E >= 8.9) and for everyone
+     else (>= 16.9), and each is >= 3:1 on the page. Any of them may sit beside any other with no label: a calendar's
+     days, a map, a scatter of points.
+   - --k-c8 .. --k-c20: each stays apart from the ones beside it (adjacent Delta E >= 8.9 / 15.7), not from every other.
+     A page using them names each one where it is drawn (a label, a legend beside it, a tooltip) - as LinkPoint does: its
+     dots wear a letter, a number or a shape (symbols/, README "Colours").
+   Assign in this order, never cycled; a series keeps its colour when others are filtered out.
+   [data-k-palette] on any element swaps the twenty for one of LinkPoint's sets, values unchanged: "classic" (Glasbey,
+   colorcet, CC-BY 4.0), "contrast" (Kelly's 22 colours via pals, MIT), "soft" (Tableau 20 via Matplotlib, Matplotlib
+   License; the page never names it "Tableau"). They are the game's: long and bright, made to be read with a label on
+   each colour; they do not pass the checks above as a set. Credits: README "Licences". */
+:root {
+    --k-c1: light-dark(#dd1b95, #e4279b);        --k-c2: light-dark(#6500c5, #a781ff);
+    --k-c3: light-dark(#237ab9, #2b80c0);        --k-c4: light-dark(#007d4f, #49b580);
+    --k-c5: light-dark(#932600, #cc4822);        --k-c6: light-dark(#bd46ff, #af00f6);
+    --k-c7: light-dark(#b68100, #cb9100);        --k-c8: light-dark(#c799f4, #a87ad2);
+    --k-c9: light-dark(#df374c, #d82e47);        --k-c10: light-dark(#8a225f, #e072ac);
+    --k-c11: light-dark(#f28400, #c76b00);       --k-c12: light-dark(#9700d5, #c055ff);
+    --k-c13: light-dark(#c30d36, #f54d5e);       --k-c14: light-dark(#4092d4, #52a4e6);
+    --k-c15: light-dark(#43b07b, #17905e);       --k-c16: light-dark(#9b0095, #d42dcb);
+    --k-c17: light-dark(#00c645, #00bd42);       --k-c18: light-dark(#23b7d2, #0fafca);
+    --k-c19: light-dark(#b7486f, #cb5a81);       --k-c20: light-dark(#00529d, #2786ec);
+}
+[data-k-palette="classic"] {
+    --k-c1: light-dark(#d60000, #d60000);        --k-c2: light-dark(#8c3bff, #018700);
+    --k-c3: light-dark(#018700, #b500ff);        --k-c4: light-dark(#00acc6, #05acc6);
+    --k-c5: light-dark(#e6a500, #97ff00);        --k-c6: light-dark(#ff7ed1, #ffa52f);
+    --k-c7: light-dark(#6b004f, #ff8ec8);        --k-c8: light-dark(#573b00, #79525e);
+    --k-c9: light-dark(#005659, #00fdcf);        --k-c10: light-dark(#15e18c, #afa5ff);
+    --k-c11: light-dark(#0000dd, #93ac83);       --k-c12: light-dark(#a17569, #9a6900);
+    --k-c13: light-dark(#bcb6ff, #366962);       --k-c14: light-dark(#bf03b8, #d3008c);
+    --k-c15: light-dark(#645472, #fdf490);       --k-c16: light-dark(#790000, #c86e66);
+    --k-c17: light-dark(#0774d8, #9ee2ff);       --k-c18: light-dark(#729a7c, #00c846);
+    --k-c19: light-dark(#ff7752, #a877ac);       --k-c20: light-dark(#004b00, #b8ba01);
+}
+[data-k-palette="contrast"] {
+    --k-c1: light-dark(#222222, #f2f3f4);        --k-c2: light-dark(#f3c300, #f3c300);
+    --k-c3: light-dark(#875692, #875692);        --k-c4: light-dark(#f38400, #f38400);
+    --k-c5: light-dark(#a1caf1, #a1caf1);        --k-c6: light-dark(#be0032, #be0032);
+    --k-c7: light-dark(#c2b280, #c2b280);        --k-c8: light-dark(#848482, #848482);
+    --k-c9: light-dark(#008856, #008856);        --k-c10: light-dark(#e68fac, #e68fac);
+    --k-c11: light-dark(#0067a5, #0067a5);       --k-c12: light-dark(#f99379, #f99379);
+    --k-c13: light-dark(#604e97, #604e97);       --k-c14: light-dark(#f6a600, #f6a600);
+    --k-c15: light-dark(#b3446c, #b3446c);       --k-c16: light-dark(#882d17, #dcd300);
+    --k-c17: light-dark(#8db600, #882d17);       --k-c18: light-dark(#654522, #8db600);
+    --k-c19: light-dark(#e25822, #654522);       --k-c20: light-dark(#2b3d26, #e25822);
+}
+[data-k-palette="soft"] {
+    --k-c1: light-dark(#1f77b4, #1f77b4);        --k-c2: light-dark(#ff7f0e, #ff7f0e);
+    --k-c3: light-dark(#2ca02c, #2ca02c);        --k-c4: light-dark(#d62728, #d62728);
+    --k-c5: light-dark(#9467bd, #9467bd);        --k-c6: light-dark(#8c564b, #8c564b);
+    --k-c7: light-dark(#e377c2, #e377c2);        --k-c8: light-dark(#7f7f7f, #7f7f7f);
+    --k-c9: light-dark(#bcbd22, #bcbd22);        --k-c10: light-dark(#17becf, #17becf);
+    --k-c11: light-dark(#aec7e8, #aec7e8);       --k-c12: light-dark(#ffbb78, #ffbb78);
+    --k-c13: light-dark(#98df8a, #98df8a);       --k-c14: light-dark(#ff9896, #ff9896);
+    --k-c15: light-dark(#c5b0d5, #c5b0d5);       --k-c16: light-dark(#c49c94, #c49c94);
+    --k-c17: light-dark(#f7b6d2, #f7b6d2);       --k-c18: light-dark(#c7c7c7, #c7c7c7);
+    --k-c19: light-dark(#dbdb8d, #dbdb8d);       --k-c20: light-dark(#9edae5, #9edae5);
+}
 
 /* ---------- Base ---------- */
 *, *::before, *::after { box-sizing: border-box; }
@@ -203,7 +239,7 @@ hr { border: 0; border-top: 1px solid var(--k-line); margin: 32px 0; }
 @media (min-width: 480px) { .k-header .k-header__cta { display: inline-flex; } }
 /* 1.11.2: the menu starts right after the brand, the actions keep to the right: centred between them, the menu moved with the
    actions' width - a page with no language button (dbabrain.dev's /mcp/privacy/) had every item 23 px to the right of the
-   others' (the owner: "trang này có vẻ đang bất đồng bộ với các trang khác"). */
+   others' (the owner: "this page seems out of step with the other pages"). */
 @media (min-width: 1280px) {
     .k-nav { display: flex; align-items: center; gap: 2px; margin-left: 28px; margin-right: auto; }
     .k-header__actions { margin-left: 0; }
@@ -310,7 +346,6 @@ summary.k-icon-btn::-webkit-details-marker, .k-dropdown > summary::-webkit-detai
 .k-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; margin: 0; padding: 0; list-style: none; background: var(--k-line); border: 1px solid var(--k-line); border-radius: var(--k-radius); overflow: hidden; }
 .k-facts > li { display: flex; gap: 12px; align-items: flex-start; padding: 18px; background: var(--k-surface); font-size: .86rem; line-height: 1.4; color: var(--k-muted); }
 .k-facts > li:last-child:nth-child(odd) { grid-column: 1 / -1; }
-.k-facts .k-icon { width: 24px; height: 24px; color: var(--k-accent); }
 .k-facts b { display: block; margin-bottom: 2px; font: 700 .98rem/1.3 var(--k-font-display); }
 @media (min-width: 960px) {
     .k-facts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -337,7 +372,7 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
 .k-card__link .k-icon { width: 16px; height: 16px; }
 .k-linkcard { display: flex; align-items: center; gap: 14px; height: 100%; padding: 16px 18px; background: var(--k-surface); border: 1px solid var(--k-line); border-radius: 14px; color: var(--k-ink); text-decoration: none; font-weight: 700; line-height: 1.35; transition: border-color .15s; overflow-wrap: anywhere; }
 .k-linkcard:hover { border-color: var(--k-accent); color: var(--k-ink); }
-.k-linkcard > .k-icon { width: 24px; height: 24px; color: var(--k-accent); }
+.k-facts .k-icon, .k-linkcard > .k-icon { width: 24px; height: 24px; color: var(--k-accent); }
 .k-linkcard small { display: block; color: var(--k-muted); font-weight: 400; font-size: .84rem; }
 .k-list { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
 .k-list li { display: flex; gap: 10px; align-items: flex-start; }
@@ -538,7 +573,8 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
 .k-side__foot .k-icon { width: 16px; height: 16px; flex: none; }
 .k-topbar { position: sticky; top: 0; z-index: 40; display: flex; align-items: center; gap: 8px; height: var(--k-topbar-h); padding: 0 var(--k-gutter); background: var(--k-header-bg); -webkit-backdrop-filter: saturate(1.4) blur(12px); backdrop-filter: saturate(1.4) blur(12px); border-bottom: 1px solid var(--k-line); }
 .k-topbar__title { display: grid; min-width: 0; margin-right: auto; padding-left: 4px; }
-.k-topbar__title small { font: 600 .64rem/1.3 var(--k-font-mono); text-transform: uppercase; letter-spacing: .14em; color: var(--k-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The small line over a page's title: the kit's top bar and kit-bs's Tabler page head (.sk-title) alike. */
+.k-topbar__title small, .sk-title .page-pretitle { font: 600 .64rem/1.3 var(--k-font-mono); text-transform: uppercase; letter-spacing: .14em; color: var(--k-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .k-topbar__title b { font: 700 1.05rem/1.25 var(--k-font-display); color: var(--k-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .k-side-backdrop { position: fixed; inset: 0; z-index: 55; background: rgb(9 9 13 / .45); }
 .k-side-backdrop[hidden] { display: none; }
@@ -563,8 +599,8 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
 @media print { .k-app { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
 
 /* ---------- Side menu in colour, sections that fold, the site frame (1.10.0) ----------
-   The one menu of every site of the family and of ops (the owner, 2026-11-30: "thanh menu này đang không đồng
-   nhất cho các site con khác nhau ... làm giống petweb, cho menu màu mè"; "cho priv-linkpoint dùng chung y hệt với
+   The one menu of every site of the family and of ops (the owner, 2026-11-30: "this menu bar is not the same
+   on the different sub-sites ... make it like petweb's, a colourful menu"; "let priv-linkpoint use exactly the same as
    dbabrain.dev"). The look is petweb's (bs/ 1.6.0-1.9.0) on the kit's own .k-side:
    - [data-k-tiles] on the .k-side: a link's first icon sits white on a rounded tile of its colour; data-k-color (orange,
      amber, yellow, lime, green, teal, cyan, blue, indigo, purple, pink, red, slate) on the link or its summary; none: the accent.
@@ -572,31 +608,33 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
      its links and groups show under it one step in, their tiles a little smaller. data-k-keep="id" on it or on a group:
      kit.js remembers it open; the one holding the page shown opens by itself.
    - .k-side__sep: a line setting a part of the menu apart, without a heading.
-   1.11.0: a public page has the family's header instead (the owner: "thanh menu nên để lên trên và ngang"); the side menu
+   1.11.0: a public page has the family's header instead (the owner: "the menu bar should be at the top, horizontal"); the side menu
    is an app's (ops), under that header. */
 :root { --k-side-w: 264px; --k-side-folded: 64px; }
 .k-app { --k-side-w: 264px; }
-[data-k-color=orange] { --k-tile: #f97316; }
-[data-k-color=amber] { --k-tile: #f59e0b; }
-[data-k-color=yellow] { --k-tile: #eab308; }
-[data-k-color=lime] { --k-tile: #65a30d; }
-[data-k-color=green] { --k-tile: #16a34a; }
-[data-k-color=teal] { --k-tile: #0d9488; }
-[data-k-color=cyan] { --k-tile: #0891b2; }
-[data-k-color=blue] { --k-tile: #2563eb; }
-[data-k-color=indigo] { --k-tile: #4f46e5; }
-[data-k-color=purple] { --k-tile: #9333ea; }
-[data-k-color=pink] { --k-tile: #db2777; }
-[data-k-color=red] { --k-tile: #dc2626; }
-[data-k-color=slate] { --k-tile: #64748b; }
+/* A tile's colour is one of the twenty (1.22.0; until then thirteen of its own, and kit-bs's data-sk-color a second copy of
+   them): the names stay, as sites write them; data-sk-color is the same list, for the bs/ frame's markup. The set has one
+   yellow, so amber and yellow are one colour; slate is the muted ink. */
+[data-k-color=pink], [data-sk-color=pink] { --k-tile: var(--k-c1); }
+[data-k-color=indigo], [data-sk-color=indigo] { --k-tile: var(--k-c2); }
+[data-k-color=blue], [data-sk-color=blue] { --k-tile: var(--k-c3); }
+[data-k-color=teal], [data-sk-color=teal] { --k-tile: var(--k-c4); }
+[data-k-color=amber], [data-sk-color=amber], [data-k-color=yellow], [data-sk-color=yellow] { --k-tile: var(--k-c7); }
+[data-k-color=red], [data-sk-color=red] { --k-tile: var(--k-c9); }
+[data-k-color=orange], [data-sk-color=orange] { --k-tile: var(--k-c11); }
+[data-k-color=purple], [data-sk-color=purple] { --k-tile: var(--k-c12); }
+[data-k-color=green], [data-sk-color=green] { --k-tile: var(--k-c15); }
+[data-k-color=lime], [data-sk-color=lime] { --k-tile: var(--k-c17); }
+[data-k-color=cyan], [data-sk-color=cyan] { --k-tile: var(--k-c18); }
+[data-k-color=slate], [data-sk-color=slate] { --k-tile: var(--k-muted); }
 [data-k-tiles] .k-side__link > .k-icon:first-child {
-    box-sizing: content-box; width: 16px; height: 16px; padding: 6px; border-radius: 8px; color: #fff;
+    box-sizing: content-box; width: 16px; height: 16px; padding: 6px; border-radius: 8px; color: var(--k-on-tile);
     background: var(--k-tile, var(--k-accent));
     background-image: linear-gradient(160deg, rgb(255 255 255 / .24), rgb(255 255 255 / 0) 55%);
     box-shadow: 0 1px 2px rgb(0 0 0 / .18), inset 0 -1px 0 rgb(0 0 0 / .12);
 }
 [data-k-tiles] .k-side__link[aria-current] > .k-icon:first-child,
-[data-k-tiles] .k-side__link:hover > .k-icon:first-child { color: #fff; filter: saturate(1.15) brightness(1.06); }
+[data-k-tiles] .k-side__link:hover > .k-icon:first-child { color: var(--k-on-tile); filter: saturate(1.15) brightness(1.06); }
 [data-k-tiles] .k-side__link { gap: 11px; min-height: 42px; padding-block: 5px; }
 .k-side__group > .k-side__link, .k-side__section > .k-side__link { margin-bottom: 2px; }
 .k-side__section[open] > .k-side__link .k-side__chev { transform: rotate(180deg); }
@@ -614,8 +652,8 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
 .k-side__sub { overflow: hidden; text-overflow: ellipsis; }
 
 /* ---------- The family's one header, in colour (1.11.0) ----------
-   The same header on every page of every site of the family and on ops (the owner, 2026-11-30: "1 trang public,
-   ko cần login, thì thanh menu nên để lên trên và ngang"; "giữ 3 địa chỉ, chung 1 menu"). scripts/build.py writes it from
+   The same header on every page of every site of the family and on ops (the owner, 2026-11-30: "a public page,
+   with no login, should have its menu bar at the top, horizontal"; "keep the 3 addresses, one shared menu"). scripts/build.py writes it from
    kit/family/family.json menu: each item on a small tile of its colour (data-k-color), a menu of pages as a dropdown of
    tiles with a line under each, a menu of groups (Guides) as a wide panel of groups; the phone menu lists the same. The item
    holding the page shown is marked. [data-k-owner]: the owner's item (ops), hidden until the site's function sees
@@ -631,9 +669,9 @@ a.k-card { display: block; color: var(--k-text); text-decoration: none; }
 .k-nav .k-dropdown[open] > summary { background: var(--k-surface-2); color: var(--k-ink); }
 .k-nav .k-dropdown__panel { left: -8px; right: auto; }
 .k-nav .k-nav__menu:nth-last-child(-n+3) .k-dropdown__panel { left: auto; right: -8px; }
-.k-dropdown__icon[data-k-color] { color: #fff; background: var(--k-tile);
+.k-dropdown__icon[data-k-color] { color: var(--k-on-tile); background: var(--k-tile);
     background-image: linear-gradient(160deg, rgb(255 255 255 / .24), rgb(255 255 255 / 0) 55%); box-shadow: 0 1px 2px rgb(0 0 0 / .18); }
-.k-dropdown__icon[data-k-color] .k-icon { color: #fff; transform: none !important; }
+.k-dropdown__icon[data-k-color] .k-icon { color: var(--k-on-tile); transform: none !important; }
 .k-dropdown__item b, .k-dropdown__item small { overflow-wrap: anywhere; }
 .k-dropdown__panel--wide { width: 40rem; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 8px; }
 /* 1.12.2: the header is sticky, so a panel taller than the window below it could not be scrolled to - on a 768 px high
@@ -726,6 +764,9 @@ html:has(.k-subnav) { scroll-padding-top: calc(var(--k-header-h) + 60px); }
     left: var(--k-cal-tip-x, 0px); right: auto; transform: none;
     width: max-content; max-width: var(--k-cal-tip-max, none); white-space: pre-wrap;
 }
+/* 1.22.0: below the day when a part of the page lies over the room above it (kit.js). */
+.k-js .k-cal .k-cal__day[data-k-tip="below"][aria-label]:hover::after,
+.k-js .k-cal .k-cal__day[data-k-tip="below"][aria-label]:focus-visible::after { top: calc(100% + 6px); bottom: auto; }
 .k-cal__tip-measure {
     position: absolute; top: 0; left: -10000px; visibility: hidden; pointer-events: none;
     padding: 5px 8px; font: 600 .74rem/1.25 var(--k-font-sans); white-space: pre;
@@ -734,13 +775,13 @@ html:has(.k-subnav) { scroll-padding-top: calc(var(--k-header-h) + 60px); }
 .k-cal__keys { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .k-cal__key { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 /* On a narrow screen the grid scrolls in its own box, which would cut a day's text at its edges (1.17.2): there the text
-   is a bar along the screen's foot instead - fixed, so no scrolling box clips it. !important: the placing rules above
-   carry three pseudo-classes each. */
+   is a bar along the screen's foot instead - fixed, so no scrolling box clips it; kit.js lifts it (--k-cal-bar-bottom, 1.22.0)
+   over anything fixed across it and narrows it (--k-cal-bar-left / -right) past anything fixed at its ends. !important: the placing rules above carry three pseudo-classes each. */
 @media (max-width: 991.98px) {
     .k-cal { overflow-x: auto; padding-top: 34px; margin-top: -30px; }
     .k-cal__day[aria-label]:hover::after, .k-cal__day[aria-label]:focus-visible::after {
-        position: fixed !important; top: auto !important; bottom: calc(12px + env(safe-area-inset-bottom)) !important;
-        left: 12px !important; right: 12px !important; transform: none !important; white-space: pre-wrap;
+        position: fixed !important; top: auto !important; bottom: calc(var(--k-cal-bar-bottom, 12px) + env(safe-area-inset-bottom)) !important;
+        left: var(--k-cal-bar-left, 12px) !important; right: var(--k-cal-bar-right, 12px) !important; transform: none !important; white-space: pre-wrap;
     }
 }
 @media print { .k-cal__day::after { display: none; } }
@@ -861,7 +902,7 @@ body.k-app-fill { overflow: hidden; }
 .k-app-fill .k-header > .k-container { max-width: none; }
 @media (min-width: 992px) { .k-app-fill .k-side { height: 100%; } }
 /* The side menu (z-index 60, above the page for its drawer) hid the left of a header menu's panel dropping over it (ops, the
-   owner 2026-12-04: "đang mất chữ"); on a wide screen the menu is no drawer, so the header goes above it. A phone keeps the
+   owner 2026-12-04: "text is being cut off"); on a wide screen the menu is no drawer, so the header goes above it. A phone keeps the
    drawer over the header. */
 @media (min-width: 992px) { .k-app-fill .k-header { z-index: 65; } }
 .k-app-fill .k-app__main { min-height: 0; overflow: hidden; }
@@ -873,7 +914,7 @@ body.k-app-fill { overflow: hidden; }
 .k-page.active { display: flex; }
 /* A page that is a table: the toolbar, then the table filling the rest of the page. */
 .k-page--fill { overflow: hidden; }
-.k-fill { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.k-fill, .sk-fill { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }   /* .sk-fill: kit-bs's name */
 /* The filter bar over a table: fields, then a growing search box (__grow), a count, and what goes to the right (__end). */
 .k-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
 .k-toolbar > .k-input, .k-toolbar > .k-select { width: auto; min-width: 9rem; flex: 0 1 auto; min-height: 36px; padding-block: 6px; }
@@ -914,11 +955,31 @@ body.k-app-fill { overflow: hidden; }
 .k-solo-section .k-actions { justify-content: center; }
 
 /* ---------- The text's face, chosen by the site (1.16.0) ----------
-   The owner, 2026-12-08: "kit nên cho dùng noto hoặc man, tùy chọn, ko nên hard code". <html data-k-font="serif">: the text
+   The owner, 2026-12-08: "the kit should let a site use Noto or Manrope, as a choice, not hard coded". <html data-k-font="serif">: the text
    and the headings in Noto Serif (dbabrain.dev's Vietnamese pages: the sans headings' Vietnamese read poorly in bold, 2026-11-25);
    "sans" or nothing: Manrope and Space Grotesk. Code stays in the mono, the header's brand in its logo face. scripts/build.py
    writes the attribute from site.json "font" ("serif", or per language: {"vi": "serif"}). */
 html[data-k-font="serif"] { --k-font-sans: 'Noto Serif', Georgia, 'Times New Roman', serif; --k-font-display: 'Noto Serif', Georgia, 'Times New Roman', serif; }
+/* 1.22.0: "nunito" - LinkPoint's face, rounded, for the text and the headings (code stays in the mono). */
+html[data-k-font="nunito"] { --k-font-sans: 'Nunito', 'Segoe UI', system-ui, sans-serif; --k-font-display: 'Nunito', 'Segoe UI', system-ui, sans-serif; }
+
+/* ---------- The page's neutrals, chosen by the site (1.22.0) ----------
+   <html data-k-surface="catppuccin">: LinkPoint's light and dark, Catppuccin Latte and Mocha (MIT), for the background,
+   surfaces, text and lines - the values game.dbabrain.dev set in its own stylesheet until now. The accent stays the site's.
+   Nothing: the kit's greys. */
+html[data-k-surface="catppuccin"] {
+    --k-bg: light-dark(#eff1f5, #11111b);
+    --k-bg-alt: light-dark(#e6e9ef, #181825);
+    --k-surface: light-dark(#ffffff, #1e1e2e);
+    --k-surface-2: light-dark(#e6e9ef, #313244);
+    --k-ink: light-dark(#4c4f69, #cdd6f4);
+    --k-text: light-dark(#5c5f77, #bac2de);
+    --k-muted: light-dark(#6c6f85, #a6adc8);
+    --k-line: light-dark(#ccd0da, #313244);
+    --k-line-strong: light-dark(#bcc0cc, #45475a);
+    --k-code-bg: #11111b;
+    --k-header-bg: light-dark(rgb(239 241 245 / .86), rgb(17 17 27 / .84));
+}
 
 /* ---------- The corner box (1.19.0, k-assist) ----------
    kit.js draws it on a page marked <html data-k-assist>: a round button at the bottom right, and above it a panel of four tabs

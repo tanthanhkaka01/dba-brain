@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from conftest import metric_run
+from conftest import metric_run, whole
 
 from dbabrain.db import DbaBrainStore
 from dbabrain.lib import timezone as display_timezone_lib
@@ -85,7 +85,9 @@ def test_push_report_alerts_queues_backup_health_to_logging_group(tmp_path):
 
 
 def write_db_instances(path, rows):
+    """Each row whole (P4): the reader leaves out an instance that breaks its model."""
     path.mkdir(parents=True, exist_ok=True)
+    rows = [whole("db_instance", row) for row in rows]
     (path / "db_instances.json").write_text(json.dumps({"db_instances": rows}, ensure_ascii=False), encoding="utf-8")
 
 
@@ -161,7 +163,8 @@ def insert_logging_metric(sqlite_path, *, collected_at):
     return target, definition
 
 
-def test_report_config_requires_metric_max_age_seconds(tmp_path):
+def test_report_config_requires_metric_max_age_seconds(tmp_path, capsys):
+    """A report that states no metric_max_age_seconds: since P4 the reader leaves it out, said on stderr."""
     reports_config_path = tmp_path / "reports_config.json"
     reports_config_path.write_text(
         """
@@ -186,8 +189,8 @@ def test_report_config_requires_metric_max_age_seconds(tmp_path):
         encoding="utf-8",
     )
 
-    with pytest.raises(RuntimeError, match="metric_max_age_seconds"):
-        load_report_configs(reports_config_path)
+    assert load_report_configs(reports_config_path) == []
+    assert "reports[0] is left out - it breaks report_entry: metric_max_age_seconds" in capsys.readouterr().err
 
 
 def test_run_scheduled_reports_queues_once_then_skips_by_report_state(tmp_path, monkeypatch):
@@ -448,11 +451,12 @@ def test_create_metrics_reports_skips_reports_disabled_target(tmp_path, monkeypa
         [
             {
                 "target_id": target_id,
+                "server_id": "ACME-192-0-2-115",
                 "site": "ACME",
                 "ip": "192.0.2.115",
                 "db_type": "sqlserver",
                 "service_name": "ERP",
-                "enabled": True,
+                "active": True,
                 "metrics": {"enabled": True},
                 "reports": {"enabled": False},
             }
@@ -496,11 +500,12 @@ def test_push_report_alerts_skips_alerts_disabled_target(tmp_path, monkeypatch):
         [
             {
                 "target_id": target_id,
+                "server_id": "ACME-192-0-2-115",
                 "site": "ACME",
                 "ip": "192.0.2.115",
                 "db_type": "sqlserver",
                 "service_name": "ERP",
-                "enabled": True,
+                "active": True,
                 "metrics": {"enabled": True},
                 "reports": {"enabled": True},
                 "alerts": {"enabled": False},
@@ -583,6 +588,29 @@ def test_backup_health_report_ignores_synthetic_target_db_name_from_no_data(tmp_
     assert result["created"] == 1
     assert "- APPDB_Prod:" in report["report_text"]
     assert "- APPDB-PROD:" not in report["report_text"]
+
+
+def test_the_backup_health_report_reads_its_policy_once_however_many_rows_it_has(monkeypatch):
+    """The metric policy was loaded again for every row (about 40 ms): a week of 46,000 rows took 30 minutes and the
+    daily report never finished (2026-12-19)."""
+    from dbabrain.reports import metrics_reports
+
+    loads = []
+    real = metrics_reports._load_report_policy_context
+    monkeypatch.setattr(metrics_reports, "_load_report_policy_context", lambda: loads.append(1) or real())
+
+    def rows(count):
+        return [{"result_id": n, "target_id": "SRV-1/sqlserver/APPDB", "server_id": "SRV-1", "ip": "192.0.2.1",
+                 "collected_at": "2026-05-23T00:00:00Z", "metric_code": "BACKUP_AGE", "metric_item": f"DB{n}",
+                 "metric_value": "5", "status": "OK", "message": f"Last full backup 5 hours ago for DB{n}."}
+                for n in range(count)]
+
+    few = metrics_reports._backup_instance_stats(rows=rows(2), target_lookup={})
+    after_few = len(loads)
+    many = metrics_reports._backup_instance_stats(rows=rows(200), target_lookup={})
+
+    assert (len(few[0]["databases"]), len(many[0]["databases"])) == (2, 200)
+    assert len(loads) - after_few == after_few, "the policy is loaded by the row"
 
 
 def test_create_metrics_reports_marks_metric_rows_without_queueing_telegram(tmp_path, monkeypatch):

@@ -100,7 +100,7 @@ def test_the_passphrase_is_in_no_script_on_no_argv_and_not_on_the_echoed_line() 
     assert worker_unlock.key_stdin("Pa$$#word^1") == encoded + "\n"
     assert "export DBABRAIN_SECRET_KEY=" not in script, "not in the host shell's environment"
     assert "-e DBABRAIN_SECRET_KEY" not in script, "never in a container's configuration"
-    assert sum(f'"${worker_unlock.KEY_VARIABLE}"' in line for line in rest) == 3
+    assert sum(f'"${worker_unlock.KEY_VARIABLE}"' in line for line in rest) == 4
 
 
 class _Client:
@@ -229,6 +229,8 @@ def test_the_switch_upgrades_the_configuration_in_the_new_image_before_it_starts
     run = "docker compose run --rm --no-deps -T dbabrain"
     assert order == [
         f"{run} common upgrade-config '{{}}'",
+        # What the new version's start would refuse in the store, read before the stop too (2.5.0.8).
+        f"{run} db --config config.json store-steps",
         "docker compose stop -t 120",
         "docker compose rm -f",
         f"{run} common upgrade-config '{{\"dry_run\": false}}'",

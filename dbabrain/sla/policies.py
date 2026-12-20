@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dbabrain.lib.json_io import load_json_file
 import json
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,10 @@ DEFAULT_POLICIES_PATH = DEFAULT_DATA_DIR / "sla_policies.json"
 #: The questions an SLA policy can answer. See SlaPolicy.policy_model for why one
 #: row-weighted ratio cannot answer every question.
 SUPPORTED_POLICY_MODELS = frozenset({"time_slo", "current_state", "finding_inventory", "backup_rpo", "restore_drill"})
+#: Where a policy's SLI is read (2.2): the metric samples, or the runs of SQL tasks.
+SLI_SOURCES = ("metric_results", "sql_runs")
+#: The aggregations a ``sql_runs`` policy may count with: each counted run one sample, or the minutes its verdict held.
+SQL_RUNS_AGGREGATIONS = ("success_ratio", "minutes")
 
 
 def load_sla_policies(path: str | Path | None = None) -> list[SlaPolicy]:
@@ -29,8 +34,7 @@ def load_sla_policies(path: str | Path | None = None) -> list[SlaPolicy]:
     policy_path = Path(path) if path else DEFAULT_POLICIES_PATH
     if path is None and not policy_path.exists():
         return []
-    with policy_path.open("r", encoding="utf-8-sig") as file:
-        raw = json.load(file)
+    raw = load_json_file(policy_path)
     items = raw.get("sla_policies", raw) if isinstance(raw, dict) else raw
     if not isinstance(items, list):
         raise ValueError("SLA policy file must contain an array or an object with sla_policies array.")
@@ -53,7 +57,19 @@ def parse_sla_policy(raw: dict[str, Any]) -> SlaPolicy:
     target_ids = _parse_string_tuple(raw.get("target_ids"))
     db_types = tuple(db_type.lower() for db_type in _parse_string_tuple(raw.get("db_types")))
     metric_codes = _parse_string_tuple(raw.get("metric_codes"))
-    if policy_model != "restore_drill":
+    sli_source = str(raw.get("sli_source") or "metric_results").strip().lower()
+    if sli_source not in SLI_SOURCES:
+        raise ValueError(f"SLA policy {policy_id} has invalid sli_source: {sli_source}. "
+                         f"Expected one of {', '.join(SLI_SOURCES)}.")
+    sql_codes = _parse_string_tuple(raw.get("sql_codes"))
+    server_ids = _parse_string_tuple(raw.get("server_ids"))
+    if sli_source == "sql_runs":
+        _check_sql_runs_policy(raw, policy_id=policy_id, policy_model=policy_model, sql_codes=sql_codes,
+                               metric_codes=metric_codes, target_ids=target_ids, db_types=db_types)
+    elif sql_codes or server_ids:
+        raise ValueError(f"SLA policy {policy_id} states sql_codes / server_ids, which only a policy with "
+                         f"sli_source \"sql_runs\" reads; its scope is target_ids or db_types.")
+    if policy_model != "restore_drill" and sli_source == "metric_results":
         if not target_ids and not db_types:
             raise ValueError(f"SLA policy {policy_id} requires target_ids or db_types.")
         if not metric_codes:
@@ -132,7 +148,11 @@ def parse_sla_policy(raw: dict[str, Any]) -> SlaPolicy:
         required=sla_tiers.needs_tier_switch(policy_model, aggregation))
     unreachable_is_down = sla_tiers.parse_switch(
         raw, sla_tiers.UNREACHABLE_FIELD, policy_id=policy_id,
-        required=sla_tiers.needs_down_rule(policy_model, aggregation))
+        required=sli_source == "metric_results" and sla_tiers.needs_down_rule(policy_model, aggregation))
+    if sli_source == "sql_runs" and unreachable_is_down:
+        raise ValueError(f"SLA policy {policy_id} reads sql_runs: unreachable_is_down is a rule of metric samples "
+                         "(a refused connection while another target answered) and a SQL task run has no such "
+                         "minute - leave it out.")
     window_hours = int(raw.get("window_hours", 24))
     if window_hours < 1:
         raise ValueError(f"SLA policy {policy_id} window_hours must be >= 1.")
@@ -168,7 +188,37 @@ def parse_sla_policy(raw: dict[str, Any]) -> SlaPolicy:
         database_scope=database_scope,
         objective_from_tier=objective_from_tier,
         unreachable_is_down=unreachable_is_down,
+        sli_source=sli_source,
+        sql_codes=sql_codes,
+        server_ids=server_ids,
     )
+
+
+def _check_sql_runs_policy(raw: dict[str, Any], *, policy_id: str, policy_model: str, sql_codes: tuple[str, ...],
+                           metric_codes: tuple[str, ...], target_ids: tuple[str, ...],
+                           db_types: tuple[str, ...]) -> None:
+    """A policy graded from SQL task runs (2.2): the tasks by ``sql_code``, a time SLO, its runs or its minutes.
+
+    Its scope is ``sql_codes`` and ``server_ids``; the metric fields would say a second, different scope, so they
+    are refused rather than read past.
+    """
+    if not sql_codes:
+        raise ValueError(f"SLA policy {policy_id} reads sql_runs and requires sql_codes: the SQL tasks, by sql_code.")
+    stated = [name for name, value in (("metric_codes", metric_codes), ("target_ids", target_ids),
+                                       ("db_types", db_types)) if value]
+    if stated:
+        raise ValueError(f"SLA policy {policy_id} reads sql_runs and states {', '.join(stated)}: its scope is "
+                         "sql_codes (and server_ids) - leave the metric fields out.")
+    if policy_model != "time_slo":
+        raise ValueError(f"SLA policy {policy_id} reads sql_runs and must be a time_slo, got {policy_model}: a "
+                         "run is good or bad at a moment, not a configuration or a count of objects.")
+    if raw.get("calendar_month_report"):
+        raise ValueError(f"SLA policy {policy_id} reads sql_runs: calendar_month_report is drawn from metric "
+                         "samples (dbabrain.sla.months) and has no reading of task runs - leave it false.")
+    aggregation = str(field_names.read(raw, "sla_policy", "aggregation", "") or "success_ratio").lower()
+    if aggregation not in SQL_RUNS_AGGREGATIONS:
+        raise ValueError(f"SLA policy {policy_id} reads sql_runs and counts with {aggregation}: expected one of "
+                         f"{', '.join(SQL_RUNS_AGGREGATIONS)}.")
 
 
 def load_sla_tiers(path: str | Path | None = None) -> sla_tiers.TierConfig:
@@ -180,8 +230,7 @@ def load_sla_tiers(path: str | Path | None = None) -> sla_tiers.TierConfig:
     policy_path = Path(path) if path else DEFAULT_POLICIES_PATH
     if not policy_path.exists():
         return sla_tiers.TierConfig(tiers={}, assignments={})
-    with policy_path.open("r", encoding="utf-8-sig") as file:
-        return sla_tiers.parse_tiers(json.load(file))
+    return sla_tiers.parse_tiers(load_json_file(policy_path))
 
 
 def _parse_string_tuple(value: object) -> tuple[str, ...]:

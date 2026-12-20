@@ -108,6 +108,75 @@ def test_a_ref_that_differs_on_both_sides_stops_everything(tmp_path, monkeypatch
                worker={"PROD_DB": "worker-value"})
 
 
+def test_no_ref_is_the_nodes_own_any_more_so_the_old_names_merge_by_the_one_rule(tmp_path, monkeypatch):
+    """2.3 (the operator, 2026-12-17: *one place, not two*): the node's registration with dbabrain.dev lives in the
+    runtime store the master and the worker share, so nothing of it is carried by a merge. The names it was kept under
+    until 2.3 are ordinary refs now - two values stop the merge, as for any ref - never taken from the worker by name."""
+    with pytest.raises(SecretMergeConflict, match="DBABRAIN_MCP_NODE_STATUS"):
+        _merge(tmp_path, monkeypatch,
+               master={"PROD_DB": "p1", "DBABRAIN_MCP_NODE_STATUS": "dbbs1.old.sig"},
+               worker={"PROD_DB": "p1", "DBABRAIN_MCP_NODE_STATUS": "dbbs1.new.sig"},
+               plaintext={"PROD_DB": "p1"})
+
+
+def _refresh_files(tmp_path, monkeypatch, *, encrypted: dict, plaintext: dict):
+    from dbabrain.control import cli as control_cli
+
+    stored = _store(tmp_path / "encrypted_secret_text.json", encrypted)
+    source = tmp_path / "secret_text.json"
+    source.write_text(json.dumps(plaintext), encoding="utf-8")
+    monkeypatch.setattr(control_cli, "DEFAULT_ENCRYPTED_SECRET", stored)
+    monkeypatch.setattr(control_cli, "DEFAULT_PLAINTEXT_SECRET", source)
+    return control_cli, stored
+
+
+def test_a_refresh_that_would_drop_a_ref_refuses_and_names_each_one(tmp_path, monkeypatch, capsys):
+    """F1 of the 2026-12-17 audit: the refresh rebuilt the encrypted store from the plaintext alone, so a ref held
+    only in the encrypted store went with it and a WARNING said so afterwards (six refs on 2026-12-14). The code
+    never removes a secret by itself: it refuses, writes nothing, names each ref and the two ways on."""
+    control_cli, stored = _refresh_files(
+        tmp_path, monkeypatch,
+        encrypted={"PROD_DB": "p1", "DBABRAIN_MCP_NODE_STATUS": "dbbs1.p.s", "ONLY_HERE": "x"},
+        plaintext={"PROD_DB": "p2"})
+    before = stored.read_bytes()
+
+    with pytest.raises(SystemExit) as stopped:
+        control_cli._refresh_encrypted_secret_store(key=KEY, key_base64=None)
+
+    assert stopped.value.code == 2
+    assert stored.read_bytes() == before, "nothing may be written when the refresh refuses"
+    said = capsys.readouterr().err
+    assert "would drop 2 ref(s)" in said and "DBABRAIN_MCP_NODE_STATUS, ONLY_HERE" in said
+    assert "secret-remove" in said and "add it with its value to" in said
+
+
+def test_a_refresh_that_loses_nothing_rebuilds_the_store_from_the_plaintext(tmp_path, monkeypatch, capsys):
+    control_cli, stored = _refresh_files(tmp_path, monkeypatch, encrypted={"PROD_DB": "p1"},
+                                         plaintext={"PROD_DB": "p2", "NEW_REF": "n"})
+
+    control_cli._refresh_encrypted_secret_store(key=KEY, key_base64=None)
+
+    assert load_secret_text_file(stored, key=KEY) == {"PROD_DB": "p2", "NEW_REF": "n"}
+    assert "Refreshed encrypted secret store: 2 secrets" in capsys.readouterr().out
+
+
+def test_a_full_deploy_stops_at_the_refusal_before_anything_ships(tmp_path, monkeypatch):
+    """Where the refusal sits matters as much as what it says: the deploy calls the refresh before it builds or
+    sends anything, so a refusal there leaves the worker untouched."""
+    control_cli, _stored = _refresh_files(tmp_path, monkeypatch, encrypted={"ONLY_HERE": "x"}, plaintext={})
+    shipped = []
+    monkeypatch.setattr(control_cli, "_gate_config_records", lambda *a, **k: None)
+    monkeypatch.setattr(control_cli, "_gate_config_drift", lambda *a, **k: None)
+    monkeypatch.setattr(control_cli, "_resolve_host", lambda args: "h")
+    monkeypatch.setattr(control_cli, "resolve_password", lambda *a, **k: "p")
+    monkeypatch.setattr(control_cli.deploy_ops, "deploy", lambda **k: shipped.append("deploy"))
+
+    with pytest.raises(SystemExit):
+        control_cli.main(["deploy", "--key", KEY, "--user", "u"])
+
+    assert shipped == []
+
+
 def test_a_master_only_ref_is_never_dropped(tmp_path, monkeypatch):
     """The direction that mattered first: a ref added on the master exists nowhere else, and a
     plain worker->master copy would delete it."""

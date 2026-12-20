@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -87,6 +88,96 @@ def test_a_database_service_that_crashed_is_critical_and_another_service_a_warni
                               "Message": "The SQL Server (MSSQLSERVER) service terminated unexpectedly."}])
     assert other["signal:service_crash"]["status"] == "WARNING"
     assert sql["signal:service_crash"]["status"] == "CRITICAL"
+
+
+# A damaged medium does not heal (2.5.0.2): ACME-192-0-2-53 logged 492 disk 7 "has a bad block" in a day and
+# SQL Server could not read a backup on F:, while every hourly run read OK - the storm was over an hour old.
+BAD_BLOCK = {"ProviderName": "disk", "Id": 7, "Level": 2,
+             "Message": "The device, \\Device\\Harddisk2\\DR2, has a bad block."}
+
+
+def test_a_bad_block_logged_hours_ago_is_still_critical_and_says_the_disk_does_not_heal(tmp_path):
+    row = _events(tmp_path, [{**BAD_BLOCK, "AgeSeconds": 5 * 3600}])["signal:storage"]
+
+    assert (row["metric_value"], row["status"]) == ("1", "CRITICAL")
+    assert row["message"].startswith("0 event(s) in the last 3600s. Lasting: 1 event(s) in the last 86400s")
+    assert "disk/7 x1" in row["message"] and "has a bad block" in row["message"]
+    assert "does not heal" in row["message"] and "replaced" in row["message"]
+
+
+def test_a_bad_block_older_than_the_lasting_window_is_no_signal_any_more(tmp_path):
+    row = _events(tmp_path, [{**BAD_BLOCK, "AgeSeconds": 86400 + 600}])["signal:storage"]
+    assert (row["metric_value"], row["status"]) == ("0", "OK")
+
+
+def test_a_storport_reset_hours_ago_is_told_only_in_its_hour(tmp_path):
+    # A path that timed out may have recovered; only what cannot heal is held for the day.
+    row = _events(tmp_path, [{"ProviderName": "storport", "Id": 129, "Level": 3, "Message": "Reset",
+                              "AgeSeconds": 3 * 3600}])["signal:storage"]
+    assert (row["metric_value"], row["status"]) == ("0", "OK")
+
+
+def test_an_ntfs_structure_found_corrupt_hours_ago_is_still_critical(tmp_path):
+    rows = _events(tmp_path, [{"ProviderName": "Ntfs", "Id": 55, "Level": 2, "AgeSeconds": 3 * 3600,
+                               "Message": "A corruption was discovered in the file system structure on volume F:."}])
+    assert (rows["signal:filesystem"]["metric_value"], rows["signal:filesystem"]["status"]) == ("1", "CRITICAL")
+    assert "chkdsk" in rows["signal:filesystem"]["message"]
+    assert rows["signal:storage"]["status"] == "OK"
+
+
+def test_bad_blocks_in_the_hour_and_before_it_are_counted_once_each_and_critical_from_one(tmp_path):
+    rows = _events(tmp_path, [BAD_BLOCK] + [{**BAD_BLOCK, "AgeSeconds": 7200}] * 3)
+    row = rows["signal:storage"]
+
+    assert (row["metric_value"], row["status"]) == ("4", "CRITICAL")
+    assert row["message"].startswith("1 event(s) in the last 3600s, critical_from=10")
+    assert "Lasting: 4 event(s) in the last 86400s" in row["message"]
+
+
+# Windows names the disk (\Device\Harddisk2\DR2), not the volume: the row names what that disk holds, read from
+# the host - the operator, 2026-12-18: *nothing hard-coded*.
+def test_a_capped_lasting_read_says_how_far_back_it_goes(tmp_path):
+    events = _fixture(tmp_path, "events.json", [{**BAD_BLOCK, "AgeSeconds": hours * 3600} for hours in (2, 3)])
+    row = _run("012_os_eventlog_critical.ps1", OS_EVENT_FIXTURE=events, OS_EVENTLOG_MAX_EVENTS="2")["signal:storage"]
+
+    back = re.search(r"\(at least: the newest 2 read, back to (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)Z\) in the last", row["message"])
+    assert abs(datetime.now(timezone.utc).replace(tzinfo=None) - datetime.fromisoformat(back.group(1)) - timedelta(hours=3)) < timedelta(minutes=5)
+
+
+def _storage(tmp_path: Path, events: list[dict], volumes) -> dict:
+    env = {"OS_EVENT_FIXTURE": _fixture(tmp_path, "events.json", events)}
+    if volumes is not None:
+        env["OS_DISK_VOLUMES_FIXTURE"] = _fixture(tmp_path, "volumes.json", volumes)
+    return _run("012_os_eventlog_critical.ps1", **env)["signal:storage"]
+
+
+def test_a_bad_block_names_the_lettered_volumes_its_disk_holds(tmp_path):
+    row = _storage(tmp_path, [{**BAD_BLOCK, "AgeSeconds": 7200}], {"0": ["C:"], "2": ["F:", "G:"]})
+    assert "has a bad block. disks: Harddisk2 = F: + G: - CRITICAL" in row["message"]
+    assert "C:" not in row["message"]
+
+
+def test_a_bad_block_in_the_hour_names_its_volume_once(tmp_path):
+    row = _storage(tmp_path, [BAD_BLOCK, {**BAD_BLOCK, "AgeSeconds": 7200}], {"2": ["F:"]})
+    assert row["message"].count("disks: Harddisk2 = F:") == 1
+    assert "has a bad block. disks: Harddisk2 = F:. Next:" in row["message"]
+
+
+def test_a_disk_with_no_lettered_volume_or_gone_from_the_host_is_said_so(tmp_path):
+    other = {**BAD_BLOCK, "Message": "The device, \\Device\\Harddisk5\\DR5, has a bad block."}
+    row = _storage(tmp_path, [BAD_BLOCK, other], {"2": []})
+    assert "disks: Harddisk2 = no lettered volume; Harddisk5 = not on this host now" in row["message"]
+
+
+def test_disks_that_could_not_be_read_are_said_not_read(tmp_path):
+    row = _storage(tmp_path, [BAD_BLOCK], "{ not json")
+    assert " disks: not read - " in row["message"] and row["status"] == "CRITICAL"
+
+
+def test_a_storage_event_naming_no_disk_adds_no_disks_note(tmp_path):
+    row = _storage(tmp_path, [{"ProviderName": "storport", "Id": 129, "Level": 3,
+                               "Message": "Reset to device \\Device\\RaidPort0 was issued."}], {"2": ["F:"]})
+    assert "disks:" not in row["message"]
 
 
 # --------------------------------------------------------------------------- #

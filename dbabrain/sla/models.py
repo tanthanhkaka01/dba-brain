@@ -77,6 +77,14 @@ class SlaPolicy:
     #: 2.1.0: a minute in which the instance refused every connection while the collector reached
     #: another target the same way counts as down, not as unobserved. Stated on every minutes policy.
     unreachable_is_down: bool = False
+    #: 2.2: where the SLI is read. ``metric_results`` (every policy before 2.2) or ``sql_runs`` - the runs of the
+    #: SQL tasks named in ``sql_codes`` (``dbabrain.sla.sql_run_sli``): a probe or a check that is a SQL task is
+    #: graded like any other objective, SLO, error budget, tiers and burn rate, with no metric made for one server.
+    sli_source: str = "metric_results"
+    #: With ``sli_source: sql_runs``: the tasks, by ``sql_code`` as ``sql_commands.json`` names them.
+    sql_codes: tuple[str, ...] = ()
+    #: With ``sli_source: sql_runs``: only these servers' targets of the tasks; empty is every active target.
+    server_ids: tuple[str, ...] = ()
 
 
 # SlaPolicyResult, SlaValidationSummary and state_key moved to dbabrain/common/sla_results.py when

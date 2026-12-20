@@ -67,13 +67,14 @@ def test_a_repository_entry_the_workflow_refuses_is_said_refused_before_its_line
     assert any(guard.startswith("REFUSED before anything runs") and words in guard for guard in runbook["guards"])
 
 
-def test_a_share_driven_entry_reading_the_repository_is_said_refused():
+def test_an_smb_entry_reading_the_repository_is_named_not_run_and_given_no_line():
+    """Since 2.2.0 (1.596) an SMB entry is not run at all - from the repository or the server - so its
+    runbook carries the sentence that says how to restate it, and no step that would be refused."""
     share = copy.deepcopy(next(e for e in ESTATE["backup_restore"]["restores"]
                                if e["restore_id"] == "ACME_APPDB_TO_DRILL"))
     share.update({"restore_id": "ACME_APPDB_SHARE_REPO", "restore_from": "repository"})
     runbook = _runbook(share)
-    refused = [step["will_be_refused"] for step in _changing(runbook) if "will_be_refused" in step]
-    assert refused and all("share-driven SQL Server entry does not read the repository" in text for text in refused)
+    assert runbook["steps"] == [] and "ACME_APPDB_SHARE_REPO" in runbook["not_run"]
 
 
 def test_the_dry_run_is_said_as_it_is_now():

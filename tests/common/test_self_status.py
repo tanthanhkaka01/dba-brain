@@ -17,6 +17,7 @@ string that says "Linux" to both Ubuntu and RHEL. An honest "unavailable" beats 
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from dbabrain.common import self_status
@@ -87,7 +88,8 @@ def test_a_tree_that_is_not_installed_is_an_answer_rather_than_a_failure(monkeyp
 def test_the_render_leads_with_the_product_then_the_version():
     """In that order on purpose: the version is only readable once the numbering scheme is known."""
     facts = self_status.collect(tool_root=Path("."), version="2.87.01", public_version="0.5.0",
-                                store="postgresql postgres@192.0.2.10:5433/db_ops")
+                                store={"backend": "postgresql", "host": "192.0.2.10", "port": 5433,
+                                       "database": "db_ops", "schema": "", "username": "postgres"})
     text = self_status.render(facts)
 
     lines = text.splitlines()
@@ -121,7 +123,8 @@ def test_the_report_never_carries_a_store_password():
     """The store line names user, host and database so somebody can tell two estates apart. The
     password is in the secret store and has no business in a chat message."""
     facts = self_status.collect(tool_root=Path("."), version="1.0",
-                                store="postgresql postgres@192.0.2.10:5433/db_ops")
+                                store={"backend": "postgresql", "host": "192.0.2.10", "port": 5433,
+                                       "database": "db_ops", "schema": "", "username": "postgres"})
 
     assert "password" not in self_status.render(facts).lower()
 
@@ -335,3 +338,58 @@ def test_an_explicit_role_still_wins(tmp_path):
                                 node_role="master")
 
     assert facts["node_role"] == "master"
+
+
+def _status_answer(monkeypatch, capsys, store_config) -> dict:
+    import dbabrain.lib.config as dbabrain_config
+    from dbabrain.common import cli as common_cli
+
+    class _Config:
+        store, runtime_dir, data_dir = store_config, None, None
+
+    monkeypatch.setattr(dbabrain_config, "load_config", lambda *_a, **_kw: _Config())
+    code = common_cli.main(["self-status", "{}"])
+    answer = json.loads(capsys.readouterr().out)
+    assert code == 0, answer
+    return answer
+
+
+def test_the_answer_carries_the_store_as_the_object_it_declares(monkeypatch, capsys):
+    """2.3: read-node's status view failed - *self-status's answer does not match output_self_status: store: Input
+    should be a valid dictionary; got 'postgresql postgres@...'*. The answer is held to its declared model before it
+    is printed (JSON in, JSON out, declared), and the store was a line of text where an object is declared. It is
+    the object now - backend, host, port, database, schema, username - and the line is drawn from it."""
+    from dbabrain.lib import model_rules
+
+    class _Postgres:
+        username, host, port, database, schema = "postgres", "192.0.2.10", 5433, "dbabrain_store", "dbabrain"
+        password_ref = "STORE_PASSWORD_REF"
+
+    class _Store:
+        backend, postgresql, sqlite = "postgresql", _Postgres(), None
+
+    answer = _status_answer(monkeypatch, capsys, _Store())
+
+    assert answer["success"] is True, answer
+    store = answer["data"]["store"]
+    assert store == {"backend": "postgresql", "host": "192.0.2.10", "port": 5433, "database": "dbabrain_store",
+                     "schema": "dbabrain", "username": "postgres"}
+    assert model_rules.problems("output_self_status", answer["data"], where="test") == []
+    assert model_rules.problems("output_self_status_store", store, where="test") == []
+    assert "STORE_PASSWORD_REF" not in json.dumps(answer) and "password" not in json.dumps(store)
+    assert "store     : postgresql postgres@192.0.2.10:5433/dbabrain_store schema=dbabrain" in answer["data"]["listing"]
+
+
+def test_a_sqlite_store_is_the_same_object_with_its_path(monkeypatch, capsys):
+    from dbabrain.lib import model_rules
+
+    class _Sqlite:
+        path = "runtime/dbabrain.sqlite"
+
+    class _Store:
+        backend, postgresql, sqlite = "sqlite", None, _Sqlite()
+
+    answer = _status_answer(monkeypatch, capsys, _Store())
+
+    assert answer["data"]["store"] == {"backend": "sqlite", "path": "runtime/dbabrain.sqlite"}
+    assert model_rules.problems("output_self_status", answer["data"], where="test") == []

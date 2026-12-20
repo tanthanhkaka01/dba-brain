@@ -29,13 +29,14 @@ from __future__ import annotations
 import json
 import posixpath
 import shlex
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
-from dbabrain.lib import errors, stated_facts
+from dbabrain.lib import coerce, config_check, errors, script_receipt, stated_facts
 from dbabrain.lib import drill_tiers
 from dbabrain.lib import consistency_check
 from dbabrain.backup_restore.events import announce
@@ -207,21 +208,39 @@ class ScriptRestore:
 
 
 class ScriptRestores(list):
-    """The script-driven entries that can run - and, apart, the inactive ones that cannot be read.
+    """The script-driven entries that can run - and, apart, the ones that cannot be read.
 
-    ``unusable`` is ``{restore_id: why}``. Since 0.26.0 an entry states everything about its target
+    ``unusable`` is ``{restore_id: why}``; ``refused`` the same entries as the declared
+    ``output_refused_restore_entry`` (``restore_id``, ``index``, ``active``, ``reason``). Since 0.26.0 an entry states everything about its target
     or it is refused (owner decision G2), and the refusal was for the whole file: one retired drill
     that still named a two-level staging folder, or no ``target_server_id``, stopped every
     script-driven restore on the node - the scheduled pass, ``list-restores``, and registering a new
     entry through the bot - the "one item stops the pass" shape the same review removed everywhere
-    else. An **active** entry is still refused outright: it is about to run. An **inactive** one
-    runs nothing, so it is kept out of the list with its reason, shown by ``list-restores``, and
-    asking for it by id answers with that reason instead of "no such entry".
+    else. An inactive one runs nothing, so it is kept out of the list with its reason, shown by
+    ``list-restores``, and asking for it by id answers with that reason instead of "no such entry".
+
+    Since 2.2 (1.623) an **active** one is kept out the same way, and said (``say_refused_restores``):
+    the backup loader's refusal of one RMAN entry stopped every backup pass for 18 minutes on
+    2026-12-15, and the restore loader had the same shape - one active entry that cannot be read
+    stopped every drill of the node. Registering an entry still loads strictly (``strict=True``), so
+    such a file is never written.
     """
 
     def __init__(self, *args: Any) -> None:
         super().__init__(*args)
         self.unusable: dict[str, str] = {}
+        self.refused: list[dict[str, Any]] = []
+
+    def refuse(self, *, restore_id: str, index: int, active: bool, reason: str) -> None:
+        self.unusable[restore_id] = reason
+        self.refused.append({"restore_id": restore_id, "index": index, "active": active, "reason": reason})
+
+
+def _switched_on(entry: dict[str, Any]) -> bool:
+    try:
+        return coerce.as_bool(entry.get("active"), default=True)
+    except (ValueError, TypeError):
+        return True  # an unreadable switch is read as on: its refusal is then said, never hidden
 
 
 def unusable_reason(jobs: Any, restore_id: str) -> str:
@@ -229,27 +248,25 @@ def unusable_reason(jobs: Any, restore_id: str) -> str:
     return str(getattr(jobs, "unusable", {}).get(restore_id, ""))
 
 
-def _read_entries(path: Path | None) -> list[Any] | None:
+def _read_entries(path: Path | None) -> tuple[list[tuple[int, Any]], list[tuple[int, Any, str]]] | None:
+    """``backup_restore.restores`` - ``(kept, left out)`` by ``lib.config_check``, each entry with its index in the
+    file: an entry that breaks ``restore_entry`` is left out with why (2.2, P4)."""
     if path is None or not path.exists():
         return None
-    with path.open("r", encoding="utf-8-sig") as file:
-        raw = json.load(file)
-    section = raw.get("backup_restore") if isinstance(raw, dict) else None
-    if not isinstance(section, dict):
-        return None
-    entries = section.get("restores")
-    return entries if isinstance(entries, list) else None
+    return config_check.items_of(path, "backup_restore.restores")
 
 
-def load_script_restores(config_path: str | Path | None = None) -> ScriptRestores:
+def load_script_restores(config_path: str | Path | None = None, *, strict: bool = False) -> ScriptRestores:
     """The script-driven subset of ``backup_restore.restores[]``.
 
     Falls back to the canonical restore config for the same reason the backup loader does: the
     scheduled command runs with ``--config config.json``, which holds app settings and no restore
     entries, so without the fallback the daemon would silently restore nothing.
 
-    The answer is a :class:`ScriptRestores`: an inactive entry that cannot be read is not in it,
-    and is named in its ``unusable`` with the reason. An active one that cannot be read raises.
+    The answer is a :class:`ScriptRestores`: an entry that cannot be read is not in it, and is named
+    in its ``unusable`` and ``refused`` with the reason - the others load (1.623). ``strict`` is how
+    registering reads a file it is about to write: an active entry that cannot be read raises, and so
+    does an entry with no restore_id or one restore_id twice.
     """
     path = Path(config_path) if config_path else None
     entries = _read_entries(path)
@@ -261,31 +278,48 @@ def load_script_restores(config_path: str | Path | None = None) -> ScriptRestore
         return ScriptRestores()
 
     jobs = ScriptRestores()
-    seen: set[str] = set()
-    for index, entry in enumerate(entries):
-        if not isinstance(entry, dict) or not is_script_restore(entry):
-            continue
+    kept, left_out = entries
+    for index, entry, why in left_out:
+        if isinstance(entry, dict) and not is_script_restore(entry):
+            continue  # an SMB entry, named with how to restate it by config.retired_smb_entries (1.596)
+        restore_id = str(entry.get("restore_id") or "").strip() if isinstance(entry, dict) else ""
+        active = _switched_on(entry) if isinstance(entry, dict) else True
+        if strict and (active or not restore_id):
+            raise ValueError(f"backup_restore.restores[{index}]{f' ({restore_id})' if restore_id else ''} {why}")
+        jobs.refuse(restore_id=restore_id or f"backup_restore.restores[{index}]", index=index, active=active,
+                    reason=why)
+    scripts = [(index, entry) for index, entry in kept
+               if isinstance(entry, dict) and is_script_restore(entry)]
+    ids = [str(entry.get("restore_id") or "").strip() for _index, entry in scripts]
+    twice = {restore_id for restore_id in ids if restore_id and ids.count(restore_id) > 1}
+    where: dict[str, int] = {}
+    for index, entry in scripts:
         restore_id = str(entry.get("restore_id") or "").strip()
-        if not restore_id:
-            raise ValueError(f"backup_restore.restores[{index}] requires restore_id.")
-        if restore_id in seen:
-            raise ValueError(f"Duplicate restore_id: {restore_id}.")
-        seen.add(restore_id)
+        active = _switched_on(entry)
         try:
+            if not restore_id:
+                raise ValueError(f"backup_restore.restores[{index}] requires restore_id.")
+            if restore_id in twice:
+                # Neither runs: which of the two is meant is the operator's to say, not the file order's.
+                raise ValueError(f"Duplicate restore_id: {restore_id}. restore_id must be unique - neither "
+                                 "entry runs until one is renamed.")
             # The facts it must state (rules R50) - the login, for a SQL Server restore.
             unstated = stated_facts.restore_gaps({}, entry)
             if unstated:
                 raise errors.ConfigError(stated_facts.sentence(unstated))
             jobs.append(_script_restore(index, entry, restore_id))
+            where[restore_id] = index
         except ValueError as exc:
-            if bool(entry.get("active", True)):
+            if strict and (active or not restore_id or restore_id in twice):
                 raise
-            # An inactive entry runs nothing, and is how an estate retires a drill. Refusing the
-            # whole file over one stopped every restore on the node - the active ones too - for an
-            # entry nobody runs (see ScriptRestores). It is kept out, with its reason.
-            jobs.unusable[restore_id] = str(exc)
-    jobs.unusable.update(_check_staging_dirs(
-        jobs, machines=_target_machines(source.parent if source else None)))
+            # Kept out with its reason, the others load (see ScriptRestores): an inactive entry is how an
+            # estate retires a drill, and an active one that cannot be read is said by the pass.
+            jobs.refuse(restore_id=restore_id or f"backup_restore.restores[{index}]", index=index, active=active,
+                        reason=str(exc))
+    for restore_id, why in _check_staging_dirs(
+            jobs, machines=_target_machines(source.parent if source else None), strict=strict).items():
+        job = next(job for job in jobs if job.restore_id == restore_id)
+        jobs.refuse(restore_id=restore_id, index=where[restore_id], active=job.active, reason=why)
     jobs[:] = [job for job in jobs if job.restore_id not in jobs.unusable]
     return jobs
 
@@ -468,7 +502,7 @@ def _script_restore(index: int, entry: dict[str, Any], restore_id: str) -> Scrip
         notify=parse_backup_restore_notify(
             entry, context=f"backup_restore.restores[{index}] ({restore_id})"
         ),
-        active=bool(entry.get("active", True)),
+        active=coerce.as_bool(entry.get("active"), default=True),
         overwrite_existing=restore_integrity.stated_overwrite(entry.get("overwrite_existing")),
         oracle_restore_method=oracle_restore_method,
         allow_production_target=entry.get("allow_production_target") is True,
@@ -524,8 +558,8 @@ def _script_restore(index: int, entry: dict[str, Any], restore_id: str) -> Scrip
     )
 
 
-def _check_staging_dirs(jobs: list[ScriptRestore], *,
-                        machines: dict[str, str] | None = None) -> dict[str, str]:
+def _check_staging_dirs(jobs: list[ScriptRestore], *, machines: dict[str, str] | None = None,
+                        strict: bool = True) -> dict[str, str]:
     """Each cross-machine entry stages into a directory of its own (review 0.25.0, B4.7).
 
     The copy is a mirror and the prune deletes by age, so two entries sharing - or nesting - one
@@ -536,9 +570,10 @@ def _check_staging_dirs(jobs: list[ScriptRestore], *,
     each target instance is on, so two entries restoring onto two instances of one host are held to
     the rule as well.
 
-    An active entry that breaks the rule raises. An inactive one is returned as
-    ``{restore_id: why}`` instead, and where an active entry and an inactive one share a directory
-    it is the inactive one that yields (:class:`ScriptRestores`).
+    An inactive entry that breaks the rule is returned as ``{restore_id: why}``, and where an active
+    entry and an inactive one share a directory it is the inactive one that yields
+    (:class:`ScriptRestores`). An active one that breaks it raises when ``strict``; otherwise it is
+    returned too - and two active entries sharing one directory are both returned: neither runs.
     """
     where = machines or {}
 
@@ -576,9 +611,12 @@ def _check_staging_dirs(jobs: list[ScriptRestore], *,
                 unusable[other.restore_id] = shared
                 kept.remove(clash)
                 continue
+            if job.active and other.active and not strict:
+                unusable[other.restore_id] = shared
+                kept.remove(clash)
             problem = shared
         if problem:
-            if job.active:
+            if job.active and strict:
                 raise ValueError(problem)
             unusable[job.restore_id] = problem
             continue
@@ -722,19 +760,31 @@ def plan_transfer(
     request = {"source": source_login, "source_dir": source_dir, "make_readable": False, "plan_only": True,
                **({"window_hours": job.copy_recent_hours} if window and job.copy_recent_hours > 0 else {})}
     recorded: tuple[list[str], str] | None = None
+    try:
+        # 2.2.0 (1.592): by LSN / SCN from the catalog - for a window with no limit too, as the copy reads it.
+        chosen = _position_chain(job, catalog=catalog, point_in_time=point_in_time, from_repository=proofs is not None)
+    except CopyNotProvenError as exc:
+        return {"reads_from": "the repository" if proofs is not None else "the source server",
+                "source_server_id": source.server_id, "source_dir": source_dir,
+                "target_server_id": getattr(job, "target_server_id", ""), "target_dir": job.target_backup_dir,
+                "include": [], "files": [], "file_count": 0, "bytes": 0, "would_refuse": [str(exc)]}
     if window and job.copy_recent_hours <= 0:
         request["include"] = []
-    elif proofs is not None and str(job.db_type).lower() == "oracle":
-        # 0.40.0 (1.380): the chain RMAN named at backup time, from the catalog - never asked here.
-        recorded = _oracle_recorded_pieces(job, catalog=catalog, point_in_time=point_in_time)
-        request["include"] = recorded[0]
     else:
-        request["chain"] = {"db_type": job.db_type, "backup_dir": job.backup_dir,
-                            "container": source.container_name, "point_in_time": point_in_time,
-                            **_chain_databases(job)}
+        if chosen is not None:
+            request["include"] = list(chosen.include)
+        elif proofs is not None and str(job.db_type).lower() == "oracle":
+            # 0.40.0 (1.380): the chain RMAN named at backup time, from the catalog - never asked here.
+            recorded = _oracle_recorded_pieces(job, catalog=catalog, point_in_time=point_in_time)
+            request["include"] = recorded[0]
+        else:
+            request["chain"] = {"db_type": job.db_type, "backup_dir": job.backup_dir,
+                                "container": source.container_name, "point_in_time": point_in_time,
+                                **_chain_databases(job)}
     plan = common_cli.run("prepare-staging", request, stream_stderr=True)
     selected = [(str(item["path"]), int(item.get("size_bytes") or 0)) for item in plan.get("files") or []]
-    missing = _pieces_missing(recorded[0], plan) if recorded else []
+    missing = (_chain_missing(chosen, plan) if chosen is not None
+               else _pieces_missing(recorded[0], plan) if recorded else [])
     encrypted = any(rel.endswith(SUFFIX) for rel, _size in selected)
     not_proven: list[str] = []
     incoming: list[tuple[str, int]] = []
@@ -767,7 +817,9 @@ def plan_transfer(
             stream_stderr=True)
     total = sum(size for _rel, size in incoming)
     room = measured.get("space_check") or {}
-    refusals = ([f"{len(missing)} piece(s) of the recorded RMAN chain not on the repository - "
+    refusals = ([f"{len(missing)} file(s) of the chain read by position not at the source - "
+                 f"{', '.join(missing[:5])}: the restore refuses"] if missing and chosen is not None else
+                [f"{len(missing)} piece(s) of the recorded RMAN chain not on the repository - "
                  f"{', '.join(missing[:5])}: the restore refuses"] if missing else [])         + ([f"{len(not_proven)} file(s) of the chain no offload proved on the repository - "
                  f"{', '.join(not_proven[:5])}: the restore refuses them"] if not_proven else []) \
         + ([measured["staging"]] if measured.get("refused") else []) \
@@ -778,7 +830,7 @@ def plan_transfer(
         "source_server_id": source.server_id, "source_dir": source_dir,
         "target_server_id": getattr(job, "target_server_id", ""), "target_dir": job.target_backup_dir,
         "include": list(plan.get("include") or []),
-        **({"chain_said": recorded[1]} if recorded else {}),
+        **({"chain_said": recorded[1]} if recorded else {"chain_said": chosen.said} if chosen is not None else {}),
         "files": [{"path": rel, "size_bytes": size} for rel, size in incoming],
         "file_count": len(incoming), "bytes": total,
         # The same test the decryption makes (_stage_decrypted): the target's server_id, or its login's host.
@@ -804,6 +856,7 @@ def transfer_backup_to_target(
     prune: bool = True,
     point_in_time: str = "",
     catalog: Any = None,
+    restore_run_id: int | None = None,
 ) -> dict[str, Any]:
     """Copy the backup from the source host to the target host before the restore runs.
 
@@ -828,6 +881,8 @@ def transfer_backup_to_target(
     Every file goes through the checksum gate (0.34.0, 1.213b, :func:`_copy_gated_between_hosts`);
     a copy that is not proven raises, so no restore runs on it. ``catalog`` records the run (its id
     is answered as ``restore_run_id``, for the caller to close with the restore's outcome).
+    ``restore_run_id``: the run its caller opened at step 0 (2.5.0, item 2.2.0.5) - the copy records into it and
+    leaves its end to that caller, whose steps are written against it; ``None`` opens one of its own.
     """
     del log
     proofs: dict[str, dict[str, Any]] | None = None
@@ -852,9 +907,27 @@ def transfer_backup_to_target(
         **({"window_hours": job.copy_recent_hours} if window and job.copy_recent_hours > 0 else {}),
         **_staging_marker(job),
     }
+    # The chain read by position, for a window with no limit too: the copy then takes the whole folder, and the chain
+    # still says which of its files the restore applies - the ones a run counts as restored (2.2.0, 1.592).
+    chosen = _position_chain(job, catalog=catalog, point_in_time=point_in_time, from_repository=proofs is not None)
     if window and job.copy_recent_hours <= 0:
-        # A window with no limit is the whole directory; there is no chain to narrow it to.
+        # A window with no limit is the whole directory - and the chain must still be in it.
         plan = common_cli.run("prepare-staging", {**request, "include": [], "plan_only": True}, stream_stderr=True)
+        missing = _chain_missing(chosen, plan) if chosen is not None else []
+        if missing:
+            raise CopyNotProvenError(
+                f"{job.label}: {len(missing)} file(s) of the chain read by position are not at "
+                f"{source.server_id}:{source_dir} - {', '.join(missing[:5])}. Nothing was copied.")
+    elif chosen is not None:
+        # 2.2.0 (1.592): the files the catalog's LSN / SCN positions name - stated, never read again from names
+        # or from the files' times; a file of them the source does not hold refuses the copy.
+        plan = common_cli.run("prepare-staging", {**request, "plan_only": True, "include": list(chosen.include)},
+                              stream_stderr=True)
+        missing = _chain_missing(chosen, plan)
+        if missing:
+            raise CopyNotProvenError(
+                f"{job.label}: {len(missing)} file(s) of the chain read by position are not at "
+                f"{source.server_id}:{source_dir} - {', '.join(missing[:5])}. Nothing was copied.")
     elif proofs is not None and str(job.db_type).lower() == "oracle":
         # 0.40.0 (1.380): from the repository the chain is the one RMAN named at backup time, read
         # from the catalog; a piece of it the repository does not hold refuses the copy.
@@ -871,6 +944,8 @@ def transfer_backup_to_target(
         plan = common_cli.run("prepare-staging", {**request, "plan_only": True, "chain": {
             "db_type": job.db_type, "backup_dir": job.backup_dir,
             "container": source.container_name, "point_in_time": point_in_time,
+            # Oracle installed on the source host itself (2.2, 1.608): RMAN is asked there, with its home.
+            "oracle_home": getattr(source, "oracle_home", "") or "",
             **_chain_databases(job)}}, stream_stderr=True)
     include = list(plan.get("include") or [])
     request["include"] = include
@@ -878,29 +953,37 @@ def transfer_backup_to_target(
         # 0.37.0: a repository copy kept ENCRYPTED (offload_encrypt) is decrypted on its way here.
         decrypted = _stage_decrypted(job, request, source=source, source_login=source_login,
                                      target_login=target_login, key=key, key_base64=key_base64,
-                                     catalog=catalog, plan=plan)
+                                     catalog=catalog, plan=plan, chain=chosen.paths if chosen is not None else None,
+                                     restore_run_id=restore_run_id)
         if decrypted is not None:
             decrypted["include"] = include
             decrypted["copy_selection"] = job.copy_selection
+            if chosen is not None:
+                decrypted["chain_said"] = chosen.said
+                decrypted["chain_members"] = list(chosen.members)
             pruned = (prune_staged_backups(job, target=target, data_dir=data_dir, key=key, key_base64=key_base64,
                                            catalog=catalog)
-                      if prune else {"pruned": 0, "retention_seconds": int(job.cleanup_retention or 0),
-                                     "skipped": "left to the caller"})
+                      if prune else {"ran": False, "reason": "left to the caller", "pruned": 0,
+                                     "retention_seconds": int(job.cleanup_retention or 0)})
             decrypted["pruned"] = pruned.get("pruned", 0)
             decrypted["retention_seconds"] = pruned.get("retention_seconds", 0)
             return decrypted
     out = _copy_gated_between_hosts(job, request, source=source, target=target, catalog=catalog, proofs=proofs,
-                                    plan=plan)
+                                    plan=plan, chain=chosen.paths if chosen is not None else None,
+                                    restore_run_id=restore_run_id)
     if proofs is not None:
         out["restore_from"] = "repository"
         out["repository_server_id"] = source.server_id
         out["repository_dir"] = source_dir
     out["include"] = include
     out["copy_selection"] = job.copy_selection
+    if chosen is not None:
+        out["chain_said"] = chosen.said
+        out["chain_members"] = list(chosen.members)
     pruned = (prune_staged_backups(job, target=target, data_dir=data_dir, key=key,
                                    key_base64=key_base64, catalog=catalog)
-              if prune else {"pruned": 0, "retention_seconds": int(job.cleanup_retention or 0),
-                             "skipped": "left to the caller"})
+              if prune else {"ran": False, "reason": "left to the caller", "pruned": 0,
+                             "retention_seconds": int(job.cleanup_retention or 0)})
     out["pruned"] = pruned.get("pruned", 0)
     out["retention_seconds"] = pruned.get("retention_seconds", 0)
     return out
@@ -912,8 +995,34 @@ class CopyNotProvenError(errors.Refused):
     """A host-to-host copy the checksum gate could not prove; the restore is not run on it."""
 
 
+def chain_positions(relatives: list[str], chain: tuple[str, ...] | None) -> list[int | None]:
+    """Each copied file's place in the chain the restore applies, by its path under the backup folder (a ``.age``
+    by its plain name) - ``None`` for a file copied and never applied: one a window added, or one the chain read by
+    position left out (2.2.0, 1.592). A run counts as restored only the files it applied (the operator, 2026-12-14:
+    drill 5 of ORD 531 counted a log SQL Server refused as too early, because it had been copied). With no chain
+    read by position (an Oracle ``imp`` dump) every file copied is the restore's, in the order copied."""
+    from dbabrain.lib.repository_keys import SUFFIX
+
+    if chain is None:
+        return list(range(1, len(relatives) + 1))
+    order = {path.strip("/"): index for index, path in enumerate(chain, start=1)}
+
+    def place(rel: str) -> int | None:
+        plain = rel.replace("\\", "/").strip("/")
+        plain = plain[: -len(SUFFIX)] if plain.endswith(SUFFIX) else plain
+        if plain in order:
+            return order[plain]
+        # A base backup is chosen as its folder: a file under it is the folder's.
+        parts = plain.split("/")
+        return next((order[head] for n in range(len(parts) - 1, 0, -1)
+                     if (head := "/".join(parts[:n])) in order), None)
+
+    return [place(rel) for rel in relatives]
+
+
 def _record_decrypted(job: Any, catalog: Any, *, source_server_id: str, source_dir: str, target_dir: str,
-                      files: list[dict[str, Any]]) -> int | None:
+                      files: list[dict[str, Any]], chain: tuple[str, ...] | None = None,
+                      restore_run_id: int | None = None) -> int | None:
     """One restore run and one proven run file per decrypted file - what the staging cleanup deletes by.
 
     Until 0.38.0 a decrypted staging left no record: its files were on the target with nothing in the
@@ -930,12 +1039,18 @@ def _record_decrypted(job: Any, catalog: Any, *, source_server_id: str, source_d
 
     integrity = restore_integrity.require_restore_integrity(
         {"integrity": job.integrity.as_record()} if job.integrity else {}, label=f"restore_id={job.label}")
-    run_id = catalog.start_restore_run(
-        action=restore_integrity.ACTION_COPY_ONLY if getattr(job, "action", None) == restore_integrity.ACTION_COPY_ONLY
-        else restore_integrity.ACTION_RESTORE, restore_id=job.restore_id, source_server_id=job.server_id,
-        target_server_id=job.target_server_id, target_folder=target_dir,
-        copy_max_retry=integrity.copy_max_retry, phase="copying", tier=getattr(job, "tier", None),
-        node_host=socket.gethostname(), app_version=__version__)
+    if restore_run_id is not None:
+        # The run step 0 opened (2.2.0.5): its steps are written against it, so the copy records there.
+        run_id = int(restore_run_id)
+        catalog.set_restore_run(run_id, phase="copying", target_folder=target_dir)
+    else:
+        run_id = catalog.start_restore_run(
+            action=restore_integrity.ACTION_COPY_ONLY
+            if getattr(job, "action", None) == restore_integrity.ACTION_COPY_ONLY
+            else restore_integrity.ACTION_RESTORE, restore_id=job.restore_id, source_server_id=job.server_id,
+            target_server_id=job.target_server_id, target_folder=target_dir,
+            copy_max_retry=integrity.copy_max_retry, phase="copying", tier=getattr(job, "tier", None),
+            node_host=socket.gethostname(), app_version=__version__)
     # Each decrypted file tied to the backup file it IS (0.39.0): the plain name is the backup's own,
     # so the catalog knows it by the SOURCE server and that name. Without the tie the backup's row
     # never said a restore had used it - `_mark_used` follows file_id - and a page could not show
@@ -945,9 +1060,10 @@ def _record_decrypted(job: Any, catalog: Any, *, source_server_id: str, source_d
             server_id=job.server_id, file_names=sorted({restore_integrity.catalog_name(str(one["path"])) for one in files}))
     except Exception:  # noqa: BLE001 - the tie is evidence, not a condition of the restore
         known = {}
-    for position, one in enumerate(files, start=1):
+    relatives = [str(one["path"])[len(target_dir) + 1:] if str(one["path"]).startswith(target_dir + "/")
+                 else posixpath.basename(str(one["path"])) for one in files]
+    for position, one, relative in zip(chain_positions(relatives, chain), files, relatives):
         target_path = str(one["path"])
-        relative = target_path[len(target_dir) + 1:] if target_path.startswith(target_dir + "/") else posixpath.basename(target_path)
         fact = known.get(restore_integrity.catalog_name(target_path)) or {}
         catalog.add_run_file(
             restore_run_id=run_id, source_server_id=source_server_id, target_server_id=job.target_server_id,
@@ -969,7 +1085,9 @@ def _record_decrypted(job: Any, catalog: Any, *, source_server_id: str, source_d
 
 def _stage_decrypted(job: Any, request: dict[str, Any], *, source: BackupTarget, source_login: dict[str, Any],
                      target_login: dict[str, Any], key: Any, key_base64: Any,
-                     catalog: Any = None, plan: dict[str, Any] | None = None) -> dict[str, Any] | None:
+                     catalog: Any = None, plan: dict[str, Any] | None = None,
+                     chain: tuple[str, ...] | None = None,
+                     restore_run_id: int | None = None) -> dict[str, Any] | None:
     """The chain's ``.age`` files, decrypted on their way from the repository to the target (0.37.0).
 
     ``None`` when the chain on the repository holds no ``.age`` file - an unencrypted copy goes the
@@ -1081,14 +1199,16 @@ def _stage_decrypted(job: Any, request: dict[str, Any], *, source: BackupTarget,
         "open_for_engine": True}, stream_stderr=True)
     # Recorded (0.38.0): the staging cleanup deletes a staged file only by facts the catalog holds.
     restore_run_id = _record_decrypted(job, catalog, source_server_id=source.server_id, source_dir=source_dir,
-                                       target_dir=target_dir, files=files)
+                                       target_dir=target_dir, files=files, chain=chain, restore_run_id=restore_run_id)
     # The keys every copy answers with (copied, bytes_copied, skipped) - the restore's own phases read
     # them; without them the drill of 2026-11-10 failed "'copied'" after a decryption that worked.
     decrypted_now = len(files) - len(staged)
     return {"restore_from": "repository", "repository_server_id": source.server_id, "repository_dir": source_dir,
             "copied": decrypted_now, "bytes_copied": plain_bytes, "skipped": len(staged),
-            "encrypted": True, "files": files, "files_decrypted": decrypted_now, "bytes": plain_bytes,
-            "transfer": "on the repository host" if on_host else transfer, "restore_run_id": restore_run_id,
+            # One name for one fact (2.2, 1.627): `files_decrypted` and `bytes` repeated `copied` and
+            # `bytes_copied`, and `transfer` was the copy's `copy_mode` under another name.
+            "encrypted": True, "files": files,
+            "copy_mode": "on the repository host" if on_host else transfer, "restore_run_id": restore_run_id,
             "space_check": staging.get("space_check"), "opened_for_engine": finished.get("opened_for_engine")}
 
 
@@ -1154,6 +1274,7 @@ def _transfer_of(job: Any) -> str:
 
 # The engines a restore reads from the repository: one definition, in lib (the runbook says the rule too).
 from dbabrain.lib.restore.kind import REPOSITORY_ENGINES  # noqa: E402 - re-exported where it always lived
+from dbabrain.lib.declared import declared
 
 
 def _oracle_recorded_pieces(job: Any, *, catalog: Any, point_in_time: str) -> tuple[list[str], str]:
@@ -1177,6 +1298,52 @@ def _oracle_recorded_pieces(job: Any, *, catalog: Any, point_in_time: str) -> tu
     except oracle_chain.ChainNotRecorded as exc:
         raise CopyNotProvenError(f"{job.label}: {exc}") from exc
     return list(chosen.pieces), chosen.said
+
+
+#: The engines whose restore copies the files their catalog positions name (2.2.0, 1.592).
+POSITION_ENGINES = ("postgresql", "postgres", "oracle", "sqlserver", "mssql")
+
+
+def _position_chain(job: Any, *, catalog: Any, point_in_time: str, from_repository: bool) -> Any:
+    """The files a PostgreSQL / Oracle RMAN / SQL Server restore copies, chosen by LSN / SCN from the catalog (2.2.0,
+    1.592) - a ``lib.restore.position_chain.Chosen``; ``None`` only for an Oracle ``imp`` dump (its own rule). SQL
+    Server joined them the same day, at the operator's word, after drill 5 of ORD 531 copied a log by its name that
+    ended where its differential ended. Nothing falls back (the operator, 2026-12-14: *never
+    a fallback in dbabrain*): no catalog, a file of the chain with no position, or a chain that cannot restore what
+    was asked raises :class:`CopyNotProvenError`, and nothing is copied.
+
+    The operator, 2026-12-12 and 2026-12-14: *the catalog holds the positions*, and *it must run by LSN, not by
+    the time of the backup*. Until then a PostgreSQL restore took ``wal/`` whole and an Oracle point in time the
+    whole folder - 17,058 segments, 286 GB, where about sixty were replayed (ORD 531, drill #2)."""
+    from dbabrain.lib.restore import position_chain
+    from dbabrain.lib.restore.moment import parse_moment
+
+    engine = str(getattr(job, "db_type", "") or "").strip().lower()
+    if engine not in POSITION_ENGINES or getattr(job, "oracle_restore_method", "") == "imp":
+        return None
+    read = getattr(catalog, "position_rows", None)
+    if read is None:
+        raise CopyNotProvenError(f"{job.label}: a {engine} restore copies the chain the backup catalog's positions "
+                                 "name, and no catalog is open. Nothing was copied.")
+    name = {"postgres": "postgresql", "mssql": "sqlserver"}.get(engine, engine)
+    files, runs = read(server_id=job.server_id, engine=name)
+    moment = parse_moment(point_in_time) if point_in_time else None
+    where = position_chain.REPOSITORY if from_repository else position_chain.SERVER
+    try:
+        chosen = position_chain.choose(name, files, runs, moment=moment, where=where, server_id=job.server_id,
+                                       root=str(getattr(job, "source_backup_host_dir", "") or ""),
+                                       databases=_chain_databases(job).get("databases") or ())
+    except (position_chain.ChainNotPlaced, position_chain.ChainRefused) as exc:
+        raise CopyNotProvenError(f"{job.label}: {exc}") from exc
+    print(f"{job.label}: the copy takes the chain read by position - {chosen.said}", file=sys.stderr, flush=True)
+    return chosen
+
+
+def _chain_missing(chosen: Any, plan: dict[str, Any]) -> list[str]:
+    """The files of a chain read by position that the source's plan does not hold."""
+    from dbabrain.lib.restore import position_chain
+
+    return position_chain.missing(chosen, [str(item.get("path") or "") for item in plan.get("files") or []])
 
 
 def _pieces_missing(pieces: list[str], plan: dict[str, Any]) -> list[str]:
@@ -1209,7 +1376,9 @@ def _repository_source(job: Any, *, catalog: Any, data_dir: Any,
                                  "copy is and what it was proven as - and no catalog is open.")
     names = None
     if engine == "oracle":
-        names = set(_oracle_recorded_pieces(job, catalog=catalog, point_in_time=point_in_time)[0])
+        chosen = _position_chain(job, catalog=catalog, point_in_time=point_in_time, from_repository=True)
+        names = (set(chosen.paths) if chosen is not None
+                 else set(_oracle_recorded_pieces(job, catalog=catalog, point_in_time=point_in_time)[0]))
     try:
         server_id, folder = repository_source(
             catalog.repository_locations(server_id=job.server_id, under=job.source_backup_host_dir),
@@ -1221,8 +1390,7 @@ def _repository_source(job: Any, *, catalog: Any, data_dir: Any,
         # SID (1.387) - the copies before it are under `database`. A level 0 starts a chain in one place.
         raise OffloadRefused(f"{exc} The chain was begun before its database was named by its SID (0.40.0): "
                              "take a level 0, then restore from it.") from exc
-    repository = resolve_ssh_target(server_id, label=f"{job.label} repository", data_dir=data_dir,
-                                    require_container=False)
+    repository = resolve_ssh_target(server_id, label=f"{job.label} repository", data_dir=data_dir)
     proofs = catalog.repository_proofs(server_id=job.server_id, repository_server_id=server_id)
     return repository, folder, proofs
 
@@ -1251,7 +1419,9 @@ _script_file_type = restore_integrity.script_file_type
 def _copy_gated_between_hosts(job: ScriptRestore, request: dict[str, Any], *, source: BackupTarget,
                               target: BackupTarget, catalog: Any = None,
                               proofs: dict[str, dict[str, Any]] | None = None,
-                              plan: dict[str, Any] | None = None) -> dict[str, Any]:
+                              plan: dict[str, Any] | None = None,
+                              chain: tuple[str, ...] | None = None,
+                              restore_run_id: int | None = None) -> dict[str, Any]:
     """A staging filled by ``copy-files`` and held to the checksum gate (0.34.0, 1.213b; 0.38.0, 1.329).
 
     1. ``prepare-staging`` with ``plan_only``: the files the request selects, read from the source.
@@ -1312,7 +1482,7 @@ def _copy_gated_between_hosts(job: ScriptRestore, request: dict[str, Any], *, so
             stored[restore_integrity.hashed_path(row.get("file_type") or "",
                                                  str(row.get("host_path") or row.get("file_path") or ""))] = row
     items = []
-    for rel, _size in selected:
+    for (rel, _size), position in zip(selected, chain_positions([rel for rel, _size in selected], chain)):
         source_path = f"{source_dir}/{rel}"
         row = stored.get(source_path) or {}
         items.append(copy_gate.FileToCopy(
@@ -1323,11 +1493,14 @@ def _copy_gated_between_hosts(job: ScriptRestore, request: dict[str, Any], *, so
             source_path=source_path, target_path=f"{target_dir}/{rel}", engine=str(job.db_type or "").lower(),
             checksum_after_backup=row.get("checksum_after_backup"), size_after_backup=row.get("size_bytes"),
             file_id=row.get("file_id"), source_host_path=source_path, target_host_path=f"{target_dir}/{rel}",
-            backup_taken_at=row.get("backup_ended_at")))
+            backup_taken_at=row.get("backup_ended_at"), chain_position=position))
     relative_of = {item.target_path: rel for item, (rel, _size) in zip(items, selected)}
 
-    restore_run_id = None
-    if catalog is not None:
+    # The caller's run (2.5.0, item 2.2.0.5: step 0 opened it, and ends it with the restore), else one of its own.
+    own_run = restore_run_id is None
+    if catalog is not None and not own_run:
+        catalog.set_restore_run(int(restore_run_id), phase="copying", target_folder=target_dir)
+    elif catalog is not None:
         from dbabrain.lib.version import __version__
         import socket
 
@@ -1481,11 +1654,10 @@ def _copy_gated_between_hosts(job: ScriptRestore, request: dict[str, Any], *, so
             chain_files=summary["files"], files_matched=summary["verdicts"].get("match", 0),
             files_recopied=summary["recopied"], refused_reason="; ".join(summary["unproven"])[:2000])
     if not summary["proven"]:
-        if catalog is not None and restore_run_id is not None:
-            from dbabrain.db.store import utc_now_text
-
-            # Ended here: no restore follows a refused copy, so nobody else closes it.
-            catalog.set_restore_run(restore_run_id, ended_at=utc_now_text())
+        if catalog is not None and restore_run_id is not None and own_run:
+            # Ended here: no restore follows a refused copy, so nobody else closes it - on the clock it started
+            # with (2.2.0.13). A run its caller opened is ended by that caller, after its step is written failed.
+            catalog.set_restore_run(restore_run_id, end=True)
         raise CopyNotProvenError(
             f"{job.label}: the copy {job.server_id} -> {job.target_server_id} is not proven, so it is not "
             f"restored - {'; '.join(summary['unproven'][:5])}")
@@ -1735,6 +1907,7 @@ def record_staged_deletes(catalog: Any, outcomes: dict[str, dict[str, Any]], *, 
     return answer
 
 
+@declared(answers="output_staging_prune")
 def prune_staged_backups(
     job: ScriptRestore,
     *,
@@ -1772,10 +1945,11 @@ def prune_staged_backups(
 
     retention = int(job.cleanup_retention or 0)
     target_dir = str(job.target_backup_dir or "").rstrip("/")
-    result: dict[str, Any] = {"pruned": 0, "retention_seconds": retention}
+    # The declared object output_staging_prune. Whether it ran is its own fact, and why not is its reason
+    # (2.2, 1.617): "skipped" held the sentence here, where every other answer holds a count.
+    result: dict[str, Any] = {"ran": True, "pruned": 0, "retention_seconds": retention}
     if not retention or not target_dir:
-        result["skipped"] = "retention disabled"
-        return result
+        return {**result, "ran": False, "reason": "retention disabled"}
     host = _ssh_host_block(_ssh_login(target, data_dir=data_dir, key=key, key_base64=key_base64))
     windows = host.get("runtime") == windows_target.PLATFORM
     wait = int(job.staging_listing_timeout_seconds)
@@ -1895,7 +2069,7 @@ def run_script_restore(
 
     if job.is_remote:
         target = resolve_ssh_target(
-            job.target_server_id, label=job.label, data_dir=data_dir, require_container=False,
+            job.target_server_id, label=job.label, data_dir=data_dir,
         )
         if target.host == source.host and job.target_container == source.container_name:
             raise ValueError(
@@ -1949,8 +2123,15 @@ def run_script_restore(
         timeout=job.time_window.timeout, data_dir=data_dir, key=key, key_base64=key_base64,
     )
     out = prefix + pre_line + out
-    completed = "RESULT=ok" in out
+    # The script's last {"result": ...} line says ok, and every line it printed is its declared object
+    # (2.2, 1.625 - it was "RESULT=ok" anywhere in the output, our own prefix lines included). A failure
+    # says the phase it stopped in, read from its JSON error.
+    completed = script_receipt.ended_ok(out, where=f"restore {job.label}")
     status = "done" if exit_code == 0 and completed else "error"
+    if status == "error":
+        failed = [r for r in script_receipt.read(err, where="restore")["results"] if r.get("status") == "error"]
+        if failed:
+            err = (f"phase {failed[-1].get('phase') or 'init'}: {failed[-1].get('reason') or ''}\n" + err)
 
     # Only after a restore that worked. Agent job steps name databases that have to exist, so
     # replaying them onto a failed restore would create jobs pointing at databases that are not

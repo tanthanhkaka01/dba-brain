@@ -20,6 +20,7 @@ import threading
 
 import pytest
 
+from dbabrain.lib import errors
 from dbabrain.lib.config import load_config
 from dbabrain.telegram import send_queue
 
@@ -238,8 +239,7 @@ def test_rows_left_in_flight_are_put_back_before_the_pass_reads(monkeypatch):
     assert queue.requeued_after == [send_queue.STALE_IN_FLIGHT_SECONDS, 3600]
 
 
-@pytest.mark.parametrize("configured, expected", [(None, 10), (4, 4), (0, 10), ("x", 10)])
-def test_send_threads_is_read_from_telegram_config(tmp_path, configured, expected):
+def _telegram_config(tmp_path, configured):
     data = tmp_path / "data"
     data.mkdir()
     document = {"enabled": False}
@@ -248,5 +248,17 @@ def test_send_threads_is_read_from_telegram_config(tmp_path, configured, expecte
     (data / "telegram_config.json").write_text(json.dumps(document), encoding="utf-8")
     (tmp_path / "config.json").write_text(json.dumps({"telegram_config_file": "data/telegram_config.json"}),
                                           encoding="utf-8")
+    return tmp_path / "config.json"
 
-    assert load_config(tmp_path / "config.json").telegram.send_threads == expected
+
+@pytest.mark.parametrize("configured, expected", [(None, 10), (4, 4)])
+def test_send_threads_is_read_from_telegram_config(tmp_path, configured, expected):
+    assert load_config(_telegram_config(tmp_path, configured)).telegram.send_threads == expected
+
+
+@pytest.mark.parametrize("configured", [0, "x"])
+def test_a_send_threads_its_model_refuses_refuses_the_file(tmp_path, configured):
+    """Until P4 a zero or a word fell back to ten. The settings are one record, not one of many, so a value its
+    model refuses cannot be left out alone: the file is refused, naming the field - no fallback."""
+    with pytest.raises(errors.InvalidConfig, match="send_threads"):
+        load_config(_telegram_config(tmp_path, configured))

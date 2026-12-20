@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from conftest import whole
 
 from dbabrain.backup_restore.cli import main, parse_args
 
@@ -65,7 +66,7 @@ def test_the_plain_key_flag_gets_the_same_treatment():
 # --------------------------------------------------------------------------- #
 def _config_with_script_restore(tmp_path):
     config = tmp_path / "restore_config.json"
-    config.write_text(json.dumps({"backup_restore": {"restores": [{
+    config.write_text(json.dumps({"backup_restore": {"restores": [whole("restore_entry", {
         "cleanup_retention": 691200, "restore_id": "CLOUD_MSSQL_TO_CLOUD2",
         "active": True,
         "db_type": "sqlserver",
@@ -77,7 +78,7 @@ def _config_with_script_restore(tmp_path):
         "target_backup_dir": "/opt/db_ops/stage",
         "script": "assets/restore/sqlserver/mssql_restore.sh",
         "env": {"MSSQL_USER": "sa"},
-    }]}}), encoding="utf-8")
+    })]}}), encoding="utf-8")
     return config
 
 

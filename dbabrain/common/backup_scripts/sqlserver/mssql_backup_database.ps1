@@ -1,7 +1,7 @@
 # SQL Server backup on WINDOWS - one script covering FULL, DIFF and LOG, chosen by $BACKUP_LEVEL.
 #
 # The Windows half of mssql_backup_database.sh. Same levels, same directory layout, same file
-# names, same encryption material, same retention rule, same RESULT=ok receipt - because the
+# names, same encryption material, same retention rule, same JSON receipt - because the
 # restore side reads a set without being told which script wrote it, and two layouts would mean
 # two restore paths, of which one would eventually be the untested one.
 #
@@ -46,10 +46,10 @@
 #      RETENTION_SECONDS (optional; a window under a day, which wins over RETENTION_DAYS).
 #      RETENTION_FULL_SECONDS, RETENTION_DIFF_SECONDS, RETENTION_LOG_SECONDS (optional, all three or
 #      none; seconds or keep): each folder by its own window, instead of the one above (0.35.0).
-# Exit: 0 on success, non-zero on failure. Prints RESULT=ok only on a completed run.
-# Receipt: one `FILE` line per backup file written (0.34.0), as the Linux script prints it:
-#   FILE<TAB>db=<DB><TAB>type=FULL|DIFF|LOG<TAB>size=<n><TAB>sha256=<hex><TAB>verify=passed|failed<TAB>encrypted=yes|no<TAB>start=<UTC>...<TAB>path=<file>
-#   start= (0.35.0) is when the BACKUP statement for that file began, UTC 'yyyy-MM-ddTHH:mm:ssZ'.
+# Exit: 0 on success, non-zero on failure. Prints {"result":{"status":"ok",...}} only on a completed run.
+# Receipt (0.34.0; JSON lines since 2.2, 1.620 - output_script_line), as the Linux script prints it: one
+# {"backup_file": ...} line per backup file written, then {"result": ...} as the last line. Its start (0.35.0)
+# is when the BACKUP statement for that file began, UTC 'yyyy-MM-ddTHH:mm:ssZ'.
 
 $ErrorActionPreference = 'Stop'
 
@@ -62,7 +62,7 @@ $ErrorActionPreference = 'Stop'
 # Over WinRM there is no console: the run is a remoting pipeline (pypsrp, no client host), where
 # $Host.UI.WriteErrorLine goes nowhere and `exit 1` reaches the caller as 0. A failed database
 # vanished there - a production server's DIFF of one database, 2026-12-10, retried every 30 minutes as
-# "exited 0 without printing RESULT=ok" with nothing said. So off the console the line is a
+# "exited 0 without printing its receipt" with nothing said. So off the console the line is a
 # NON-terminating error record (-ErrorAction Continue overrides the Stop above for this one call):
 # the pipeline's error stream carries it to the caller as stderr, marks the run as failed, and the
 # loop still goes on to the next database. Never written to stdout: Die may be reached inside a
@@ -72,8 +72,26 @@ function Write-Stderr($text) {
     else { Write-Error -Message $text -ErrorAction Continue }
 }
 
+# The receipt is JSON, one compact object per line (2.2, 1.620; dbabrain.lib.script_receipt). ConvertTo-Json
+# arrived in PowerShell 3.0 and 2008 R2 hosts ship 2.0, so these print its pieces: a text quoted and escaped
+# (a quote, a backslash, every control character), a whole number or null.
+function Get-JsonText([string]$text) {
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('"')
+    foreach ($c in $text.ToCharArray()) {
+        $code = [int]$c
+        if ($c -eq [char]34) { [void]$sb.Append('\"') }
+        elseif ($c -eq [char]92) { [void]$sb.Append('\\') }
+        elseif ($code -lt 32) { [void]$sb.Append(('\u{0:x4}' -f $code)) }
+        else { [void]$sb.Append($c) }
+    }
+    [void]$sb.Append('"')
+    $sb.ToString()
+}
+function Get-JsonInt([string]$text) { if ($text -match '^\d+$') { [string][long]$text } else { 'null' } }
+
 function Die($reason) {
-    Write-Stderr "RESULT=error reason=$reason"
+    Write-Stderr ('{"result":{"status":"error","reason":' + (Get-JsonText $reason) + '}}')
     Remove-RunFile
     exit 1
 }
@@ -222,7 +240,11 @@ function Get-SqlRows($query) {
     if ($mssqlUser) { $sqlArgs += @('-U', $mssqlUser) } else { $sqlArgs += '-E' }
     $output = & $sqlcmdPath @sqlArgs 2>&1
     if ($LASTEXITCODE -ne 0) { Die "query failed: $($output -join ' ')" }
-    return @($output | ForEach-Object { "$_".Trim() } |
+    # Rows are what sqlcmd wrote to stdout (2.2, 1.615). Under 2>&1 a line on stderr is an ErrorRecord, and it
+    # was read as a row: a warning printed first became the edition, or the count of FULL backups that
+    # decides the weekly full.
+    return @($output | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } |
+             ForEach-Object { "$_".Trim() } |
              Where-Object { $_ -and $_ -notmatch '^\(\d+ rows affected\)$' })
 }
 
@@ -318,8 +340,8 @@ SELECT name FROM sys.databases
 "@
 }
 if (-not $databases -or $databases.Count -eq 0) {
-    "no database to back up at level=$level"
-    'RESULT=ok'
+    '{"result":{"status":"ok","level":' + (Get-JsonText $level) + ',"databases":[],"note":' + `
+        (Get-JsonText "no database to back up at level $level") + '}}'
     Remove-RunFile
     exit 0
 }
@@ -352,9 +374,12 @@ function Write-FileReceipt([string]$db, [string]$type, [string]$path, [string]$v
     }
     # Whether the file is encrypted is what this script wrote it with: WITH ENCRYPTION exactly when
     # a passphrase was given (a statement that cannot encrypt fails rather than writing it plain).
-    $fileEncrypted = if ($encPassword) { 'yes' } else { 'no' }
+    $fileEncrypted = if ($encPassword) { 'true' } else { 'false' }
     # No container on Windows: the path the engine wrote is the server's own.
-    "FILE`tdb=$db`ttype=$type`tsize=$size`tsha256=$sha`tverify=$verify`tencrypted=$fileEncrypted`tstart=$started`thost_path=$path`tcontainer=`tpath=$path"
+    '{"backup_file":{"db":' + (Get-JsonText $db) + ',"type":' + (Get-JsonText $type) + ',"size":' + (Get-JsonInt $size) + `
+        ',"sha256":' + (Get-JsonText $sha) + ',"verify":' + (Get-JsonText $verify) + ',"encrypted":' + $fileEncrypted + `
+        ',"start":' + (Get-JsonText $started) + ',"host_path":' + (Get-JsonText $path) + ',"container":"","path":' + `
+        (Get-JsonText $path) + '}}'
 }
 
 # --------------------------------------------------------------------------- #
@@ -467,6 +492,8 @@ foreach ($db in $databases) {
 }
 
 if ($failed -ne 0) { Die "one or more $level backups failed." }
-$encrypted = if ($encPassword) { 'yes' } else { 'no' }
-"RESULT=ok level=$level databases=$($databases -join ',') encrypted=$encrypted"
+$encrypted = if ($encPassword) { 'true' } else { 'false' }
+$databasesJson = @($databases | ForEach-Object { Get-JsonText ([string]$_) }) -join ','
+'{"result":{"status":"ok","level":' + (Get-JsonText $level) + ',"databases":[' + $databasesJson + '],"encrypted":' + `
+    $encrypted + '}}'
 Remove-RunFile

@@ -23,6 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import run_locally_as_an_admin
 
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib import result_format
@@ -113,6 +114,9 @@ def _node(tmp_path: Path):
     node = S.Node(data_dir=tmp_path, config_path=None, settings=M.parse_mcp_tools(dict(M.DEFAULTS)),
                   reference=shared_objects.load(REPO / "data"), operations=M.operation_commands(catalogue))
     node._secrets = {}
+    # Since 2.3 a local call runs as the node's local_user_id, an admin tied to an email - without one it is refused
+    # before anything runs: no `data`, no file read, and the read-file refusal never reached.
+    run_locally_as_an_admin(node)
     return node
 
 

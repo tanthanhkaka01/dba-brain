@@ -133,14 +133,14 @@ def disable_job(
         # The same stated login the listing above used - rules R09, nothing is looked up.
         "target": request.get("target") or target_id,
         "connection": request.get("connection"),
-        "sql": statement,
+        "sql_text": statement,
         "commit": True,
         "sql_access": request.get("sql_access"),
     }
     if db_type == "sqlserver":
-        exec_request["database"] = "msdb"
-    elif request.get("database_name") or request.get("database"):
-        exec_request["database"] = request.get("database_name") or request.get("database")
+        exec_request["database_name"] = "msdb"
+    elif request.get("database_name"):
+        exec_request["database_name"] = request.get("database_name")
     if request.get("timeout_seconds"):
         exec_request["timeout_seconds"] = request["timeout_seconds"]
 
@@ -222,7 +222,7 @@ def _disable_statement(db_type: str, job: str, source: str, *, owner: str = "") 
 
 def _read(request: dict[str, Any], sql: str) -> list[dict[str, Any]]:
     """One read with the request's own login, rows as lower-case dicts."""
-    asked = {"target": request.get("target"), "connection": request.get("connection"), "sql": sql,
+    asked = {"target": request.get("target"), "connection": request.get("connection"), "sql_text": sql,
              "sql_access": request.get("sql_access")}
     if request.get("timeout_seconds"):
         asked["timeout_seconds"] = request["timeout_seconds"]
@@ -310,7 +310,7 @@ def start_job(
         return report.to_dict(request.get("override") or ())
 
     exec_request: dict[str, Any] = {"target": request.get("target") or target_id,
-                                    "connection": request.get("connection"), "sql": statement,
+                                    "connection": request.get("connection"), "sql_text": statement,
                                     "commit": True, "sql_access": request.get("sql_access")}
     if request.get("timeout_seconds"):
         exec_request["timeout_seconds"] = request["timeout_seconds"]

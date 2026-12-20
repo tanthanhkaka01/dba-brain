@@ -26,7 +26,7 @@ SCRIPT = Path(common_backup.__file__).resolve().parents[1] / "backup_scripts" / 
 
 def _wmi_host(**extra) -> hostcmd.Host:
     return hostcmd.parse_host({"runtime": "windows", "access": "wmi", "host": "192.0.2.36",
-                               "username": "SERVER-HR\\administrator", "password": "p",
+                               "username": "SERVER-OLD\\administrator", "password": "p",
                                "smb_min_protocol": "nt1", **extra})
 
 
@@ -81,7 +81,8 @@ def test_the_dump_is_hashed_over_the_share_at_the_size_it_was_listed(monkeypatch
 
     monkeypatch.setattr(smb, "listing", listing)
     monkeypatch.setattr(filechecksum, "_read_share_file", lambda request, subpath: ("ab" * 32, 3))
-    found = filechecksum._hash_on(_wmi_host(), ["D:\\bk\\LBR_FULL_1Z.dmp"], timeout=60)
+    found, unreadable = filechecksum._hash_on(_wmi_host(), ["D:\\bk\\LBR_FULL_1Z.dmp"], timeout=60)
+    assert unreadable == {}  # read over the share: a failed read is never called damage
     assert found["D:\\bk\\LBR_FULL_1Z.dmp"]["sha256"] == "ab" * 32
     assert seen["listing"]["share"] == "D$" and seen["listing"]["path"] == "bk"
     assert seen["listing"]["min_protocol"] == "NT1"
@@ -112,24 +113,39 @@ def _files(size: int | None) -> list[dict]:
     return [{"host_path": "D:\\bk\\a.dmp", "sha256": None, "size_bytes": size}]
 
 
+def _share(monkeypatch, *, size: int | None, read: int = 10):
+    """The drive's share as smbclient answers it: ``size`` None - the dump is not there. Only smbclient is stood in
+    for; the hashing itself runs, so its answer keeps the shape the backup reads (2.5.0.4)."""
+    monkeypatch.setattr(smb, "listing", lambda request: {
+        "files": [] if size is None else [{"name": "a.dmp", "size_bytes": size, "modified_epoch": 0}]})
+    monkeypatch.setattr(filechecksum, "_read_share_file", lambda request, subpath: ("cd" * 32, read))
+
+
 def test_a_backup_over_wmi_takes_its_hash_from_the_share(monkeypatch):
-    monkeypatch.setattr(filechecksum, "_hash_on", lambda host, paths, timeout: {
-        "D:\\bk\\a.dmp": {"sha256": "cd" * 32, "size_bytes": 10}})
+    """2026-12-18, six runs of two 8i hosts: ``_hash_on`` had come to answer two things and the backup read them as
+    one - every export ran to its end and was lost to "'tuple' object has no attribute 'get'"."""
+    _share(monkeypatch, size=10)
     files, error = common_backup._hash_over_share(_Spec(), _files(10))
     assert error == "" and files[0]["sha256"] == "cd" * 32
 
 
 def test_a_dump_read_at_another_size_than_the_script_stated_stays_unhashed_and_fails_the_run(monkeypatch):
-    monkeypatch.setattr(filechecksum, "_hash_on", lambda host, paths, timeout: {
-        "D:\\bk\\a.dmp": {"sha256": "cd" * 32, "size_bytes": 9}})
+    _share(monkeypatch, size=9, read=9)
     files, error = common_backup._hash_over_share(_Spec(), _files(10))
     assert files[0]["sha256"] is None and "stated 10 bytes" in error
 
 
 def test_a_dump_the_share_does_not_show_fails_the_run(monkeypatch):
-    monkeypatch.setattr(filechecksum, "_hash_on", lambda host, paths, timeout: {})
+    _share(monkeypatch, size=None)
     files, error = common_backup._hash_over_share(_Spec(), _files(10))
     assert files[0]["sha256"] is None and "not found on the share" in error
+
+
+def test_a_dump_opened_and_not_readable_fails_the_run_with_the_hosts_words(monkeypatch):
+    monkeypatch.setattr(filechecksum, "_hash_on", lambda host, paths, timeout: (
+        {}, {"D:\\bk\\a.dmp": {"path": "D:\\bk\\a.dmp", "sha256": None, "reason": "Input/output error"}}))
+    files, error = common_backup._hash_over_share(_Spec(), _files(10))
+    assert files[0]["sha256"] is None and error.endswith("a.dmp: could not be read: Input/output error")
 
 
 # --------------------------------------------------------------------------- #
@@ -169,11 +185,12 @@ def test_the_password_goes_through_a_parameter_file_that_is_deleted_on_every_way
 
 
 def test_the_file_line_leaves_the_hash_to_the_node_and_names_the_dump_twice():
-    line = next(line for line in _script().splitlines() if line.startswith("echo FILE\t"))
-    fields = line[len("echo "):].split("\t")
+    # Its {"backup_file": ...} JSON line is built by the script's JScript helper (2.2, 1.620).
+    line = next(line for line in _script().splitlines() if "if(a(0)=='file')" in line)
     # The dump is an export, not a FULL: its type is its own (the operator, 2026-12-07).
-    assert "sha256=" in fields and "type=EXP_DUMP" in fields
-    assert fields[-1] == "path=%DUMP%" and "host_path=%DUMP%" in fields
+    assert "kv('sha256',jt(''))" in line and "kv('type',jt('EXP_DUMP'))" in line
+    assert "kv('host_path',jt(env('DUMP')))" in line and line.rstrip().endswith("kv('path',jt(env('DUMP')))]))}")
+    assert 'cscript.exe //nologo //E:jscript "%HELPER%" file' in _script()
 
 
 def test_every_setting_the_script_reads_is_required_by_name():
@@ -217,5 +234,9 @@ def test_the_sys_caveat_is_said_only_where_the_job_asked_for_a_consistent_export
 
 
 def test_the_script_says_what_server_level_state_its_dump_holds():
-    line = next(line for line in _script().splitlines() if line.startswith("echo INSTANCE_METADATA="))
+    # In its result's instance_metadata since 2.2, 1.620 (an INSTANCE_METADATA= line before).
+    text = _script()
+    line = next(line for line in text.splitlines() if line.startswith('set "INSTANCE_METADATA='))
     assert "no controlfile" in line
+    assert "kv('instance_metadata',jt(env('INSTANCE_METADATA')))" in text
+    assert text.index(line) < text.index('cscript.exe //nologo //E:jscript "%HELPER%" ok')

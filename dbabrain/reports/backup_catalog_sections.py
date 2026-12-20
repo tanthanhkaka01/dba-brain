@@ -25,11 +25,21 @@ from __future__ import annotations
 from typing import Any
 
 from dbabrain.lib import chain_coordinates as coords
-from dbabrain.lib import integrity
+from dbabrain.lib import coerce, integrity
+from dbabrain.reports.page_texts import page_rules
 
-#: The rows read per server, each kind. The newest are the question; a server with years of 15-minute
-#: logs would otherwise put tens of thousands of rows into its page.
-ROW_LIMIT = 500
+
+def catalog_rows() -> int:
+    """The rows read per server, each kind (``page_rules.table_rows.catalog_files``). The newest are the question; a
+    server with years of 15-minute logs would otherwise put tens of thousands of rows into its page."""
+    return page_rules()["table_rows"]["catalog_files"]
+
+
+def log_rows() -> int:
+    """The newest log files of a server its own log file holds (0.41.0, 1.393; ``table_rows.catalog_logs``) - fetched only
+    when the page's *Log backups* is opened on that server, so a larger window costs the page nothing."""
+    return page_rules()["table_rows"]["catalog_logs"]
+
 
 KINDS = ("backup", "restored_here", "restore_out")
 
@@ -47,6 +57,8 @@ def _virus(row: dict) -> dict | None:
             "text": row.get("av_scan_result_text")}
 
 
+#: On its server and unreadable there (``lib.integrity.DAMAGED_STATE``) - :func:`_on_server` says it.
+DAMAGED = integrity.DAMAGED_STATE
 #: How a run that did not finish ends (``lib.integrity.RESTORE_PHASES``).
 FAILED_PHASES = ("error", "refused")
 #: A reason is shown whole in the opened row; a run's error can carry a driver's whole message.
@@ -153,6 +165,25 @@ def load_repository(catalog: Any, backup_rows: list[dict]) -> dict[int, dict]:
     return {fid: repository_facts(by_id[fid], members.get(fid, []), sealed.get(fid, []), keys) for fid in ids}
 
 
+def load_signatures(catalog: Any, backup_rows: list[dict]) -> dict[str, Any]:
+    """Which of ``backup_rows`` a restore would refuse (2.4.0.1, rule R61): ``{"refused": {file_id: {"state",
+    "reason"}}, "unread": why or None}``. Each file as a restore reads it - its row, its late checksum, each
+    correction, and its repository copy's place where it has one (``file_verdicts``' ``read_from``). A node that holds
+    no data key cannot read them: said once, as ``unread``, and no row is marked."""
+    from dbabrain.db import data_signing
+
+    read_from = {int(row["file_id"]): str(row.get("offload_server_id") or row.get("server_id") or "")
+                 for row in backup_rows if row.get("file_id") is not None}
+    if catalog is None or not read_from:
+        return {"refused": {}, "unread": None}
+    try:
+        verdicts = catalog.file_verdicts(read_from, read_from=read_from)
+    except data_signing.NoDataKey as exc:
+        return {"refused": {}, "unread": str(exc)}
+    return {"refused": {file_id: {"state": verdict.state, "reason": verdict.reason}
+                        for file_id, verdict in verdicts.items() if not verdict.ok}, "unread": None}
+
+
 def repository_facts(row: dict, members: list[dict], sealed: list[dict], keys: dict[int, dict]) -> dict:
     """One backup's repository copy, file by file: on the server (bytes, sha256 before the copy) ->
     on the repository (bytes, sha256 after) -> encrypted (the .age file's bytes and sha256, its key and
@@ -220,7 +251,14 @@ def _age(age: dict | None, key: dict | None) -> dict | None:
 
 def _on_server(row: dict) -> dict:
     """Where the backup stands on its own server: there, deleted after its repository copy was
-    verified (when), only the manifest the next incremental reads, or gone without a release."""
+    verified (when), only the manifest the next incremental reads, gone without a release - or there
+    and unreadable.
+
+    ``damaged`` (2.4.0.2): the catalog's ``state`` when its server could not read the file's bytes - a bad
+    block, a CRC error (``damaged_at`` / ``damaged_why``). It is on disk, so until 2.4.0.2 this read
+    ``present``: a LOG on a failing disk showed *still there* on the backup page and
+    counted as restorable to the chain cards and the restore calendar, which all ask :func:`_can_be_had`. The
+    one place the state is read, so every page says it alike."""
     from dbabrain.db.backup_catalog import MANIFEST_KEPT
 
     if row.get("source_deleted_at"):
@@ -230,7 +268,76 @@ def _on_server(row: dict) -> dict:
     if _flag(row.get("on_disk")) is False:
         return {"state": "pruned" if row.get("state") == "pruned" else "missing", "at": None,
                 "by": row.get("pruned_by") or ""}
+    if row.get("state") == DAMAGED:
+        return {"state": DAMAGED, "at": row.get("damaged_at"), "why": str(row.get("damaged_why") or "")}
     return {"state": "present", "at": None}
+
+
+def _gap_said(lost: dict, bases: list[dict]) -> str:
+    """The window a lost log breaks - from its start to the next full or differential - in the words the backup's
+    own message uses (``lib.integrity.chain_gap_said``); empty for a full or a differential, which breaks none."""
+    gap = integrity.chain_gap({**lost, "backup_ended_at": lost.get("ended_at")},
+                              [{**b, "backup_ended_at": b.get("ended_at")} for b in bases])
+    return integrity.chain_gap_said(gap) if gap else ""
+
+
+def damaged_breaks(damaged: list[dict], bases: list[dict], retention: list[dict], *, now: int) -> list[dict]:
+    """The damaged files of one server that hold its verdict CRITICAL (2.4.0.2, Q1 - the operator, 2026-12-18): those
+    no verified repository copy carries whose broken window still lies inside their entry's restore window.
+
+    ``damaged``: ``BackupCatalogStore.damaged_files`` of the server; ``bases``: its files as ``position_rows`` gives them
+    (the next full or differential is read from these); ``retention``: ``retention_by_entry`` - each entry's
+    ``pitr_reach_seconds``, the reach a restore of it is promised; ``now``: epoch seconds.
+
+    A lost log breaks its chain from its own start to the next full or differential (``lib.integrity.chain_gap``):
+    inside while that next base began within the reach, or none has yet. A damaged full or differential breaks no log
+    chain - its own moment is the window. An entry that states no reach keeps its damaged files inside, said so: no
+    window is guessed for it. A file whose window has left the reach is history - the backup page still says DAMAGED.
+    Each answer: the file, its database and type, when and why, the window's sentence, and ``reach`` (None unstated)."""
+    reach = {str(row.get("backup_id") or ""): coerce.as_optional_int(row.get("pitr_reach_seconds"))
+             for row in retention or ()}
+    out: list[dict] = []
+    for row in damaged or ():
+        if str(row.get("offload_state") or "").lower() == "verified":
+            continue
+        if integrity.chain_whole_said(row, bases):
+            continue    # a log that held no change, or whose changes other logs carry: nothing is lost (2.5.0.4)
+        gap = integrity.chain_gap(row, bases)
+        if gap is not None:
+            end = gap.get("next_base_started_at")
+        else:
+            end = row.get("backup_started_at") or row.get("backup_ended_at") or row.get("created_at")
+        seconds = reach.get(str(row.get("backup_id") or ""))
+        moment = coerce.as_utc_datetime(end.isoformat() if hasattr(end, "isoformat") else end) if end else None
+        if (gap is not None and end is None) or seconds is None or moment is None:
+            inside = True
+        else:
+            inside = moment.timestamp() >= now - seconds
+        if inside:
+            out.append({"file": str(row.get("file_name") or ""), "database": str(row.get("database_name") or ""),
+                        "type": str(row.get("file_type") or ""), "at": row.get("damaged_at"),
+                        "why": str(row.get("damaged_why") or ""), "gap": integrity.chain_gap_said(gap) if gap else "",
+                        "reach": seconds})
+    return out
+
+
+def load_damaged(catalog: Any, damaged: list[dict], *, retention: list[dict], now: int) -> list[dict]:
+    """:func:`damaged_breaks` for one server's damaged files, the store read here: its files per engine, each with its
+    run's start - the next full or differential is found as the backup's own message finds it. Nothing read when the
+    server has none, which is every server but a few."""
+    if not damaged:
+        return []
+    bases: list[dict] = []
+    for server_id, engine in sorted({(str(row.get("server_id") or ""), str(row.get("engine") or "")) for row in damaged}):
+        rows, runs = catalog.position_rows(server_id=server_id, engine=engine)
+        started = {run.get("backup_run_id"): run.get("started_at") for run in runs}
+        bases.extend({**row, "run_started_at": started.get(row.get("backup_run_id"))} for row in rows)
+    return damaged_breaks(damaged, bases, retention, now=now)
+
+
+def is_damaged(row: dict) -> bool:
+    """The file's server cannot read it (:func:`_on_server`)."""
+    return _on_server(row)["state"] == DAMAGED
 
 
 # --------------------------------------------------------------------------- #
@@ -238,19 +345,21 @@ def _on_server(row: dict) -> dict:
 # --------------------------------------------------------------------------- #
 # The operator, 2026-11-12, reading one LOG file's row (translated): *and if the file is a diff or a
 # log, can the full, diff, log chain be had?* A log alone restores nothing: what a restore to its end
-# reads is the newest full before it, the differential or incrementals after that full, and every
-# log since. The catalog holds each of them with its moment, so the page can name them and say where
-# each is - on the repository, on the server, or nowhere.
+# reads is a full, the differential or incrementals it names, and every log since. The catalog holds
+# each of them with its numbers, so the page can name them and say where each is - on the repository,
+# on the server, or nowhere.
 #
-# By time, not by the row's recorded link (`chain_parent_file_id`): that link was written as "the
-# newest full still on the server", and a full released to the repository is no longer that - on the
-# estate every log after a release pointed at an older full, or at none (see `chain_rows`).
+# Not by the row's recorded link (`chain_parent_file_id`): that link was written as "the newest full
+# still on the server", and a full released to the repository is no longer that - on the estate every
+# log after a release pointed at an older full, or at none (see `chain_rows`). And never by the order
+# the files ended in (2.5.0.1): time only picks which full a chain is read from; the chain itself is
+# the engine's numbers.
 def _level(row: dict) -> str:
     return integrity.LEVEL_OF_FILE_TYPE.get(str(row.get("file_type") or "").upper(), "")
 
 
 def _moment(row: dict) -> tuple[str, int]:
-    """When a file ended and its id - the order of a chain, the id breaking a tie."""
+    """When a file ended and its id - which files are candidates, the id breaking a tie."""
     return str(row.get("ended_at") or row.get("backup_ended_at") or row.get("created_at") or ""), int(row["file_id"])
 
 
@@ -265,10 +374,18 @@ def _base_full(row: dict, fulls: list[dict]) -> dict | None:
     return earlier[-1] if earlier else None
 
 
-def load_chains(catalog: Any, backup_rows: list[dict], *, limit: int = ROW_LIMIT) -> dict[int, dict]:
+def _incremental(row: dict) -> bool:
+    """A diff of an engine whose incrementals build one on another - it restores onto the backup it names,
+    which may lie before the newest full."""
+    return _level(row) == "diff" and str(row.get("engine") or "").lower() != "sqlserver"
+
+
+def load_chains(catalog: Any, backup_rows: list[dict], *, limit: int | None = None) -> dict[int, dict]:
     """``{file_id: chain}`` for the diff and log rows a page shows (:func:`build_chains`): per server,
-    its fulls, then every diff and log since the oldest full one of those rows builds on."""
-    wanted = [r for r in backup_rows[:limit] if _level(r) in ("diff", "log")]
+    its fulls, then every diff and log since the oldest full one of those rows builds on - for an
+    incremental, since its database's oldest full: the backup it names may lie before the newest one, and
+    one not loaded would read as not in the catalog."""
+    wanted = [r for r in backup_rows[:limit or catalog_rows()] if _level(r) in ("diff", "log")]
     chains: dict[int, dict] = {}
     for server_id in sorted({_of(r)[0] for r in wanted}):
         rows = [r for r in wanted if _of(r)[0] == server_id]
@@ -276,7 +393,13 @@ def load_chains(catalog: Any, backup_rows: list[dict], *, limit: int = ROW_LIMIT
         by_db: dict[tuple[str, str], list[dict]] = {}
         for full in fulls:
             by_db.setdefault(_of(full), []).append(full)
-        bases = [base for base in (_base_full(r, by_db.get(_of(r), [])) for r in rows) if base]
+        bases = []
+        for r in rows:
+            own = by_db.get(_of(r), [])
+            oldest = own[:1] if own and _moment(own[0]) < _moment(r) else []
+            base = (oldest[0] if oldest else None) if _incremental(r) else _base_full(r, own)
+            if base:
+                bases.append(base)
         rest = (catalog.chain_rows(server_id, levels=("diff", "log"), since=min(_moment(b)[0] for b in bases))
                 if bases else [])
         chains.update(build_chains(rows, [*fulls, *rest]))
@@ -294,24 +417,53 @@ def _can_be_had(row: dict) -> bool:
     return row.get("offload_state") == "verified" or _on_server(row)["state"] == "present"
 
 
+#: The key a run's other pieces ride on in its one row (:func:`_runs_as_one`) - every one must be had for its chain.
+PIECES = "_pieces"
+
+
+def _runs_as_one(rows: list[dict]) -> list[dict]:
+    """An Oracle group's level 0 and 1 pieces as one row per run (2.6.0.4): its newest piece, carrying the run's
+    numbers (``chain_coordinates.backup_of``) and every piece under :data:`PIECES`. Read from one piece, a level 0
+    was the one with no SCN, and every log after it was said to have no place."""
+    by_run: dict[tuple[str, Any], list[dict]] = {}
+    for row in rows:
+        by_run.setdefault((str(row.get("file_type") or "").upper(), row.get("backup_run_id")
+                           if row.get("backup_run_id") is not None else ("file", row["file_id"])), []).append(row)
+    out = []
+    for members in by_run.values():
+        if len(members) == 1:
+            out.append(members[0])
+            continue
+        backup = coords.backup_of("oracle", [_coords(row) for row in members])
+        newest = max(members, key=_moment)
+        out.append({**newest, PIECES: members,
+                    **{name: (str(value) if value is not None else None) for name, value in
+                       (("chain_checkpoint", backup.checkpoint), ("chain_diff_base", backup.diff_base),
+                        ("chain_timeline", backup.timeline))}})
+    return sorted(out, key=_moment)
+
+
 def build_chains(backup_rows: list[dict], chain_rows: list[dict]) -> dict[int, dict]:
     """For each diff or log among ``backup_rows``: the files a restore to its end reads, and whether
     every one can be had. ``chain_rows``: ``BackupCatalogStore.chain_rows`` - the fulls, diffs and
     logs of the same servers, oldest first.
 
-    The full is the newest of the same database on the same server that ended before the file. A SQL
-    Server differential holds everything since its full, so only the newest one after that full
-    counts; an incremental of another engine builds on the one before it, so every one since the full
-    does. Logs: every one after the last of those (or the full) up to the file itself. By the
-    catalog's order of ending - the engine's own check of the chain (LSNs, WAL names) is the
-    restore's, before it restores anything.
+    **Read by the engine's numbers only - never by the order the files ended in** (2.5.0.1; the operator,
+    2026-12-18: *a backup chain is read by LSN only - never fall back to reading by the order the backups
+    ended in, for Oracle, PostgreSQL and SQL Server; remove the reading by time entirely*; *dbabrain never
+    falls back*). :func:`dbabrain.lib.chain_coordinates.restore_set` - the rule the restore page and the
+    restore planner read by (2.1.0, 1.571): a diff onto the base its numbers name, the logs walked from the
+    base's point while each begins where the one before ended. Time only picks the full a log's chain is
+    read from - the newest of the same database on the same server that ended before the file - and which
+    files are candidates; the chain is then proven by the numbers, or it is not complete.
 
-    **Read by the engine's numbers where the catalog holds them** (2.1.0, 1.571; the operator, 2026-12-11) -
-    :func:`dbabrain.lib.chain_coordinates.restore_set`, the rule the restore page and the restore planner read
-    by: a diff onto the base it names, the logs walked from the base's point while each begins where the one
-    before ended. A gap is said (``broken``) and the chain is not complete. A file the reading needs that
-    carries no coordinates keeps the order above. ``readBy`` names the numbers only where they gave another
-    chain than the order would."""
+    A gap is said (``broken``) and the chain is not complete. So is a file the chain needs that carries
+    none of the numbers its place needs - a full with no roll-forward point, a log with no range: the chain
+    stops where the numbers stop, and ``broken`` names it ("X has no LSN in the catalog"). A diff naming no
+    base, or a base the catalog does not hold, has no chain, and ``note`` says why by name. ``readBy`` is
+    always the engine's word (LSN, WAL position, SCN). A SQL Server log ending where its chain ends - a
+    database idle since (2.3, ``chain_coordinates.still``) - is never applied: its chain is the files before
+    it, and its note says why."""
     groups: dict[tuple[str, str], dict[str, list[dict]]] = {}
     for row in chain_rows:
         if _level(row) in ("full", "diff", "log"):
@@ -319,6 +471,8 @@ def build_chains(backup_rows: list[dict], chain_rows: list[dict]) -> dict[int, d
     for group in groups.values():
         for rows in group.values():
             rows.sort(key=_moment)
+        if any(str(row.get("engine") or "").lower() == "oracle" for rows in group.values() for row in rows):
+            group["full"], group["diff"] = _runs_as_one(group["full"]), _runs_as_one(group["diff"])
 
     chains: dict[int, dict] = {}
     for row in backup_rows:
@@ -327,39 +481,24 @@ def build_chains(backup_rows: list[dict], chain_rows: list[dict]) -> dict[int, d
             continue
         file_id, group = int(row["file_id"]), groups.get(_of(row), {"full": [], "diff": [], "log": []})
         full = _base_full(row, group["full"])
+        engine = str(row.get("engine") or (full or {}).get("engine") or "").lower()
+        word = coords.WORD.get(engine, "position")
         if full is None:
-            chains[file_id] = {"full": None, "diffs": [], "logs": None, "complete": False, "onRepository": False,
-                               "missing": [], "missingCount": 0, "selfGone": not _can_be_had(row),
-                               "note": "the catalog holds no full backup of this database taken before this file"}
+            chains[file_id] = _no_chain(row, word, "the catalog holds no full backup of this database taken before "
+                                                   "this file")
             continue
-        at, since = _moment(row), _moment(full)
-        engine = str(row.get("engine") or full.get("engine") or "").lower()
-        cumulative = engine == "sqlserver"
-        before = [d for d in group["diff"] if since < _moment(d) < at]
-        if level == "diff":
-            diffs, logs = ([] if cumulative else before) + [row], []
-        else:
-            diffs = before[-1:] if cumulative else before
-            base = _moment(diffs[-1]) if diffs else since
-            logs = [entry for entry in group["log"] if base < _moment(entry) <= at]
-            if not any(int(entry["file_id"]) == file_id for entry in logs):
-                logs.append(row)
-        read = _by_coordinates(row, level, full, group, engine=engine, cumulative=cumulative)
-        read_by, broken, note = "", "", ""
-        if read is not None:
-            by_full, by_diffs, by_logs, broken, note = read
-            word = coords.WORD.get(engine, "position")
-            if by_full is None:
-                chains[file_id] = {"full": None, "diffs": [], "logs": None, "complete": False, "onRepository": False,
-                                   "missing": [], "missingCount": 0, "selfGone": not _can_be_had(row),
-                                   "note": note, "readBy": word, "broken": ""}
-                continue
-            ids = [int(r["file_id"]) for r in (full, *diffs, *logs)]
-            if broken or ids != [int(r["file_id"]) for r in (by_full, *by_diffs, *by_logs)]:
-                read_by = word
-            full, diffs, logs = by_full, by_diffs, by_logs
-        needed = [full, *diffs, *logs]
+        # A piece of a level 1 run is read as its run (2.6.0.4): the run's numbers, not the piece's.
+        standing = next((d for d in group["diff"] for piece in (d.get(PIECES) or ())
+                         if int(piece["file_id"]) == file_id), row) if level == "diff" else row
+        full, diffs, logs, broken, note = _by_coordinates(standing, level, full, group, engine=engine,
+                                                          cumulative=engine == "sqlserver")
+        if full is None:
+            chains[file_id] = _no_chain(row, word, note)
+            continue
+        # Every piece of a run that is one backup (2.6.0.4) must be had, not only the one that stands for it.
+        needed = [piece for r in [full, *diffs, *logs] for piece in (r.get(PIECES) or [r])]
         gone = [r for r in needed if not _can_be_had(r)]
+        damaged = [r for r in gone if is_damaged(r)]
         chains[file_id] = {
             "full": _link(full), "diffs": [_link(d) for d in diffs],
             "logs": ({"count": len(logs), "from": _moment(logs[0])[0], "to": _moment(logs[-1])[0],
@@ -368,9 +507,13 @@ def build_chains(backup_rows: list[dict], chain_rows: list[dict]) -> dict[int, d
             "onRepository": all(r.get("offload_state") == "verified" for r in needed),
             "complete": not gone and not broken,
             "missing": [str(r.get("file_name")) for r in gone[:5]], "missingCount": len(gone), "note": note,
-            # Which numbers the chain was read by - only where they gave another chain than the catalog's order
-            # (2.1.0) - and the gap that breaks it, said.
-            "readBy": read_by, "broken": broken,
+            # The files of it its server can no longer read and no verified repository copy carries (2.4.0.2): the
+            # chain is broken at the first, said with the host's words rather than as merely incomplete.
+            "damaged": [{"name": str(r.get("file_name")), "at": r.get("damaged_at"),
+                         "why": str(r.get("damaged_why") or ""),
+                         "gap": _gap_said(r, [*group["full"], *group["diff"]])} for r in damaged[:5]],
+            # The numbers the chain was read by - always the engine's own (2.5.0.1) - and where they stop, said.
+            "readBy": word, "broken": broken,
             # The file itself is nowhere any more - a chain its retention swept, which is history, not
             # an alarm. The alarm is a file still kept whose chain lacks a piece.
             "selfGone": not _can_be_had(row),
@@ -378,17 +521,38 @@ def build_chains(backup_rows: list[dict], chain_rows: list[dict]) -> dict[int, d
     return chains
 
 
+def _no_chain(row: dict, word: str, note: str) -> dict:
+    """A diff or log no chain can be read for - ``note`` says why, by name."""
+    return {"full": None, "diffs": [], "logs": None, "complete": False, "onRepository": False, "missing": [],
+            "missingCount": 0, "selfGone": not _can_be_had(row), "note": note, "readBy": word, "broken": ""}
+
+
 def _coords(row: dict) -> coords.Coordinates:
     return coords.of(row)
 
 
+#: The files named where a chain stops for want of numbers; the rest are counted.
+UNPLACED_NAMED = 5
+
+
+def _without_numbers(rows: tuple | list, word: str) -> str:
+    """"X has no LSN in the catalog" - the files a chain stops at for want of their numbers, by name."""
+    names = [str(r.get("file_name")) for r in rows]
+    shown = ", ".join(names[:UNPLACED_NAMED]) + (f" and {len(names) - UNPLACED_NAMED} more"
+                                                  if len(names) > UNPLACED_NAMED else "")
+    return f"{shown} {'has' if len(names) == 1 else 'have'} no {word} in the catalog"
+
+
 def _by_coordinates(row: dict, level: str, full: dict, group: dict[str, list[dict]], *, engine: str,
-                    cumulative: bool) -> tuple[dict | None, list[dict], list[dict], str, str] | None:
-    """``(full, diffs, logs, broken, note)`` of ``row``'s chain read by its engine's numbers
-    (:func:`dbabrain.lib.chain_coordinates.restore_set` - one rule with the restore page and the planner), or
-    ``None`` when a file the reading needs carries none: the order rule then, as before 2.1.0. ``full`` is
-    ``None`` when the base a diff names is not in the catalog (``note`` says so)."""
+                    cumulative: bool) -> tuple[dict | None, list[dict], list[dict], str, str]:
+    """``(full, diffs, logs, broken, note)`` of ``row``'s chain read by its engine's numbers only
+    (:func:`dbabrain.lib.chain_coordinates.restore_set` - one rule with the restore page and the planner; 2.5.0.1:
+    never by the order the files ended in, and never falling back to it). ``full`` is the candidate a log's
+    chain is read from - the newest full before it. The answer's ``full`` is ``None`` when no chain can be read
+    - a diff naming no base or one the catalog does not hold, a file that is no WAL segment - and ``note``
+    says why, by name. A file the chain needs with no numbers ends it: ``broken`` names it."""
     word = coords.WORD.get(engine, "position")
+    name = str(row.get("file_name"))
     at, since = _moment(row), _moment(full)
     if level == "diff":
         # A diff restores onto the base it names, wherever that lies in time: a SQL Server differential onto
@@ -397,22 +561,15 @@ def _by_coordinates(row: dict, level: str, full: dict, group: dict[str, list[dic
         while True:
             earlier = sorted([r for r in (group["full"] if cumulative else group["full"] + group["diff"])
                               if _moment(r) < _moment(current)], key=_moment)
-            read, parent = coords.named_parent(engine, _coords(current), [(r, _coords(r)) for r in earlier])
-            if not read:
-                return None
+            parent, why = coords.named_parent(engine, _coords(current), [(r, _coords(r)) for r in earlier])
             if parent is None:
-                if not cumulative:
-                    # Only the incrementals since the newest full before the page's rows are loaded: one this
-                    # names may lie before them. Not said as missing on that - the order, as before.
-                    return None
-                return None, [], [], "", (f"read by {word}: the full it names ({word} "
-                                          f"{_coords(current).diff_base}) is not in the catalog")
+                return None, [], [], "", f"read by {word}: no base for {current.get('file_name')} - {why}"
             if _level(parent) == "full":
                 return parent, ([] if cumulative else lineage[:-1]) + [row], [], "", ""
             lineage.insert(0, parent)
             current = parent
-    if coords.no_place(row.get("file_type"), row.get("file_name")) or not _coords(row).is_log:
-        return None
+    if coords.no_place(row.get("file_type"), row.get("file_name")):
+        return None, [], [], "", f"read by {word}: {name} is no WAL segment - it has no place in a chain"
     diffs = [d for d in group["diff"] if since < _moment(d) < at]
     logs = [entry for entry in group["log"] if since < _moment(entry) <= at
             and not coords.no_place(entry.get("file_type"), entry.get("file_name"))]
@@ -421,16 +578,34 @@ def _by_coordinates(row: dict, level: str, full: dict, group: dict[str, list[dic
     found = coords.restore_set(engine, (full, _coords(full)), [(d, _coords(d)) for d in diffs],
                                [(entry, _coords(entry), True) for entry in logs], cumulative=cumulative,
                                through=lambda item: int(item["file_id"]) == int(row["file_id"]))
-    if found is None:
-        return None
-    note = "; ".join(f"{item.get('file_name')} passed over: {why}" for item, why in found.passed)
+    notes = [f"{item.get('file_name')} passed over: {why}" for item, why in found.passed]
+    if any(int(item["file_id"]) == int(row["file_id"]) for item in found.still):
+        # A log ending where the chain ends (2.3): never applied - its moment is restored by what comes before it.
+        before = (found.logs or found.diffs or (full,))[-1]
+        notes.append(f"{name} ends at the {word} {before.get('file_name')} ends at "
+                     f"({_coords(row).last}): nothing was written after it until this log was taken - never applied")
+    note = "; ".join(notes)
     if found.reached:
         return full, list(found.diffs), list(found.logs), "", note
     walked = list(found.logs)
     after = walked[-1].get("file_name") if walked else (found.diffs[-1] if found.diffs else full).get("file_name")
     nxt = (f" - the next begins at {word} {_coords(found.stopped).first} ({found.stopped.get('file_name')})"
-           if found.stopped is not None else "")
-    if found.why == "gap":
+           if found.stopped is not None and _coords(found.stopped).is_log else "")
+    if found.why == "unplaced":
+        # Where the numbers stop, the chain stops (2.5.0.1): the files that carry none are named, never placed by
+        # their time. Diffs naming no base are in the note already, as passed over.
+        passed = {id(item) for item, _why in found.passed}
+        blank = [r for r in found.unplaced if id(r) not in passed] or list(found.unplaced)
+        if found.end is None:
+            broken = f"{_without_numbers(blank, word)} - no log can be placed after {after}"
+        else:
+            broken = f"the chain stops after {after} at {word} {found.end}{nxt}: {_without_numbers(blank, word)}"
+    elif found.why == "gap" and engine == "oracle" and walked and _coords(walked[-1]).has_sequence:
+        # A thread's next log is its next sequence (2.6.0.4): the one missing is named by it.
+        tip = _coords(walked[-1])
+        broken = (f"a log is missing after {after}: none of redo thread {coords.thread_of(engine, tip)} carries "
+                  f"sequence {tip.seq_last + 1}{nxt}")
+    elif found.why == "gap":
         broken = f"a log is missing after {after}: none begins at {word} {found.end}{nxt}"
     elif found.why == "none":
         broken = f"a log is missing after {after}: none holds its {word} {found.end}{nxt}"
@@ -441,12 +616,14 @@ def _by_coordinates(row: dict, level: str, full: dict, group: dict[str, list[dic
 
 def build_files(backup_rows: list[dict], restore_rows: list[dict], *, server_id: str,
                 repository: dict[int, dict] | None = None, chains: dict[int, dict] | None = None,
-                limit: int = ROW_LIMIT) -> dict:
+                limit: int | None = None, signatures: dict[str, Any] | None = None) -> dict:
     """``backup_rows``: ``BackupCatalogStore.server_backup_files``; ``restore_rows``:
     ``server_restore_files`` - both newest first already; ``repository``: :func:`load_repository`;
-    ``chains``: :func:`load_chains`."""
+    ``chains``: :func:`load_chains`; ``signatures``: :func:`load_signatures`."""
+    limit = limit or catalog_rows()
     repository = repository or {}
     chains = chains or {}
+    refused_rows = (signatures or {}).get("refused") or {}
     by_id: dict[int, list[dict]] = {}
     by_name: dict[str, list[dict]] = {}
     for row in restore_rows:
@@ -508,6 +685,8 @@ def build_files(backup_rows: list[dict], restore_rows: list[dict], *, server_id:
             "onServer": _on_server(row),
             # A diff's or a log's restore chain; null on a full, which is its own.
             "chain": chains.get(int(row["file_id"])),
+            # Not signed by this node's data key (2.4.0.1): a restore refuses it - its state and why; null when it is.
+            "signature": refused_rows.get(int(row["file_id"])),
         })
 
     # Restores of another server's files onto this one, and this server's files that no catalogued
@@ -556,7 +735,8 @@ def build_files(backup_rows: list[dict], restore_rows: list[dict], *, server_id:
         })
 
     files.sort(key=lambda f: str(f.get("at") or ""), reverse=True)
-    return summarize(files, total=len(backup_rows) + len(restore_rows))
+    return {**summarize(files, total=len(backup_rows) + len(restore_rows)),
+            "signaturesUnread": (signatures or {}).get("unread")}
 
 
 def _missing(f: dict) -> bool:
@@ -578,10 +758,14 @@ def summarize(files: list[dict], *, total: int) -> dict:
         "changed": sum(1 for f in files if f["checksumMatches"] is False),
         # Gone from its server without a release or a retention prune: a deleted-as-meant file is not missing.
         "missing": sum(1 for f in files if _missing(f)),
+        # On its server and unreadable there (2.4.0.2) - a problem whether or not a repository copy carries it.
+        "damaged": sum(1 for f in files if (f.get("onServer") or {}).get("state") == DAMAGED),
         "used": sum(1 for f in files if f["usedCount"]),
         "restoredOk": sum(1 for f in files if f["restoredOk"]),
         "notProven": sum(1 for f in files if f["lastRestore"] and not f["lastRestore"]["proven"]),
         "infected": sum(1 for f in files if f["virus"] and f["virus"]["status"] == "infected"),
+        # A catalog row this node's data key does not verify (2.4.0.1): a restore, a prune and a release refuse it.
+        "unsigned": sum(1 for f in files if f.get("signature")),
     }
 
 
@@ -601,7 +785,7 @@ def build_retention(rows: list[dict]) -> list[dict]:
             stated = row.get("retention_json")
         reach = row.get("pitr_reach_seconds")
         out.append({"backupId": row.get("backup_id"), "server": row.get("server_id"), "engine": row.get("engine"),
-                    "windows": cleanup_retention.describe_config(stated),
+                    "windows": cleanup_retention.describe_record(stated),
                     "reach": "kept, no limit by age" if reach is None else cleanup_retention.describe(int(reach)),
                     "reachSeconds": reach, "since": row.get("started_at")})
     return out
@@ -609,7 +793,7 @@ def build_retention(rows: list[dict]) -> list[dict]:
 
 def build_fleet(per_server: dict[str, tuple[list[dict], list[dict]]],
                 repository: dict[int, dict] | None = None, chains: dict[int, dict] | None = None,
-                *, limit: int = ROW_LIMIT) -> dict:
+                *, limit: int | None = None, signatures: dict[str, Any] | None = None) -> dict:
     """Every server's files in one table - the fleet page, ``backup.html``.
 
     ``per_server``: ``{server_id: (server_backup_files, server_restore_files)}``. Each server's rows
@@ -622,16 +806,11 @@ def build_fleet(per_server: dict[str, tuple[list[dict], list[dict]]],
     total = 0
     for server_id, (backup_rows, restore_rows) in sorted(per_server.items()):
         table = build_files(backup_rows, restore_rows, server_id=server_id, repository=repository, chains=chains,
-                            limit=limit)
+                            limit=limit, signatures=signatures)
         total += table["total"]
         files += [{**row, "host": server_id} for row in table["files"] if row["kind"] != "restored_here"]
     files.sort(key=lambda f: str(f.get("at") or ""), reverse=True)
-    return summarize(files, total=total)
-
-
-#: The newest log files of a server its own log file holds (0.41.0, 1.393) - fetched only when the
-#: page's *Log backups* is opened on that server, so a larger window costs the page nothing.
-LOG_ROW_LIMIT = 1000
+    return {**summarize(files, total=total), "signaturesUnread": (signatures or {}).get("unread")}
 
 
 def is_log(row: dict) -> bool:
@@ -795,8 +974,27 @@ def build_restores(runs: list[dict]) -> list[dict]:
                        "backupEnded": row.get("backup_ended_at"), "result": str(row.get("result") or ""),
                        "appliedAt": row.get("applied_at"), "stopat": row.get("stopat"),
                        "recovers": bool(row.get("with_recovery")), "error": str(row.get("error_text") or "")}
-                      for row in chain]})
+                      for row in chain],
+            # The run's steps as its list ran them (2.5.0); none for a run from before - said, never invented.
+            "runSteps": [_run_step(row) for row in run.get("run_steps") or []],
+            "failedStep": next((_run_step(row) for row in run.get("run_steps") or [] if row.get("state") == "failed"),
+                               None)})
     return out
+
+
+def _run_step(row: dict) -> dict:
+    return {"number": row.get("number"), "code": str(row.get("step_code") or ""), "name": str(row.get("name") or ""),
+            "state": str(row.get("state") or ""), "recoverable": str(row.get("recoverable") or ""),
+            "error": str(row.get("error_text") or ""), "started": row.get("started_at"), "ended": row.get("ended_at"),
+            "recoveredBy": row.get("recovered_by_restore_run_id")}
+
+
+def build_open_steps(rows: list[dict]) -> list[dict]:
+    """A server's backup steps left open (``BackupCatalogStore.open_backup_steps``), as its page lists them: the run,
+    its entry, the step's number and name, why it failed, when - each carried on by the next backup of its kind."""
+    return [{"run": row.get("backup_run_id"), "backupId": str(row.get("backup_id") or ""),
+             "number": row.get("number"), "name": str(row.get("name") or ""), "kind": str(row.get("kind_code") or ""),
+             "error": str(row.get("error_text") or ""), "ended": row.get("ended_at")} for row in rows]
 
 
 def build_coverage(rows: list[dict], *, recovery_models: dict[tuple[str, str], str] | None = None) -> list[dict]:

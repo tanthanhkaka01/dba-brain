@@ -188,6 +188,99 @@ def test_the_windows_script_gives_the_same_hash_as_python_when_powershell_runs_i
 
 
 # --------------------------------------------------------------------------- #
+# A file opened whose bytes cannot be read (2026-12-18)
+# --------------------------------------------------------------------------- #
+def test_a_windows_file_that_cannot_be_read_is_said_and_the_rest_of_the_batch_is_hashed(monkeypatch):
+    """One damaged .trn on a USB disk with bad blocks failed every batch it was in: 13 files said unreadable, every
+    15 minutes. Now it is the file's own answer."""
+    digest = "d" * 64
+    out = (f"OK\t{digest}\t2048\t1761700000\tF:\\SQLBK\\Damage_FULL.bak\r\n"
+           "UNREADABLE\tException calling \"ComputeHash\" with \"1\" argument(s): \"Data error (cyclic redundancy check)."
+           "\"\t524288\t1761700100\tF:\\SQLBK\\Damage_LOG.trn\r\n"
+           "MISSING\t\t\t\tF:\\SQLBK\\gone.trn\r\n")
+    _on_host(monkeypatch, lambda command: (0, out, ""))
+
+    result = filechecksum.checksum({"timeout_seconds": 60, "host": WINDOWS, "paths": [
+        r"F:\SQLBK\Damage_FULL.bak", r"F:\SQLBK\Damage_LOG.trn", r"F:\SQLBK\gone.trn"]})
+
+    assert [item["path"] for item in result["files"]] == [r"F:\SQLBK\Damage_FULL.bak"]
+    assert result["missing"] == [r"F:\SQLBK\gone.trn"]
+    [bad] = result["unreadable"]
+    assert bad["path"] == r"F:\SQLBK\Damage_LOG.trn" and bad["sha256"] is None
+    assert bad["size_bytes"] == 524288 and bad["mtime_utc"] == "2025-10-29T01:08:20Z"
+    assert "cyclic redundancy check" in bad["reason"]
+
+
+def test_a_windows_file_that_cannot_be_opened_fails_the_batch_and_is_never_called_damaged(monkeypatch):
+    """Access denied is the host's answer about the login, not about the bytes."""
+    out = ("NOTOPENED\tAccess to the path 'F:\\SQLBK\\x.trn' is denied.\t\t\tF:\\SQLBK\\x.trn\r\n"
+           f"OK\t{'e' * 64}\t1\t1761700000\tF:\\SQLBK\\y.trn\r\n")
+    _on_host(monkeypatch, lambda command: (0, out, ""))
+
+    with pytest.raises(filechecksum.FileChecksumError, match="could not be opened: Access to the path"):
+        filechecksum.checksum({"timeout_seconds": 60, "host": WINDOWS,
+                               "paths": [r"F:\SQLBK\x.trn", r"F:\SQLBK\y.trn"]})
+
+
+def test_a_linux_file_with_an_input_output_error_is_said_and_the_others_are_hashed(monkeypatch):
+    digest = "f" * 64
+
+    def answer(command):
+        if command.startswith("sha256sum"):
+            return 1, f"{digest}  /b/APPDB_FULL.bak\n", ("sha256sum: /b/APPDB_LOG.trn: Input/output error\n"
+                                                         "sha256sum: /b/gone.trn: No such file or directory\n")
+        return 1, "4096 1761700000 /b/APPDB_FULL.bak\n8192 1761700100 /b/APPDB_LOG.trn\n", "stat: cannot statx\n"
+
+    _on_host(monkeypatch, answer)
+    result = filechecksum.checksum({"timeout_seconds": 60, "host": LINUX,
+                                    "paths": ["/b/APPDB_FULL.bak", "/b/APPDB_LOG.trn", "/b/gone.trn"]})
+
+    assert [item["path"] for item in result["files"]] == ["/b/APPDB_FULL.bak"]
+    assert result["missing"] == ["/b/gone.trn"]
+    assert result["unreadable"] == [{"path": "/b/APPDB_LOG.trn", "sha256": None, "size_bytes": 8192,
+                                     "mtime_utc": "2025-10-29T01:08:20Z", "reason": "Input/output error"}]
+
+
+def test_a_linux_file_the_login_may_not_open_fails_the_batch(monkeypatch):
+    def answer(command):
+        if command.startswith("sha256sum"):
+            return 1, "", "sha256sum: /b/APPDB_LOG.trn: Permission denied\n"
+        return 0, "8192 1761700100 /b/APPDB_LOG.trn\n", ""
+
+    _on_host(monkeypatch, answer)
+    with pytest.raises(filechecksum.FileChecksumError, match="Permission denied"):
+        filechecksum.checksum({"timeout_seconds": 60, "host": LINUX, "paths": ["/b/APPDB_LOG.trn"]})
+
+
+@pytest.mark.skipif(shutil.which("powershell") is None, reason="needs Windows PowerShell")
+def test_a_file_held_open_by_another_process_is_not_opened_when_powershell_runs_the_script(tmp_path):
+    """The open is caught on its own: outside a try, PowerShell ends only that statement, and the hash after it
+    read a stream that was not this file's - a refused file would have been called damaged."""
+    import ctypes
+
+    held = tmp_path / "held.trn"
+    free = tmp_path / "free.trn"
+    held.write_bytes(b"held")
+    free.write_bytes(b"free")
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    # GENERIC_READ, no sharing, OPEN_EXISTING: nobody else may open it while the handle is held.
+    handle = kernel32.CreateFileW(str(held), 0x80000000, 0, None, 3, 0, None)
+    assert handle not in (None, ctypes.c_void_p(-1).value)
+    try:
+        encoded = base64.b64encode(filechecksum.windows_script([str(free), str(held)]).encode("utf-16-le")).decode()
+        done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                              capture_output=True, text=True, timeout=120)
+    finally:
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+    assert filechecksum._parse_windows([str(free), str(held)], done.stdout)[str(free)]["sha256"] == \
+        hashlib.sha256(b"free").hexdigest()
+    assert str(held) in filechecksum._parse_windows_refused([str(free), str(held)], done.stdout)
+    assert filechecksum._parse_windows_unreadable([str(free), str(held)], done.stdout) == {}
+
+
+# --------------------------------------------------------------------------- #
 # The command
 # --------------------------------------------------------------------------- #
 def test_the_command_answers_in_the_envelope_with_the_files_and_what_was_missing(tmp_path, capsys):

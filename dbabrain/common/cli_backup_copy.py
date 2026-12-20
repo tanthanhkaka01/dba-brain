@@ -51,12 +51,14 @@ still have to travel. It copies nothing and removes nothing; reads no config.
    "source_dir": "/opt/db_ops/backup/PG_LAB_A",
    "target": {_LOGIN},
    "target_dir": "/opt/db_ops/backup/pg_restore_from_a",
-   "chain": {{"db_type": "postgresql",          // postgresql | oracle | sqlserver: read the chain here
-             "backup_dir": "/opt/oracle/backup",  // oracle: the path RMAN's catalog names
-             "container": "ORA_LAB_A",            // oracle: where RMAN runs
-             "point_in_time": "",                 // set: the chain that reaches the moment
-             "databases": ["HR"]}},               // sqlserver: only these databases' chains (absent: every one)
-   "include": ["base/20260925T004710Z_FULL", "wal/"],   // instead of chain: the prefixes; [] = everything
+   "chain": {{"db_type": "oracle",              // oracle only: RMAN is asked (postgresql | sqlserver: refused)
+             "backup_dir": "/opt/oracle/backup",  // the path RMAN's catalog names
+             "container": "ORA_LAB_A",            // where RMAN runs ("": on the host itself, with oracle_home)
+             "oracle_home": "",                   // on the host itself: the home whose rman runs (2.2)
+             "oracle_sid": "",                    // the instance RMAN connects to ("": the login profile's)
+             "point_in_time": ""}},               // set: the whole directory - RMAN decides what the moment needs
+   "include": ["base/20260925T004710Z_FULL/", "wal/000000010000000000000003"],   // instead of chain: the
+                                 // prefixes; [] = everything - a PostgreSQL / SQL Server chain is always stated here
    "window_hours": 0,            // > 0: also every file written in the last N hours (copy_selection
                                  // window) - the chain and every other restore point of the window
    "make_readable": true,       // when something under source_dir is not readable: sudo -n chmod -R a+rX
@@ -74,9 +76,10 @@ still have to travel. It copies nothing and removes nothing; reads no config.
    ... "dry_run": true            // with incoming: read only - whether the folder is there and whose,
                                  // which files are there, and whether the rest fit (verdicts)
 
-The chain (when `chain` is given and `include` is not): PostgreSQL the newest _FULL, the _INCRs after
-it and wal/; Oracle the pieces RMAN names; SQL Server each database's newest FULL, its newest DIFF and
-the LOGs after them (a database with no FULL, or a layout with no FULL/DIFF/LOG folders, whole). A
+The chain (when `chain` is given and `include` is not): the pieces RMAN names. A PostgreSQL or SQL Server
+chain is never read from the folder's names, stamps or file times (2.2.0): the restore reads it by LSN from
+the backup catalog and states it as `include`; asked for one, the request is refused, and so is
+"databases" (an RMAN directory holds a whole instance). A
 certificate or key (_cert/, .cer, .pvk) is never selected: the restore imports it from dbabrain's vault.
 
 A target (or source) login with "platform": "windows" is a Windows host reached over Windows OpenSSH:
@@ -149,7 +152,7 @@ by delete-verified-files with the bytes and sha256 that copy measured, an emptie
 delete-empty-folders, and a file no copy recorded is kept and named. One stray file:
 delete-file with "force": true.
 
-The request it took is still read, so a malformed one is said to be malformed - and then refused:
+The request it took is still read and held to its model, so a malformed one is said to be malformed - and then refused:
   {"target": {...}, "target_dir": "/opt/db_ops/backup/pg_restore_from_a",
    "cleanup_retention": 259200, "staging_marker": ".dbabrain-staging"}
 """,
@@ -279,7 +282,7 @@ def _chain(request: dict[str, Any], source, source_dir: str) -> tuple[tuple[str,
     if chain is None or request.get("include") is not None:
         return None
     if not isinstance(chain, dict) or not str(chain.get("db_type") or "").strip():
-        raise ValueError('chain must be an object with "db_type" (postgresql | oracle | sqlserver).')
+        raise ValueError('chain must be an object with "db_type" (oracle).')
     databases = chain.get("databases")
     if databases is not None and (not isinstance(databases, list)
                                   or not all(isinstance(name, str) and name.strip() for name in databases)):
@@ -287,6 +290,7 @@ def _chain(request: dict[str, Any], source, source_dir: str) -> tuple[tuple[str,
     include = backup_copy.chain_include(
         str(chain["db_type"]), source, source_dir=source_dir,
         backup_dir=str(chain.get("backup_dir") or ""), container=str(chain.get("container") or ""),
+        oracle_home=str(chain.get("oracle_home") or ""), oracle_sid=str(chain.get("oracle_sid") or ""),
         point_in_time=str(chain.get("point_in_time") or ""),
         databases=tuple(name.strip() for name in databases or ()), log=_log)
     return tuple(include), bool(include)
@@ -473,7 +477,7 @@ def run(command: str, argv: list[str], *, read_request: Any) -> int:
     if request is None:
         return code
     if command in REFUSED:
-        # Read like any request - and then refused, whatever it carries: no host is reached.
+        # Read like any request - held to its model - and then refused, whatever it carries: no host is reached.
         return response.emit(response.fail(command, REFUSED[command]))
 
     import contextlib

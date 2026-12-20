@@ -20,6 +20,8 @@ What these tests pin is the judgement, not the plumbing:
 import json
 from datetime import datetime, timedelta, timezone
 
+from conftest import whole
+
 from dbabrain.db import ops_status as ops
 
 
@@ -41,6 +43,8 @@ class _Conn:
         text = " ".join(str(sql).split())
         if "GROUP BY job_code" in text:
             return self._totals(since=params[0])
+        if "WHERE job_code IN (" in text:      # has the scheduler ever run any of these apps
+            return [{"job_code": row["job_code"]} for row in self._rows if row["job_code"] in params][:1]
         if "MIN(started_at) AS streak_start" in text:
             code, since, after = params
             failures = [row for row in self._for(code, since)
@@ -107,8 +111,9 @@ def _stamp(minutes_ago):
 
 
 def _command(code, repeat=60, active=True):
-    return {"app_command_id": code, "display_name": code, "active": active,
-            "time_window": {"repeat_interval": repeat}}
+    # A whole record (P4): the reader leaves out an app command that breaks its model.
+    return whole("app_command", {"app_command_id": code, "app_code": code, "app_name": code, "display_name": code,
+                                 "active": active, "time_window": {"repeat_interval": repeat}})
 
 
 def test_an_app_that_simply_stopped_being_scheduled_is_reported_as_overdue(tmp_path):
@@ -360,3 +365,32 @@ def test_a_real_timeout_is_still_a_failure(tmp_path):
 
     assert status["apps"][0]["failing"] is True
     assert [item["app"] for item in status["just_failed"]] == ["APP-METRICS"]
+
+
+def test_a_root_whose_scheduler_never_ran_says_so_and_calls_nothing_overdue(tmp_path):
+    """ORD 535 P18 (the tanthanhkaka02 run): a new root that had not started `dbabrain daemon` was told "8 overdue" -
+    for apps nothing had ever been asked to run. With no run of any app command in the store, that is one state."""
+    data_dir = _data_dir(tmp_path, [_command("APP-METRICS"), _command("APP-CONTROL")])
+    # A hand run of something that is not an app command (an MCP call, a collect by hand) does not start a scheduler.
+    status = ops.build_ops_status(store=_Store([_run("mcp.list-targets", "done", _stamp(minutes_ago=5))]),
+                                  data_dir=data_dir, now=NOW)
+    assert status["scheduler_not_started"] is True
+    assert status["overdue"] == [] and status["failing"] == []
+
+
+def test_once_the_scheduler_ran_an_app_that_never_did_is_still_overdue(tmp_path):
+    data_dir = _data_dir(tmp_path, [_command("APP-METRICS"), _command("APP-CONTROL")])
+    status = ops.build_ops_status(store=_Store([_run("APP-CONTROL", "done", _stamp(minutes_ago=1))]),
+                                  data_dir=data_dir, now=NOW)
+    assert status["scheduler_not_started"] is False
+    assert [item["app"] for item in status["overdue"]] == ["APP-METRICS"]
+
+
+def test_a_store_nothing_has_written_to_answers_instead_of_failing(tmp_path):
+    """ORD 535 P08: on a root never written to, ops-status exited 1 with a raw `no such table: job_runs`."""
+    from dbabrain.db.store import DbaBrainStore
+
+    data_dir = _data_dir(tmp_path, [_command("APP-METRICS")])
+    store = DbaBrainStore(str(tmp_path / "fresh.sqlite"))   # never initialized: no table at all
+    status = ops.build_ops_status(store=store, data_dir=data_dir, now=NOW)
+    assert status["scheduler_not_started"] is True and status["overdue"] == []

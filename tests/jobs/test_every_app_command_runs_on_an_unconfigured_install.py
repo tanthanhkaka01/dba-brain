@@ -171,15 +171,9 @@ def test_one_daemon_pass_over_the_whole_schedule_returns_and_every_job_is_done(t
     with sqlite3.connect(f"{store_file.as_uri()}?mode=ro", uri=True) as conn:
         status = dict(conn.execute("SELECT job_code, status FROM job_runs").fetchall())
     for command in JOBS:
-        if dbabrain_key.carries_the_alerts(command["command_text"]):
-            # 1.478: the reports command carries the instant alerts - started with no key, it runs
-            # them alone, and its refusal for the other reports is said once.
-            assert status.get(command["app_command_id"]) == "done", (
-                f"{command['app_command_id']}: {status.get(command['app_command_id'])!r}")
-            assert "alerts_only" in stderr and command["app_command_id"] in stderr
-            continue
         if dbabrain_key.feature_of_command(command["command_text"]):
-            # No key on an empty install: not started, and said - never a failed run every cycle.
+            # No certificate on an empty install: not started, and said - never a failed run every cycle. The
+            # reports command that carries the metric alerts too (2.3: from 1.478 to 2.2 it ran them alone).
             assert command["app_command_id"] not in status, f"{command['app_command_id']} ran without a key"
             assert "skip_key" in stderr and command["app_command_id"] in stderr
             continue

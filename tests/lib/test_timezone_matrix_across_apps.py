@@ -471,6 +471,9 @@ def test_no_producer_renders_a_bare_wall_clock():
         # 1.505: an instance's clock and the reference's, side by side in dbabrain's zone - the offset
         # is written right after the time (`_wall`), the one thing this check is there to ask for.
         "dbabrain/metrics/collectors/graders/clock.py",
+        # 2.6.0 as soaked (the worker's 2.90.08): the alert log's "has none since" names its time in UTC with its
+        # Z, never a bare wall clock; it says it through format_display from 2.7.
+        "dbabrain/common/restorestep/oracle.py",
     }
     pattern = re.compile(r'strftime\("%Y-%m-%d %H:%M')
     offenders = []

@@ -17,10 +17,12 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import run_locally_as_an_admin
 
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib import shared_objects
@@ -44,6 +46,7 @@ def _node(tmp_path, **settings):
     node = S.Node(data_dir=tmp_path, config_path=None, settings=M.parse_mcp_tools(document),
                   reference=_reference(), operations=_operations())
     node._secrets = {"SQL_PASSWORD": SECRET}
+    run_locally_as_an_admin(node)
     return node
 
 
@@ -65,7 +68,7 @@ def test_every_command_the_reference_describes_is_offered_and_the_store_is_one_t
     # run without - is not offered (no secret enters through MCP); every other one is offered.
     commands = {name for name, entry in entries.items() if not M.takes_a_secret_only(name, entry)}
     # 1.3.0: a command another tool does the same as is not one of its own; ORD 516: due-check is run at the node.
-    commands -= set(M.COVERED_TOOLS) | M.TERMINAL_TOOLS | M.NODE_ONLY_TOOLS | M.OFF_MCP_TOOLS
+    commands -= set(M.COVERED_TOOLS) | M.TERMINAL_TOOLS | M.NODE_ONLY_TOOLS | M.OFF_MCP_TOOLS | M.ENTRY_ONLY_OVER_MCP
     # ORD 516: one tool per object - a command is an operation of a tool (test_an_mcp_tool_another_does_is_not_offered).
     offered = {M.TOOLS[name].operations[value].command for name, tool in tools.items() for value in tool["operations"]}
     assert commands <= offered, sorted(commands - offered)
@@ -311,8 +314,89 @@ class _Socket:
         self.sent.append(json.loads(text))
 
 
+class _PassSigner:
+    """dbabrain.dev's frame pass, signed here (connector/worker/src/key-token.ts signPass - ORD 535)."""
+
+    def __init__(self):
+        import base64
+        import time
+
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+        from dbabrain.lib import dbabrain_key
+
+        self._b64 = lambda data: base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+        self._time = time.time
+        self.private = Ed25519PrivateKey.generate()
+        x = self._b64(self.private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
+        self.skid = dbabrain_key.skid_of(x)
+        self.keys = {self.skid: x}
+
+    def frame(self, rid, body, *, user="person@example.com", token="t"):
+        from dbabrain.lib.frame_pass import sha256_hex
+
+        text = json.dumps(body)
+        now = int(self._time())
+        # A 2.3 Worker signs the app that asked and the tunnel key it came with too: a node stores each request under
+        # its key, so a pass without them is refused before any tool runs.
+        payload = {"v": 1, "id": rid, "user": user, "account": user, "node": sha256_hex(token),
+                   "body": sha256_hex(text), "iat": now, "exp": now + 120, "skid": self.skid,
+                   "client_id": "client-of-the-test", "client_name": PASS_APP, "redirect_host": "claude.ai", "key_id": f"key-of-{user}",
+                   "key_iat": now - 60, "key_exp": now + 3600, "node_id": RELAY_NODE_ID,
+                   "request_id": relay_request_of(rid)}
+        head = "dbbf1." + self._b64(json.dumps(payload).encode())
+        signed = f"{head}.{self._b64(self.private.sign(head.encode()))}"
+        return json.dumps({"id": rid, "headers": {"x-dbabrain-user": user}, "body": text, "pass": signed})
+
+
+def relay_request_of(rid: str) -> str:
+    """dbabrain.dev's DBB_REQUESTS.request_id the test's Worker signs into frame ``rid``'s pass (oracle/0005)."""
+    return str(uuid.uuid5(uuid.NAMESPACE_OID, f"dbabrain.dev request {rid}"))
+
+
+PASS_APP = "claude.ai"
+PASSES = _PassSigner()
+RELAY_NODE_ID = "33333333-3333-4333-8333-333333333333"
+
+
+def _serve(node, monkeypatch, socket_or_connect, *, account="person@example.com", term=1209600):
+    """``relay.serve`` as a registered node runs it: its node_id and its registration holding are the test's word (the
+    relay's own tests hold both), and dbabrain.dev has stated ``account``'s key term - a key is held to it."""
+    from dbabrain.mcp import relay
+
+    monkeypatch.setattr(relay, "node_id_of", lambda _node: RELAY_NODE_ID)
+    monkeypatch.setattr(relay, "registration_why", lambda _node, **_k: "")
+    monkeypatch.setattr(relay, "stored_account", lambda _node: account)
+    node.users().accounts_answered([{"account": account, "tunnel_key_seconds": term}])
+    connect = socket_or_connect if callable(socket_or_connect) else (lambda *_a, **_k: socket_or_connect)
+    asyncio.run(relay.serve(node, server="https://relay.example", token="t", connect=connect, once=True,
+                            public_keys=PASSES.keys, accounts_of=list, accounts_answered=lambda _terms: None))
+
+
+def _relayed_node(tmp_path, account="person@example.com"):
+    """A node whose store ties ``account`` to an admin - since 2.3 a relayed frame runs as the user its email is tied
+    to, and an admin reaches every tool."""
+    from dbabrain.db import mcp_requests
+    from dbabrain.db.store import DbaBrainStore
+    from dbabrain.mcp import users
+
+    node = _node(tmp_path)
+    # This node is reached only through the relay: no local caller in its store, so mcp_tools.json names none.
+    settings_file = tmp_path / M.FILE_NAME
+    settings_file.write_text(json.dumps({**json.loads(settings_file.read_text(encoding="utf-8")),
+                                         "local_user_id": None}), encoding="utf-8")
+    store = DbaBrainStore(tmp_path / "store.sqlite")
+    node._users = users.NodeUsers(node, store_=store)
+    admin = {"user_id": "person", "level": node._users.levels().admin_level, "roles": [], "grants": [],
+             "allowed_apps": [PASS_APP], "tunnel_key_seconds": None, "active": True, "added_by": "person",
+             "note": "the linked account of the test"}
+    mcp_requests.user_upsert_tied(store, admin, account, by="test")
+    return node
+
+
 def _frame(rid, body, user="person@example.com"):
-    return json.dumps({"id": rid, "headers": {"x-dbabrain-user": user}, "body": json.dumps(body)})
+    return PASSES.frame(rid, body, user=user)
 
 
 def test_a_node_answers_each_frame_with_the_sdks_own_server_and_says_who_asked(tmp_path, logged, monkeypatch):
@@ -333,18 +417,67 @@ def test_a_node_answers_each_frame_with_the_sdks_own_server_and_says_who_asked(t
         _frame("c", {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                      "params": {"name": "read-store", "arguments": {"view": "query", "sql": "DELETE FROM job_runs"}}}),
         json.dumps({"type": "ping"})])
-    asyncio.run(relay.serve(_node(tmp_path), server="https://relay.example", token="t",
-                            connect=lambda *_a, **_k: socket, once=True))
-    replies = {reply.get("id"): reply for reply in socket.sent}
+    node = _relayed_node(tmp_path)
+    _serve(node, monkeypatch, socket)
+    replies = {reply.get("id"): reply for reply in socket.sent if reply.get("type") != "accounts"}
     assert {"a", "b", "c", None} <= set(replies), socket.sent
     assert replies["a"]["status"] == 200 and '"serverInfo"' in replies["a"]["body"]
     assert len(json.loads(replies["b"]["body"])["result"]["tools"]) == len(M.TOOLS)
     assert "ReadOnlyRefusal" in replies["c"]["body"]
     assert {"type": "pong"} in socket.sent
     assert logged[-1]["tool"] == "read-store" and logged[-1]["command"] == "store-query"
+    assert logged[-1]["user_id"] == "person", "the call ran as the user the asking email is tied to"
+    with node.users().store().connect() as conn:
+        stored = [dict(row) for row in conn.execute("SELECT user_id, account, via, tool_sent, key_id FROM mcp_requests")]
+    assert stored == [{"user_id": "person", "account": "person@example.com", "via": "relay", "tool_sent": "read-store",
+                       "key_id": "key-of-person@example.com"}], "every relayed request is stored, under its key"
 
 
-def test_a_refused_node_token_stops_the_node_with_the_sentence_that_says_so(tmp_path):
+def test_both_ids_of_a_relayed_call_are_kept_on_both_sides(tmp_path, logged, monkeypatch):
+    """The operator, 2026-12-17: *store both ids in both places*. The node's row holds dbabrain.dev's request id as its
+    verified pass names it, and the node's answer frame names the node's own request id back - beside the MCP answer,
+    never inside it; a frame that made no request row names none."""
+    pytest.importorskip("mcp.server")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.json").write_bytes((REPO / "config.example.json").read_bytes())
+    monkeypatch.chdir(home)
+    socket = _Socket([
+        _frame("listed", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+        _frame("called", {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                          "params": {"name": "read-store", "arguments": {"view": "schema"}}})])
+    node = _relayed_node(tmp_path)
+
+    _serve(node, monkeypatch, socket)
+
+    replies = {reply.get("id"): reply for reply in socket.sent if reply.get("type") != "accounts"}
+    with node.users().store().connect() as conn:
+        stored = [dict(row) for row in conn.execute("SELECT request_id, frame_id, relay_request_id FROM mcp_requests")]
+    assert stored == [{"request_id": stored[0]["request_id"], "frame_id": "called",
+                       "relay_request_id": relay_request_of("called")}], "dbabrain.dev's id, as its pass signed it"
+    assert replies["called"]["node_request_id"] == stored[0]["request_id"], "the node's own id goes back with the answer"
+    assert replies["listed"]["node_request_id"] is None, "tools/list made no request row"
+    assert "node_request_id" not in replies["called"]["body"], "the app never reads it"
+
+
+def test_a_local_call_has_no_dbabrain_dev_request_id(tmp_path):
+    """A call over stdio came through no dbabrain.dev request: its row's relay_request_id and frame_id are NULL."""
+    from dbabrain.db import mcp_requests
+    from dbabrain.db.store import DbaBrainStore
+
+    store = DbaBrainStore(tmp_path / "store.sqlite")
+    admin = {"user_id": "person", "level": 100, "roles": [], "grants": [], "allowed_apps": [PASS_APP],
+             "tunnel_key_seconds": None, "active": True, "added_by": "person", "note": "the machine's admin"}
+    mcp_requests.user_upsert_tied(store, admin, "person@example.com", by="test")
+    request_id = mcp_requests.request_received(store, user_id="person", account="person@example.com", via="local",
+                                               security_level="account", tool_sent="read-store", request_json={})
+    with store.connect() as conn:
+        row = dict(conn.execute("SELECT frame_id, relay_request_id FROM mcp_requests WHERE request_id = ?",
+                                (request_id,)).fetchone())
+    assert row == {"frame_id": None, "relay_request_id": None}
+
+
+def test_a_refused_node_token_stops_the_node_with_the_sentence_that_says_so(tmp_path, monkeypatch):
     pytest.importorskip("mcp.server")
     from dbabrain.mcp import relay
 
@@ -354,21 +487,128 @@ def test_a_refused_node_token_stops_the_node_with_the_sentence_that_says_so(tmp_
     def connect(*_a, **_k):
         raise _Refused("HTTP 401")
 
-    with pytest.raises(relay.RelayError, match="unlinked"):
-        asyncio.run(relay.serve(_node(tmp_path), server="https://relay.example", token="t", connect=connect))
+    with pytest.raises(relay.TokenRefused, match="unlinked"):
+        _serve(_relayed_node(tmp_path), monkeypatch, connect)
 
 
-def test_linking_prints_a_code_and_waits_for_the_person_to_approve_it():
+def _refused_with(status: int, body: bytes):
+    """The handshake's answer as the websockets client raises it: ``exc.response`` with its status and its body."""
+
+    class _Refused(Exception):
+        response = SimpleNamespace(status_code=status, body=body)
+
+    def connect(*_a, **_k):
+        raise _Refused(f"server rejected WebSocket connection: HTTP {status}")
+
+    return connect
+
+
+@pytest.mark.parametrize("status, why", [
+    (409, b"node 2d1d608e-62b5-4fd2-8847-a189ff450018's certificate c-1 was revoked - register it again "
+          b"(`dbabrain mcp register`)"),
+    (409, b"this node token and node_id are not the account's current node"),
+    (403, b"this node_id is not registered - run `dbabrain mcp register`"),
+], ids=["409 revoked", "409 not current", "403 not registered"])
+def test_a_refused_registration_at_connect_ends_the_relay_with_dbabrain_devs_own_why(tmp_path, monkeypatch, status,
+                                                                                      why):
+    """2026-12-18: a 409 was tried again every minute for ever, each try a request row on dbabrain.dev, though none
+    could pass before the node held another certificate; a 403 set the token aside, which a new registration never
+    cleared. Both end the relay once, saying what dbabrain.dev said and what to do."""
+    pytest.importorskip("mcp.server")
     from dbabrain.mcp import relay
 
-    answers = iter([(200, {"device_code": "dc", "user_code": "ABCD-EFGH", "verification_uri": "https://x/link",
-                           "interval": 2, "expires_in": 60}),
-                    (428, {"error": "authorization_pending"}),
-                    (200, {"node_token": "nt", "email": "person@example.com"})])
-    calls = []
-    answer = relay.link("https://x", sleep=lambda _s: None, post=lambda url, body: calls.append(url) or next(answers))
-    assert answer["node_token"] == "nt" and calls == ["https://x/node/link/start", "https://x/node/link/poll",
-                                                       "https://x/node/link/poll"]
+    with pytest.raises(relay.RegistrationRefused) as refused:
+        _serve(_relayed_node(tmp_path), monkeypatch, _refused_with(status, why))
+
+    said = str(refused.value)
+    assert f"({status})" in said and why.decode()[:40] in said
+    assert "dbabrain mcp register" in said
+    assert not isinstance(refused.value, relay.TokenRefused), "the token is not what was refused"
+
+
+def test_a_registry_dbabrain_dev_could_not_read_is_tried_again_not_taken_for_a_refusal(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("mcp.server")
+
+    _serve(_relayed_node(tmp_path), monkeypatch, _refused_with(503, b"the registry could not be read"))
+
+    assert "again in 1 s" in capsys.readouterr().err
+
+
+class _EndsAtOnce:
+    """A socket the Worker accepts and closes at once - a node replaced by another relay of its node_id, a 4003."""
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        return False
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        raise StopAsyncIteration
+
+    async def send(self, _text):
+        return None
+
+
+def _serve_until_refused(tmp_path, monkeypatch, ends: int) -> list[float]:
+    """``serve`` as a service runs it (not ``once``): ``ends`` connections that close at once, then a 401 - the waits
+    between them, as asked of asyncio."""
+    from dbabrain.mcp import relay
+
+    tries = iter([*([_EndsAtOnce()] * ends)])
+
+    def connect(*_a, **_k):
+        try:
+            return next(tries)
+        except StopIteration:
+            return _refused_with(401, b"unknown node token")()
+
+    waits: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def sleep(seconds, *args, **kwargs):
+        if seconds != 999.0:  # the statements' own turn, never reached: each socket ends first
+            waits.append(seconds)
+        return await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    node = _relayed_node(tmp_path)
+    monkeypatch.setattr(relay, "node_id_of", lambda _node: RELAY_NODE_ID)
+    monkeypatch.setattr(relay, "registration_why", lambda _node, **_k: "")
+    monkeypatch.setattr(relay, "stored_account", lambda _node: "person@example.com")
+    node.users().accounts_answered([{"account": "person@example.com", "tunnel_key_seconds": 1209600}])
+    with pytest.raises(relay.TokenRefused):
+        asyncio.run(relay.serve(node, server="https://relay.example", token="t", connect=connect, state_every=999.0,
+                                public_keys=PASSES.keys, accounts_of=list, accounts_answered=lambda _terms: None))
+    return waits
+
+
+def test_connections_that_end_at_once_wait_longer_each_time_never_a_loop(tmp_path, monkeypatch):
+    """Until 2.3 an accepted socket set the wait back to 1 s: two relays of one node replacing each other, or a 4003
+    right after each accept, tried again every second for ever."""
+    pytest.importorskip("mcp.server")
+
+    assert _serve_until_refused(tmp_path, monkeypatch, ends=7) == [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 60.0]
+
+
+def test_a_connection_that_stayed_open_starts_the_wait_from_one_second_again(tmp_path, monkeypatch):
+    pytest.importorskip("mcp.server")
+    from dbabrain.mcp import relay
+
+    monkeypatch.setattr(relay, "BACKOFF_KEPT_SECONDS", 0.0)
+
+    assert _serve_until_refused(tmp_path, monkeypatch, ends=3) == [1.0, 1.0, 1.0]
+
+
+def test_a_node_links_only_with_its_key_and_never_by_a_device_sign_in():
+    # 2.3 (the operator, 2026-12-17: no fallback): the 0.38 device sign-in a service without /node/link/key fell back to
+    # is gone - such a service links nothing, and says so.
+    from dbabrain.mcp import relay
+
+    assert not hasattr(relay, "link") and not hasattr(relay, "NoKeyRoute")
 
 
 def test_the_socket_url_is_the_connectors_own_over_tls():
@@ -494,8 +734,21 @@ def test_a_call_through_a_node_is_recorded_with_the_account_the_worker_named(tmp
                      "params": {"name": "read-store", "arguments": {"view": "query", "sql": "DELETE FROM job_runs"}}},
                user="owner@example.com")])
 
-    asyncio.run(relay.serve(_node(tmp_path), server="https://relay.example", token="t",
-                            connect=lambda *_a, **_k: socket, once=True))
+    _serve(_relayed_node(tmp_path, account="owner@example.com"), monkeypatch, socket, account="owner@example.com")
 
     assert recorded == [("read-store", "owner@example.com")]
     assert S.ASKED_BY.get() == ""
+
+
+def test_the_account_a_node_was_linked_for_is_not_taken_out_as_a_secret():
+    """ORD 535 P14 (2026-12-15): the node's account (an email) was a ref of the secret file beside its token, so it was
+    taken out of every answer as a secret value and `read-store` gave `"asked_by": "***"` for each call that account
+    made. Since 2.3 both live in the node's row of the store, not the secret file the Redactor is made from - so no ref
+    is let through by name any more, and a value of the file is still taken out wherever it appears."""
+    from dbabrain.lib import redaction
+    from dbabrain.lib.redaction import Redactor
+
+    assert not hasattr(redaction, "NOT_SECRET_REFS")
+    redact = Redactor({"PROD_DB_PASSWORD": "pw-0123456789"})
+    said = redact('{"asked_by": "owner@example.com", "password": "pw-0123456789"}')
+    assert '"asked_by": "owner@example.com"' in said and "pw-0123456789" not in said

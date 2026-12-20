@@ -3,8 +3,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from conftest import receipt_result, whole
+
 from dbabrain.backup_restore import schedule, workflow
-from dbabrain.backup_restore.config import BackupRestoreConfig
 from dbabrain.lib.time_window import TimeWindow
 
 
@@ -15,80 +16,6 @@ class _Row(dict):
 def _run_row(*, status, minutes_ago):
     started = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
     return _Row(status=status, started_at=started.strftime("%Y-%m-%dT%H:%M:%SZ"))
-
-
-def _restore(restore_id="R1", *, active=True, window=None):
-    from pathlib import Path
-
-    return BackupRestoreConfig(
-        restore_id=restore_id,
-        active=active,
-        time_window=window or TimeWindow(repeat_interval=72000, retry_interval=600, timeout=7200),
-        prod_backup_share=Path("/src"), vm_import_unc=Path("/imp"), vm_import_local=Path("/imp"),
-        vm_log_unc=Path("/log"), vm_log_local=Path("/log"),
-        prod_smb_credential_target="", prod_smb_username="", prod_smb_password_env="",
-        vm_credential_target="", vm_username="", vm_password_env="",
-        restore_sql_instance_on_vm="localhost",
-    )
-
-
-def test_a_restore_is_due_when_it_has_never_run():
-    assert select_ids(workflow.select_due_restores(configs=[_restore()], latest_runs={})) == ["R1"]
-
-
-def select_ids(configs):
-    return [c.restore_id for c in configs]
-
-
-def test_a_restore_is_not_due_before_its_interval_elapses():
-    config = _restore()
-    latest = {schedule.restore_job_code("R1"): _run_row(status="DONE", minutes_ago=60)}
-
-    assert workflow.select_due_restores(configs=[config], latest_runs=latest) == []
-
-
-def test_a_restore_is_due_again_after_its_interval():
-    config = _restore()
-    latest = {schedule.restore_job_code("R1"): _run_row(status="DONE", minutes_ago=21 * 60)}
-
-    assert select_ids(workflow.select_due_restores(configs=[config], latest_runs=latest)) == ["R1"]
-
-
-def test_a_running_restore_is_not_started_a_second_time():
-    # Two restores into the same target database is the failure this prevents.
-    config = _restore()
-    latest = {schedule.restore_job_code("R1"): _run_row(status="RUNNING", minutes_ago=5)}
-
-    assert workflow.select_due_restores(configs=[config], latest_runs=latest) == []
-
-
-def test_a_stale_running_restore_is_recovered_after_its_timeout():
-    config = _restore()
-    latest = {schedule.restore_job_code("R1"): _run_row(status="RUNNING", minutes_ago=200)}
-
-    assert select_ids(workflow.select_due_restores(configs=[config], latest_runs=latest)) == ["R1"]
-
-
-def test_a_failed_restore_backs_off_on_retry_interval():
-    config = _restore()
-    too_soon = {schedule.restore_job_code("R1"): _run_row(status="ERROR", minutes_ago=2)}
-    elapsed = {schedule.restore_job_code("R1"): _run_row(status="ERROR", minutes_ago=30)}
-
-    assert workflow.select_due_restores(configs=[config], latest_runs=too_soon) == []
-    assert select_ids(workflow.select_due_restores(configs=[config], latest_runs=elapsed)) == ["R1"]
-
-
-def test_an_inactive_restore_is_never_due():
-    assert workflow.select_due_restores(configs=[_restore(active=False)], latest_runs={}) == []
-
-
-def test_the_time_window_gates_the_restore():
-    config = _restore(window=TimeWindow(from_hour=3, to_hour=17, repeat_interval=72000))
-    night = datetime(2026, 7, 25, 1, 0).astimezone()
-    daytime = datetime(2026, 7, 25, 10, 0).astimezone()
-
-    assert workflow.select_due_restores(configs=[config], latest_runs={}, local_now=night) == []
-    assert select_ids(workflow.select_due_restores(configs=[config], latest_runs={}, local_now=daytime)) == ["R1"]
 
 
 def test_backup_and_restore_share_one_due_rule():
@@ -111,7 +38,6 @@ def _stub_the_passes(monkeypatch, failed=None):
 
     Three since 0.34.0 (1.240): the backups, the restores, and the repository copy - which opens a
     store from the config, so a test that leaves it in runs against an estate it does not have."""
-    from dbabrain.backup_restore import offload
 
     failed = failed or {}
     order: list[str] = []
@@ -181,7 +107,7 @@ def _script_config(tmp_path, **over):
     }
     entry.update(over)
     path = tmp_path / "restore_config.json"
-    path.write_text(json.dumps({"backup_restore": {"restores": [entry]}}), encoding="utf-8")
+    path.write_text(json.dumps({"backup_restore": {"restores": [whole("restore_entry", entry)]}}), encoding="utf-8")
     return path
 
 
@@ -194,14 +120,6 @@ def test_script_restores_are_loaded_from_the_same_restores_list(tmp_path):
     assert jobs[0].db_type == "oracle"
     # It shares the restore job-code namespace, so one due check covers both kinds.
     assert jobs[0].job_code == schedule.restore_job_code("ORA_DRILL")
-
-
-def test_the_sql_server_parser_skips_script_restores(tmp_path):
-    """They live in one list but only the SQL Server engine's entries reach its parser, which
-    requires SMB/sqlcmd fields a script entry does not have."""
-    from dbabrain.backup_restore.config import load_restore_configs
-
-    assert load_restore_configs(_script_config(tmp_path)) == []
 
 
 def test_a_script_restore_refuses_to_target_its_own_source(monkeypatch, tmp_path):
@@ -220,7 +138,7 @@ def test_a_script_restore_refuses_to_target_its_own_source(monkeypatch, tmp_path
 
 
 def test_a_script_restore_without_the_ok_receipt_is_an_error(monkeypatch, tmp_path):
-    """Exit 0 alone is not proof: the script prints RESULT=ok only after verifying the restore."""
+    """Exit 0 alone is not proof: the script prints its ok result only after verifying the restore."""
     from dbabrain.backup_restore import restore_script
     from dbabrain.backup_restore.backup import BackupTarget
 
@@ -247,41 +165,11 @@ def test_a_script_restore_with_the_receipt_is_done(monkeypatch, tmp_path):
         container_name="source_c", key_file=None, password_ref=None,
     ))
     monkeypatch.setattr(restore_script, "_script_path", lambda *a, **k: __import__("pathlib").Path(__file__))
-    monkeypatch.setattr(restore_script, "execute_over_ssh", lambda **_: ("RESULT=ok restore_id=ORA_DRILL", "", 0))
+    monkeypatch.setattr(restore_script, "execute_over_ssh", lambda **_: (receipt_result(phase="verify", restore_id="ORA_DRILL"), "", 0))
 
     status, _code, _out, _err = restore_script.run_script_restore(job)
 
     assert status == "done"
-
-
-def test_restore_id_filter_finds_a_script_only_entry(tmp_path, monkeypatch):
-    """Regression: --restore-id was judged against the SQL Server list alone, so a valid
-    script-driven restore_id was rejected as 'No backup_restore entry found'."""
-    from dbabrain.backup_restore import workflow as wf
-
-    class _Store:
-
-        @classmethod
-        def from_config(cls, config, **kwargs):
-            """Store doubles must offer the same constructor contract as the real classes."""
-            return cls(getattr(config, 'sqlite_path', None))
-        def __init__(self, *_a, **_k): pass
-        def fetch_latest_job_runs_by_job_code(self): return {}
-        def fetch_running_job_runs(self, _prefix=""): return []
-
-    monkeypatch.setattr(wf, "DbaBrainStore", _Store)
-    monkeypatch.setattr(wf, "load_restore_configs", lambda _p: [])
-
-    class _Cfg:
-        sqlite_path = ":memory:"
-
-    summary = wf.run_scheduled_restores(
-        app_config=_Cfg(), config_path=str(_script_config(tmp_path)),
-        restore_id="ORA_DRILL", dry_run=True, force=True,
-    )
-
-    assert summary["configured"] == 1
-    assert [r["restore_id"] for r in summary["restores"]] == ["ORA_DRILL"]
 
 
 # ---------------------------------------------------------------------------
@@ -294,36 +182,38 @@ def test_a_remote_target_requires_somewhere_to_put_the_backup(tmp_path):
 
     cfg = _script_config(tmp_path, target_container="", target_server_id="VM1")
     with pytest.raises(ValueError, match="target_backup_dir"):
-        load_script_restores(cfg)
+        load_script_restores(cfg, strict=True)
 
 
 def test_an_entry_must_name_a_target_at_all(tmp_path):
     from dbabrain.backup_restore.restore_script import load_script_restores
 
-    cfg = _script_config(tmp_path, target_container="", target_server_id="")
+    # None, not "": a blank one the entry's model already refuses (P4); null is "no target named".
+    cfg = _script_config(tmp_path, target_container="", target_server_id=None)
     with pytest.raises(ValueError, match="requires target_server_id"):
-        load_script_restores(cfg)
+        load_script_restores(cfg, strict=True)
 
 
 def test_a_container_alone_no_longer_means_the_source_machine(tmp_path):
     """Owner decision 2026-10-01 (review 0.25.0, B4.5 / G2.1): the target is named, never assumed."""
     from dbabrain.backup_restore.restore_script import load_script_restores
 
-    cfg = _script_config(tmp_path, target_container="target_c", target_server_id="")
+    cfg = _script_config(tmp_path, target_container="target_c", target_server_id=None)
     with pytest.raises(ValueError, match="requires target_server_id"):
-        load_script_restores(cfg)
+        load_script_restores(cfg, strict=True)
 
 
 @pytest.mark.parametrize("missing, message", [
     ({"target_container": ""}, "requires target_container"),
     ({"target_visible_dir": ""}, "requires target_visible_dir"),
-    ({"db_type": ""}, "requires db_type"),
+    # The engine left blank: since P4 the entry's model refuses it before the loader reads it.
+    ({"db_type": ""}, "it breaks restore_entry: db_type: Value error, must not be empty"),
 ])
 def test_an_in_place_entry_states_every_target_field(tmp_path, missing, message):
     from dbabrain.backup_restore.restore_script import load_script_restores
 
     with pytest.raises(ValueError, match=message):
-        load_script_restores(_script_config(tmp_path, **missing))
+        load_script_restores(_script_config(tmp_path, **missing), strict=True)
 
 
 def test_an_in_place_sql_server_entry_states_the_target_port(tmp_path):
@@ -332,7 +222,7 @@ def test_an_in_place_sql_server_entry_states_the_target_port(tmp_path):
 
     # The login stated, as every SQL Server entry must (rules R50): the port is what is tested.
     with pytest.raises(ValueError, match="env.MSSQL_PORT"):
-        load_script_restores(_script_config(tmp_path, db_type="sqlserver", env={"MSSQL_USER": "sa"}))
+        load_script_restores(_script_config(tmp_path, db_type="sqlserver", env={"MSSQL_USER": "sa"}), strict=True)
     job = load_script_restores(_script_config(tmp_path, db_type="sqlserver",
                                               env={"MSSQL_PORT": "11433", "MSSQL_USER": "sa"}))[0]
     assert job.env["MSSQL_PORT"] == "11433"
@@ -382,7 +272,7 @@ def test_a_remote_restore_transfers_then_runs_on_the_target_host(monkeypatch, tm
     def fake_exec(*, script_text, env, target, **_):
         ran_on["host"] = target.host
         ran_on["env"] = env
-        return ("RESULT=ok", "", 0)
+        return (receipt_result(phase="verify"), "", 0)
 
     monkeypatch.setattr(rs, "execute_over_ssh", fake_exec)
 
@@ -424,7 +314,7 @@ def _remote_restore_with_phases(monkeypatch, tmp_path, *, transfer=None, fail_an
                         lambda _job, **_k: transfer or {"copied": 3, "skipped": 1, "bytes_copied": 99})
     monkeypatch.setattr(rs, "_script_path", lambda *a, **k: __import__("pathlib").Path(__file__))
     monkeypatch.setattr(rs, "execute_over_ssh",
-                        lambda **_k: ("RESULT=ok", "", 0))
+                        lambda **_k: (receipt_result(phase="verify"), "", 0))
 
     seen = []
 
@@ -471,7 +361,7 @@ def test_an_in_place_restore_announces_no_copy_because_none_happens(monkeypatch,
         container_name="source_c", key_file=None, password_ref=None,
     ))
     monkeypatch.setattr(rs, "_script_path", lambda *a, **k: __import__("pathlib").Path(__file__))
-    monkeypatch.setattr(rs, "execute_over_ssh", lambda **_k: ("RESULT=ok", "", 0))
+    monkeypatch.setattr(rs, "execute_over_ssh", lambda **_k: (receipt_result(phase="verify"), "", 0))
     seen = []
 
     rs.run_script_restore(job, on_phase=lambda p, m, e=None: seen.append(p))
@@ -493,7 +383,7 @@ def test_a_remote_restore_requires_the_source_host_path(tmp_path):
 
     cfg = _script_config(tmp_path, target_server_id="VM1", target_backup_dir="/backup")
     with pytest.raises(ValueError, match="source_backup_host_dir"):
-        load_script_restores(cfg)
+        load_script_restores(cfg, strict=True)
 
 
 def test_a_remote_restore_hides_the_source_container_from_the_script(tmp_path, monkeypatch):
@@ -589,7 +479,8 @@ def _two_remote_entries(tmp_path, first_dir, second_dir, second_target="VM1"):
                {**common, "restore_id": "B", "target_server_id": second_target,
                 "target_backup_dir": second_dir}]
     path = tmp_path / "restore_config.json"
-    path.write_text(json.dumps({"backup_restore": {"restores": entries}}), encoding="utf-8")
+    path.write_text(json.dumps({"backup_restore": {"restores": [whole("restore_entry", entry) for entry in entries]}}),
+                    encoding="utf-8")
     return path
 
 
@@ -598,7 +489,7 @@ def test_two_restores_cannot_share_or_nest_a_staging_dir_on_one_target(tmp_path,
     from dbabrain.backup_restore.restore_script import load_script_restores
 
     with pytest.raises(ValueError, match="Give every restore its own target_backup_dir"):
-        load_script_restores(_two_remote_entries(tmp_path, "/opt/db_ops/stage/a", second))
+        load_script_restores(_two_remote_entries(tmp_path, "/opt/db_ops/stage/a", second), strict=True)
 
 
 def test_the_same_dir_on_two_different_targets_is_fine(tmp_path):
@@ -614,4 +505,4 @@ def test_a_shallow_staging_dir_is_refused(tmp_path, shallow):
     from dbabrain.backup_restore.restore_script import load_script_restores
 
     with pytest.raises(ValueError, match="too shallow"):
-        load_script_restores(_two_remote_entries(tmp_path, shallow, "/opt/db_ops/stage/b"))
+        load_script_restores(_two_remote_entries(tmp_path, shallow, "/opt/db_ops/stage/b"), strict=True)

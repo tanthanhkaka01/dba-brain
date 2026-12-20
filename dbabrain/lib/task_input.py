@@ -118,6 +118,16 @@ class PythonSource:
     source_connection: SourceRef | None = None
     #: ``json`` (default) or ``xml`` - see :data:`PAYLOAD_FORMATS`.
     payload_format: str = "json"
+    #: Write the target's **host** login - its ``cmd_access`` with the password resolved, the
+    #: ``access`` block ``common.cli run-cmd`` takes - to the program's stdin as
+    #: ``{"host_connection": {...}}``. For a program whose work is partly on the database's host:
+    #: the Oracle 8i idle-session task KILLs a session over SQL and then ``orakill``s its thread over
+    #: WMI (2.2.0), and a program has no way to open the secret store (F4.2).
+    host_connection: bool = False
+    #: The program's rows are the run's **first result set** - in the output file and the stored
+    #: result - and are not bound to the SQL, which then runs once, as written. For a program that
+    #: does the work itself and reports what it did, row by row; its SQL reads what the work left.
+    rows_as_result: bool = False
 
 
 def parse_source_ref(raw: Any, *, command_name: str) -> SourceRef | None:
@@ -178,14 +188,14 @@ def parse(block: dict[str, Any], *, command_name: str) -> PythonSource:
             f"SQL command {command_name} input.batch_rows must be at least 1.")
 
     # A boolean or nothing: "yes" or 1 read as true would hand out a login on a spelling.
-    target_connection = block.get("target_connection")
-    if target_connection is None:
-        target_connection = False
-    if not isinstance(target_connection, bool):
-        raise PythonSourceError(
-            f"SQL command {command_name} input.target_connection must be true or false, got "
-            f"{target_connection!r}. true writes the target's connection to the script's stdin - "
-            "only for a program that reaches the database itself.")
+    target_connection = _flag(block, "target_connection", command_name=command_name, meaning=(
+        "true writes the target's connection to the script's stdin - only for a program that "
+        "reaches the database itself."))
+    host_connection = _flag(block, "host_connection", command_name=command_name, meaning=(
+        "true writes the target host's login (its cmd_access) to the script's stdin - only for a "
+        "program that runs commands on the database's host."))
+    rows_as_result = _flag(block, "rows_as_result", command_name=command_name, meaning=(
+        "true makes the program's rows the run's first result set instead of binding them to the SQL."))
 
     payload_format = str(block.get("payload_format") or "json").strip().lower()
     if payload_format not in PAYLOAD_FORMATS:
@@ -204,4 +214,17 @@ def parse(block: dict[str, Any], *, command_name: str) -> PythonSource:
         target_connection=target_connection,
         source_connection=parse_source_ref(block.get("source_connection"), command_name=command_name),
         payload_format=payload_format,
+        host_connection=host_connection,
+        rows_as_result=rows_as_result,
     )
+
+
+def _flag(block: dict[str, Any], name: str, *, command_name: str, meaning: str) -> bool:
+    """``input.<name>``: true, false or absent (false). Anything else is refused, not read."""
+    value = block.get(name)
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise PythonSourceError(
+            f"SQL command {command_name} input.{name} must be true or false, got {value!r}. {meaning}")
+    return value

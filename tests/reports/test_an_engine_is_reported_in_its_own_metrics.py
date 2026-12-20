@@ -29,6 +29,7 @@ from dbabrain.lib.inventory_render import HEALTH_BLOCKS
 from dbabrain.reports import inventory_health as ih
 from dbabrain.reports import server_health as sh
 from dbabrain.reports.inventory_report import _build_detail
+from dbabrain.reports.page_texts import SHIPPED_REPORTS_CONFIG
 from dbabrain.reports.server_series import metric_catalog
 
 AT = "2026-10-09T04:20:00Z"
@@ -330,7 +331,7 @@ def test_an_area_fed_by_the_operating_system_is_never_called_engineless():
     assert areas["storage_activity"]["value"] == "not collected"
 
 
-@pytest.mark.parametrize("spec", [spec for spec in sh.AREAS if spec.get("only_when_collected")],
+@pytest.mark.parametrize("spec", [spec for spec in sh.health_areas(SHIPPED_REPORTS_CONFIG) if spec.get("only_when_collected")],
                          ids=lambda spec: spec["key"])
 def test_an_engine_area_is_built_from_metrics_sql_server_does_not_have(spec):
     """What keeps a SQL Server page unchanged is a property of the catalogue, so it is checked."""

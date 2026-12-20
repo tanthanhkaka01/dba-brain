@@ -1,0 +1,9 @@
+{
+  "note": "A data key wrapped by typage (the age-encryption package connector/worker/src/data-key.ts wraps with) for a throwaway age identity made by pyrage for this file - it unwraps this vector and nothing else. Read by tests/db/test_the_node_keeps_every_data_key_it_was_given.py (pyrage unwraps what typage wrapped) and connector/worker/test/data-key.test.mts. `wrapped` is the binary age file, base64url without padding; `dkid` the first 16 hex of SHA-256(\"dbbd1-dkid\" || key). `other_identity` is another throwaway, for which the key was not wrapped.",
+  "identity": "AGE-SECRET-KEY-1AE86P2VK4Q7C3G4UK7NEW3W03YV8K93N5ADFYY4KARV2TZW2PSXQE35NUQ",
+  "recipient": "age1cf7ra04ale5x54pu39mlldpm5g7ymx2up3y7yalwt3und8gep50s8hh65r",
+  "key_hex": "94430b339ecba4178b9b8b09bb6cbbdf838657cb12312d350b877cdabb92123c",
+  "dkid": "177de92f6ce16a9a",
+  "wrapped": "YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0-IFgyNTUxOSBlVHp3Z09PbUM2d1BPSWNMRnEzNlpXam80ZzJTZjQ4RXplMUNOV2Y3L0hzCnNnRFhtay94TEt6KzlQVUtZdlROMXI4b0drTldtaXhuUDdVMEpBWEVxSkEKLS0tIG1SdkxVTEdvZVpFK0FzdXVwKzBnRUdHZElORC9ScGY3Z2k2N2pNYWEzSFkK0j-CtvbCUVxetZVFNk_spsCZ1vdbP4BDGiAcDvfEHYjM7sIxEiba7_ohtV7Ge3Yu9TtMELmhrNggckOPPfyeKA",
+  "other_identity": "AGE-SECRET-KEY-1VFJ33NDTAS939KAJ0U4ZTST88XNEDZEUMFCQMSWMADQ7PW7M47AQXMSV8L"
+}

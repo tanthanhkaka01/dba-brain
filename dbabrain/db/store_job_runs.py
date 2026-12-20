@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from dbabrain.db.job_runs import JobRun
 from dbabrain.lib import node_identity, run_claim
 from dbabrain.db import backend as backend_mod
-from dbabrain.db.store_base import RunAlreadyClaimed, _JOB_RUN_ARCHIVE_COLUMNS, _archive_requests_for_runs, _claim_pid, _claim_started, utc_now_text
+from dbabrain.db.store_base import RunAlreadyClaimed, _JOB_RUN_ARCHIVE_COLUMNS, _archive_requests_for_runs, _claim_pid, _claim_started, latest_row_per_key_sql, utc_now_text
 
 
 class JobRunsMixin:
@@ -137,6 +137,15 @@ class JobRunsMixin:
                 )
             )
 
+    def job_runs_after(self, job_code: str, *, after_log_id: int) -> list[sqlite3.Row]:
+        """Every run row of ``job_code`` written after the row ``after_log_id``, oldest first - by the rows' own order,
+        not by a time: a host's clock may step back between the two."""
+        self.initialize()
+        with self.connect() as conn:
+            return list(conn.execute(
+                "SELECT log_id, created_at, job_code, status, metadata_json FROM job_runs "
+                "WHERE job_code = ? AND log_id > ? ORDER BY log_id", (job_code, int(after_log_id))))
+
     def job_run_started_since(self, job_code: str, since: str) -> bool:
         """Whether a run of ``job_code`` started at or after ``since``.
 
@@ -153,31 +162,14 @@ class JobRunsMixin:
         return row is not None
 
     def fetch_latest_job_runs_by_job_code(self) -> dict[str, sqlite3.Row]:
+        """The newest row of every job_code - one index walk per code (``latest_row_per_key_sql``)."""
         self.initialize()
         with self.connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT
-                    log_id,
-                    created_at,
-                    started_at,
-                    finished_at,
-                    job_code,
-                    level,
-                    status,
-                    message,
-                    duration_ms,
-                    error_text,
-                    host_name,
-                    metadata_json
-                FROM job_runs
-                WHERE log_id IN (
-                    SELECT max(log_id)
-                    FROM job_runs
-                    GROUP BY job_code
-                );
-                """
-            ).fetchall()
+            rows = conn.execute(latest_row_per_key_sql(
+                table="job_runs", key="job_code", row_id="log_id",
+                columns="r.log_id, r.created_at, r.started_at, r.finished_at, r.job_code, r.level, r.status, "
+                        "r.message, r.duration_ms, r.error_text, r.host_name, r.metadata_json",
+            )).fetchall()
         return {str(row["job_code"]): row for row in rows}
 
     def fetch_running_job_runs(self, job_code_prefix: str = "") -> list[sqlite3.Row]:
@@ -212,6 +204,20 @@ class JobRunsMixin:
         sql += " ORDER BY log_id;"
         with self.connect() as conn:
             return list(conn.execute(sql, params).fetchall())
+
+    def fetch_job_runs_started_since(self, job_code_prefix: str, since: str) -> list[sqlite3.Row]:
+        """Every row of one job_code prefix started at or after ``since`` (ISO UTC), oldest first, whatever its
+        status - what a backup entry's next run reads to find the runs of it that died and what ran beside them
+        (2.2, 1.609). The prefix is matched exactly here: ``_`` is a wildcard to LIKE."""
+        if not job_code_prefix:
+            raise ValueError("fetch_job_runs_started_since needs a job_code prefix.")
+        self.initialize()
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT log_id, created_at, started_at, finished_at, job_code, status, host_name, metadata_json "
+                "FROM job_runs WHERE job_code LIKE ? AND COALESCE(started_at, created_at) >= ? ORDER BY log_id;",
+                (f"{job_code_prefix}%", since)).fetchall()
+        return [row for row in rows if str(row["job_code"]).startswith(job_code_prefix)]
 
     def fetch_job_run(self, log_id: int) -> sqlite3.Row | None:
         """One run row by its id - a runner about to close its row asks whether someone else did
@@ -353,17 +359,24 @@ class JobRunsMixin:
                 """
             ).fetchall()]
 
-    def hosts_claimed_by_node(self, node: str, hosts: list[str] | set[str]) -> set[str]:
-        """Which of ``hosts`` a run of ``node`` has claimed under - live or archived (2.1.0, 1.506).
+    def hosts_claimed_by_node(self, node: str, hosts: list[str] | set[str], *,
+                              since: str, until: str) -> set[str]:
+        """Which of ``hosts`` a run of ``node`` has claimed under between ``since`` and ``until`` -
+        live or archived (2.1.0, 1.506).
 
         A restore run made before the catalog recorded its own claim names only its ``node_host``: a
         container's name, gone with the container. Whether that host was THIS node's is read off the
         claims ``job_runs`` has always written (``claim_node`` beside ``claim_host``) - the proof a
-        sweep needs before it closes such a run. Read once per sweep, and only for those rows: the
-        history holds millions of rows (about 7 s on the live store, 2026-12-05).
+        sweep needs before it closes such a run.
+
+        Only the claims written while those runs were alive are read (``created_at`` in the window, on
+        its index): the container that ran them claimed under its host name then. Reading the whole
+        history instead (9.3 M rows, 5.5 GB on the live store) ran on every restore scan and offload
+        pass for as long as such a run stayed open - two runs of another node, open since 2026-12-14,
+        kept the worker's disk reading ~230 MB/s and its CPU saturated (ORD 559, 2026-12-16).
         """
         wanted = sorted({str(one).strip() for one in hosts if str(one or "").strip()})
-        if not str(node or "").strip() or not wanted:
+        if not str(node or "").strip() or not wanted or not since or not until:
             return set()
         self.initialize()
         marks = ", ".join("?" for _ in wanted)
@@ -371,12 +384,13 @@ class JobRunsMixin:
         for table in ("job_runs", "job_runs_history"):
             # A claim of every node (1.383) writes "" in the column and its host only in the claim.
             sql = (f"SELECT DISTINCT json_extract(metadata_json, '$.claim_host') AS host FROM {table} "
-                   f"WHERE host_name IN ({marks}, '') "
+                   "WHERE created_at >= ? AND created_at <= ? "
+                   f"AND host_name IN ({marks}, '') "
                    "AND json_extract(metadata_json, '$.claim_node') = ? "
                    f"AND json_extract(metadata_json, '$.claim_host') IN ({marks})")
             try:
                 with self.connect() as conn:
-                    rows = conn.execute(sql, (*wanted, str(node).strip(), *wanted)).fetchall()
+                    rows = conn.execute(sql, (since, until, *wanted, str(node).strip(), *wanted)).fetchall()
             except Exception:  # noqa: BLE001 - no history table yet (a store never archived): nothing there
                 continue
             found.update(str(row["host"]) for row in rows if row["host"])
@@ -385,11 +399,14 @@ class JobRunsMixin:
     def archive_old_job_runs(
         self,
         *,
-        retention_days: int = 15,
+        after_seconds: int,
         batch_size: int = 20000,
         max_batches: int | None = None,
     ) -> int:
-        """Move ``job_runs`` rows older than ``retention_days`` into ``job_runs_history``.
+        """Move ``job_runs`` rows older than ``after_seconds`` into ``job_runs_history``.
+
+        ``after_seconds`` has no default: it is the node's ``job_runs_archive_after_seconds``
+        (data/store_config.json), read by the daemon (2.3, audit 2026-12-17 F2). 0 or less moves nothing.
 
         Rows are kept, not deleted — the same trade ``metric_results`` makes. Returns how many
         moved.
@@ -413,8 +430,8 @@ class JobRunsMixin:
         ``23503 … Key (log_id)=(1601189) is still referenced from table "app_command_requests"``.
         """
         self.initialize()
-        days = max(int(retention_days), 0)
-        if days <= 0:
+        seconds = max(int(after_seconds), 0)
+        if seconds <= 0:
             return 0
         # Before the first batch, never inside one. Creating the table here costs one catalogue
         # read per sweep; creating it inside the copy/delete transaction would COMMIT that batch's
@@ -425,7 +442,7 @@ class JobRunsMixin:
         # strftime('%Y-...','now','-N days') is what took down every metrics and SLA run seconds
         # after the store was switched to PostgreSQL, where that function does not exist; the
         # translator only rewrites the two-argument UTC-now form. A guard test enforces this.
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
         moved = 0
         batches = 0
         while True:

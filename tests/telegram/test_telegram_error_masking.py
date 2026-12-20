@@ -138,3 +138,11 @@ def test_a_word_after_a_line_break_is_not_taken_for_the_value():
     assert "Remove-Item instance.json" in mask_sensitive_text(text)
     assert mask_sensitive_text("password: hunter2") == "password=***"
     assert mask_sensitive_text("token=abc123, next") == "token=***, next"
+
+
+def test_a_sentence_that_says_password_colon_keeps_its_words():
+    """ORD 535 P15 (2026-12-15): the assistant's "username and password: the monitoring login" came out
+    "password=*** monitoring login". A word of the sentence is not a value; a value still goes."""
+    assert mask_sensitive_text("username and password: the monitoring login") == \
+        "username and password: the monitoring login"
+    assert mask_sensitive_text("password: Hunter2x then") == "password=*** then"

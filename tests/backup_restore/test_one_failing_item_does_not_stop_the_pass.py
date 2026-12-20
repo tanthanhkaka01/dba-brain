@@ -13,7 +13,7 @@ from dbabrain.backup_restore import backup as backup_module
 
 from dbabrain.backup_restore import workflow as workflow_module
 from dbabrain.transport.common_cli import CommonCliError
-from tests.backup_restore.test_an_async_run_never_repeats_a_job_another_run_finished import _backup_job, _Store
+from tests.backup_restore.test_an_async_run_never_repeats_a_job_another_run_finished import _backup_job, _catalog, _Store
 
 from conftest import patch_sql_runner
 
@@ -21,7 +21,7 @@ from conftest import patch_sql_runner
 # --------------------------------------------------------------------------- #
 # F10.1 - backups
 # --------------------------------------------------------------------------- #
-def test_a_backup_whose_common_cli_child_crashed_is_an_error_and_the_next_job_runs(monkeypatch):
+def test_a_backup_whose_common_cli_child_crashed_is_an_error_and_the_next_job_runs(monkeypatch, tmp_path):
     first, second = _backup_job("CRASHES"), _backup_job("NEXT")
     executed: list[str] = []
     monkeypatch.setattr(backup_module, "DbaBrainStore", _Store)
@@ -34,9 +34,7 @@ def test_a_backup_whose_common_cli_child_crashed_is_an_error_and_the_next_job_ru
     monkeypatch.setattr(backup_module, "export_for_backup", lambda *a, **k: None)
     # Every run is recorded in the backup catalog since 0.34.0, and a run that cannot be recorded is
     # an error - so the pass is given a catalog that records, as the worker's store does.
-    monkeypatch.setattr(backup_module, "_open_catalog",
-                        lambda _config: SimpleNamespace(record_backup=lambda **_k: 1,
-                                                        last_file_name=lambda **_k: ""))
+    _catalog(monkeypatch, tmp_path)
 
     def execute(item, **_k):
         executed.append(item.backup_id)

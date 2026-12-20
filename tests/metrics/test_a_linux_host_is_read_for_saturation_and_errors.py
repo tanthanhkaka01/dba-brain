@@ -359,3 +359,31 @@ def test_inodes_are_graded_as_space_is_and_file_handles_against_file_max(tmp_pat
     handles = rows["file_handles"]
     assert handles["metric_value"] == "85.00" and handles["status"] == "WARNING"
     assert "allocated=850 of fs.file-max=1000" in handles["message"]
+
+
+def test_a_metric_whose_sql_differs_by_version_is_not_guessed_for_a_target_that_states_none():
+    """ORD 535 P17 (the tanthanhkaka02 run): a PostgreSQL 18.6 target registered without major_version was handed the
+    pre-17 checkpoint query - every variant matched an unknown version and the last listed answered - and graded
+    WARNING for `column "checkpoints_timed" does not exist`, as if the server had the problem. Now it is not
+    applicable, saying what to state; with the version stated the right file runs."""
+    from dbabrain.metrics.collector import _metric_unsupported_reason, _resolve_metric_file_path
+    from dbabrain.metrics.definitions import load_metric_definitions
+    from dbabrain.metrics.models import MetricTarget
+
+    metrics = {m.metric_code: m for m in load_metric_definitions(shipped_config("metric_definitions.json"))}
+
+    def target(**info) -> MetricTarget:
+        return MetricTarget(target_id="LAB-PG", server_id="LAB-PG", ip="192.0.2.20", db_type="postgresql",
+                            db_name="postgres", credential_name="c", connection_info=info)
+
+    checkpoint = metrics["POSTGRES_CHECKPOINT_PRESSURE"]
+    assert "major_version is not stated for LAB-PG" in _metric_unsupported_reason(checkpoint, target())
+    assert _metric_unsupported_reason(checkpoint, target(major_version=18)) == ""
+    assert str(_resolve_metric_file_path(checkpoint, target(major_version=18))).endswith("_17_plus.sql")
+    # A metric with one SQL for every version still runs on a target that states none.
+    def on_pg(m):
+        return [v for v in m.variants if v.db_type in ("postgresql", "all", "multi", "*", "") and v.supported]
+
+    unsplit = next(m for m in metrics.values() if on_pg(m) and m.collector_type == "sql"
+                   and all(v.min_major_version is None and v.max_major_version is None for v in on_pg(m)))
+    assert _metric_unsupported_reason(unsplit, target()) == ""

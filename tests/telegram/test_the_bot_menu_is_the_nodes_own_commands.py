@@ -25,11 +25,14 @@ from dbabrain.lib import bot_menu, errors
 from dbabrain.telegram import menu as M
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-RECORDS = [{"command_text": "spbot_status", "command_type": 0, "sort_order": 1, "menu_description": "Get bot status"},
-           {"command_text": "spbot_offload", "command_type": 10, "sort_order": 3,
+#: Each with its command_id: a record that breaks its model is left out of the file set-menu reads (P4).
+RECORDS = [{"command_id": 1, "command_text": "spbot_status", "command_type": 0, "sort_order": 1,
+            "menu_description": "Get bot status"},
+           {"command_id": 2, "command_text": "spbot_offload", "command_type": 10, "sort_order": 3,
             "menu_description": "Run one entry's repository pass"},
-           {"command_text": "spbot_backup", "command_type": 10, "sort_order": 2, "menu_description": "Run one backup"},
-           {"command_text": "spbot_secret_tool", "command_type": 50, "sort_order": 4}]
+           {"command_id": 3, "command_text": "spbot_backup", "command_type": 10, "sort_order": 2,
+            "menu_description": "Run one backup"},
+           {"command_id": 4, "command_text": "spbot_secret_tool", "command_type": 50, "sort_order": 4}]
 
 
 def _shipped() -> list[dict]:
@@ -160,7 +163,7 @@ def test_a_line_telegram_would_refuse_stops_the_set(tmp_path, monkeypatch):
 
     with pytest.raises(errors.InvalidConfig, match="menu lines Telegram would refuse"):
         M.set_menu(bot_token="t", commands_path=_commands(
-            tmp_path, RECORDS + [{"command_text": "BAD-NAME", "command_type": 0, "menu_description": "x"}]))
+            tmp_path, RECORDS + [{"command_id": 5, "command_text": "BAD-NAME", "command_type": 0, "menu_description": "x"}]))
 
 
 # --------------------------------------------------------------------------- #

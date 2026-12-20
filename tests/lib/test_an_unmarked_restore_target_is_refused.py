@@ -21,6 +21,7 @@ import json
 
 import pytest
 
+from conftest import machine, whole
 from dbabrain.backup_restore import config as restore_config
 from dbabrain.common import instance_admin
 from dbabrain.lib import backup_runbook as R
@@ -28,13 +29,22 @@ from dbabrain.lib import cli_types, shared_objects
 from dbabrain.lib import integrity as I
 
 KEY = "test-passphrase"
-REGISTRATION = {"server_id": "ACME-192-0-2-10", "db_type": "sqlserver", "ip": "192.0.2.10", "port": 1433,
-                "site": "ACME", "environment": "lab"}
+# Every other field its engine requires (2.2, 1.604, rules R59) stated at a test value, so a refusal here is about
+# the site and the environment alone.
+REGISTRATION = machine({"server_id": "ACME-192-0-2-10", "db_type": "sqlserver", "ip": "192.0.2.10", "port": 1433,
+                        "site": "ACME", "environment": "lab"})
 
 
 def _inventory(root, *records):
     (root / "db_instances.json").write_text(json.dumps({"db_instances": list(records)}), encoding="utf-8")
     return root
+
+
+def _unlabelled(server_id, **fields):
+    """A whole instance record with no ``environment`` - the one field these tests are about."""
+    record = whole("db_instance", {"server_id": server_id, **fields})
+    record.pop("environment")
+    return record
 
 
 def _records(root):
@@ -78,22 +88,26 @@ def test_allow_production_target_still_lets_an_unmarked_target_through(environme
     assert I.production_target_refusal(environment, allowed=True, restore_id="R", target="T") == ""
 
 
-def test_the_inventory_answers_no_record_apart_from_no_label(tmp_path):
-    root = _inventory(tmp_path, {"server_id": "ACME-UNMARKED-1"}, {"server_id": "ACME-LAB-1", "environment": "lab"})
-    assert restore_config.target_environment("ACME-UNMARKED-1", data_dir=root) == ""
+def test_a_record_with_no_label_is_left_out_and_reads_as_no_record(tmp_path):
+    """Since P4 ``environment`` is a required field of the instance's model: a record that states none breaks it and
+    is left out by the reader, so the inventory answers it as it answers a target it does not list - unknown."""
+    root = _inventory(tmp_path, _unlabelled("ACME-UNMARKED-1"),
+                      whole("db_instance", {"server_id": "ACME-LAB-1", "environment": "lab"}))
+    assert restore_config.target_environment("ACME-UNMARKED-1", data_dir=root) is None
     assert restore_config.target_environment("ACME-NOT-THERE", data_dir=root) is None
     assert restore_config.target_environment("", data_dir=root) is None
     assert restore_config.target_environment("ACME-LAB-1", data_dir=root) == "lab"
 
 
 @pytest.mark.parametrize("target, says", [
-    ("ACME-UNMARKED-1", "has no environment in db_instances.json"),
+    # A record with no label is left out by the reader (P4), so it is refused as a target the inventory does not list.
+    ("ACME-UNMARKED-1", "is not in db_instances.json"),
     ("ACME-NOT-THERE", "is not in db_instances.json"),
 ])
 def test_both_restore_paths_refuse_an_unmarked_target_before_anything_runs(tmp_path, target, says):
     """``assert_target_is_allowed`` is what ``restore-by-id`` and the share-driven workflow call
     before the first copy."""
-    root = _inventory(tmp_path, {"server_id": "ACME-UNMARKED-1"})
+    root = _inventory(tmp_path, _unlabelled("ACME-UNMARKED-1"))
     with pytest.raises(restore_config.ProductionTargetRefused, match=says):
         restore_config.assert_target_is_allowed(restore_id="R", target_server_id=target, allowed=False,
                                                 data_dir=root)
@@ -101,11 +115,13 @@ def test_both_restore_paths_refuse_an_unmarked_target_before_anything_runs(tmp_p
                                             data_dir=root)
 
 
-def test_a_record_labelled_under_the_old_spelling_is_a_stated_label(tmp_path):
-    """``env`` is the inventory's legacy spelling of ``environment``, and still read."""
-    root = _inventory(tmp_path, {"server_id": "ACME-OLD-1", "env": "lab"})
-    restore_config.assert_target_is_allowed(restore_id="R", target_server_id="ACME-OLD-1", allowed=False,
-                                            data_dir=root)
+def test_a_record_labelled_under_the_old_spelling_is_left_out_and_refused(tmp_path):
+    """``env`` was the inventory's legacy spelling of ``environment``. Since P4 the instance's model declares no
+    such key: the record is left out by the reader, and a restore onto it is refused as onto an unknown target."""
+    root = _inventory(tmp_path, _unlabelled("ACME-OLD-1", env="lab"))
+    with pytest.raises(restore_config.ProductionTargetRefused, match="is not in db_instances.json"):
+        restore_config.assert_target_is_allowed(restore_id="R", target_server_id="ACME-OLD-1", allowed=False,
+                                                data_dir=root)
 
 
 def test_the_runbook_says_the_run_will_be_refused_and_why():

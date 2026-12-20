@@ -131,6 +131,13 @@ add_row "${container}:restart_count" "$restart_count" "count" "$restart_status" 
 cpu_limits=$(docker inspect "$container" --format '{{.HostConfig.NanoCpus}}|{{.HostConfig.CpuQuota}}|{{.HostConfig.CpuPeriod}}|{{.HostConfig.CpusetCpus}}' 2>/dev/null)
 IFS='|' read -r nano_cpus cpu_quota cpu_period cpuset <<< "$cpu_limits"
 host_cpus=$(docker info --format '{{.NCPU}}' 2>/dev/null)
+# What the memory's "of" is, read the same way (ORD 559, 2026-12-16): docker stats prints usage / limit, and a
+# container with no --memory has the host's RAM as its limit - the store's page read 2 GB of 31 as "used /
+# container limit" on a container with none. mem_basis says which: limit, host_no_limit, or not_readable.
+mem_limit=$(docker inspect "$container" --format '{{.HostConfig.Memory}}' 2>/dev/null)
+if [ "${mem_limit:-x}" -gt 0 ] 2>/dev/null; then mem_basis="limit"
+elif [ "${mem_limit:-x}" = "0" ]; then mem_basis="host_no_limit"
+else mem_basis="not_readable"; fi
 cpus=""; cpus_basis=""
 if [ "${nano_cpus:-0}" -gt 0 ] 2>/dev/null; then
     cpus=$(awk -v n="$nano_cpus" 'BEGIN { printf "%g", n / 1e9 }'); cpus_basis="limit_cpus"
@@ -159,7 +166,7 @@ if [ "$running" = "true" ]; then
         fi
         mem_status="OK"
         if awk "BEGIN{exit !((${memp_num:-0})+0 >= 90)}" 2>/dev/null; then mem_status="WARNING"; fi
-        add_row "${container}:memory" "$memp_num" "percent" "$mem_status" "mem_usage=${memu} mem_pct=${memp}"
+        add_row "${container}:memory" "$memp_num" "percent" "$mem_status" "mem_usage=${memu} mem_pct=${memp} mem_basis=${mem_basis}"
         add_row "${container}:net_io" "$netio" "io" "LOGGING" "net_io=${netio}"
         add_row "${container}:block_io" "$blockio" "io" "LOGGING" "block_io=${blockio}"
         add_row "${container}:pids" "$pids" "count" "LOGGING" "pids=${pids}"

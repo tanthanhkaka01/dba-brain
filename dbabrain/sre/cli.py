@@ -15,6 +15,7 @@ from dbabrain.logging_ops import (
     build_log_paths,
     log_event,
     log_function_call,
+    log_command_failure,
     log_function_error,
     setup_app_logger,
 )
@@ -533,7 +534,7 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.handler(args, logger, sre_config=sre_config))
     except Exception as exc:  # noqa: BLE001 - CLI boundary.
         if logger:
-            log_function_error(logger, function_name="sre.cli", error_text=str(exc))
+            log_command_failure(logger, function_name="sre.cli", exc=exc)
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
@@ -1079,10 +1080,12 @@ def _handle_register_db_connection(args: argparse.Namespace, logger, *, sre_conf
 
 
 def _key_door(data_dir: Path | None = None) -> int | None:
-    """1.0.0 (K4): the SRE commands need a dbabrain key (D2) - None to go on, else the exit code."""
+    """1.0.0 (K4): the SRE commands need a dbabrain key (D2) - since 2.3 the node's registration certificate
+    (``db.node_certificate``). None to go on, else the exit code."""
+    from dbabrain.db import node_certificate
     from dbabrain.lib import dbabrain_key
 
-    return dbabrain_key.said_at_the_door(dbabrain_key.gate_here("sre", data_dir=data_dir), app="sre")
+    return dbabrain_key.said_at_the_door(node_certificate.gate_here("sre", data_dir=data_dir), app="sre")
 
 
 def _run_cmd_adhoc(args: argparse.Namespace) -> int:

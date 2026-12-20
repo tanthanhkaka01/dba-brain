@@ -14,19 +14,20 @@ further, so a clean answer from it stops the search.
 import json
 
 import pytest
+from conftest import whole
 
 from dbabrain.common import secret_check as sc
 
 
 BRIDGE_REF = "TOKEN_198_51_100_7_ORACLE_BRIDGE"
 
-INSTANCE = {
+INSTANCE = whole("db_instance", {
     "server_id": "ACME-8I", "db_type": "oracle", "ip": "198.51.100.7", "port": 1521,
-    "service_name": "ORCL8I", "enabled": True, "metrics": {"enabled": True},
+    "service_name": "ORCL8I", "active": True, "metrics": {"enabled": True},
     "default_credential_name": "oracle_dba",
     "sql_access": {"method": "api", "bridge_url": "http://198.51.100.9:8900/run",
                    "secret_ref": BRIDGE_REF},
-}
+})
 
 CREDENTIALS = [{
     "db_type": "oracle", "server_id": "ACME-8I", "service_name": "ORCL8I",

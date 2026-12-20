@@ -49,15 +49,22 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Iterable
 from typing import Any
 
-from dbabrain.lib import chain_coordinates, errors, node_identity, process_liveness
+from dbabrain.lib import chain_coordinates, errors, model_rules, models, node_identity, process_liveness, run_clock
 from dbabrain.lib import integrity as I
+from dbabrain.lib.integrity import CHAIN_FIELDS
+from dbabrain.lib.coerce import as_utc_datetime
 from dbabrain.lib.config import StoreConfig
+from dbabrain.lib.declared import declared
 from dbabrain.db import backend as backend_mod
+from dbabrain.db import data_signing
+from dbabrain.db import flow_steps as FS
 from dbabrain.db import store_keys
 from dbabrain.db.backend import StoreTarget
 from dbabrain.db.store import utc_now_text
+from dbabrain.db.store_schema import STORE_WIDENED_CHECKS, StoreTableNotAsBuilt
 
 #: Bumped when these tables or their additive migrations change. 2 (0.34.0): the repository copy
 #: (1.240) - backup_files' offload columns, the ``offload`` run, the ``repository`` check location -
@@ -80,20 +87,67 @@ from dbabrain.db.store import utc_now_text
 #: ``backup_files`` on PostgreSQL - :mod:`dbabrain.db.store_keys`.
 #: 17 (2.1.0, 1.570): ``backup_files``' chain coordinates - ``chain_first`` ... ``chain_timeline``
 #: (:mod:`dbabrain.lib.chain_coordinates`), a log's place in its engine's log sequence, read by LSN / SCN.
+#: 18 (2.2, 1.621): ``backup_files.checksum_taken_late_at`` - a first checksum the run's hash step could not take,
+#: taken by a later pass (:meth:`BackupCatalogStore.take_late_checksum`); the row hash stays the row as written.
+#: 19 (2.2.0.1): ``backup_files.checksum_late_gap_seconds`` - how long after its backup ended that late checksum was
+#: taken, said on the row (the operator, 2026-12-17); filled for the rows hashed late before it.
+#: 20 (2026-12-18): ``damaged`` joins a file's states - on its server, its bytes could not be read there (a bad block,
+#: a CRC error) - with ``damaged_at`` / ``damaged_why``, when the scrub found it and the host's words; the state's list
+#: CHECK by a name of ours (:data:`WIDENED_CHECKS`). Found on 2026-12-17, when a LOG
+#: landed on a bad block of a failing USB disk.
+#: 21 (2.5.0.3): ``catalog_corrections`` records a file's ``backup_started_at`` / ``backup_ended_at`` given later, from
+#: the source's own record, to a row written without them - ``old_value`` NULL, the column list CHECK by a name of ours
+#: (:data:`WIDENED_CHECKS`). Two LOG runs cut by deploys on 2026-12-17 left ten files catalogued with no times.
+#: 22 (2.5.0, 2.2.0.11 / 2.2.0.13): ``run_corrections`` - a run row's ``backup_runs.ended_at`` or
+#: ``restore_runs.phase`` corrected by ``catalog-correct-run``, with what in the store proves the new value, who and
+#: why. A new table, made whole by the start: no stored rule changes, so no operator step comes with it.
+#: 23 (2.5.0, 2.2.0.5): the step lists of every backup and restore kind - ``flow_steps``, ``flow_kinds``,
+#: ``flow_kind_match``, ``flow_kind_steps`` - each run's steps, ``run_steps``, and ``flow_seed_loads``
+#: (:mod:`dbabrain.db.flow_steps`). Six new tables made whole by the start, then the packaged seed's lists written
+#: into them; no table that was there changes, so no operator step comes with it.
+#: 24 (2.6.0.4): ``backup_files.chain_sequence_first`` / ``chain_sequence_last`` - an Oracle archivelog set's first and
+#: last ``sequence#``, which join it to the next log of its thread (an SCN may jump between two logs). Two nullable
+#: columns added by the start; filled for the sets catalogued before by ``catalog-chain-coordinates``.
+#: 25 (2.6.0.4): ``backup_runs.redo_threads_json`` - each redo thread's state as an Oracle source stated it right after
+#: the run (``V$THREAD``, ``output_redo_threads_record``): a thread CLOSED then holds back no moment up to it
+#: (``lib.chain_coordinates.closed_until``). One nullable column added by the start.
+#: 26 (2.4.0.1, layer 2): a signature beside each fact a restore, a prune or a release acts on, made with the node's
+#: data key (``db.data_signing``): ``backup_files.row_sig`` / ``late_sig`` / ``offload_sig``,
+#: ``restore_run_files.proof_sig``, ``backup_runs.chain_sig``, ``catalog_corrections.sig``, ``restore_runs.plan_sig``.
+#: Seven nullable columns added by the start.
+#: 27 (2.4.0.1, phase 2.4): ``data_signing_runs`` / ``data_signing_refusals`` - the rows written before 26, signed once
+#: per node, and the ones refused, named (``BackupCatalogStore.sign_existing``).
 #: See :func:`_migrate`.
-CATALOG_SCHEMA_VERSION = 17
+CATALOG_SCHEMA_VERSION = 27
 
 TABLES = ("backup_runs", "backup_files", "backup_file_checks", "restore_runs", "restore_run_files",
-          "copy_attempts", "restore_chain_files", "catalog_corrections")
+          "copy_attempts", "restore_chain_files", "catalog_corrections", "run_corrections",
+          "flow_steps", "flow_kinds", "flow_kind_match", "flow_kind_steps", "run_steps", "flow_seed_loads",
+          "data_signing_runs", "data_signing_refusals")
 
 #: The columns of a catalogued file a correction may change (2.1, G-25). The two first Oracle 8i dumps
 #: were catalogued FULL before EXP_DUMP existed, and were retyped by a scratch script that wrote the live
 #: store - the operator: *everything through dbabrain*. Only the type: a file's name, path, size and
 #: checksums are the evidence every later check is held to (:data:`FIRST_CHECKSUMS`), never corrected.
 CORRECTABLE_COLUMNS = ("file_type",)
+#: The moments a row may be given after it was written, and only where it holds none (2.5.0.3): a file catalogued
+#: from what was found on its server (``catalog-backfill``, a dead run's file adopted) has no start or end until its
+#: source's own record gives them (``catalog-chain-coordinates``). They are in the row hash, so each is a recorded
+#: correction - ``old_value`` NULL, the row hashed as written - never a silent fill; a moment written is never changed.
+TIME_CORRECTABLE_COLUMNS = ("backup_started_at", "backup_ended_at")
+#: Every column a correction may name - ``catalog_corrections.column_name``'s list.
+CORRECTED_COLUMNS = CORRECTABLE_COLUMNS + TIME_CORRECTABLE_COLUMNS
 #: How a correction came to the rows: ``applied`` - this command changed them; ``recorded`` - they were
 #: already changed outside dbabrain, and the record catches up, proven by the row's own hash.
 CORRECTION_HOW = ("applied", "recorded")
+#: The run columns a correction may change (22, ``catalog-correct-run``), per table with the key that names a row,
+#: each only where the store proves the new value (:meth:`BackupCatalogStore.correct_run`):
+#: ``backup_runs.ended_at`` - a run whose wall-clock end came before its start (2.2.0.13: runs 25517 and 1378, the
+#: worker's clock set back at ~12:00Z), given its start plus its measured length; ``restore_runs.phase`` - a restore
+#: whose every step finished and whose answer alone was refused by a declaration fixed since (2.2.0.11: run 21577).
+RUN_CORRECTABLE = {"backup_runs": ("backup_run_id", ("ended_at",)), "restore_runs": ("restore_run_id", ("phase",))}
+#: The one phase a restore run's phase is corrected to: the one a restore that worked ends in.
+RUN_PHASE_CORRECTED_TO = "done"
 #: The tables that carry a file's type beside ``backup_files``, each by the column that names the file.
 _FILE_TYPE_COPIES = (("backup_file_checks", "file_id = ?"), ("restore_run_files", "file_id = ?"),
                      ("restore_chain_files", "file_id = ?"),
@@ -128,8 +182,9 @@ def _av_columns() -> str:
 
 def _named_check(table: str, column: str, allowed: tuple[str, ...]) -> str:
     """A list CHECK by a name of ours, not the backend's. A column CHECK is named by PostgreSQL
-    (``<table>_<column>_check``) and cannot be widened in place; a named one can be dropped and
-    added again by :func:`_migrate` when its list grows - the way ``offload`` joined the run actions."""
+    (``<table>_<column>_check``) and cannot be widened in place. Every list CHECK of WIDENED_CHECKS is
+    declared by this name in the CREATE TABLE, so a new table is built whole; :func:`_migrate` adds one
+    an older table lacks and never drops one (2.3) - a list that grows is changed by hand."""
     return f"CONSTRAINT ck_{table}_{column} CHECK ({I.check_list(column, allowed)}),"
 
 
@@ -192,10 +247,35 @@ WIDENED_CHECKS = (
     # Version 13 (2.88.28): the Oracle export dumps. A SQLite catalog made before keeps its column CHECK
     # and refuses such a row by that constraint's name - none exists outside this tree's tests.
     ("backup_files", "file_type", I.FILE_TYPES),
+    # Version 20 (2026-12-18): ``damaged``. A PostgreSQL store made before holds the column CHECK
+    # backup_files_state_check, and its start stops until `db.cli widen-catalog-check` replaces it (never dropped
+    # by the code - 2.3); a SQLite catalog made before keeps its column CHECK and refuses a damaged row by name.
+    ("backup_files", "state", I.BACKUP_FILE_STATES),
     ("backup_file_checks", "file_type", I.FILE_TYPES),
     ("copy_attempts", "file_type", I.FILE_TYPES),
     ("restore_run_files", "file_type", I.FILE_TYPES),
+    # Version 21 (2.5.0.3): the two backup moments. A PostgreSQL store made before holds the column CHECK
+    # catalog_corrections_column_name_check, and its start stops until `db.cli widen-catalog-check` replaces it; a
+    # SQLite catalog made before keeps it, and a time correction is refused there by name (time_corrections_refused).
+    ("catalog_corrections", "column_name", CORRECTED_COLUMNS),
 )
+
+#: Columns a later catalog version makes NULL that an earlier one made NOT NULL: ``(table, column)``. The start never
+#: relaxes one itself (2.3 - the code never drops or changes a stored rule on its own): a PostgreSQL store still
+#: holding the NOT NULL stops the start, naming ``widen-catalog-check --name <table>_<column>_not_null``.
+#: catalog_corrections.old_value (21, 2.5.0.3): a time correction's row held no value before it.
+RELAXED_COLUMNS = (("catalog_corrections", "old_value"),)
+
+
+def widened_rules() -> tuple[tuple[str, str, tuple[str, ...]], ...]:
+    """Every list CHECK by a name of ours that ``widen-catalog-check`` replaces: the catalog's and the store's own
+    (:data:`dbabrain.db.store_schema.STORE_WIDENED_CHECKS`, 2.6.0.3) - one mechanism, one command."""
+    return (*WIDENED_CHECKS, *STORE_WIDENED_CHECKS)
+
+
+def relaxed_names() -> dict[str, tuple[str, str]]:
+    """``<table>_<column>_not_null`` -> ``(table, column)`` - PostgreSQL 18's own name for such a NOT NULL."""
+    return {f"{table}_{column}_not_null": (table, column) for table, column in RELAXED_COLUMNS}
 
 
 def _offload_columns() -> str:
@@ -205,7 +285,8 @@ def _offload_columns() -> str:
 #: A file's chain coordinates (2.1.0, 1.570): decimal digits, read as integers by
 #: :mod:`dbabrain.lib.chain_coordinates` - SQL Server's numeric(25,0) LSN is wider than a 64-bit integer and the
 #: store's NUMERIC is read back as a float. NULL: not known (a row catalogued before them, a file its engine gave
-#: none for) - the pages then read its chain by the catalog's order, as before.
+#: none for) - it has no place in a chain: a chain that needs it stops there and names it until
+#: ``catalog-chain-coordinates`` fills it (2.5.0.1 - never read by the order the backups ended in).
 CHAIN_COLUMNS = tuple((name, "VARCHAR(40) NULL") for name in chain_coordinates.COLUMNS)
 
 
@@ -255,6 +336,7 @@ CREATE TABLE IF NOT EXISTS backup_runs
     pitr_reach_seconds INTEGER NULL,
     -- An Oracle run's RMAN chain, asked of the source after it (1.380): its piece names, or why none.
     rman_chain_json JSON NULL,
+    redo_threads_json JSON NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
     CONSTRAINT uq_backup_runs UNIQUE (backup_id, started_at)
 );
@@ -271,7 +353,7 @@ CREATE TABLE IF NOT EXISTS backup_files
     database_name VARCHAR(4000) NOT NULL DEFAULT '',
     engine VARCHAR(4000) NOT NULL CHECK ({I.check_list('engine', I.ENGINES)}),
     file_name VARCHAR(4000) NOT NULL,
-    file_type VARCHAR(4000) NOT NULL CHECK ({I.check_list('file_type', I.FILE_TYPES)}),
+    file_type VARCHAR(4000) NOT NULL,
     file_path VARCHAR(4000) NOT NULL,
     file_folder VARCHAR(4000) NOT NULL DEFAULT '',
     -- The path on the server itself. file_path is where the ENGINE wrote it - inside its container
@@ -293,7 +375,8 @@ CREATE TABLE IF NOT EXISTS backup_files
     encrypted BOOLEAN NULL,
     cert_thumbprint VARCHAR(4000) NOT NULL DEFAULT '',
     verdict VARCHAR(4000) NOT NULL CHECK ({I.check_list('verdict', I.BACKUP_FILE_VERDICTS)}),
-    state VARCHAR(4000) NOT NULL DEFAULT 'present' CHECK ({I.check_list('state', I.BACKUP_FILE_STATES)}),
+    -- Its list CHECK is a named one (WIDENED_CHECKS): the list grew (damaged, schema 20).
+    state VARCHAR(4000) NOT NULL DEFAULT 'present',
     -- The two answers a person asks of a backup: is it still there, and is it still the same bytes
     -- the backup wrote. 1 / 0 as of last_checked_at; NULL = not known (never checked, or no hash).
     on_disk BOOLEAN NULL,
@@ -310,8 +393,15 @@ CREATE TABLE IF NOT EXISTS backup_files
     last_restore_run_id INTEGER NULL,
     -- sha256 of this row's own fields and the entry's previous row_hash (1.224): a hash chain.
     row_hash VARCHAR(4000) NULL,
+    -- When a later pass took the first checksum its run's hash step could not (1.621); NULL when the run took it.
+    checksum_taken_late_at TIMESTAMPTZ NULL,
+    -- How many seconds after its backup ended that late checksum was taken (2.2.0.1): the time nothing proved it.
+    checksum_late_gap_seconds INTEGER NULL,
     -- What removed a pruned file (1.233): the retention window of its type, or the offload's release.
     pruned_by VARCHAR(4000) NULL,
+    -- A damaged file (schema 20): when the scrub found its bytes unreadable on its server, and the host's words.
+    damaged_at TIMESTAMPTZ NULL,
+    damaged_why VARCHAR(4000) NULL,
     last_restore_at TIMESTAMPTZ NULL,
     last_restore_action VARCHAR(4000) NULL CHECK (last_restore_action IS NULL OR {I.check_list('last_restore_action', I.RESTORE_ACTIONS)}),
     last_restore_target_server_id VARCHAR(4000) NULL,
@@ -343,7 +433,7 @@ CREATE TABLE IF NOT EXISTS backup_file_checks
     server_id VARCHAR(4000) NOT NULL,
     database_name VARCHAR(4000) NOT NULL DEFAULT '',
     file_name VARCHAR(4000) NOT NULL,
-    file_type VARCHAR(4000) NOT NULL CHECK ({I.check_list('file_type', I.FILE_TYPES)}),
+    file_type VARCHAR(4000) NOT NULL,
     file_path VARCHAR(4000) NOT NULL,
     checked_at TIMESTAMPTZ NOT NULL,
     checked_by VARCHAR(4000) NOT NULL,
@@ -358,6 +448,7 @@ CREATE TABLE IF NOT EXISTS backup_file_checks
     -- A hash check has a result; only a virus scan's row may leave it empty.
     CONSTRAINT ck_backup_file_checks_result CHECK (result IS NOT NULL OR checked_by = 'av_scan'),
     {_named_check('backup_file_checks', 'checked_by', I.CHECKED_BY)}
+    {_named_check('backup_file_checks', 'file_type', I.FILE_TYPES)}
     {_named_check('backup_file_checks', 'location', I.CHECK_LOCATIONS)}
     CONSTRAINT uq_backup_file_checks UNIQUE (file_id, checked_at, location, checked_by),
     CONSTRAINT fk_backup_file_checks_file FOREIGN KEY (file_id) REFERENCES backup_files (file_id)
@@ -418,7 +509,7 @@ CREATE TABLE IF NOT EXISTS restore_run_files
     database_name VARCHAR(4000) NOT NULL DEFAULT '',
     engine VARCHAR(4000) NOT NULL DEFAULT '' CHECK (engine = '' OR {I.check_list('engine', I.ENGINES)}),
     file_name VARCHAR(4000) NOT NULL,
-    file_type VARCHAR(4000) NOT NULL CHECK ({I.check_list('file_type', I.FILE_TYPES)}),
+    file_type VARCHAR(4000) NOT NULL,
     source_path VARCHAR(4000) NOT NULL,
     target_path VARCHAR(4000) NOT NULL,
     -- Each side's path on that server itself (through a container's mount), as on backup_files.
@@ -467,6 +558,7 @@ CREATE TABLE IF NOT EXISTS restore_run_files
             AND checksum_target_after_copy = COALESCE(checksum_source_before_copy, checksum_after_backup))),
     CONSTRAINT ck_restore_run_files_attempts CHECK (copy_attempts <= copy_max_retry + 1),{_added_constraints('restore_run_files')}
     {_named_check('restore_run_files', 'verdict', I.RUN_FILE_VERDICTS)}
+    {_named_check('restore_run_files', 'file_type', I.FILE_TYPES)}
     CONSTRAINT uq_restore_run_files UNIQUE (restore_run_id, source_path),
     CONSTRAINT fk_restore_run_files_run FOREIGN KEY (restore_run_id) REFERENCES restore_runs (restore_run_id),
     CONSTRAINT fk_restore_run_files_file FOREIGN KEY (file_id) REFERENCES backup_files (file_id)
@@ -484,7 +576,7 @@ CREATE TABLE IF NOT EXISTS copy_attempts
     source_server_id VARCHAR(4000) NOT NULL,
     target_server_id VARCHAR(4000) NOT NULL,
     file_name VARCHAR(4000) NOT NULL,
-    file_type VARCHAR(4000) NOT NULL CHECK ({I.check_list('file_type', I.FILE_TYPES)}),
+    file_type VARCHAR(4000) NOT NULL,
     source_path VARCHAR(4000) NOT NULL,
     target_path VARCHAR(4000) NOT NULL,
     source_host_path VARCHAR(4000) NOT NULL DEFAULT '',
@@ -501,6 +593,7 @@ CREATE TABLE IF NOT EXISTS copy_attempts
     created_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
     CONSTRAINT ck_copy_attempts_match CHECK (
         result <> 'match' OR checksum_target_after_copy = checksum_source_before_copy),
+    {_named_check('copy_attempts', 'file_type', I.FILE_TYPES)}
     CONSTRAINT uq_copy_attempts UNIQUE (run_file_id, attempt_no),
     CONSTRAINT fk_copy_attempts_run_file FOREIGN KEY (run_file_id) REFERENCES restore_run_files (run_file_id)
 );
@@ -549,10 +642,12 @@ CREATE TABLE IF NOT EXISTS catalog_corrections
 (
     correction_id INTEGER PRIMARY KEY AUTOINCREMENT,
     file_id INTEGER NOT NULL,
-    column_name VARCHAR(4000) NOT NULL CHECK ({I.check_list('column_name', CORRECTABLE_COLUMNS)}),
+    -- Its list CHECK is a named one (WIDENED_CHECKS): the list grew (the two backup moments, schema 21).
+    column_name VARCHAR(4000) NOT NULL,
     -- The value the row held before, and the one it holds after. The first correction of a column holds
-    -- the value the row was written with: the row hash chain is recomputed over it.
-    old_value VARCHAR(4000) NOT NULL,
+    -- the value the row was written with: the row hash chain is recomputed over it. NULL (schema 21): the row
+    -- was written with none - a backup moment given later from the source's own record.
+    old_value VARCHAR(4000) NULL,
     new_value VARCHAR(4000) NOT NULL,
     how VARCHAR(4000) NOT NULL CHECK ({I.check_list('how', CORRECTION_HOW)}),
     -- The tables whose rows took the new value, with how many: 'backup_files=1,restore_run_files=2'.
@@ -561,11 +656,211 @@ CREATE TABLE IF NOT EXISTS catalog_corrections
     corrected_by VARCHAR(4000) NOT NULL,
     app_version VARCHAR(4000) NOT NULL DEFAULT '',
     corrected_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
+    {_named_check('catalog_corrections', 'column_name', CORRECTED_COLUMNS)}
     CONSTRAINT ck_catalog_corrections_changes CHECK (old_value <> new_value),
     CONSTRAINT fk_catalog_corrections_file FOREIGN KEY (file_id) REFERENCES backup_files (file_id)
 );
 
 CREATE INDEX IF NOT EXISTS ix_catalog_corrections_file ON catalog_corrections (file_id, correction_id);
+
+CREATE TABLE IF NOT EXISTS run_corrections
+(
+    run_correction_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- The run corrected: one of the two, each held by its key - a run row is no backup file, so it has a
+    -- table of its own beside catalog_corrections rather than a file_id it does not have.
+    backup_run_id INTEGER NULL,
+    restore_run_id INTEGER NULL,
+    column_name VARCHAR(4000) NOT NULL,
+    -- The value the row held before - kept readable here, the row itself holds the new one - and the new.
+    old_value VARCHAR(4000) NOT NULL,
+    new_value VARCHAR(4000) NOT NULL,
+    -- What in the store proves the new value: the rows and the values it was read from.
+    proof TEXT NOT NULL,
+    -- The tables whose rows took it, with how many: 'restore_runs=1,backup_files=409'.
+    tables_changed VARCHAR(4000) NOT NULL DEFAULT '',
+    reason TEXT NOT NULL,
+    corrected_by VARCHAR(4000) NOT NULL,
+    app_version VARCHAR(4000) NOT NULL DEFAULT '',
+    corrected_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
+    CONSTRAINT ck_run_corrections_one_run CHECK ((backup_run_id IS NULL) <> (restore_run_id IS NULL)),
+    CONSTRAINT ck_run_corrections_column CHECK (
+        (backup_run_id IS NOT NULL AND {I.check_list('column_name', RUN_CORRECTABLE['backup_runs'][1])})
+        OR (restore_run_id IS NOT NULL AND {I.check_list('column_name', RUN_CORRECTABLE['restore_runs'][1])})),
+    CONSTRAINT ck_run_corrections_changes CHECK (old_value <> new_value),
+    CONSTRAINT fk_run_corrections_backup_run FOREIGN KEY (backup_run_id) REFERENCES backup_runs (backup_run_id),
+    CONSTRAINT fk_run_corrections_restore_run FOREIGN KEY (restore_run_id) REFERENCES restore_runs (restore_run_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_run_corrections_backup_run ON run_corrections (backup_run_id);
+CREATE INDEX IF NOT EXISTS ix_run_corrections_restore_run ON run_corrections (restore_run_id);
+
+-- The rows written before the catalog signed (27, 2.4.0.1): signed once, by data_signing_runs' one row - its snapshot
+-- of the highest id of each table, what it signed, what it signed as found, what it refused - and each refusal named
+-- in data_signing_refusals: a refused row stays refused (the operator, 2026-12-18, Q3), restorable with the engine's
+-- own tools only.
+CREATE TABLE IF NOT EXISTS data_signing_runs
+(
+    signing_run_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- Once per node: a second run is refused naming the first.
+    one_run INTEGER NOT NULL DEFAULT 1 CHECK (one_run = 1),
+    dkid VARCHAR(40) NOT NULL,
+    started_at TIMESTAMPTZ NOT NULL,
+    ended_at TIMESTAMPTZ NOT NULL,
+    snapshot_json JSON NOT NULL,
+    counts_json JSON NOT NULL,
+    by_whom VARCHAR(4000) NOT NULL,
+    app_version VARCHAR(4000) NOT NULL DEFAULT '',
+    CONSTRAINT uq_data_signing_runs_one UNIQUE (one_run)
+);
+
+CREATE TABLE IF NOT EXISTS data_signing_refusals
+(
+    refusal_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    signing_run_id INTEGER NOT NULL,
+    table_name VARCHAR(4000) NOT NULL,
+    row_id INTEGER NOT NULL,
+    why TEXT NOT NULL,
+    CONSTRAINT uq_data_signing_refusals_row UNIQUE (table_name, row_id),
+    CONSTRAINT fk_data_signing_refusals_run FOREIGN KEY (signing_run_id) REFERENCES data_signing_runs (signing_run_id)
+);
+
+-- The step lists (23, 2.2.0.5): flow_steps.py says what each table is. A row is never deleted: a revision
+-- soft-deletes the row it replaces (deleted_at), so a code, a kind's number and a kind's step are unique among
+-- the live rows only - partial unique indexes, on both backends.
+CREATE TABLE IF NOT EXISTS flow_steps
+(
+    flow_step_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code VARCHAR(4000) NOT NULL,
+    name VARCHAR(4000) NOT NULL,
+    step_function VARCHAR(4000) NOT NULL,
+    recoverable VARCHAR(4000) NOT NULL CHECK ({FS.check_list('recoverable', FS.allowed('flow_step', 'recoverable'))}),
+    recovered_by VARCHAR(4000) NOT NULL CHECK ({FS.check_list('recovered_by', FS.allowed('flow_step', 'recovered_by'))}),
+    why_not_recoverable VARCHAR(4000) NOT NULL DEFAULT '',
+    -- The entry's fields that switch it off, in order: a JSON list of names, [] for none.
+    off_by_json JSON NOT NULL,
+    -- seed:<revision> or command:<who> - which revision of the seed, or which operator, wrote the row.
+    written_by VARCHAR(4000) NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
+    deleted_at TIMESTAMPTZ NULL,
+    CONSTRAINT ck_flow_steps_why CHECK ((recoverable = 'no') = (why_not_recoverable <> ''))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_flow_steps_code ON flow_steps (code) WHERE deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS flow_kinds
+(
+    flow_kind_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code VARCHAR(4000) NOT NULL,
+    app VARCHAR(4000) NOT NULL CHECK ({FS.check_list('app', FS.allowed('flow_kind', 'app'))}),
+    -- NULL: any engine (copy only).
+    engine VARCHAR(4000) NULL,
+    -- A backup kind's level - which recover step of a later backup carries its runs on; NULL for a restore.
+    level VARCHAR(4000) NULL CHECK (level IS NULL OR {FS.check_list('level', FS.allowed('flow_kind', 'level'))}),
+    description TEXT NOT NULL,
+    written_by VARCHAR(4000) NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
+    deleted_at TIMESTAMPTZ NULL,
+    CONSTRAINT ck_flow_kinds_level CHECK ((app = 'backup') = (level IS NOT NULL))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_flow_kinds_code ON flow_kinds (code) WHERE deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS flow_kind_match
+(
+    flow_kind_match_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    flow_kind_id INTEGER NOT NULL,
+    field VARCHAR(4000) NOT NULL,
+    value VARCHAR(4000) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
+    deleted_at TIMESTAMPTZ NULL,
+    CONSTRAINT fk_flow_kind_match_kind FOREIGN KEY (flow_kind_id) REFERENCES flow_kinds (flow_kind_id)
+);
+
+-- One value per field in a kind: two would make the kind match nothing.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_flow_kind_match ON flow_kind_match (flow_kind_id, field) WHERE deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS flow_kind_steps
+(
+    flow_kind_step_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    flow_kind_id INTEGER NOT NULL,
+    flow_step_id INTEGER NOT NULL,
+    number INTEGER NOT NULL CHECK (number >= 0),
+    written_by VARCHAR(4000) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
+    deleted_at TIMESTAMPTZ NULL,
+    CONSTRAINT fk_flow_kind_steps_kind FOREIGN KEY (flow_kind_id) REFERENCES flow_kinds (flow_kind_id),
+    CONSTRAINT fk_flow_kind_steps_step FOREIGN KEY (flow_step_id) REFERENCES flow_steps (flow_step_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_flow_kind_steps_number
+    ON flow_kind_steps (flow_kind_id, number) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_flow_kind_steps_step
+    ON flow_kind_steps (flow_kind_id, flow_step_id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_flow_kind_steps_step ON flow_kind_steps (flow_step_id);
+
+CREATE TABLE IF NOT EXISTS run_steps
+(
+    run_step_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- The kind's step as it was when the run started; its code, name and number are copied beside it, so the
+    -- row reads on its own and a later revision never changes it.
+    flow_kind_step_id INTEGER NOT NULL,
+    backup_run_id INTEGER NULL,
+    restore_run_id INTEGER NULL,
+    -- An offload run that carried out a backup's repository steps.
+    carried_by_restore_run_id INTEGER NULL,
+    kind_code VARCHAR(4000) NOT NULL,
+    step_code VARCHAR(4000) NOT NULL,
+    name VARCHAR(4000) NOT NULL,
+    number INTEGER NOT NULL CHECK (number >= 0),
+    state VARCHAR(4000) NOT NULL DEFAULT 'planned' CHECK ({FS.check_list('state', FS.allowed('run_step', 'state'))}),
+    recoverable VARCHAR(4000) NOT NULL CHECK ({FS.check_list('recoverable', FS.allowed('run_step', 'recoverable'))}),
+    -- The config field that switched the step off, and the value it holds there.
+    off_field VARCHAR(4000) NULL,
+    off_value VARCHAR(4000) NULL,
+    plan_json JSON NULL,
+    result_json JSON NULL,
+    error_text TEXT NOT NULL DEFAULT '',
+    started_at TIMESTAMPTZ NULL,
+    ended_at TIMESTAMPTZ NULL,
+    recovered_by_backup_run_id INTEGER NULL,
+    recovered_by_restore_run_id INTEGER NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT {_NOW},
+    CONSTRAINT ck_run_steps_one_run CHECK ((backup_run_id IS NULL) <> (restore_run_id IS NULL)),
+    CONSTRAINT ck_run_steps_off CHECK ((state = 'off') = (off_field IS NOT NULL)),
+    CONSTRAINT uq_run_steps_backup UNIQUE (backup_run_id, number),
+    CONSTRAINT uq_run_steps_restore UNIQUE (restore_run_id, number),
+    CONSTRAINT fk_run_steps_kind_step FOREIGN KEY (flow_kind_step_id) REFERENCES flow_kind_steps (flow_kind_step_id),
+    CONSTRAINT fk_run_steps_backup_run FOREIGN KEY (backup_run_id) REFERENCES backup_runs (backup_run_id),
+    CONSTRAINT fk_run_steps_restore_run FOREIGN KEY (restore_run_id) REFERENCES restore_runs (restore_run_id),
+    CONSTRAINT fk_run_steps_carried_by FOREIGN KEY (carried_by_restore_run_id) REFERENCES restore_runs (restore_run_id),
+    CONSTRAINT fk_run_steps_recovered_by_backup
+        FOREIGN KEY (recovered_by_backup_run_id) REFERENCES backup_runs (backup_run_id),
+    CONSTRAINT fk_run_steps_recovered_by_restore
+        FOREIGN KEY (recovered_by_restore_run_id) REFERENCES restore_runs (restore_run_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_run_steps_restore_run ON run_steps (restore_run_id, number);
+CREATE INDEX IF NOT EXISTS ix_run_steps_open ON run_steps (state, step_code);
+CREATE INDEX IF NOT EXISTS ix_run_steps_kind_step ON run_steps (flow_kind_step_id);
+
+CREATE TABLE IF NOT EXISTS flow_seed_loads
+(
+    flow_seed_load_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    app_version VARCHAR(4000) NOT NULL DEFAULT '',
+    loaded_at TIMESTAMPTZ NOT NULL,
+    -- What the revision wrote, and each operator's row it replaced (a new version's list is followed).
+    changes_json JSON NOT NULL,
+    replaced_json JSON NOT NULL,
+    CONSTRAINT uq_flow_seed_loads UNIQUE (revision)
+);
 """
 
 
@@ -655,6 +950,7 @@ RUN_COLUMNS = (("restore_runs", "tier", "VARCHAR(4000) NULL"),
                ("restore_runs", "landed_json", "JSON NULL"),
                # Version 10 (0.40.0, 1.380): the RMAN chain an Oracle source named after the run.
                ("backup_runs", "rman_chain_json", "JSON NULL"),
+               ("backup_runs", "redo_threads_json", "JSON NULL"),
                # Version 11 (2.0.0, 1.504): whether a restore was asked for the newest moment.
                ("restore_runs", "latest", "BOOLEAN NOT NULL DEFAULT FALSE"),
                # Version 12 (2.1.0, 1.506): which process owns an open run.
@@ -664,7 +960,206 @@ RUN_COLUMNS = (("restore_runs", "tier", "VARCHAR(4000) NULL"),
                # Version 14 (2.1.0, 1.510): when the verified delete removed a staged copy on the target.
                ("restore_run_files", "target_deleted_at", "TIMESTAMPTZ NULL"),
                # Version 17 (2.1.0, 1.570): a file's chain coordinates.
-               *(("backup_files", name, sql) for name, sql in CHAIN_COLUMNS))
+               *(("backup_files", name, sql) for name, sql in CHAIN_COLUMNS),
+               # Version 18 (2.2, 1.621): a first checksum taken by a later pass.
+               ("backup_files", "checksum_taken_late_at", "TIMESTAMPTZ NULL"),
+               # Version 19 (2.2.0.1): how long after its backup ended that checksum was taken.
+               ("backup_files", "checksum_late_gap_seconds", "INTEGER NULL"),
+               # Version 20 (2026-12-18): a damaged file's moment and the host's words.
+               ("backup_files", "damaged_at", "TIMESTAMPTZ NULL"),
+               ("backup_files", "damaged_why", "VARCHAR(4000) NULL"),
+               # Version 26 (2.4.0.1): each signed fact's signature (db.data_signing).
+               *((table, column, "VARCHAR(200) NULL") for table, column in data_signing.SIGNATURE_COLUMNS))
+
+#: A row hashed late before version 19 gets its gap from the two moments it already holds - filled, never left
+#: blank (2.2.0.1): one such row on the estate, LBR_FULL_20261214_185900Z.dmp, hashed 48 hours after its backup.
+_LATE_GAP_BACKFILL = {
+    backend_mod.POSTGRESQL_BACKEND: "UPDATE backup_files SET checksum_late_gap_seconds = "
+                                    "CAST(EXTRACT(EPOCH FROM (checksum_taken_late_at - backup_ended_at)) AS INTEGER) "
+                                    "WHERE checksum_taken_late_at IS NOT NULL AND backup_ended_at IS NOT NULL "
+                                    "AND checksum_late_gap_seconds IS NULL",
+    "sqlite": "UPDATE backup_files SET checksum_late_gap_seconds = "
+              "CAST(ROUND((julianday(checksum_taken_late_at) - julianday(backup_ended_at)) * 86400) AS INTEGER) "
+              "WHERE checksum_taken_late_at IS NOT NULL AND backup_ended_at IS NOT NULL "
+              "AND checksum_late_gap_seconds IS NULL",
+}
+
+
+#: The name a CHECK is rendered under to be compared - a temporary table's, inside a savepoint rolled back.
+_CHECK_PROBE = "catalog_check_probe"
+
+
+def _constraint_definition(conn: Any, table: str, name: str) -> str | None:
+    """``pg_get_constraintdef`` of ``name`` on ``table`` (the store's schema), ``None`` when it has none."""
+    row = conn.execute("SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint "
+                       "WHERE conname = ? AND conrelid = to_regclass(?)", (name, table)).fetchone()
+    return None if row is None else str(row["definition"])
+
+
+def _is_nullable(conn: Any, table: str, column: str) -> bool | None:
+    """Whether a PostgreSQL store's ``table.column`` (the store's schema) takes NULL - ``None`` when it has none."""
+    row = conn.execute("SELECT is_nullable FROM information_schema.columns WHERE table_schema = current_schema() "
+                       "AND table_name = ? AND column_name = ?", (table, column)).fetchone()
+    return None if row is None else str(row["is_nullable"]).upper() == "YES"
+
+
+def _rendered_check(conn: Any, table: str, check: str) -> str:
+    """How PostgreSQL writes ``check`` on ``table``'s columns - added to a temporary copy of the table's shape in a
+    savepoint, read, and rolled back: nothing is created that outlives the call, and nothing is dropped."""
+    conn.execute(f"SAVEPOINT {_CHECK_PROBE}")
+    try:
+        conn.execute(f"CREATE TEMP TABLE {_CHECK_PROBE} (LIKE {table})")
+        conn.execute(f"ALTER TABLE {_CHECK_PROBE} ADD CONSTRAINT {_CHECK_PROBE} CHECK ({check}) NOT VALID")
+        rendered = _constraint_definition(conn, f"pg_temp.{_CHECK_PROBE}", _CHECK_PROBE)
+    finally:
+        conn.execute(f"ROLLBACK TO SAVEPOINT {_CHECK_PROBE}")
+        conn.execute(f"RELEASE SAVEPOINT {_CHECK_PROBE}")
+    return str(rendered or "")
+
+
+def _bare(definition: str) -> str:
+    """A CHECK's text without the NOT VALID a later-proven one carries - the rule, not whether old rows were read."""
+    text = " ".join(str(definition).split())
+    return text[:-len(" NOT VALID")] if text.endswith(" NOT VALID") else text
+
+
+def _hold_named_check(conn: Any, table: str, name: str, check: str, *, validate: bool) -> None:
+    """A named CHECK added where the table lacks it; one it holds must already say what this version says.
+
+    Until 2.3 every named CHECK was dropped and added again at each catalog version, so a rule whose text changed
+    became today's. The operator, 2026-12-17: *never drop anything, and the code must never drop or delete on its
+    own.* A CHECK that differs now stops the start with :class:`StoreTableNotAsBuilt`, naming both texts; the
+    operator changes it by hand."""
+    live = _constraint_definition(conn, table, name)
+    if live is None:
+        conn.execute(f"ALTER TABLE {table} ADD CONSTRAINT {name} CHECK ({check})" + ("" if validate else " NOT VALID"))
+        return
+    wanted = _rendered_check(conn, table, check)
+    if _bare(live) != _bare(wanted):
+        raise StoreTableNotAsBuilt(
+            f"store table {table} holds {name} as {_bare(live)}; this version's is {_bare(wanted)}. dbabrain does "
+            f"not drop a constraint itself - drop {name} by hand, or run `python -m dbabrain.db.cli "
+            f"widen-catalog-check --name {name}` (it shows both; --apply drops and adds it in one transaction), "
+            "then start again: the start adds this version's")
+
+
+def _hold_widened(conn: Any, table: str, column: str, allowed: tuple[str, ...], *, first: str) -> None:
+    # The backend's own name for the column CHECK of version 1: a table still holding it is refused.
+    if _constraint_definition(conn, table, f"{table}_{column}_check") is not None:
+        raise StoreTableNotAsBuilt(
+            f"store table {table} still holds the column CHECK {table}_{column}_check of {first} "
+            f"(its list cannot grow); dbabrain does not drop a constraint itself - drop it by hand, or run "
+            f"`python -m dbabrain.db.cli widen-catalog-check --name {table}_{column}_check` (--apply drops it "
+            f"and adds ck_{table}_{column} in one transaction), then start again: the start adds "
+            f"ck_{table}_{column} with this version's list")
+    _hold_named_check(conn, table, f"ck_{table}_{column}", I.check_list(column, allowed), validate=True)
+
+
+def hold_store_checks(conn: Any) -> None:
+    """The store's own list CHECKs (:data:`~dbabrain.db.store_schema.STORE_WIDENED_CHECKS`) on a PostgreSQL store whose
+    tables are made: each added where missing, compared where present, never dropped (2.3) - the start stops with
+    :class:`StoreTableNotAsBuilt` naming ``widen-catalog-check`` instead (2.6.0.3)."""
+    for table, column, allowed in STORE_WIDENED_CHECKS:
+        _hold_widened(conn, table, column, allowed, first="the store before schema 12")
+
+
+def catalog_checks() -> dict[str, tuple[str, str, bool]]:
+    """Every CHECK the catalog declares by a name of its own: ``name -> (table, check, validate)``."""
+    named = {f"ck_{table}_{column}": (table, I.check_list(column, allowed), True)
+             for table, column, allowed in widened_rules()}
+    named.update({name: (table, check, validate) for table, name, check, validate in ADDED_CONSTRAINTS})
+    return named
+
+
+def table_of_rule(name: str) -> str:
+    """The table a catalog rule is on: one of :func:`catalog_checks`, a column CHECK of version 1, or a relaxed NOT NULL."""
+    version_one = {f"{table}_{column}_check": table for table, column, _allowed in widened_rules()}
+    if name in version_one:
+        return version_one[name]
+    return relaxed_names()[name][0] if name in relaxed_names() else catalog_checks()[name][0]
+
+
+def holds_rule(conn: Any, table: str, name: str) -> bool:
+    """Whether the store's ``table`` holds the rule ``name`` now - a relaxed NOT NULL is read on its column."""
+    if name in relaxed_names():
+        return _is_nullable(conn, table, relaxed_names()[name][1]) is False
+    return _constraint_definition(conn, table, name) is not None
+
+
+def check_change_plan(conn: Any, name: str) -> dict[str, Any]:
+    """What ``db.cli widen-catalog-check --name NAME`` changes on a PostgreSQL catalog - read only (2.3, audit F6).
+
+    ``name`` is the constraint the start named when it refused: one of this version's named CHECKs
+    (:func:`catalog_checks`) that says something else, or a column CHECK of catalog version 1
+    (``<table>_<column>_check``), whose list could not grow. The answer names the table, every constraint that
+    would be dropped with its text as the store holds it, and the CHECK added as this version writes it - the
+    start's own comparison (:func:`_rendered_check`), so what the command calls the same the start does too.
+    Raises ``ValueError`` for a name the catalog does not declare: the command changes only those.
+
+    ``<table>_<column>_not_null`` of :data:`RELAXED_COLUMNS` (21) names a NOT NULL this version no longer holds: its
+    plan drops it (``ALTER COLUMN ... DROP NOT NULL``) and adds nothing - a looser rule every row already meets."""
+    relaxed = relaxed_names()
+    if name in relaxed:
+        table, column = relaxed[name]
+        nullable = _is_nullable(conn, table, column)
+        if nullable is None:
+            raise ValueError(f"{name}: the store has no column {table}.{column}")
+        return {"table": table, "constraint": name, "catalog_constraint": name,
+                "drops": [] if nullable else [{"constraint": name, "definition": f"{column} NOT NULL"}],
+                "add": None, "state": "as this version writes it" if nullable else "differs"}
+    version_one = {f"{table}_{column}_check": f"ck_{table}_{column}" for table, column, _allowed in widened_rules()}
+    declared = catalog_checks()
+    named = version_one.get(name, name)
+    if named not in declared:
+        raise ValueError(f"{name} is not a CHECK of the backup catalog - widen-catalog-check changes only "
+                         f"{', '.join(sorted(declared))}, their catalog version 1 column CHECKs "
+                         f"({', '.join(sorted(version_one))}) and the NOT NULLs {', '.join(sorted(relaxed))}")
+    table, check, validate = declared[named]
+    wanted = _bare(_rendered_check(conn, table, check))
+    drops = []
+    if named != name:
+        old = _constraint_definition(conn, table, name)
+        if old is not None:
+            drops.append({"constraint": name, "definition": _bare(old)})
+    live = _constraint_definition(conn, table, named)
+    same = live is not None and _bare(live) == wanted
+    if live is not None and not same:
+        drops.append({"constraint": named, "definition": _bare(live)})
+    add = None if same else {"constraint": named, "definition": wanted, "not_valid": not validate}
+    return {"table": table, "constraint": name, "catalog_constraint": named, "drops": drops, "add": add,
+            "state": "as this version writes it" if not drops and add is None
+            else ("missing - the start adds it" if not drops else "differs")}
+
+
+def change_check(conn: Any, change: dict[str, Any]) -> dict[str, Any]:
+    """Run :func:`check_change_plan`'s answer: every drop and the add in ONE transaction, then read it back.
+
+    A row the new CHECK refuses fails the ADD (a validated CHECK reads every row), and the whole change is rolled
+    back - the table keeps the constraint it had. The catalog's own name is never dropped without this version's
+    being added in the same commit, so the table is never without its rule."""
+    table, add = change["table"], change["add"]
+    relaxed = relaxed_names()
+    try:
+        for drop in change["drops"]:
+            if drop["constraint"] in relaxed:
+                # A NOT NULL is no constraint by name before PostgreSQL 18: it is dropped on its column.
+                conn.execute(f"ALTER TABLE {table} ALTER COLUMN {relaxed[drop['constraint']][1]} DROP NOT NULL")
+                continue
+            conn.execute(f"ALTER TABLE {table} DROP CONSTRAINT {drop['constraint']}")
+        if add is not None:
+            declared = catalog_checks()[add["constraint"]]
+            conn.execute(f"ALTER TABLE {table} ADD CONSTRAINT {add['constraint']} CHECK ({declared[1]})"
+                         + (" NOT VALID" if add["not_valid"] else ""))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    if change["catalog_constraint"] in relaxed:
+        column = relaxed[change["catalog_constraint"]][1]
+        nullable = _is_nullable(conn, table, column)
+        return {**change, "applied": True, "after": None if nullable else f"{column} NOT NULL"}
+    after = _constraint_definition(conn, table, change["catalog_constraint"])
+    return {**change, "applied": True, "after": None if after is None else _bare(after)}
 
 
 def _migrate(conn: Any, backend: str) -> None:
@@ -672,7 +1167,11 @@ def _migrate(conn: Any, backend: str) -> None:
 
     ``CREATE TABLE IF NOT EXISTS`` leaves an existing table as it is, so what a later version adds
     to one is added here, and only what is missing - run twice, it changes nothing. Version 2: the
-    offload columns, the widened list CHECKs, the added constraints, the offload index.
+    offload columns, the widened list CHECKs, the added constraints, the offload index. A named
+    CHECK is added where it is missing and compared where it is present - never dropped (2.3): a
+    table still holding version 1's column CHECK, or a CHECK that says something else, stops the
+    start with :class:`StoreTableNotAsBuilt`. So does a column this version takes NULL in that the store still holds
+    NOT NULL (:data:`RELAXED_COLUMNS`, 21): the operator relaxes it with ``widen-catalog-check``.
 
     **PostgreSQL gets all of it** - the live store (the worker's, 2.87.51 onward) has version 1.
     **SQLite gets the columns only**: it cannot add or drop a table constraint without rebuilding the
@@ -686,16 +1185,16 @@ def _migrate(conn: Any, backend: str) -> None:
         for table, name, sql in RUN_COLUMNS:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {sql}")
         for table, column, allowed in WIDENED_CHECKS:
-            # The backend's own name for the column CHECK of version 1, then ours with today's list.
-            conn.execute(f"ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {table}_{column}_check")
-            conn.execute(f"ALTER TABLE {table} DROP CONSTRAINT IF EXISTS ck_{table}_{column}")
-            conn.execute(f"ALTER TABLE {table} ADD CONSTRAINT ck_{table}_{column} "
-                         f"CHECK ({I.check_list(column, allowed)})")
+            _hold_widened(conn, table, column, allowed, first="catalog version 1")
         for table, name, check, validate in ADDED_CONSTRAINTS:
-            # Dropped and added again, so a rule whose text changed between versions is today's.
-            conn.execute(f"ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {name}")
-            conn.execute(f"ALTER TABLE {table} ADD CONSTRAINT {name} CHECK ({check})"
-                         + ("" if validate else " NOT VALID"))
+            _hold_named_check(conn, table, name, check, validate=validate)
+        for name, (table, column) in relaxed_names().items():
+            if _is_nullable(conn, table, column) is False:
+                raise StoreTableNotAsBuilt(
+                    f"store table {table} still holds {column} NOT NULL (catalog schema {CATALOG_SCHEMA_VERSION} "
+                    f"takes NULL there); dbabrain does not change a stored rule itself - run `python -m "
+                    f"dbabrain.db.cli widen-catalog-check --name {name}` (it shows it; --apply drops the NOT NULL), "
+                    "then start again")
     else:
         present = {str(row["name"]) for row in conn.execute("PRAGMA table_info(backup_files)").fetchall()}
         for name, sql in OFFLOAD_COLUMNS:
@@ -706,18 +1205,15 @@ def _migrate(conn: Any, backend: str) -> None:
             if columns and name not in columns:      # no columns: the table is not there to widen
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {sql}")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_backup_files_offload ON backup_files (offload_state, backup_id)")
-
-
-#: The fields of a backup file row that never change after it is written - what its row_hash covers
-#: (1.224, the plan of 2026-10-29, A3.7). The state, the checks and the offload move afterwards and
-#: are not in it: they are the record of what happened later, not of what the backup wrote.
-CHAIN_FIELDS = ("backup_id", "server_id", "database_name", "engine", "file_name", "file_type", "file_path",
-                "size_bytes", "checksum_after_backup", "backup_started_at", "backup_ended_at", "baseline")
+    conn.execute(_LATE_GAP_BACKFILL[backend_mod.POSTGRESQL_BACKEND if backend == backend_mod.POSTGRESQL_BACKEND
+                                    else "sqlite"])
 
 
 def _as_written(row: dict[str, Any], first_values: dict[str, Any]) -> dict[str, Any]:
-    """The row with each corrected column put back to the value it was written with (G-25)."""
-    return {**row, **first_values} if first_values else row
+    """The row with each corrected column put back to the value it was written with (G-25) - and a first
+    checksum a later pass took (1.621) put back to the NULL its run wrote: recorded, not hidden."""
+    written = {**row, **first_values} if first_values else row
+    return {**written, "checksum_after_backup": None} if row.get("checksum_taken_late_at") else written
 
 
 def _first_values(conn: Any, file_ids: list[int] | None = None) -> dict[int, dict[str, Any]]:
@@ -741,9 +1237,10 @@ def row_hash(values: dict[str, Any], previous: str | None) -> str:
     return hashlib.sha256(json.dumps([previous or "", fields], sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def _insert_chained(conn: Any, values: dict[str, Any]) -> int:
+def _insert_chained(conn: Any, values: dict[str, Any], signer: data_signing.Signer) -> int:
     """Insert a backup file row and chain it: its row_hash is taken over the row AS STORED - read back,
-    the store's own defaults included - and the newest hashed row of the same entry before it."""
+    the store's own defaults included - and the newest hashed row of the same entry before it. Then signed with the
+    node's data key over the same row and its hash (2.4.0.1), in the same transaction."""
     file_id = _insert(conn, "backup_files", values)
     stored = conn.execute(f"SELECT backup_id, {', '.join(CHAIN_FIELDS)} FROM backup_files WHERE file_id = ?",
                           (int(file_id),)).fetchone()
@@ -752,6 +1249,7 @@ def _insert_chained(conn: Any, values: dict[str, Any]) -> int:
         "ORDER BY file_id DESC LIMIT 1", (stored["backup_id"], int(file_id))).fetchone()
     conn.execute("UPDATE backup_files SET row_hash = ? WHERE file_id = ?",
                  (row_hash(dict(stored), previous["row_hash"] if previous is not None else None), int(file_id)))
+    data_signing.sign_row(conn, signer, "backup_file", "backup_files", "file_id", int(file_id))
     return file_id
 
 
@@ -866,7 +1364,7 @@ _COLUMNS = {
     "backup_runs": ("backup_id", "job_run_id", "server_id", "engine", "level", "node_host",
                     "app_version", "started_at", "ended_at", "status", "files_count", "bytes_total",
                     "engine_verify", "engine_verify_text", "error_text", "retention_json",
-                    "pitr_reach_seconds", "rman_chain_json"),
+                    "pitr_reach_seconds", "rman_chain_json", "redo_threads_json"),
     "backup_files": ("backup_run_id", "backup_id", "job_run_id", "server_id", "database_name", "engine",
                      "file_name", "file_type", "file_path", "file_folder", "host_path", "container_name",
                      "backup_started_at",
@@ -875,7 +1373,9 @@ _COLUMNS = {
                      "chain_parent_file_id", "chain_position", "engine_meta_json", "encrypted",
                      "cert_thumbprint", "verdict", "state", "on_disk", "checksum_matches",
                      "checksum_last_check", "last_checked_at",
-                     "last_check_result", "baseline", "pruned_by", *I.AV_SCAN_COLUMNS,
+                     "last_check_result", "baseline", "pruned_by", "checksum_taken_late_at", "checksum_late_gap_seconds",
+                     "damaged_at", "damaged_why",
+                     *I.AV_SCAN_COLUMNS,
                      *(name for name, _sql in OFFLOAD_COLUMNS), *chain_coordinates.COLUMNS),
     "backup_file_checks": ("file_id", "server_id", "database_name", "file_name", "file_type", "file_path",
                            "checked_at", "checked_by", "by_run_id", "location", "checksum_algo",
@@ -903,6 +1403,8 @@ _COLUMNS = {
                           "copy_started_at", "copy_ended_at", "verdict", *I.AV_SCAN_COLUMNS),
     "catalog_corrections": ("file_id", "column_name", "old_value", "new_value", "how", "tables_changed",
                             "reason", "corrected_by", "app_version", "corrected_at"),
+    "run_corrections": ("backup_run_id", "restore_run_id", "column_name", "old_value", "new_value", "proof",
+                        "tables_changed", "reason", "corrected_by", "app_version", "corrected_at"),
     "copy_attempts": ("run_file_id", "attempt_no", "source_server_id", "target_server_id", "file_name",
                       "file_type", "source_path", "target_path", "source_host_path", "target_host_path",
                       "started_at", "ended_at",
@@ -1013,6 +1515,86 @@ def _known(table: str, values: dict[str, Any]) -> dict[str, Any]:
     return values
 
 
+#: The clock of each run this process started through the catalog (2.2.0.13): ``(store, table, run id) ->
+#: RunClock``. A run is ended by the process that started it (the claim, 1.506), so its end is read off the
+#: monotonic mark taken with its start - never a second reading of the wall clock. Per process, as the schema's
+#: readiness is (``backend._SCHEMA_READY``): a mark of another process means nothing here.
+_RUN_CLOCKS: dict[tuple[str, str, int], run_clock.RunClock] = {}
+
+
+def _hold_order(conn: Any, table: str, key: str, run_id: int, ended_at: Any) -> None:
+    """Refuse an end before the run's own start, as the row holds it - before it reaches the store (2.2.0.13)."""
+    row = conn.execute(f"SELECT started_at FROM {table} WHERE {key} = ?", (int(run_id),)).fetchone()
+    if row is None:
+        raise BackupCatalogError(f"no {table} row has {key} {run_id}.")
+    if run_clock.ended_before_started(row["started_at"], ended_at):
+        raise BackupCatalogError(run_clock.refused_end(table, key, run_id, row["started_at"], ended_at))
+
+
+def _has_table(conn: Any, backend: str, table: str) -> bool:
+    """Whether the store holds ``table`` - the run log beside the catalog may not be there (a catalog of its own)."""
+    if backend == backend_mod.POSTGRESQL_BACKEND:
+        sql = ("SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?")
+    else:
+        sql = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
+    return conn.execute(sql, (table,)).fetchone() is not None
+
+
+def _proven_done(conn: Any, row: dict[str, Any], *, run_id: int, value: str) -> tuple[str, str]:
+    """``(was, proof)`` for a restore run's ``phase`` corrected to ``done`` (2.2.0.11) - or :class:`BackupCatalogError`
+    naming what the store says failed. Read from what the store holds of the run's steps: the run row (its end, the
+    check's databases), its chain (``restore_chain_files``), its copied files (``restore_run_files``), and its error,
+    which must be a declaration refusal whose every field the reference declares now - the refusal fixed since, and
+    nothing else."""
+    def refuse(why: str) -> BackupCatalogError:
+        return BackupCatalogError(f"restore_runs {run_id}: {why}. Nothing was written.")
+
+    if value != RUN_PHASE_CORRECTED_TO:
+        raise refuse(f"a restore run's phase is corrected only to {RUN_PHASE_CORRECTED_TO}; got {value!r}")
+    if row["action"] != I.ACTION_RESTORE:
+        raise refuse(f"it is a {row['action']} run - only a restore is corrected to {RUN_PHASE_CORRECTED_TO}")
+    if row["phase"] != "error":
+        raise refuse(f"its phase is {row['phase']} - only a run that says error is corrected")
+    if row["ended_at"] is None:
+        raise refuse("it has no end - an open run is closed by its own process or the sweep, not corrected")
+    ok, failed = row["databases_ok"], row["databases_failed"]
+    if ok is None or failed is None or int(ok) < 1 or int(failed) != 0:
+        raise refuse(f"its check says databases_ok {ok}, databases_failed {failed} - a run whose every database "
+                     "was checked ok, and none failed, is what is corrected")
+    chain = {str(r["result"]): int(r["n"]) for r in conn.execute(
+        "SELECT result, COUNT(*) AS n FROM restore_chain_files WHERE restore_run_id = ? GROUP BY result",
+        (int(run_id),)).fetchall()}
+    unfinished = {result: n for result, n in chain.items() if result not in ("applied", "skipped")}
+    if not chain or unfinished:
+        raise refuse("its chain holds " + (", ".join(f"{n} {result}" for result, n in sorted(unfinished.items()))
+                                           if chain else "no file") + " - every file applied or passed over is a "
+                     "restore whose steps finished")
+    files = {str(r["verdict"]): int(r["n"]) for r in conn.execute(
+        "SELECT verdict, COUNT(*) AS n FROM restore_run_files WHERE restore_run_id = ? GROUP BY verdict",
+        (int(run_id),)).fetchall()}
+    unproven = {verdict: n for verdict, n in files.items() if verdict not in I.PROVEN_VERDICTS}
+    if unproven:
+        raise refuse("its copied files hold " + ", ".join(f"{n} {verdict}" for verdict, n in sorted(unproven.items()))
+                     + " - every copy proven is a restore whose steps finished")
+    error = str(row["error_text"] or "")
+    said = model_rules.refusal_said(error)
+    if said is None:
+        raise refuse(f"its error is not a declaration refusal - a run that failed is not corrected: {error[:300]!r}")
+    if said["object"] not in models.MODELS:
+        raise refuse(f"its error names {said['object']}, which the reference does not declare")
+    still = [f["field"] for f in said["findings"]
+             if f["detail"] != model_rules.UNDECLARED or not model_rules.declares(said["object"], f["field"])]
+    if still:
+        raise refuse(f"its error is a refusal of {said['object']} the reference still makes - {', '.join(still)} - "
+                     "a run that failed is not corrected")
+    fields = ", ".join(f["field"] for f in said["findings"])
+    proof = (f"ended {run_clock.moment_text(row['ended_at'])}; databases_ok {ok}, databases_failed 0; chain "
+             f"{', '.join(f'{n} {result}' for result, n in sorted(chain.items()))}; copied files "
+             f"{', '.join(f'{n} {verdict}' for verdict, n in sorted(files.items())) or 'none'}; its error refused "
+             f"{said['object']} for {fields}, which the reference declares now")
+    return str(row["phase"]), proof
+
+
 
 def retention_rows(conn: Any, *, server_id: str = "") -> list[dict[str, Any]]:
     """Each backup entry's retention and point-in-time reach as its newest run recorded it (1.233),
@@ -1026,6 +1608,65 @@ def retention_rows(conn: Any, *, server_id: str = "") -> list[dict[str, Any]]:
         "WHERE r2.backup_id = r.backup_id AND r2.retention_json IS NOT NULL) "
         "ORDER BY r.server_id, r.backup_id", params).fetchall()]
 
+def held_backup_reads(conn: Any, *, server_id: str, levels: list[str] | None, statuses: list[str],
+                      reads: int, newer_than: str) -> list[dict[str, Any]]:
+    """The backups of one server the estate still holds, newest first - what a metric's ``store_reads``
+    with ``source: backup_catalog`` hands its collector (2.2.0, ORD 559), on an open connection.
+
+    A backup collector reads the server's own disk or msdb, so once an offload moved a FULL to the repository
+    and deleted it at its source, POSTGRES_BACKUP_LAST_RESULT said "no FULL backup on record" over a FULL done
+    and verified three days before (2026-12-16). The catalog is dbabrain's own record of the backups it took:
+    a run counts when it started at ``newer_than`` or later, ended in one of ``statuses`` at a ``level`` of
+    ``levels`` (``None``: every level), and still has a file on its server (``present``) or a copy verified
+    on the repository. The newest ``reads`` of each (database, level), each with the file types it wrote -
+    a level groups what the policy judges, and an Oracle ``full`` may be an ``exp`` dump. Read through
+    ``ix_backup_runs_server`` and ``ix_backup_files_run``. Moments are UTC text.
+    """
+    wanted = sorted({str(status).strip().upper() for status in statuses if str(status).strip()})
+    if not server_id or reads < 1 or not wanted:
+        return []
+    clauses = ["r.server_id = ?", "r.started_at >= ?", "r.ended_at IS NOT NULL", "r.level IS NOT NULL",
+               f"upper(r.status) IN ({', '.join('?' for _ in wanted)})",
+               "(f.state = 'present' OR f.offload_state = 'verified')"]
+    params: list[Any] = [server_id, newer_than, *wanted]
+    if levels is not None:
+        names = sorted({str(level).strip().lower() for level in levels if str(level).strip()})
+        if not names:
+            return []
+        clauses.append(f"r.level IN ({', '.join('?' for _ in names)})")
+        params.extend(names)
+    rows = conn.execute(
+        "SELECT r.backup_run_id, r.backup_id, r.level, r.started_at, r.ended_at, f.database_name, f.file_type "
+        "FROM backup_runs r JOIN backup_files f ON f.backup_run_id = r.backup_run_id "
+        f"WHERE {' AND '.join(clauses)} "
+        "GROUP BY r.backup_run_id, r.backup_id, r.level, r.started_at, r.ended_at, f.database_name, f.file_type "
+        "ORDER BY r.ended_at DESC, r.backup_run_id DESC", tuple(params)).fetchall()
+    found: dict[tuple[str, str, int], dict[str, Any]] = {}
+    kept: dict[tuple[str, str], int] = {}
+    for row in rows:
+        database, level, run = str(row["database_name"]), str(row["level"]), int(row["backup_run_id"])
+        entry = found.get((database, level, run))
+        if entry is None:
+            if kept.get((database, level), 0) >= reads:
+                continue
+            kept[(database, level)] = kept.get((database, level), 0) + 1
+            entry = found[(database, level, run)] = {
+                "backup_run_id": run, "backup_id": str(row["backup_id"]), "database_name": database,
+                "level": level, "file_types": [],
+                "started_at": _utc_text(row["started_at"]), "ended_at": _utc_text(row["ended_at"])}
+        if str(row["file_type"]) not in entry["file_types"]:
+            entry["file_types"].append(str(row["file_type"]))
+    for entry in found.values():
+        entry["file_types"].sort()
+    return list(found.values())
+
+
+def _utc_text(value: Any) -> str | None:
+    """A stored moment as ``YYYY-MM-DDTHH:MM:SSZ`` - PostgreSQL answers a datetime, SQLite the text."""
+    moment = as_utc_datetime(value)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ") if moment is not None else None
+
+
 #: ``pruned_by`` of the newest base backup whose files a release deleted but its manifest - which the
 #: next incremental chains onto (offload_source_keeps_newest_chain false, 2026-11-11).
 #: A base backup's manifest recorded as its own row (1.386): ``<stamp>_<level>/backup_manifest``.
@@ -1036,6 +1677,12 @@ MANIFEST_KEPT = "offload: released but its backup_manifest, which the next incre
 #: A backup the estate still holds: on its server, or its copy verified on the repository.
 _HELD = "(state = 'present' OR offload_state = 'verified')"
 
+def _app_version() -> str:
+    import dbabrain
+
+    return str(dbabrain.__version__)
+
+
 class BackupCatalogStore:
     """The six catalog tables (SQLite or PostgreSQL, per the store declaration).
 
@@ -1045,9 +1692,15 @@ class BackupCatalogStore:
     """
 
     def __init__(self, source: "str | Path | StoreTarget | StoreConfig", *,
-                 key: str | None = None, password: str | None = None) -> None:
+                 key: str | None = None, password: str | None = None,
+                 signer: data_signing.Signer | None = None) -> None:
         self.target = StoreTarget.coerce(source, key=key, password=password)
         self.sqlite_path = self.target.sqlite_path
+        #: The node's data key that signs what this catalog writes (2.4.0.1) - opened from the node's store at the
+        #: first signed write when not given (``db.data_signing.signer_here``).
+        self._signer_given = signer
+        #: What the start's load of the step lists' seed did, when this process built the schema (2.2.0.5).
+        self.seed_load: dict[str, Any] | None = None
 
     @classmethod
     def from_config(cls, config, *, key: str | None = None,
@@ -1058,14 +1711,23 @@ class BackupCatalogStore:
     def backend(self) -> str:
         return self.target.store.backend
 
+    def signer(self) -> data_signing.Signer:
+        """The signer of this catalog's facts - :class:`dbabrain.db.data_signing.NoDataKey` by name when the node has
+        no data key: asked before a signed write opens its transaction, so nothing is written then."""
+        return self._signer_given if self._signer_given is not None else data_signing.signer_here()
+
     def connect(self):
         return self.target.connect()
 
     def initialize(self, *, force: bool = False) -> None:
         if not force and backend_mod.schema_is_ready("BackupCatalogStore", self.target):
             return
+        # The step lists' seed is read before anything is built: a seed that breaks its model stops the start by
+        # name with the store unchanged (2.2.0.5).
+        seed = FS.read_seed()
         if not force and backend_mod.remote_schema_is_current(
-                self.target, "BackupCatalogStore", CATALOG_SCHEMA_VERSION):
+                self.target, "BackupCatalogStore", CATALOG_SCHEMA_VERSION) and backend_mod.remote_schema_is_current(
+                self.target, FS.SEED_OWNER, int(seed["revision"])):
             backend_mod.mark_schema_ready("BackupCatalogStore", self.target)
             return
         self.target.prepare()
@@ -1077,29 +1739,71 @@ class BackupCatalogStore:
             # A key not had in its lock wait leaves the version where it was: the next process tries again.
             if self.target.is_sqlite or store_keys.hold_foreign_keys(conn, store_keys.CATALOG_TABLES):
                 backend_mod.record_schema_version(conn, "BackupCatalogStore", CATALOG_SCHEMA_VERSION)
+            # A new version's list is followed (the operator, 2026-12-17); one the store holds is left alone.
+            self.seed_load = FS.hold_seed(conn, seed, app_version=_app_version())
+            backend_mod.record_schema_version(conn, FS.SEED_OWNER, int(seed["revision"]))
         backend_mod.mark_schema_ready("BackupCatalogStore", self.target)
 
     # ------------------------------------------------------------------ #
     # Backup side
     # ------------------------------------------------------------------ #
-    def start_backup_run(self, **values: Any) -> int:
-        values = _known("backup_runs", {"started_at": utc_now_text(), **values})
+    def _started(self, values: dict[str, Any], clock: run_clock.RunClock | None) -> run_clock.RunClock | None:
+        """The run's start: its clock's - one this store takes now when the caller names no start - or the
+        ``started_at`` the caller gives, whose end is then the caller's to give. Both at once is two starts."""
+        if clock is not None and "started_at" in values:
+            raise BackupCatalogError("a run starts once: give its clock or its started_at, not both.")
+        if clock is None and "started_at" not in values:
+            clock = run_clock.RunClock.start()
+        if clock is not None:
+            values["started_at"] = clock.started_at
+        return clock
+
+    def _hold_clock(self, table: str, run_id: int, clock: run_clock.RunClock | None) -> None:
+        if clock is not None:
+            _RUN_CLOCKS[(self.target.describe(), table, int(run_id))] = clock
+
+    def _run_end(self, conn: Any, table: str, key: str, run_id: int) -> str:
+        """The end of a run this process started: its start plus its length on the monotonic clock (2.2.0.13).
+        Refused by name for a run this process holds no clock of - its end was not measured here - or a clock
+        whose start is not the row's (another run that reused the id in a store made again)."""
+        clock = _RUN_CLOCKS.get((self.target.describe(), table, int(run_id)))
+        row = conn.execute(f"SELECT started_at FROM {table} WHERE {key} = ?", (int(run_id),)).fetchone()
+        if row is None:
+            raise BackupCatalogError(f"no {table} row has {key} {run_id}.")
+        if clock is None or run_clock.moment_text(clock.started_at) != run_clock.moment_text(row["started_at"]):
+            raise BackupCatalogError(
+                f"{table} {key} {run_id}: this process did not start it, so its length was not measured here - its "
+                "end is its start plus that length (lib.run_clock), and is given by the process that ran it. "
+                "Nothing was written.")
+        return clock.ended_at()
+
+    def start_backup_run(self, *, clock: run_clock.RunClock | None = None, **values: Any) -> int:
+        values = _known("backup_runs", values)
+        clock = self._started(values, clock)
         _require(values, "backup_id", "server_id", "engine")
         _one_of(values, "engine", I.ENGINES)
         _one_of(values, "level", I.BACKUP_LEVELS)
         self.initialize()
         with self.connect() as conn:
-            return _insert(conn, "backup_runs", values)
+            backup_run_id = _insert(conn, "backup_runs", values)
+        self._hold_clock("backup_runs", backup_run_id, clock)
+        return backup_run_id
 
     def finish_backup_run(self, backup_run_id: int, *, status: str, **values: Any) -> None:
+        """Close a run: ``ended_at`` the caller's, or - named none - the clock this process started it with
+        (:meth:`_run_end`). An end before the run's start is refused by name, never stored (2.2.0.13)."""
         _one_of({"status": status}, "status", I.BACKUP_RUN_STATUSES)
-        values = _known("backup_runs", {"ended_at": utc_now_text(), "status": status, **values})
+        values = _known("backup_runs", {"status": status, **values})
         _one_of(values, "engine_verify", I.ENGINE_VERIFY_RESULTS)
         self.initialize()
         with self.connect() as conn:
+            if "ended_at" not in values:
+                values["ended_at"] = self._run_end(conn, "backup_runs", "backup_run_id", int(backup_run_id))
+            _hold_order(conn, "backup_runs", "backup_run_id", int(backup_run_id), values["ended_at"])
             _update(conn, "backup_runs", "backup_run_id", int(backup_run_id), values)
 
-    def record_backup(self, *, run: dict[str, Any], files: list[dict[str, Any]]) -> int:
+    def record_backup(self, *, run: dict[str, Any], files: list[dict[str, Any]],
+                      backup_run_id: int | None = None) -> int:
         """A finished backup run and every file it wrote, in one transaction.
 
         Written at the end because the files are known only then - the script prints them as its
@@ -1109,21 +1813,39 @@ class BackupCatalogStore:
         full **whatever its state** (1.345): the link asked for one still ``present``, and a full
         released to the repository is ``pruned`` on its server - so every file written after the
         release was linked to an older full left there, or to none (found on the estate, 2026-11-12).
+
+        ``backup_run_id``: the run step 0 opened ``RUNNING`` for its steps (2.5.0, item 2.2.0.5) - written whole now,
+        with its files; one that is not this entry's open run is refused by name.
         """
         run = _known("backup_runs", dict(run))
         _require(run, "backup_id", "server_id", "engine", "started_at", "status")
         _one_of(run, "engine", I.ENGINES)
         _one_of(run, "level", I.BACKUP_LEVELS)
         _one_of(run, "status", I.BACKUP_RUN_STATUSES)
+        # Before anything is written (2.2.0.13): runs 25517 and 1378 were stored ending before they started.
+        if run_clock.ended_before_started(run["started_at"], run.get("ended_at")):
+            raise BackupCatalogError(run_clock.refused_end("backup_runs", "backup_id", run["backup_id"],
+                                                           run["started_at"], run["ended_at"]))
         rows = [_known("backup_files", dict(item)) for item in files]
         for item in rows:
             _require(item, "server_id", "engine", "file_name", "file_type", "file_path", "verdict")
             _one_of(item, "file_type", I.FILE_TYPES)
             _one_of(item, "verdict", I.BACKUP_FILE_VERDICTS)
         full_types = tuple(t for t, level in I.LEVEL_OF_FILE_TYPE.items() if level == "full")
+        signer = self.signer()
         self.initialize()
         with self.connect() as conn:
-            backup_run_id = _insert(conn, "backup_runs", run)
+            if backup_run_id is None:
+                backup_run_id = _insert(conn, "backup_runs", run)
+            else:
+                held = conn.execute("SELECT backup_id, status, started_at FROM backup_runs WHERE backup_run_id = ?",
+                                    (int(backup_run_id),)).fetchone()
+                if (held is None or str(held["status"]) != "RUNNING" or held["backup_id"] != run["backup_id"]
+                        or run_clock.moment_text(held["started_at"]) != run_clock.moment_text(run["started_at"])):
+                    raise BackupCatalogError(f"backup run {backup_run_id} is not the open run of {run['backup_id']} "
+                                             f"started {run['started_at']} - nothing was written.")
+                _update(conn, "backup_runs", "backup_run_id", int(backup_run_id),
+                        {key: value for key, value in run.items() if key != "started_at"})
             for item in rows:
                 item["backup_run_id"] = backup_run_id
                 if (I.LEVEL_OF_FILE_TYPE.get(item["file_type"]) in ("diff", "log")
@@ -1136,7 +1858,7 @@ class BackupCatalogStore:
                         (item["server_id"], item.get("database_name") or "", *full_types)).fetchone()
                     if parent is not None:
                         item["chain_parent_file_id"] = int(parent["file_id"])
-                _insert_chained(conn, item)
+                _insert_chained(conn, item, signer)
             return backup_run_id
 
     def verify_row_chain(self, *, backup_id: str = "") -> dict[str, Any]:
@@ -1148,7 +1870,7 @@ class BackupCatalogStore:
         clause, params = ("WHERE backup_id = ?", (backup_id,)) if backup_id else ("", ())
         with self.connect() as conn:
             rows = [dict(r) for r in conn.execute(
-                f"SELECT file_id, row_hash, {', '.join(CHAIN_FIELDS)} FROM backup_files {clause} "
+                f"SELECT file_id, row_hash, checksum_taken_late_at, {', '.join(CHAIN_FIELDS)} FROM backup_files {clause} "
                 "ORDER BY backup_id, file_id", params).fetchall()]
             # A corrected column is hashed as it was written (G-25): the correction is recorded, not hidden.
             written = _first_values(conn)
@@ -1178,8 +1900,292 @@ class BackupCatalogStore:
             previous[entry] = row["row_hash"]
             state["chained"] += 1
         broken = [e for e in entries.values() if e["broken_at"] is not None]
-        return {"entries": sorted(entries.values(), key=lambda e: e["backup_id"]), "broken": len(broken)}
+        # And each entry's rows held to the node's data key (2.4.0.1): one command says both (R43). A node that
+        # holds no key still has its chain judged; why the signatures were not read is said instead.
+        unread = ""
+        try:
+            verdicts = self.file_verdicts([int(r["file_id"]) for r in rows])
+        except data_signing.NoDataKey as exc:
+            verdicts, unread = {}, str(exc)
+        for state in entries.values():
+            state["signatures"] = None if unread else {verdict: 0 for verdict in data_signing.ds.VERDICTS}
+        for row in rows if not unread else ():
+            verdict = verdicts.get(int(row["file_id"]))
+            if verdict is not None:
+                entries[str(row["backup_id"] or "")]["signatures"][verdict.state] += 1
+        return {"entries": sorted(entries.values(), key=lambda e: e["backup_id"]), "broken": len(broken),
+                "signatures_unread": unread or None}
 
+    # ----------------------------------------------------------------------------------------------------------- #
+    # The rows written before the catalog signed (2.4.0.1, phase 2.4)
+    # ----------------------------------------------------------------------------------------------------------- #
+    def signing_run(self) -> dict[str, Any] | None:
+        """The one run that signed the rows written before signing, or None while none has (``data_signing_runs``)."""
+        self.initialize()
+        with self.connect() as conn:
+            row = conn.execute("SELECT signing_run_id, dkid, started_at, ended_at, by_whom, counts_json "
+                               "FROM data_signing_runs").fetchone()
+        return dict(row) if row is not None else None
+
+    def signing_refusals(self, table: str) -> dict[int, str]:
+        """``{row_id: why}`` - the rows of ``table`` the signing of the rows written before refused: refused for ever
+        (the operator, 2026-12-18, Q3), whatever signature they carry later."""
+        self.initialize()
+        with self.connect() as conn:
+            return {int(r["row_id"]): str(r["why"]) for r in conn.execute(
+                "SELECT row_id, why FROM data_signing_refusals WHERE table_name = ?", (table,)).fetchall()}
+
+    def file_verdicts(self, file_ids: Iterable[int], *, signer: data_signing.Signer | None = None,
+                      repository: bool = False, read_from: dict[int, str] | None = None) -> dict[int, Any]:
+        """``{file_id: lib.data_signature.Verdict}`` - each file's signed facts as a restore, a prune or a release acts
+        on them (2.4.0.1, phase 2.5): its row as written and its hash, its late checksum when it was hashed late, where
+        its repository copy is (``repository``: the copy is what is read; ``read_from``: ``{file_id: server_id}`` the
+        file is read from - its copy's where that server is its repository), and each correction of it. The first fact
+        that does not verify is the file's verdict; a row the signing of the rows written before refused says so first
+        (``refused_at_migration``), whatever it carries now. A file the catalog does not hold is absent."""
+        ids = sorted({int(i) for i in file_ids})
+        if not ids:
+            return {}
+        signer = signer or self.signer()
+        refused = self.signing_refusals("backup_files")
+        refused_corrections = self.signing_refusals("catalog_corrections")
+        columns = ", ".join(dict.fromkeys(("file_id", "row_hash", "checksum_taken_late_at", *CHAIN_FIELDS,
+                                           *data_signing.FIELDS["late_checksum"], *data_signing.FIELDS["offload"],
+                                           "row_sig", "late_sig", "offload_sig")))
+        rows: list[dict[str, Any]] = []
+        corrections: dict[int, list[dict[str, Any]]] = {}
+        written: dict[int, dict[str, Any]] = {}
+        with self.connect() as conn:
+            for start in range(0, len(ids), 500):
+                part = ids[start:start + 500]
+                marks = ", ".join("?" for _ in part)
+                rows += [dict(r) for r in conn.execute(
+                    f"SELECT {columns} FROM backup_files WHERE file_id IN ({marks})", tuple(part)).fetchall()]
+                written.update(_first_values(conn, part))
+                for r in conn.execute(f"SELECT {', '.join(data_signing.FIELDS['correction'])}, sig FROM "
+                                      f"catalog_corrections WHERE file_id IN ({marks}) ORDER BY correction_id",
+                                      tuple(part)).fetchall():
+                    corrections.setdefault(int(r["file_id"]), []).append(dict(r))
+        found: dict[int, Any] = {}
+        for row in rows:
+            file_id = int(row["file_id"])
+            verdict = signer.verdict("backup_file", data_signing.fields_of("backup_file", {
+                **_as_written(row, written.get(file_id, {})), "file_id": file_id, "row_hash": row["row_hash"]}),
+                row["row_sig"], refused.get(file_id, ""))
+            if verdict.ok and row.get("checksum_taken_late_at") is not None:
+                verdict = signer.verdict("late_checksum", data_signing.fields_of("late_checksum", row), row["late_sig"])
+            from_repository = repository or bool(read_from and row.get("offload_server_id")
+                                                 and read_from.get(file_id) == row["offload_server_id"])
+            if verdict.ok and from_repository:
+                verdict = signer.verdict("offload", data_signing.fields_of("offload", row), row["offload_sig"])
+            for correction in corrections.get(file_id, ()) if verdict.ok else ():
+                verdict = signer.verdict("correction", data_signing.fields_of("correction", correction),
+                                         correction["sig"], refused_corrections.get(int(correction["correction_id"]), ""))
+                if not verdict.ok:
+                    break
+            found[file_id] = verdict
+        return found
+
+    def plan_verdicts(self, restore_run_ids: Iterable[int], *,
+                      signer: data_signing.Signer | None = None) -> dict[int, Any]:
+        """``{restore_run_id: lib.data_signature.Verdict}`` - each run's planned chain held to its signature (2.4.0.1,
+        phase 2.5): a restore goes on from an unfinished run's plan only when this node signed it."""
+        ids = sorted({int(i) for i in restore_run_ids})
+        if not ids:
+            return {}
+        signer = signer or self.signer()
+        refused = self.signing_refusals("restore_runs")
+        found: dict[int, Any] = {}
+        with self.connect() as conn:
+            for run_id in ids:
+                row = conn.execute("SELECT plan_sig FROM restore_runs WHERE restore_run_id = ?", (run_id,)).fetchone()
+                if row is None:
+                    continue
+                chain = [dict(r) for r in conn.execute(
+                    f"SELECT {', '.join(data_signing.PLAN_FIELDS)} FROM restore_chain_files WHERE restore_run_id = ? "
+                    "ORDER BY position", (run_id,)).fetchall()]
+                found[run_id] = signer.verdict("restore_plan", data_signing.plan_fields(run_id, chain),
+                                               row["plan_sig"], refused.get(run_id, ""))
+        return found
+
+    @declared(answers="output_catalog_sign_existing")
+    def sign_existing(self, *, signer: data_signing.Signer, apply: bool, by: str,
+                      app_version: str = "") -> dict[str, Any]:
+        """Sign the rows written before the catalog signed - once per node, on the admin's word (2.4.0.1, phase 2.4).
+
+        The highest id of each signed table is read first: a row written later was signed by its writer and is not
+        touched. Each entry's backup files are walked as ``catalog-verify-chain`` walks them - a row whose hash holds
+        is signed; a row from before the chain began is signed **as found** and counted apart; a row whose hash does not
+        hold, and every row of its entry after it, is **refused** and named. Then each late checksum and repository
+        copy of a file not refused; each proven copy whose hashes prove it and whose file is not refused; each RMAN
+        chain that reads as one; each correction of a file not refused; each restore's plan none of whose files is
+        refused. A refused row stays refused: a restore names it, and its file is restorable with the engine's own
+        tools only (the operator, 2026-12-18, Q3).
+
+        The trust is stated plainly: what the catalog holds at the first key is signed on the admin's word, and this
+        run records how much - the answer and ``data_signing_runs`` carry every count. Without ``apply`` nothing is
+        written; a second applied run is refused naming the first."""
+        if not str(by or "").strip():
+            raise BackupCatalogError("by is required: the signing of the rows written before says who asked for it.")
+        self.initialize()
+        started = utc_now_text()
+        counts: dict[str, dict[str, int]] = {kind: {"signed": 0, "as_found": 0, "refused": 0, "already": 0}
+                                              for kind in data_signing.COLUMN_OF}
+        refusals: list[tuple[str, int, str]] = []
+        updates: list[tuple[str, str, str, str, int]] = []
+        with self.connect() as conn:
+            held = conn.execute("SELECT signing_run_id, started_at, by_whom FROM data_signing_runs").fetchone()
+            if held is not None:
+                raise BackupCatalogError(
+                    f"the rows written before signing were signed once already - signing run {held['signing_run_id']}"
+                    f" of {held['started_at']} by {held['by_whom']}. Nothing was written.")
+            snapshot = {table: int((conn.execute(f"SELECT MAX({column}) AS n FROM {table}").fetchone()["n"]) or 0)
+                        for table, column in (("backup_files", "file_id"), ("restore_run_files", "run_file_id"),
+                                              ("backup_runs", "backup_run_id"), ("catalog_corrections", "correction_id"),
+                                              ("restore_runs", "restore_run_id"))}
+            written = _first_values(conn)
+            refused_files: dict[int, str] = {}
+            file_columns = ", ".join(dict.fromkeys(("file_id", "row_hash", "checksum_taken_late_at", *CHAIN_FIELDS,
+                                                    *data_signing.FIELDS["late_checksum"],
+                                                    *data_signing.FIELDS["offload"], "row_sig", "late_sig",
+                                                    "offload_sig")))
+            entries = [r["backup_id"] for r in conn.execute(
+                "SELECT DISTINCT backup_id FROM backup_files WHERE file_id <= ?", (snapshot["backup_files"],)).fetchall()]
+
+            def sign(kind: str, fields: dict[str, str | None], row_id: int, id_column: str) -> None:
+                table, column = data_signing.COLUMN_OF[kind]
+                updates.append((table, column, id_column, signer.sign(kind, fields), int(row_id)))
+
+            def refuse(kind: str, table: str, row_id: int, why: str) -> None:
+                counts[kind]["refused"] += 1
+                refusals.append((table, int(row_id), why))
+
+            for entry in entries:
+                rows = [dict(r) for r in conn.execute(
+                    f"SELECT {file_columns} FROM backup_files WHERE backup_id IS NOT DISTINCT FROM ? AND file_id <= ? "
+                    "ORDER BY file_id", (entry, snapshot["backup_files"])).fetchall()]
+                previous: str | None = None
+                chained = False
+                broken = ""
+                for row in rows:
+                    file_id = int(row["file_id"])
+                    if not broken and not row["row_hash"] and chained:
+                        broken = f"file_id {file_id} has no row hash after its entry's chain began"
+                    elif not broken and row["row_hash"]:
+                        if row_hash(_as_written(row, written.get(file_id, {})), previous) != row["row_hash"]:
+                            broken = (f"file_id {file_id}: the row is not what was written, or a row before it was "
+                                      "removed")
+                    if broken:
+                        why = broken if broken.startswith(f"file_id {file_id}") else f"after the break of its entry: {broken}"
+                        refused_files[file_id] = why
+                        refuse("backup_file", "backup_files", file_id, why)
+                        continue
+                    if row["row_hash"]:
+                        chained, previous = True, row["row_hash"]
+                    if row["row_sig"]:
+                        counts["backup_file"]["already"] += 1
+                    else:
+                        counts["backup_file"]["signed" if row["row_hash"] else "as_found"] += 1
+                        sign("backup_file", data_signing.fields_of("backup_file", {
+                            **_as_written(row, written.get(file_id, {})), "file_id": file_id,
+                            "row_hash": row["row_hash"]}), file_id, "file_id")
+                    for kind, present, column in (
+                            ("late_checksum", row.get("checksum_taken_late_at") is not None, "late_sig"),
+                            ("offload", row.get("offload_state") is not None or row.get("source_deleted_at") is not None,
+                             "offload_sig")):
+                        if not present:
+                            continue
+                        if row[column]:
+                            counts[kind]["already"] += 1
+                        else:
+                            counts[kind]["signed"] += 1
+                            sign(kind, data_signing.fields_of(kind, row), file_id, "file_id")
+            for row in [dict(r) for r in conn.execute(
+                    f"SELECT {', '.join(data_signing.FIELDS['correction'])}, sig FROM catalog_corrections "
+                    "WHERE correction_id <= ? ORDER BY correction_id", (snapshot["catalog_corrections"],)).fetchall()]:
+                if row["sig"]:
+                    counts["correction"]["already"] += 1
+                elif int(row["file_id"]) in refused_files:
+                    refuse("correction", "catalog_corrections", row["correction_id"],
+                           f"its file was refused - {refused_files[int(row['file_id'])]}")
+                else:
+                    counts["correction"]["signed"] += 1
+                    sign("correction", data_signing.fields_of("correction", row), row["correction_id"],
+                         "correction_id")
+            proven = ", ".join(f"'{v}'" for v in I.PROVEN_VERDICTS)
+            for row in [dict(r) for r in conn.execute(
+                    f"SELECT {', '.join(data_signing.FIELDS['copy_proof'])}, proof_sig FROM restore_run_files "
+                    f"WHERE run_file_id <= ? AND verdict IN ({proven}) ORDER BY run_file_id",
+                    (snapshot["restore_run_files"],)).fetchall()]:
+                if row["proof_sig"]:
+                    counts["copy_proof"]["already"] += 1
+                elif row["file_id"] is not None and int(row["file_id"]) in refused_files:
+                    refuse("copy_proof", "restore_run_files", row["run_file_id"],
+                           f"the file it copied was refused - {refused_files[int(row['file_id'])]}")
+                elif not row["checksum_target_after_copy"] or row["checksum_target_after_copy"] != (
+                        row["checksum_source_before_copy"] or row["checksum_after_backup"]):
+                    refuse("copy_proof", "restore_run_files", row["run_file_id"],
+                           f"verdict {row['verdict']}, and its copy's hash is not its source's: not a proven copy")
+                else:
+                    counts["copy_proof"]["signed"] += 1
+                    sign("copy_proof", data_signing.fields_of("copy_proof", row), row["run_file_id"], "run_file_id")
+            for row in [dict(r) for r in conn.execute(
+                    "SELECT backup_run_id, rman_chain_json, chain_sig FROM backup_runs WHERE backup_run_id <= ? "
+                    "AND rman_chain_json IS NOT NULL ORDER BY backup_run_id", (snapshot["backup_runs"],)).fetchall()]:
+                raw = row["rman_chain_json"]
+                try:
+                    recorded = json.loads(raw) if isinstance(raw, str) else dict(raw)
+                    # Either shape record_rman_chain writes: the pieces RMAN named, or why it could not be asked (the
+                    # 2.6.0.6 deploy's dry run refused two of the second on the estate - honest records, never a chain).
+                    reads = isinstance(recorded, dict) and (isinstance(recorded.get("pieces"), list)
+                                                            or bool(str(recorded.get("error") or "").strip()))
+                except (TypeError, ValueError):
+                    reads = False
+                if row["chain_sig"]:
+                    counts["rman_chain"]["already"] += 1
+                elif not reads:
+                    refuse("rman_chain", "backup_runs", row["backup_run_id"], "its RMAN chain does not read as one")
+                else:
+                    counts["rman_chain"]["signed"] += 1
+                    sign("rman_chain", data_signing.fields_of("rman_chain", row), row["backup_run_id"],
+                         "backup_run_id")
+            for row in [dict(r) for r in conn.execute(
+                    "SELECT r.restore_run_id, r.plan_sig FROM restore_runs r WHERE r.restore_run_id <= ? AND EXISTS "
+                    "(SELECT 1 FROM restore_chain_files c WHERE c.restore_run_id = r.restore_run_id) "
+                    "ORDER BY r.restore_run_id", (snapshot["restore_runs"],)).fetchall()]:
+                run_id = int(row["restore_run_id"])
+                chain = [dict(r) for r in conn.execute(
+                    f"SELECT {', '.join(data_signing.PLAN_FIELDS)} FROM restore_chain_files WHERE restore_run_id = ? "
+                    "ORDER BY position", (run_id,)).fetchall()]
+                hit = next((int(c["file_id"]) for c in chain if c["file_id"] is not None
+                            and int(c["file_id"]) in refused_files), None)
+                if row["plan_sig"]:
+                    counts["restore_plan"]["already"] += 1
+                elif hit is not None:
+                    refuse("restore_plan", "restore_runs", run_id, f"file_id {hit} of its plan was refused")
+                else:
+                    counts["restore_plan"]["signed"] += 1
+                    sign("restore_plan", data_signing.plan_fields(run_id, chain), run_id, "restore_run_id")
+            answer: dict[str, Any] = {
+                "applied": bool(apply), "signing_run_id": None, "dkid": signer.signing, "snapshot": snapshot,
+                "counts": counts, "refused_total": len(refusals),
+                "refused": [{"table": t, "row_id": i, "why": w} for t, i, w in refusals[:50]]}
+            if not apply:
+                return answer
+            run_id = _insert(conn, "data_signing_runs", {
+                "dkid": signer.signing, "started_at": started, "ended_at": started,
+                "snapshot_json": json.dumps(snapshot, sort_keys=True), "counts_json": "{}", "by_whom": str(by).strip(),
+                "app_version": app_version})
+            for table, column, id_column, signature, row_id in updates:
+                conn.execute(f"UPDATE {table} SET {column} = ? WHERE {id_column} = ?", (signature, row_id))
+            for table, row_id, why in refusals:
+                _insert(conn, "data_signing_refusals", {"signing_run_id": run_id, "table_name": table,
+                                                        "row_id": row_id, "why": why})
+            conn.execute("UPDATE data_signing_runs SET ended_at = ?, counts_json = ? WHERE signing_run_id = ?",
+                         (utc_now_text(), json.dumps(counts, sort_keys=True), run_id))
+        return {**answer, "signing_run_id": run_id}
+
+    @declared(answers="output_catalog_correct")
     def correct_file(self, *, file_id: int, column: str, value: str, was: str, reason: str, corrected_by: str,
                      apply: bool = False, app_version: str = "") -> dict[str, Any]:
         """Correct one column of one catalogued file, and record it with who and why (2.1, G-25).
@@ -1195,6 +2201,7 @@ class BackupCatalogStore:
         A hashed row whose hash no longer holds before the change is refused: something else changed it, and
         a correction would bury that. Without ``apply`` nothing is written; the answer says what would be.
         """
+        # Only the type: a backup moment is given from its source's record, by correct_backup_times (2.5.0.3).
         if column not in CORRECTABLE_COLUMNS:
             raise BackupCatalogError(f"column must be one of {', '.join(CORRECTABLE_COLUMNS)}; got {column!r}.")
         allowed = I.FILE_TYPES
@@ -1205,9 +2212,10 @@ class BackupCatalogStore:
             raise BackupCatalogError("value and was are the same: nothing to correct.")
         if not str(reason or "").strip() or not str(corrected_by or "").strip():
             raise BackupCatalogError("reason and by are required: a correction says who made it and why.")
+        signer = self.signer() if apply else None
         self.initialize()
         with self.connect() as conn:
-            row = conn.execute(f"SELECT file_id, row_hash, {', '.join(CHAIN_FIELDS)} FROM backup_files "
+            row = conn.execute(f"SELECT file_id, row_hash, checksum_taken_late_at, {', '.join(CHAIN_FIELDS)} FROM backup_files "
                                "WHERE file_id = ?", (int(file_id),)).fetchone()
             if row is None:
                 raise BackupCatalogError(f"no catalogued file has file_id {file_id}.")
@@ -1264,6 +2272,7 @@ class BackupCatalogStore:
                 "how": how, "tables_changed": ",".join(changed), "reason": str(reason).strip(),
                 "corrected_by": str(corrected_by).strip(), "app_version": app_version,
                 "corrected_at": utc_now_text()})
+            data_signing.sign_row(conn, signer, "correction", "catalog_corrections", "correction_id", correction_id)
             answer["correction_id"] = correction_id
             return answer
 
@@ -1274,6 +2283,122 @@ class BackupCatalogStore:
         with self.connect() as conn:
             return [dict(row) for row in conn.execute(
                 f"SELECT * FROM catalog_corrections {clause}ORDER BY correction_id", params).fetchall()]
+
+    @declared(answers="output_catalog_correct_run")
+    def correct_run(self, *, table: str, run_id: int, column: str, value: str, reason: str, corrected_by: str,
+                    apply: bool = False, app_version: str = "") -> dict[str, Any]:
+        """Correct one column of one run row, where the store proves the new value, and record it (22).
+
+        The run row takes the new value - every page and report reads it there, as a corrected file type is read
+        off its row (G-25) - and ``run_corrections`` keeps the value it held, what proves the new one, who and why.
+        Only :data:`RUN_CORRECTABLE`'s columns, each held to its own proof:
+
+        - ``backup_runs.ended_at`` (2.2.0.13): only a run whose end is before its start, and only to its start plus
+          its job's ``job_runs.duration_ms`` - the backup script's length on the monotonic clock - read from
+          ``job_runs`` or ``job_runs_history``; any other value is refused, naming the one the store proves.
+        - ``restore_runs.phase`` (2.2.0.11): only ``error`` -> ``done``, for a restore whose every step finished -
+          ended, every database checked ok and none failed, every chain file applied or passed over, every copied
+          file proven - and whose error is a declaration refusal of fields the reference declares now. A run that
+          really failed is refused, naming what failed.
+
+        Without ``apply`` nothing is written; the answer says what would be. Raises :class:`BackupCatalogError`."""
+        if table not in RUN_CORRECTABLE:
+            raise BackupCatalogError(f"table must be one of {', '.join(RUN_CORRECTABLE)}; got {table!r}.")
+        key, columns = RUN_CORRECTABLE[table]
+        if column not in columns:
+            raise BackupCatalogError(
+                f"{table}.{column} is not corrected: a run correction changes only "
+                f"{', '.join(f'{t}.{c}' for t, (_k, cs) in RUN_CORRECTABLE.items() for c in cs)}.")
+        if not str(reason or "").strip() or not str(corrected_by or "").strip():
+            raise BackupCatalogError("reason and by are required: a correction says who made it and why.")
+        self.initialize()
+        with self.connect() as conn:
+            found = conn.execute(f"SELECT * FROM {table} WHERE {key} = ?", (int(run_id),)).fetchone()
+            if found is None:
+                raise BackupCatalogError(f"no {table} row has {key} {run_id}. Nothing was written.")
+            row = dict(found)
+            if column == "ended_at":
+                was, proof = self._proven_end(conn, row, run_id=int(run_id), value=value)
+            else:
+                was, proof = _proven_done(conn, row, run_id=int(run_id), value=value)
+            answer = {"table": table, "run_id": int(run_id), "column": column, "was": was, "value": value,
+                      "proof": proof, "applied": bool(apply)}
+            if not apply:
+                return answer
+            # Only the value read: a run another writer moved meanwhile is not corrected over.
+            cursor = conn.execute(f"UPDATE {table} SET {column} = ? WHERE {key} = ? AND {column} = ?",
+                                  (value, int(run_id), row[column]))
+            if not getattr(cursor, "rowcount", 0):
+                raise BackupCatalogError(f"{table} {key} {run_id}: its {column} changed while it was read. "
+                                         "Nothing was written.")
+            changed = [f"{table}=1"]
+            if table == "restore_runs":
+                # Each backup file it used says the run's result on its own row (_mark_used): moved with it.
+                _mark_used(conn, restore_run_id=int(run_id))
+                used = conn.execute("SELECT COUNT(*) AS n FROM backup_files WHERE last_restore_run_id = ?",
+                                    (int(run_id),)).fetchone()
+                if int(used["n"]):
+                    changed.append(f"backup_files={int(used['n'])}")
+            answer["tables_changed"] = ",".join(changed)
+            answer["correction_id"] = _insert(conn, "run_corrections", {
+                key: int(run_id), "column_name": column, "old_value": was, "new_value": value, "proof": proof,
+                "tables_changed": answer["tables_changed"], "reason": str(reason).strip(),
+                "corrected_by": str(corrected_by).strip(), "app_version": app_version,
+                "corrected_at": utc_now_text()})
+            return answer
+
+    def _proven_end(self, conn: Any, row: dict[str, Any], *, run_id: int, value: str) -> tuple[str, str]:
+        """``(was, proof)`` for a backup run's ``ended_at`` - or :class:`BackupCatalogError` naming why not."""
+        started, ended = row["started_at"], row["ended_at"]
+        if ended is None:
+            raise BackupCatalogError(f"backup_runs {run_id} has no end: an open run is closed by its own process, "
+                                     "not corrected. Nothing was written.")
+        if not run_clock.ended_before_started(started, ended):
+            raise BackupCatalogError(
+                f"backup_runs {run_id} ended at {run_clock.moment_text(ended)}, not before its start "
+                f"{run_clock.moment_text(started)}: only an end before its start is corrected. Nothing was written.")
+        given = str(value or "").strip()
+        if not given.endswith("Z") or run_clock.moment_text(given) is None:
+            raise BackupCatalogError(f"value must be a UTC moment ending in Z; got {value!r}. Nothing was written.")
+        if run_clock.ended_before_started(started, given):
+            raise BackupCatalogError(f"value {given} is before the run's start {run_clock.moment_text(started)}. "
+                                     "Nothing was written.")
+        job_run_id = row.get("job_run_id")
+        if job_run_id is None:
+            raise BackupCatalogError(f"backup_runs {run_id} names no job_runs row, so no length of it was measured "
+                                     "to prove an end by. Nothing was written.")
+        measured = None
+        for log in ("job_runs", "job_runs_history"):
+            if _has_table(conn, self.backend, log):
+                hit = conn.execute(f"SELECT duration_ms FROM {log} WHERE log_id = ?", (int(job_run_id),)).fetchone()
+                if hit is not None:
+                    measured = (log, hit["duration_ms"])
+                    break
+        if measured is None or measured[1] is None:
+            where = ("is in neither job_runs nor job_runs_history" if measured is None
+                     else f"holds no duration_ms in {measured[0]}")
+            raise BackupCatalogError(f"backup_runs {run_id}: job run {job_run_id} {where} - no measured length to "
+                                     "prove an end by. Nothing was written.")
+        log, duration_ms = measured[0], int(measured[1])
+        proven = run_clock.end_after(started, duration_ms / 1000)
+        proof = (f"started_at {run_clock.moment_text(started)} + {log} {job_run_id}.duration_ms {duration_ms} - the "
+                 "backup script's length on the monotonic clock")
+        if run_clock.moment_text(given) != run_clock.moment_text(proven):
+            raise BackupCatalogError(f"value {given} is not the end the store proves: {proven} = {proof}. "
+                                     "Nothing was written.")
+        return str(run_clock.moment_text(ended)), proof
+
+    def run_corrections(self, *, table: str = "", run_id: int | None = None) -> list[dict[str, Any]]:
+        """Every recorded run correction, oldest first - or one run's (``table`` and ``run_id``)."""
+        self.initialize()
+        clause, params = "", ()
+        if run_id is not None:
+            if table not in RUN_CORRECTABLE:
+                raise BackupCatalogError(f"table must be one of {', '.join(RUN_CORRECTABLE)}; got {table!r}.")
+            clause, params = f"WHERE {RUN_CORRECTABLE[table][0]} = ? ", (int(run_id),)
+        with self.connect() as conn:
+            return [dict(row) for row in conn.execute(
+                f"SELECT * FROM run_corrections {clause}ORDER BY run_correction_id", params).fetchall()]
 
     def chain_files(self, *, backup_id: str = "", server_id: str = "") -> list[dict[str, Any]]:
         """Every file of an entry - or of every entry of a server (0.39.0) - whatever its state, with what
@@ -1307,8 +2432,11 @@ class BackupCatalogStore:
         moment = "COALESCE(backup_ended_at, created_at)"
         with self.connect() as conn:
             return [dict(row) for row in conn.execute(
-                f"SELECT file_id, server_id, database_name, engine, file_type, file_name, {moment} AS ended_at, "
+                f"SELECT file_id, backup_run_id, server_id, database_name, engine, file_type, file_name, {moment} AS ended_at, "
                 "verdict, state, on_disk, source_deleted_at, pruned_by, offload_state, offload_server_id, "
+                # A file its server can no longer read (2.4.0.2): the pages say when and the host's words, and the
+                # window it breaks from the backup's own start - lib.integrity.chain_gap's moment.
+                "damaged_at, damaged_why, backup_started_at, "
                 f"offload_verified_at, {', '.join(chain_coordinates.COLUMNS)} "
                 f"FROM backup_files WHERE server_id = ? AND file_type IN ({marks}) "
                 f"AND (? = '' OR {moment} >= ?) ORDER BY {moment}, file_id",
@@ -1385,6 +2513,33 @@ class BackupCatalogStore:
                     found.setdefault(str(row["file_name"]), dict(row))
         return found
 
+    def job_runs_catalogued(self, job_run_ids: list[int]) -> set[int]:
+        """Of ``job_run_ids``, the ones a written backup run row names (2.2, 1.609): a run that died has none until
+        its entry's next run catalogues what it left (``backup_restore.adopt``). The row its step 0 opened
+        (``RUNNING``, 2.5.0) is not a written one - it is the row the adoption writes."""
+        ids = sorted({int(i) for i in job_run_ids})
+        if not ids:
+            return set()
+        self.initialize()
+        found: set[int] = set()
+        with self.connect() as conn:
+            for start in range(0, len(ids), 400):
+                chunk = ids[start:start + 400]
+                marks = ", ".join("?" for _ in chunk)
+                found |= {int(row["job_run_id"]) for row in conn.execute(
+                    f"SELECT DISTINCT job_run_id FROM backup_runs WHERE job_run_id IN ({marks}) "
+                    "AND status <> 'RUNNING'", tuple(chunk))}
+        return found
+
+    def open_backup_run(self, job_run_id: int) -> int | None:
+        """The backup run a job run's step 0 opened and nothing has written yet (``RUNNING``, 2.5.0, item 2.2.0.5) -
+        ``None`` when there is none: the run died before its step 0, or ran before 2.5.0."""
+        self.initialize()
+        with self.connect() as conn:
+            row = conn.execute("SELECT backup_run_id FROM backup_runs WHERE job_run_id = ? AND status = 'RUNNING' "
+                               "ORDER BY backup_run_id DESC", (int(job_run_id),)).fetchone()
+        return None if row is None else int(row["backup_run_id"])
+
     def last_file_name(self, *, backup_id: str, file_type: str) -> str:
         """The newest file name catalogued for an entry and type - where a WAL job continues from."""
         self.initialize()
@@ -1401,28 +2556,122 @@ class BackupCatalogStore:
         _one_of(values, "file_type", I.FILE_TYPES)
         _one_of(values, "verdict", I.BACKUP_FILE_VERDICTS)
         _one_of(values, "av_scan_status", I.AV_SCAN_STATUSES)
+        signer = self.signer()
         self.initialize()
         with self.connect() as conn:
-            return _insert_chained(conn, values)
+            return _insert_chained(conn, values, signer)
 
     def files_without_coordinates(self, *, backup_id: str = "", backup_run_id: int | None = None,
-                                  limit: int = 5000) -> list[dict[str, Any]]:
-        """An entry's (or one run's) fulls, diffs and logs with no chain coordinate yet (2.1.0, 1.570) - what
+                                  missing_times: bool = False) -> list[dict[str, Any]]:
+        """Every one of an entry's (or one run's) fulls, diffs and logs with no chain coordinate yet (2.1.0, 1.570) - what
         ``catalog-chain-coordinates`` asks the source for. Oldest first; every state, a pruned file too: its
-        place in the chain is what the restore page reads, and its source may still know it."""
+        place in the chain is what the restore page reads, and its source may still know it.
+
+        ``missing_times`` (2.5.0.3): also the rows with no ``backup_started_at`` or ``backup_ended_at`` - for an
+        engine whose source records them (``lib.chain_coordinates.TIMED``). Each row carries its coordinates and its
+        two moments, so the caller writes only what it lacks.
+
+        An Oracle archivelog set with no sequence (2.6.0.4) is one of them though its SCNs are known: its sequences
+        join it to its thread, and the source is asked for them while it keeps the set's record."""
         if not backup_id and backup_run_id is None:
             raise ValueError("files_without_coordinates needs a backup_id or a backup_run_id.")
         types = tuple(t for t, level in I.LEVEL_OF_FILE_TYPE.items() if level in ("full", "diff", "log")
                       and t not in ("EXP_DUMP", "EXPDP_DUMP"))
         marks = ", ".join("?" for _ in types)
         column, value = ("backup_run_id", int(backup_run_id)) if backup_run_id is not None else ("backup_id", backup_id)
+        lacking = " AND ".join(f"{name} IS NULL" for name in chain_coordinates.COLUMNS)
+        lacking = f"({lacking}) OR (file_type = 'ARCHIVELOG' AND chain_sequence_first IS NULL)"
+        if missing_times:
+            lacking = f"({lacking}) OR {' OR '.join(f'{name} IS NULL' for name in TIME_CORRECTABLE_COLUMNS)}"
         self.initialize()
         with self.connect() as conn:
             return [dict(row) for row in conn.execute(
                 "SELECT file_id, backup_id, server_id, database_name, engine, file_type, file_name, file_path, "
-                f"size_bytes FROM backup_files WHERE {column} = ? AND file_type IN ({marks}) "
-                f"AND {' AND '.join(f'{name} IS NULL' for name in chain_coordinates.COLUMNS)} "
-                "ORDER BY file_id LIMIT ?", (value, *types, int(limit))).fetchall()]
+                f"size_bytes, {', '.join(TIME_CORRECTABLE_COLUMNS)}, {', '.join(chain_coordinates.COLUMNS)} "
+                f"FROM backup_files WHERE {column} = ? AND file_type IN ({marks}) AND ({lacking}) "
+                "ORDER BY file_id", (value, *types)).fetchall()]
+
+    def time_corrections_refused(self) -> str:
+        """Why this catalog cannot record a backup moment given later (2.5.0.3) - empty when it can.
+
+        A SQLite catalog made before schema 21 keeps the ``catalog_corrections`` it was made with: ``old_value`` NOT
+        NULL and a column CHECK of ``file_type`` only. SQLite cannot change either in place, and dbabrain never
+        rebuilds a table itself (2.3), so the times stay as they are there - said, never written without a record.
+        A PostgreSQL store that still holds them does not start (:func:`_migrate`)."""
+        if not self.target.is_sqlite:
+            return ""
+        self.initialize()
+        with self.connect() as conn:
+            made = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'catalog_corrections'"
+                                ).fetchone()
+            not_null = any(str(row["name"]) == "old_value" and int(row["notnull"]) for row in conn.execute(
+                "PRAGMA table_info(catalog_corrections)").fetchall())
+        if made is not None and "ck_catalog_corrections_column_name" in str(made["sql"]) and not not_null:
+            return ""
+        return ("this SQLite catalog's catalog_corrections was made before catalog schema 21 - old_value NOT NULL, "
+                "file_type its only column - so a backup moment given later cannot be recorded as a correction, and "
+                "is not written: SQLite cannot change a table's rules in place and dbabrain does not rebuild a table "
+                "itself; the times stay as they are")
+
+    def correct_backup_times(self, file_id: int, moments: dict[str, Any], *, reason: str, corrected_by: str,
+                             app_version: str = "") -> list[str]:
+        """Give a file's ``backup_started_at`` / ``backup_ended_at`` where its row holds none, each as a recorded
+        correction (2.5.0.3, G-25's path) - the columns written. ``moments`` are UTC with their ``Z``, read from the
+        source's own record; ``reason`` says which record (``msdb.dbo.backupset (time_zone 28)``).
+
+        Both are in the row hash, so a fill without a record would make the row read as tampered: each column written
+        is a ``catalog_corrections`` row, ``old_value`` NULL - the value the row was written with - and
+        ``catalog-verify-chain`` hashes the row with it. A moment the row holds is never changed, whatever the
+        source says now. A hashed row whose hash does not hold as it stands is refused: something else changed it,
+        and a correction would bury that. Raises :class:`BackupCatalogError`; nothing is written then."""
+        unknown = sorted(set(moments) - set(TIME_CORRECTABLE_COLUMNS))
+        if unknown:
+            raise BackupCatalogError(f"only {', '.join(TIME_CORRECTABLE_COLUMNS)} are given this way; got "
+                                     f"{', '.join(unknown)}.")
+        given = {name: str(value).strip() for name, value in moments.items() if value is not None}
+        for name, text in given.items():
+            if not text.endswith("Z") or _moment(text) is None:
+                raise BackupCatalogError(f"{name} must be a UTC moment ending in Z; got {text!r}.")
+        if not str(reason or "").strip() or not str(corrected_by or "").strip():
+            raise BackupCatalogError("reason and corrected_by are required: a correction says who made it and why.")
+        if not given:
+            return []
+        signer = self.signer()
+        self.initialize()
+        refused = self.time_corrections_refused()
+        if refused:
+            raise BackupCatalogError(refused)
+        with self.connect() as conn:
+            row = conn.execute(f"SELECT file_id, row_hash, checksum_taken_late_at, {', '.join(CHAIN_FIELDS)} "
+                               "FROM backup_files WHERE file_id = ?", (int(file_id),)).fetchone()
+            if row is None:
+                raise BackupCatalogError(f"no backup file {file_id} in the catalog")
+            row = dict(row)
+            empty = [name for name in TIME_CORRECTABLE_COLUMNS if name in given and row[name] is None]
+            if not empty:
+                return []
+            previous = conn.execute(
+                "SELECT row_hash FROM backup_files WHERE backup_id = ? AND row_hash IS NOT NULL AND file_id < ? "
+                "ORDER BY file_id DESC LIMIT 1", (row["backup_id"], int(file_id))).fetchone()
+            first = _first_values(conn, [int(file_id)]).get(int(file_id), {})
+            if row["row_hash"] is not None and row_hash(
+                    _as_written(row, first), previous["row_hash"] if previous is not None else None) != row["row_hash"]:
+                raise BackupCatalogError(
+                    f"file_id {file_id}: its row hash does not hold as it stands - something changed it outside a "
+                    "correction; catalog-verify-chain names the break. Nothing was written.")
+            now = utc_now_text()
+            # IS NULL on each column again: a moment another pass wrote meanwhile is never overwritten.
+            conn.execute(f"UPDATE backup_files SET {', '.join(f'{name} = ?' for name in empty)}, updated_at = ? "
+                         f"WHERE file_id = ? AND {' AND '.join(f'{name} IS NULL' for name in empty)}",
+                         (*(given[name] for name in empty), now, int(file_id)))
+            for name in empty:
+                correction_id = _insert(conn, "catalog_corrections", {
+                    "file_id": int(file_id), "column_name": name, "old_value": None, "new_value": given[name],
+                    "how": "applied", "tables_changed": "backup_files=1", "reason": str(reason).strip(),
+                    "corrected_by": str(corrected_by).strip(), "app_version": app_version, "corrected_at": now})
+                data_signing.sign_row(conn, signer, "correction", "catalog_corrections", "correction_id",
+                                      correction_id)
+            return empty
 
     def fill_chain_coordinates(self, file_id: int, coordinates: dict[str, Any]) -> list[str]:
         """Write a file's chain coordinates where it has none (2.1.0, 1.570) - the columns written. A known
@@ -1456,11 +2705,126 @@ class BackupCatalogStore:
         _one_of(values, "state", I.BACKUP_FILE_STATES)
         _one_of(values, "av_scan_status", I.AV_SCAN_STATUSES)
         _one_of(values, "offload_state", I.OFFLOAD_STATES)
+        # Where the repository copy is and the source's release are signed (2.4.0.1): a prune or a restore acts on
+        # them. The key is asked before the transaction opens.
+        offload = set(values) & set(data_signing.FIELDS["offload"])
+        signer = self.signer() if offload else None
         self.initialize()
         with self.connect() as conn:
             if "source_deleted_at" in values or "offload_state" in values:
                 _hold_offload(conn, int(file_id), values)
             _update(conn, "backup_files", "file_id", int(file_id), {**values, "updated_at": utc_now_text()})
+            if signer is not None:
+                data_signing.sign_row(conn, signer, "offload", "backup_files", "file_id", int(file_id))
+
+    @declared(answers="output_late_checksum")
+    def take_late_checksum(self, file_id: int, *, sha256: str, size_bytes: Any, mtime_utc: Any,
+                           window_seconds: int, now: str = "") -> dict[str, Any]:
+        """The hash step its run could not finish, finished by a later pass (2.2, 1.621) - or why not.
+
+        The run's answer said which step failed: ``verdict`` ``hash_failed`` with no checksum - the script wrote
+        the file and the engine read it back, and only the hash did not come (an SMB1 read reset on a 6 GB 8i
+        dump, 2026-12-14). Left so, the file was never offloaded nor encrypted, and the scrub called it changed.
+        The step is taken again by the next pass and its checksum becomes the file's first, once - only for a
+        file still the one its run wrote: the size its script stated, last written no later than its backup
+        ended. ``checksum_taken_late_at`` says it was late; the row hash stays the row as written.
+
+        **And only within ``window_seconds`` of its backup's end** (2.2.0.1, the entry's ``late_hash_window_seconds``).
+        That dump was hashed 48 hours after its backup ended, and what was read then proved only that it was the same
+        size and older than the backup's end - not that nothing had touched it while it lay unproven on its share
+        (the operator, 2026-12-17: *why hash a file of unknown origin late?* - and then: *keep it, within a stated
+        window: a LOG chain whose hash failed is lost without it*). Past the window the answer says ``past_window``
+        and the caller deletes the file at its source; within it, ``checksum_late_gap_seconds`` records the seconds
+        from the backup's end to this hash - the time nothing proved it.
+
+        Answers the declared ``output_late_checksum``: ``taken`` true, or false with its ``reason``; ``gap_seconds``
+        wherever the backup's end is known."""
+        signer = self.signer()
+        self.initialize()
+        now = now or utc_now_text()
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM backup_files WHERE file_id = ?", (int(file_id),)).fetchone()
+            if row is None:
+                raise BackupCatalogError(f"no backup file {file_id} in the catalog.")
+            row = dict(row)
+            answer: dict[str, Any] = {"file_id": int(file_id), "file_name": row["file_name"], "taken": False,
+                                      "window_seconds": int(window_seconds)}
+            moment = _moment(mtime_utc)
+            ended = _moment(row.get("backup_ended_at"))
+            at = _moment(now)
+            if ended is not None and at is not None:
+                answer["gap_seconds"] = max(0, int((at - ended).total_seconds()))
+            reason = ""
+            if row.get("checksum_after_backup"):
+                reason = "its run took its checksum - nothing to finish"
+            elif row.get("verdict") != "hash_failed":
+                reason = f"its verdict is {row.get('verdict')}, not hash_failed - another step failed"
+            elif row.get("engine_verify") == "failed":
+                reason = "its engine verification failed - the file is not a backup to vouch for"
+            elif row.get("size_bytes") is None or size_bytes is None or int(size_bytes) != int(row["size_bytes"]):
+                reason = (f"read at {size_bytes} bytes, its script stated {row.get('size_bytes')}: "
+                          "not the file its run wrote")
+            elif moment is None or ended is None:
+                reason = "no modified time read, or no backup end recorded: when it was last written is unknown"
+            elif moment > ended:
+                reason = (f"last written {moment.isoformat()}, after its backup ended {ended.isoformat()}: "
+                          "not the file its run wrote")
+            elif not I.SHA256_HEX.match(str(sha256 or "").lower()):
+                reason = f"the hash read is not a sha256: {str(sha256)[:80]!r}"
+            elif "gap_seconds" not in answer:
+                reason = f"the moment now ({now!r}) cannot be read: how late this hash would be is unknown"
+            elif answer["gap_seconds"] > int(window_seconds):
+                answer["past_window"] = True
+                reason = (f"{answer['gap_seconds']} s after its backup ended, past its entry's late_hash_window_seconds "
+                          f"({int(window_seconds)} s): nothing proved it in between")
+            if reason:
+                return {**answer, "reason": reason}
+            # The first checksum is written once (the trigger refuses replacing one); this one replaces a NULL.
+            conn.execute("UPDATE backup_files SET checksum_after_backup = ?, checksum_taken_late_at = ?, "
+                         "checksum_late_gap_seconds = ?, verdict = 'ok', updated_at = ? "
+                         "WHERE file_id = ? AND checksum_after_backup IS NULL AND verdict = 'hash_failed'",
+                         (str(sha256).lower(), now, answer["gap_seconds"], now, int(file_id)))
+            data_signing.sign_row(conn, signer, "late_checksum", "backup_files", "file_id", int(file_id))
+            return {**answer, "taken": True, "sha256": str(sha256).lower(), "taken_at": now}
+
+    def replacing_run(self, file_id: int) -> dict[str, Any] | None:
+        """The run that stands in for a file never proven (2.2.0.1): the first run of its entry at its level that
+        started after the file's own run and ended DONE - ``{backup_run_id, started_at, ended_at}``, or None when
+        none has yet. The operator, 2026-12-17: *the message names the run that replaces it*."""
+        self.initialize()
+        with self.connect() as conn:
+            found = conn.execute(
+                "SELECT r.backup_run_id, r.started_at, r.ended_at FROM backup_files f "
+                "JOIN backup_runs own ON own.backup_run_id = f.backup_run_id "
+                "JOIN backup_runs r ON r.backup_id = own.backup_id AND r.level = own.level "
+                "AND r.started_at > own.started_at AND r.status = 'DONE' "
+                "WHERE f.file_id = ? ORDER BY r.started_at, r.backup_run_id LIMIT 1", (int(file_id),)).fetchone()
+        return dict(found) if found is not None else None
+
+    def mark_damaged(self, file_id: int, *, why: str, at: str) -> None:
+        """A stored file whose bytes its server could not read (2026-12-18): ``damaged``, with the host's words and the
+        moment - nothing deleted. ``files_to_check`` never offers it again, and a restore or a copy takes only
+        ``present`` files."""
+        self.set_backup_file(int(file_id), state=I.DAMAGED_STATE, damaged_why=(" ".join(str(why).split()) or "unreadable")[:4000],
+                             damaged_at=at)
+
+    def damaged_files(self, *, server_id: str = "") -> list[dict[str, Any]]:
+        """Every file still on its server that its server could not read (``damaged``, :meth:`mark_damaged`) - of one
+        server, or of all - oldest first: what the server and fleet pages say beside the policy (2.4.0.2). A damaged file
+        later released or pruned is gone from its server and no longer one of them."""
+        self.initialize()
+        clause, params = ("AND server_id = ? ", (server_id,)) if server_id else ("", ())
+        with self.connect() as conn:
+            return [dict(row) for row in conn.execute(
+                "SELECT file_id, backup_run_id, backup_id, server_id, engine, database_name, file_name, file_type, "
+                "backup_started_at, backup_ended_at, created_at, verdict, state, offload_state, damaged_at, damaged_why "
+                "FROM backup_files WHERE state = ? AND on_disk = ? AND source_deleted_at IS NULL " + clause +
+                "ORDER BY damaged_at, file_id", (I.DAMAGED_STATE, True, *params)).fetchall()]
+
+    def discard_unproven(self, file_id: int, *, why: str) -> None:
+        """A file whose hash step was not finished within its window, deleted at its source (2.2.0.1): pruned with
+        why, never offloaded - its verdict stays ``hash_failed``, so no copy, encryption or restore ever takes it."""
+        self.set_backup_file(int(file_id), state="pruned", on_disk=0, pruned_by=str(why)[:4000])
 
     def files_to_offload(self, *, backup_id: str, limit: int = 200, retry_before: str = "",
                          since: str = "", backup_run_id: int | None = None) -> list[dict[str, Any]]:
@@ -1506,19 +2870,30 @@ class BackupCatalogStore:
             row = conn.execute("SELECT * FROM backup_runs WHERE backup_run_id = ?", (int(backup_run_id),)).fetchone()
         return dict(row) if row else None
 
+    @declared(answers="output_rman_chain_record")
     def record_rman_chain(self, backup_run_id: int, *, pieces: list[str] | None = None, error: str = "",
-                          clock_offset_minutes: int | None = None) -> None:
+                          clock_offset_minutes: int | None = None) -> dict[str, Any]:
         """The RMAN chain the Oracle source named right after this run (0.40.0, 1.380) - the piece names a
-        restore from the repository copies by - or why it could not be asked (``error``)."""
-        recorded = {"pieces": sorted(set(pieces or ()))} if pieces is not None and not error else             {"error": " ".join(str(error or "no answer").split())[:1000]}
-        if clock_offset_minutes is not None:
+        restore from the repository copies by - or why it could not be asked (``error``).
+
+        One form (2.2, 1.633), the declared ``output_rman_chain_record``: ``pieces`` (empty when it could not be
+        asked), ``clock_offset_minutes``, ``error`` (null when it was) and ``recorded_at``. It was ``{"pieces"}`` or
+        ``{"error"}``, each with its own keys."""
+        failed = pieces is None or bool(error)
+        recorded = {
+            "pieces": [] if failed else sorted(set(pieces or ())),
+            "error": " ".join(str(error or "no answer").split())[:1000] if failed else None,
             # The source database's clock (1.385): what a point in time is read in, kept for a restore
             # from the repository when the source no longer answers.
-            recorded["clock_offset_minutes"] = int(clock_offset_minutes)
+            "clock_offset_minutes": None if clock_offset_minutes is None else int(clock_offset_minutes)}
+        recorded["recorded_at"] = utc_now_text()
+        signer = self.signer()
         self.initialize()
         with self.connect() as conn:
             _update(conn, "backup_runs", "backup_run_id", int(backup_run_id),
-                    _known("backup_runs", {"rman_chain_json": json.dumps({**recorded, "recorded_at": utc_now_text()})}))
+                    _known("backup_runs", {"rman_chain_json": json.dumps(recorded)}))
+            data_signing.sign_row(conn, signer, "rman_chain", "backup_runs", "backup_run_id", int(backup_run_id))
+        return recorded
 
     def oracle_chain_rows(self, *, server_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Every finished Oracle backup run of ``server_id`` with its recorded chain, and every file those
@@ -1534,6 +2909,51 @@ class BackupCatalogStore:
                 "ON r.backup_run_id = f.backup_run_id WHERE r.server_id = ? AND r.engine = 'oracle' "
                 "AND r.status = 'DONE' ORDER BY f.file_id", (server_id,))]
         return runs, files
+
+    def position_rows(self, *, server_id: str, engine: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Every catalogued file of ``server_id`` on ``engine`` with its chain coordinates and where it is, and
+        every finished backup run of it - what ``lib.restore.position_chain`` chooses a PostgreSQL / Oracle / SQL
+        Server restore's files from, by LSN / SCN (2.2.0, 1.592)."""
+        self.initialize()
+        columns = ", ".join(("file_id", "backup_run_id", "backup_id", "database_name", "file_name", "file_type",
+                             "file_path", "host_path", "size_bytes", "backup_started_at", "backup_ended_at", "verdict", "state",
+                             "offload_state", "offload_path", "damaged_at", "damaged_why", *chain_coordinates.COLUMNS))
+        with self.connect() as conn:
+            files = [dict(row) for row in conn.execute(
+                f"SELECT {columns} FROM backup_files WHERE server_id = ? AND engine = ? ORDER BY file_id",
+                (server_id, engine))]
+            runs = [dict(row) for row in conn.execute(
+                "SELECT backup_run_id, backup_id, level, started_at, ended_at, status, redo_threads_json "
+                "FROM backup_runs WHERE server_id = ? AND engine = ? AND status = 'DONE' ORDER BY backup_run_id",
+                (server_id, engine))]
+        return files, runs
+
+    @declared(answers="output_redo_threads_record")
+    def record_redo_threads(self, backup_run_id: int, *, threads: list[dict[str, Any]] | None = None,
+                            error: str = "") -> dict[str, Any]:
+        """Each redo thread's state as the Oracle source stated it right after this run (2.6.0.4) - or why it could
+        not be asked (``error``). The declared ``output_redo_threads_record``: ``threads`` (empty when it could not
+        be asked), ``error`` (null when it was), ``recorded_at`` - when it was read, on this node's clock in UTC: the
+        moment up to which a thread stated CLOSED holds back nothing (``lib.chain_coordinates.closed_until``)."""
+        failed = threads is None or bool(error)
+        recorded = {"threads": [] if failed else list(threads or ()),
+                    "error": " ".join(str(error or "no answer").split())[:1000] if failed else None,
+                    "recorded_at": utc_now_text()}
+        self.initialize()
+        with self.connect() as conn:
+            _update(conn, "backup_runs", "backup_run_id", int(backup_run_id),
+                    _known("backup_runs", {"redo_threads_json": json.dumps(recorded)}))
+        return recorded
+
+    def redo_thread_records(self, *, server_id: str) -> list[tuple[str, list[dict[str, Any]]]]:
+        """``[(recorded_at, threads)]`` of every finished run of ``server_id`` whose source stated its redo threads
+        (2.6.0.4), oldest first - what the restore page reads a closed thread by."""
+        self.initialize()
+        with self.connect() as conn:
+            rows = [dict(row) for row in conn.execute(
+                "SELECT redo_threads_json FROM backup_runs WHERE server_id = ? AND status = 'DONE' "
+                "AND redo_threads_json IS NOT NULL ORDER BY backup_run_id", (server_id,))]
+        return chain_coordinates.redo_records(rows)
 
     def backup_run_rows(self, backup_run_id: int) -> list[dict[str, Any]]:
         """Every file one backup run recorded, whole rows (its offload and source state) - what its step 8
@@ -1557,6 +2977,16 @@ class BackupCatalogStore:
                 "FROM backup_files ff LEFT JOIN backup_runs fr ON fr.backup_run_id = ff.backup_run_id "
                 f"WHERE ff.server_id = {outer}.server_id AND ff.database_name = {outer}.database_name "
                 f"AND ff.state = 'present' AND ff.verdict = 'ok' AND ff.file_type IN ({marks}))")
+
+    def fulls_of(self, *, server_id: str) -> list[dict[str, Any]]:
+        """Every SQL Server full the catalog holds of one server, whatever became of it, oldest first - what
+        ``lost_full`` holds the engine's own base to. By server, never by an entry's name."""
+        self.initialize()
+        with self.connect() as conn:
+            return [dict(row) for row in conn.execute(
+                "SELECT file_id, backup_run_id, database_name, file_name, verdict, state, offload_state, pruned_by, "
+                "chain_checkpoint FROM backup_files WHERE server_id = ? AND file_type = 'FULL' ORDER BY file_id",
+                (str(server_id),)).fetchall()]
 
     def newest_full_per_database(self, *, backup_id: str) -> list[dict[str, Any]]:
         """Each database's newest chain start of an entry, ``{database_name, at}`` - the floor below
@@ -1612,20 +3042,74 @@ class BackupCatalogStore:
                 "GROUP BY offload_server_id, backup_id, UPPER(COALESCE(file_type, '')) "
                 "ORDER BY offload_server_id, backup_id, 4", (since, since))]
 
-    def has_repository_copy_before(self, *, backup_id: str, before: str) -> bool:
-        """Whether any verified repository copy of the entry ended before ``before`` - the cheap
-        question the retention asks every pass before it reads the whole set."""
+    # has_repository_copy_before was replaced by has_expirable_copy (ORD 559): its question was always yes.
+
+    def has_expirable_copy(self, *, backup_id: str, before_by_type: dict[str, str], before_other: str | None,
+                           never: tuple[str, ...] = ("CERT",)) -> bool:
+        """Whether any verified repository copy of the entry is past its OWN type's window and older than the
+        newest chain of its database - the copies the retention could remove (expiry_plan rules 1, 2 and 4).
+
+        ``before_by_type``: per file type, the moment its window started; ``before_other`` the same for a type
+        named in none (``None``: kept for good); ``never`` the types never expired here. The question it
+        replaces asked "any copy older than the shortest window", and the newest chain's full and an older
+        chain still in its own window always were: every pass of every entry read the server's whole set of
+        copies (17,554 rows on the store's server) and planned nothing (ORD 559, 2026-12-16). A copy this says
+        yes for may still be kept (it holds up a copy that stays); then the plan reads, as before."""
         self.initialize()
+        by_type = {str(t).upper(): at for t, at in before_by_type.items() if at}
+        clauses: list[str] = []
+        params: list[Any] = [backup_id]
+        for file_type, at in sorted(by_type.items()):
+            clauses.append("(UPPER(bf.file_type) = ? AND COALESCE(bf.backup_ended_at, bf.created_at) < ?)")
+            params.extend([file_type, at])
+        named = sorted({*by_type, *(str(t).upper() for t in before_by_type), *(str(t).upper() for t in never)})
+        if before_other:
+            marks = ", ".join("?" for _ in named)
+            clauses.append(f"(UPPER(COALESCE(bf.file_type, '')) NOT IN ({marks}) "
+                           "AND COALESCE(bf.backup_ended_at, bf.created_at) < ?)")
+            params.extend([*named, before_other])
+        if not clauses:
+            return False
+        full_types = tuple(t for t, level in I.LEVEL_OF_FILE_TYPE.items() if level == "full")
+        marks = ", ".join("?" for _ in full_types)
+        params.extend(full_types)
+        # The newest chain ON THE REPOSITORY, as expiry_plan reads it (a full's chain_start) - not the source's
+        # (_chain_floor_sql counts fulls still present there, and a source that deletes after the copy has none).
+        # A database with no full there has no floor, and nothing of it expires (rule 4).
+        floor = ("(SELECT MAX(COALESCE(fr.started_at, ff.backup_started_at, ff.backup_ended_at, ff.created_at)) "
+                 "FROM backup_files ff LEFT JOIN backup_runs fr ON fr.backup_run_id = ff.backup_run_id "
+                 "WHERE ff.server_id = bf.server_id AND ff.database_name = bf.database_name "
+                 f"AND ff.offload_state = 'verified' AND UPPER(ff.file_type) IN ({marks}))")
         with self.connect() as conn:
             return conn.execute(
-                "SELECT 1 FROM backup_files WHERE backup_id = ? AND offload_state = 'verified' "
-                "AND COALESCE(backup_ended_at, created_at) < ? LIMIT 1", (backup_id, before)).fetchone() is not None
+                "SELECT 1 FROM backup_files bf WHERE bf.backup_id = ? AND bf.offload_state = 'verified' "
+                f"AND ({' OR '.join(clauses)}) AND COALESCE(bf.backup_ended_at, bf.created_at) < {floor} "
+                "LIMIT 1", params).fetchone() is not None
 
-    def repository_locations(self, *, server_id: str, under: str = "", limit: int = 50) -> list[dict[str, Any]]:
-        """A server's verified repository copies of files under ``under`` (a folder as the server names
+    def repository_copies_to_encrypt(self, *, backup_id: str) -> list[dict[str, Any]]:
+        """The entry's verified repository copies not yet wholly encrypted, as :meth:`repository_copies` gives
+        them. The pass read every copy and every encrypted row of the entry and kept the difference - 17,554 of
+        each on the store's WAL entry, every pass, to find none (ORD 559, 2026-12-16)."""
+        self.initialize()
+        with self.connect() as conn:
+            if not backend_mod.table_exists(conn, "repository_encrypted_rows"):
+                return self.repository_copies(backup_id=backup_id)
+            return [dict(row) for row in conn.execute(
+                "SELECT bf.*, COALESCE(br.started_at, bf.backup_started_at, bf.backup_ended_at, bf.created_at) "
+                "AS chain_start FROM backup_files bf LEFT JOIN backup_runs br ON br.backup_run_id = bf.backup_run_id "
+                "WHERE bf.backup_id = ? AND bf.offload_state = 'verified' "
+                "AND NOT EXISTS (SELECT 1 FROM repository_encrypted_rows e WHERE e.file_id = bf.file_id) "
+                "ORDER BY COALESCE(bf.backup_ended_at, bf.created_at), bf.file_id", (backup_id,))]
+
+    def repository_locations(self, *, server_id: str, under: str = "") -> list[dict[str, Any]]:
+        """Every one of a server's verified repository copies of files under ``under`` (a folder as the server names
         it), newest first: ``{offload_server_id, host_path, file_path, offload_path}`` - what a restore
         from the repository maps its folder with. Filtered by the folder here, so the newest LOGs of
-        some other folder never crowd out the copies the restore asks about."""
+        some other folder never crowd out the copies the restore asks about.
+
+        All of them, no newest N (2.5.0.13): it answered the newest 50, and an Oracle restore keeps of those the
+        pieces of its chain - a level 0 three days old with 893 copies after it was "no verified repository copy
+        of the 45 file(s)", every one of them verified (2026-12-18)."""
         self.initialize()
         prefix = under.replace("\\", "/").rstrip("/")
         with self.connect() as conn:
@@ -1633,8 +3117,8 @@ class BackupCatalogStore:
                 "SELECT offload_server_id, host_path, file_path, offload_path FROM backup_files "
                 "WHERE server_id = ? AND offload_state = 'verified' AND offload_path IS NOT NULL "
                 "AND (? = '' OR REPLACE(COALESCE(NULLIF(host_path, ''), file_path), '\\', '/') LIKE ?) "
-                "ORDER BY COALESCE(offload_verified_at, created_at) DESC, file_id DESC LIMIT ?",
-                (server_id, prefix, prefix + "/%", int(limit)))]
+                "ORDER BY COALESCE(offload_verified_at, created_at) DESC, file_id DESC",
+                (server_id, prefix, prefix + "/%"))]
 
     def repository_proofs(self, *, server_id: str, repository_server_id: str) -> dict[str, dict[str, Any]]:
         """Every file of ``server_id``'s backups on its repository, by its path there, with the checksum
@@ -1843,14 +3327,19 @@ class BackupCatalogStore:
             result=result)
         return result
 
-    def files_to_check(self, *, server_id: str = "", backup_id: str = "", limit: int = 500) -> list[dict[str, Any]]:
+    def files_to_check(self, *, server_id: str = "", backup_id: str = "", limit: int = 500,
+                       unhashed_of_run: int | None = None) -> list[dict[str, Any]]:
         """Catalogued backup files not pruned, the ones checked longest ago (or never) first.
 
         A file already found ``missing`` is not offered again (1.306, the operator 2026-11-11: *a file
         known lost is said once*): it was the CRITICAL of the run that found it, and re-checking it
-        made every later run of its entry CRITICAL for the same loss."""
+        made every later run of its entry CRITICAL for the same loss. Nor is one found ``damaged``
+        (2026-12-18): its bytes could not be read, and reading them again is the same loss said again.
+
+        ``unhashed_of_run``: only the files that backup run could not hash (``hash_failed``) - what a recover step
+        finishes for it (2.5.0, 2.2.0.5 S6), its other files left to the scrub's own turn."""
         self.initialize()
-        where = ["state NOT IN ('pruned', 'missing')"]
+        where = ["state NOT IN ('pruned', 'missing', 'damaged')"]
         params: list[Any] = []
         if server_id:
             where.append("server_id = ?")
@@ -1858,6 +3347,9 @@ class BackupCatalogStore:
         if backup_id:
             where.append("backup_id = ?")
             params.append(backup_id)
+        if unhashed_of_run is not None:
+            where += ["backup_run_id = ?", "verdict = 'hash_failed'"]
+            params.append(int(unhashed_of_run))
         # With its run's start (0.39.0): the earliest a file can have been written, which a scrub holds
         # a gone file's age to - its backup_started_at is empty on the rows written before that column.
         where = [f"f.{clause}" for clause in where]
@@ -1870,8 +3362,12 @@ class BackupCatalogStore:
     # ------------------------------------------------------------------ #
     # Restore and copy-only side
     # ------------------------------------------------------------------ #
-    def start_restore_run(self, **values: Any) -> int:
-        values = _known("restore_runs", {"started_at": utc_now_text(), **values})
+    def start_restore_run(self, *, clock: run_clock.RunClock | None = None, **values: Any) -> int:
+        """Open a restore / copy-only / offload run. Its start is ``clock``'s, or one this store takes now - held in
+        this process, so ``set_restore_run(end=True)`` ends it on the same clock (2.2.0.13) - or the ``started_at``
+        the caller gives, whose ``ended_at`` is then the caller's to give."""
+        values = _known("restore_runs", values)
+        clock = self._started(values, clock)
         values.update(_asked_moment(values.get("point_in_time"), str(values["started_at"])))
         _require(values, "action", "source_server_id", "target_server_id")
         if values.get("copy_max_retry") is None:
@@ -1888,7 +3384,9 @@ class BackupCatalogStore:
         values.setdefault("claim_node", node_identity.current() or None)
         self.initialize()
         with self.connect() as conn:
-            return _insert(conn, "restore_runs", values)
+            restore_run_id = _insert(conn, "restore_runs", values)
+        self._hold_clock("restore_runs", restore_run_id, clock)
+        return restore_run_id
 
     def open_restore_runs(self) -> list[dict[str, Any]]:
         """Every restore / copy / offload run with no ``ended_at``, with what it claims (1.506)."""
@@ -1901,16 +3399,25 @@ class BackupCatalogStore:
     def close_ended_restore_run(self, restore_run_id: int, *, error_text: str) -> dict[str, Any]:
         """Close a run whose process is proven gone (1.506): ``phase`` error, ``ended_at`` now, its files
         still ``copying`` marked ``interrupted``. Only while it is still open - a run that finished between
-        the sweep's read and this write keeps its own verdict. Answers ``closed`` and ``files``."""
+        the sweep's read and this write keeps its own verdict. Answers ``closed`` and ``files``.
+
+        ``ended_at`` is when the sweep found it ended: its process is gone, so no length of it was measured. A
+        ``now`` before the run's start - the node's clock set back since (2.2.0.13) - is refused by name, and the
+        next sweep closes it."""
         self.initialize()
         now = utc_now_text()
         with self.connect() as conn:
+            _hold_order(conn, "restore_runs", "restore_run_id", int(restore_run_id), now)
             cursor = conn.execute(
                 "UPDATE restore_runs SET phase = 'error', ended_at = ?, error_text = ? "
                 "WHERE restore_run_id = ? AND ended_at IS NULL", (now, error_text, int(restore_run_id)))
             closed = bool(getattr(cursor, "rowcount", 0))
         if not closed:
             return {"closed": False, "files": 0, "files_error": ""}
+        # Its steps too (2.2.0.5): the step it was in when its process ended is failed with the same why - a step left
+        # `running` for ever would read as one still going.
+        with self.connect() as conn:
+            FS.close_running_steps(conn, restore_run_id=int(restore_run_id), error_text=error_text, now=now)
         try:
             with self.connect() as conn:
                 cursor = conn.execute(
@@ -1921,8 +3428,13 @@ class BackupCatalogStore:
             return {"closed": True, "files": 0, "files_error": f"{type(exc).__name__}: {exc}"[:300]}
         return {"closed": True, "files": files, "files_error": ""}
 
-    def set_restore_run(self, restore_run_id: int, **values: Any) -> None:
+    def set_restore_run(self, restore_run_id: int, *, end: bool = False, **values: Any) -> None:
+        """Move a run on. ``end``: the run ends now, at its start plus its length on the clock this process started it
+        with (:meth:`_run_end`, 2.2.0.13) - the way every run dbabrain itself runs is closed. An ``ended_at`` given
+        instead is the caller's; either way an end before the run's start is refused by name, never stored."""
         values = _known("restore_runs", values)
+        if end and "ended_at" in values:
+            raise BackupCatalogError("a run ends once: end=True measures its end, or ended_at gives it - not both.")
         if "point_in_time" in values:
             asked = _asked_moment(values.pop("point_in_time"), "")
             # Latest keeps the moment the run recorded when it started: the moment it was asked.
@@ -1930,6 +3442,10 @@ class BackupCatalogStore:
         _one_of(values, "phase", I.RESTORE_PHASES)
         self.initialize()
         with self.connect() as conn:
+            if end:
+                values["ended_at"] = self._run_end(conn, "restore_runs", "restore_run_id", int(restore_run_id))
+            if values.get("ended_at") is not None:
+                _hold_order(conn, "restore_runs", "restore_run_id", int(restore_run_id), values["ended_at"])
             _update(conn, "restore_runs", "restore_run_id", int(restore_run_id), values)
             _mark_used(conn, restore_run_id=int(restore_run_id))
 
@@ -1942,21 +3458,33 @@ class BackupCatalogStore:
             raise BackupCatalogError("copy_max_retry is required - the entry's integrity.copy_max_retry.")
         _one_of(values, "file_type", I.FILE_TYPES)
         _one_of(values, "verdict", I.RUN_FILE_VERDICTS)
+        signer = self.signer() if values.get("verdict") in I.PROVEN_VERDICTS else None
         self.initialize()
         with self.connect() as conn:
             run_file_id = _insert(conn, "restore_run_files", values)
             _mark_used(conn, run_file_id=run_file_id)
+            if signer is not None:
+                data_signing.sign_row(conn, signer, "copy_proof", "restore_run_files", "run_file_id", run_file_id)
             return run_file_id
 
     def set_run_file(self, run_file_id: int, **values: Any) -> None:
         values = _known("restore_run_files", values)
         _one_of(values, "verdict", I.RUN_FILE_VERDICTS)
         _one_of(values, "av_scan_status", I.AV_SCAN_STATUSES)
+        # A copy proven is signed (2.4.0.1): a repository restore applies a file on it. Asked before the transaction.
+        proof = set(values) & set(data_signing.FIELDS["copy_proof"])
+        signer = self.signer() if proof else None
         self.initialize()
         with self.connect() as conn:
             _update(conn, "restore_run_files", "run_file_id", int(run_file_id),
                     {**values, "updated_at": utc_now_text()})
             _mark_used(conn, run_file_id=int(run_file_id))
+            if signer is not None:
+                verdict = conn.execute("SELECT verdict FROM restore_run_files WHERE run_file_id = ?",
+                                       (int(run_file_id),)).fetchone()
+                if verdict is not None and verdict["verdict"] in I.PROVEN_VERDICTS:
+                    data_signing.sign_row(conn, signer, "copy_proof", "restore_run_files", "run_file_id",
+                                          int(run_file_id))
 
     def check_run_file(self, run_file_id: int, *, side: str, checksum_now: str | None,
                        checked_at: str | None = None) -> str:
@@ -2063,7 +3591,9 @@ class BackupCatalogStore:
     def plan_chain(self, restore_run_id: int, files: list[dict[str, Any]]) -> int:
         """Write the chain a restore is about to apply - every file, in order, ``planned`` - before
         its first step runs. A run's chain is written once: a second call for the same run changes
-        nothing and answers 0 (a retried step must not double the record). Returns the rows written."""
+        nothing and answers 0 (a retried step must not double the record). Returns the rows written. The plan is
+        signed with the node's data key (2.4.0.1): a restore in place applies only a plan that verifies."""
+        signer = self.signer()
         self.initialize()
         with self.connect() as conn:
             held = conn.execute("SELECT 1 FROM restore_chain_files WHERE restore_run_id = ? LIMIT 1",
@@ -2076,13 +3606,16 @@ class BackupCatalogStore:
                 _require(values, "source_server_id", "target_server_id", "step", "file_name", "file_path")
                 _one_of(values, "step", CHAIN_STEPS)
                 _insert(conn, "restore_chain_files", values)
+            data_signing.sign_plan(conn, signer, int(restore_run_id))
         return len(files)
 
     def append_chain(self, restore_run_id: int, files: list[dict[str, Any]]) -> list[int]:
         """Add files to a run's chain after the ones it holds, ``planned``, and answer their positions
         (0.39.0, 1.367). For a restore that chooses each database's chain as it reaches it - the
         share-driven SQL Server path: one run per source, each database its own full, diff and logs -
-        where :meth:`plan_chain` writes a run's whole chain once, before the first step."""
+        where :meth:`plan_chain` writes a run's whole chain once, before the first step. The plan grown is signed
+        again whole (2.4.0.1)."""
+        signer = self.signer()
         self.initialize()
         positions: list[int] = []
         with self.connect() as conn:
@@ -2096,6 +3629,7 @@ class BackupCatalogStore:
                 _one_of(values, "step", CHAIN_STEPS)
                 _insert(conn, "restore_chain_files", values)
                 positions.append(last + offset)
+            data_signing.sign_plan(conn, signer, int(restore_run_id))
         return positions
 
     def set_chain_step(self, restore_run_id: int, positions: list[int], *, result: str,
@@ -2163,6 +3697,8 @@ class BackupCatalogStore:
             by_run = {int(run["restore_run_id"]): run for run in runs}
             for run in runs:
                 run["chain"] = []
+                # Its steps as its list ran them (2.5.0, 2.2.0.5 S7): which failed, and whether a rerun recovers it.
+                run["run_steps"] = []
             ids = list(by_run)
             for start in range(0, len(ids), 200):
                 chunk = ids[start:start + 200]
@@ -2171,7 +3707,19 @@ class BackupCatalogStore:
                         f"SELECT * FROM restore_chain_files WHERE restore_run_id IN ({marks}) "
                         "ORDER BY restore_run_id, position", tuple(chunk)):
                     by_run[int(row["restore_run_id"])]["chain"].append(dict(row))
+                for row in conn.execute(
+                        "SELECT restore_run_id, number, step_code, name, state, recoverable, error_text, started_at, "
+                        f"ended_at, recovered_by_restore_run_id FROM run_steps WHERE restore_run_id IN ({marks}) "
+                        "ORDER BY restore_run_id, number", tuple(chunk)):
+                    by_run[int(row["restore_run_id"])]["run_steps"].append(dict(row))
         return runs
+
+    def open_backup_steps(self, *, server_id: str) -> list[dict[str, Any]]:
+        """A server's backup steps that failed and wait for a later backup to carry them on (``recoverable: yes``),
+        oldest first - what its page says is still open (2.5.0, 2.2.0.5 S7). Read only."""
+        self.initialize()
+        with self.connect() as conn:
+            return FS.open_backup_steps(conn, server_id=str(server_id))
 
     def restores_using(self, file_id: int, *, limit: int = 100) -> list[dict[str, Any]]:
         """Every restore that applied one backup file, newest first - the run, its entry, its target,
@@ -2245,7 +3793,7 @@ class BackupCatalogStore:
 
         ``job_started_at`` is when the restore itself began: a restore from the repository fetches and decrypts
         its files before its run row is opened, so the row's ``started_at`` leaves that out (the operator: *count
-        the copy and decryption from the repository too* - 49 minutes of 28 Nov's 100.250 drill). It is the job's
+        the copy and decryption from the repository too* - 49 minutes of one drill on 28 Nov). It is the job's
         START line (:meth:`restore_job_starts`), ``None`` for a restore older than that line. ``db_bytes`` and
         ``run_bytes``: the database's files and all of the run's, to share that copy among its databases."""
         self.initialize()
@@ -2367,7 +3915,7 @@ class BackupCatalogStore:
                 "JOIN backup_files bf ON (rf.file_id = bf.file_id OR (rf.file_id IS NULL "
                 "AND rf.source_server_id = bf.server_id AND rf.file_name = bf.file_name)) "
                 "WHERE (bf.state = 'present' OR bf.offload_state = 'verified') "
-                f"AND rf.verdict IN {proven} "
+                f"AND rf.verdict IN {proven} AND rf.chain_position IS NOT NULL "
                 "AND rr.action = 'restore' AND rr.phase = 'done' "
                 "GROUP BY bf.server_id, bf.database_name, bf.file_type").fetchall()}
         for row in rows:
@@ -2380,8 +3928,9 @@ class BackupCatalogStore:
 
         Each row also carries its own restore mark (``last_restore_*``) and two counts: every restore
         or copy that USED the file (``used_count``), and the ones that **restored it successfully** -
-        a proven copy (``match`` / ``copied`` / ``recopied``) in a ``restore`` run that ended ``done``
-        (``restored_ok_count``, with the last such run's time and target). Matched by ``file_id``, or
+        a proven copy (``match`` / ``copied`` / ``recopied``) of a file the run APPLIED (it has a
+        ``chain_position``: 2.2.0, 1.592) in a ``restore`` run that ended ``done`` (``restored_ok_count``,
+        with the last such run's time and target). Matched by ``file_id``, or
         by the source server and the file name for a copy made before the file was catalogued.
 
         And (0.39.0) the restores that used it by how they ended - ``restore_done_count``,
@@ -2404,8 +3953,10 @@ class BackupCatalogStore:
         proven = "(" + ", ".join(f"'{v}'" for v in I.PROVEN_VERDICTS) + ")"
         of_file = ("(rf.file_id = bf.file_id OR (rf.file_id IS NULL AND rf.source_server_id = bf.server_id "
                    "AND rf.file_name = bf.file_name))")
+        # Restored is APPLIED (2.2.0, 1.592): a file copied and never applied - a window's extra, a log that holds
+        # nothing past its differential - carries no chain position, and is not counted (drill 5 of ORD 531).
         restored = (f"FROM restore_run_files rf JOIN restore_runs rr ON rr.restore_run_id = rf.restore_run_id "
-                    f"WHERE {of_file} AND rf.verdict IN {proven} "
+                    f"WHERE {of_file} AND rf.verdict IN {proven} AND rf.chain_position IS NOT NULL "
                     f"AND rr.action = 'restore' AND rr.phase = 'done'")
         runs_of = (f"FROM restore_run_files rf JOIN restore_runs rr ON rr.restore_run_id = rf.restore_run_id "
                    f"WHERE {of_file} AND rr.action = '{I.ACTION_RESTORE}'")

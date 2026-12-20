@@ -13,6 +13,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from conftest import whole
 
 from dbabrain.backup_restore import restore_by_id as R
 
@@ -22,7 +23,8 @@ def _data(tmp_path, source_major, target_major):
         {"server_id": "ACME-SQL-PROD-01", "db_type": "sqlserver", "port": 1433, "major_version": source_major},
         {"server_id": "ACME-LAB-MSSQL", "db_type": "sqlserver", "port": 1433, "major_version": target_major},
     ]
-    (tmp_path / "db_instances.json").write_text(json.dumps({"db_instances": records}), encoding="utf-8")
+    (tmp_path / "db_instances.json").write_text(
+        json.dumps({"db_instances": [whole("db_instance", item) for item in records]}), encoding="utf-8")
     return tmp_path
 
 

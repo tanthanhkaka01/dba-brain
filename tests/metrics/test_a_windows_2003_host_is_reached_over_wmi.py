@@ -324,7 +324,7 @@ def _metric_target(method: str):
         db_type="oracle", db_name="LBR", credential_name="c", platform="windows",
         cmd_access={"enabled": True, "method": method, "host": "192.0.2.36",
                     "shell": "cmd" if method == "wmi" else "powershell"},
-        cmd_credential={"credential_name": "r", "username": "SERVER-HR\\administrator", "password_ref": "P"},
+        cmd_credential={"credential_name": "r", "username": "SERVER-OLD\\administrator", "password_ref": "P"},
     )
 
 

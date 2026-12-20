@@ -203,7 +203,7 @@ def test_postgresql_backend_loads_and_is_selected(tmp_path):
         tmp_path,
         {
             "backend": "postgresql",
-            "postgresql": {"host": "10.0.0.1", "port": 5433, "database": "db_ops",
+            "postgresql": {"host": "10.0.0.1", "port": 5433, "database_name": "db_ops",
                            "username": "dbabrain", "password_ref": "REF"},
         },
     )
@@ -216,12 +216,15 @@ def test_postgresql_backend_loads_and_is_selected(tmp_path):
     assert "{password}" in store.connection_string
 
 
-def test_postgres_alias_is_accepted_as_a_backend_name(tmp_path):
+def test_the_postgres_alias_is_no_longer_a_backend_name(tmp_path):
+    """The store's model declares two backends, spelled once (2.2, P4: strict, no coercion) - the older
+    alias ``postgres`` is refused by the model instead of being read as ``postgresql``."""
     root = _tree(
         tmp_path,
-        {"backend": "postgres", "postgresql": {"host": "h", "database": "db_ops"}},
+        {"backend": "postgres", "postgresql": {"host": "h", "database_name": "db_ops"}},
     )
-    assert _load_at(root).store.backend == POSTGRESQL_BACKEND
+    with pytest.raises(RuntimeError, match="store_config.json cannot be read.*backend"):
+        _load_at(root)
 
 
 def test_incomplete_postgres_block_is_refused_before_the_unsupported_error(tmp_path):
@@ -234,7 +237,8 @@ def test_incomplete_postgres_block_is_refused_before_the_unsupported_error(tmp_p
 
 def test_unknown_backend_is_refused(tmp_path):
     root = _tree(tmp_path, {"backend": "mysql"})
-    with pytest.raises(RuntimeError, match="Unknown store backend"):
+    # Refused by the store's model before the loader's own check (P4): the model names the backends.
+    with pytest.raises(RuntimeError, match="store_config.json cannot be read.*backend.*'mysql'"):
         _load_at(root)
 
 
@@ -298,7 +302,7 @@ def test_describe_reports_the_backend_and_never_a_password(tmp_path):
         {
             "backend": "sqlite",
             "sqlite": {"path": "runtime/dbabrain.sqlite"},
-            "postgresql": {"host": "h", "database": "db_ops", "username": "u",
+            "postgresql": {"host": "h", "database_name": "db_ops", "username": "u",
                            "password_ref": "REF"},
         },
     )

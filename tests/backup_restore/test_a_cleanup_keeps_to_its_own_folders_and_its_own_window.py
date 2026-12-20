@@ -15,55 +15,10 @@ Two retention gaps (review 0.25.0, B4.2 and B4.4):
 
 from __future__ import annotations
 
-import dataclasses
 from datetime import datetime, timedelta
-from pathlib import Path
 
-import pytest
 
-from dbabrain.backup_restore import delete_backup
-from dbabrain.backup_restore.config import BackupRestoreConfig, DatabaseRestoreMapping
 from dbabrain.lib.backupfiles_retention import plan_retention
-
-
-def _config(root: str, **overrides) -> BackupRestoreConfig:
-    config = BackupRestoreConfig(
-        prod_backup_share=Path(r"\192.0.2.250\SQLBK"), vm_import_unc=Path(root), vm_import_local=Path(root),
-        vm_log_unc=Path("/log"), vm_log_local=Path("/log"), prod_smb_credential_target="",
-        prod_smb_username="", prod_smb_password_env="", vm_credential_target="192.0.2.252",
-        vm_username="tuser", vm_password_env="", restore_sql_instance_on_vm="localhost,1433",
-        vm_platform="linux", restore_id="R1",
-        databases=(DatabaseRestoreMapping("PAYROLL_MAIN", "Payroll_Main"),))
-    return dataclasses.replace(config, **overrides)
-
-
-def test_only_the_mapped_database_folders_can_be_cleaned():
-    config = _config("/var/opt/mssql")
-
-    assert delete_backup._staged_by_this_entry(config, "/var/opt/mssql/PAYROLL_MAIN/FULL/a.bak")
-    assert not delete_backup._staged_by_this_entry(config, "/var/opt/mssql/backup/own_nightly.bak")
-    assert not delete_backup._staged_by_this_entry(config, "/var/opt/mssql/PAYROLL_MAINX/FULL/a.bak")
-
-
-def test_an_entry_with_no_database_needs_a_deep_root():
-    with pytest.raises(ValueError, match="too broad"):
-        delete_backup._validate_safe_target_delete_root(_config("/data", databases=()))
-    delete_backup._validate_safe_target_delete_root(_config("/opt/db_ops/staging", databases=()))
-
-
-def test_the_local_engine_leaves_the_host_s_own_backups_alone(tmp_path):
-    root = tmp_path / "import"
-    mine = root / "PAYROLL_MAIN" / "LOG" / "PAYROLL_MAIN_LOG_20200101_000000Z.trn"
-    theirs = root / "nightly" / "OWN_DB_LOG_20200101_000000Z.trn"
-    for path in (mine, theirs):
-        path.parent.mkdir(parents=True)
-        path.write_bytes(b"x")
-    config = _config(str(root), vm_platform="windows", cleanup_retention=60)
-
-    aged = [p for p in delete_backup.list_old_target_backup_files(config)
-            if delete_backup._staged_by_this_entry(config, p)]
-
-    assert mine in aged and theirs not in aged
 
 
 def _file(kind: str, hours_ago: float) -> dict:

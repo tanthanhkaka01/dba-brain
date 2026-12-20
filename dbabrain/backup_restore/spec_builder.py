@@ -149,6 +149,7 @@ def backup_request_from_job(
     # CLI --env wins over config: it exists for the one-off run (a level 0 baseline outside the
     # Sunday schedule) and must not be silently overruled by the job's own settings.
     env.update(env_overrides or {})
+    env.update(_oracle_home_env(job, target, env))
 
     script_path = _script_path(job.script, label=job.label, data_dir=data_dir)
     _refuse_a_script_the_host_cannot_run(job, target, script_path)
@@ -166,6 +167,27 @@ def backup_request_from_job(
         "hash_timeout_seconds": int(job.hash_timeout_seconds),
         "dry_run": dry_run,
     }
+
+
+def _oracle_home_env(job: Any, target: Any, env: dict[str, str]) -> dict[str, str]:
+    """``ORACLE_HOME`` for an RMAN backup of Oracle on a Linux host itself (2.2, 1.606): the instance's ``oracle_home``
+    (rules R59), which the scripts export after the login profile, with its ``bin`` first on ``PATH`` - as they
+    export the SID. A host may hold two homes, and the profile is not the instance's word. In a container, or on
+    Windows (the 8i export states its own home), nothing is added. A job whose env names another home is refused:
+    the home is the instance's, stated once."""
+    if str(getattr(job, "db_type", "") or "").lower() != "oracle" or getattr(target, "container_name", "") \
+            or str(getattr(target, "platform", "") or "linux").lower() == "windows":
+        return {}
+    home = str(getattr(target, "oracle_home", "") or "").strip()
+    if not home:
+        raise SpecBuildError(f"{job.label}: {target.server_id} runs Oracle on the host itself and states no oracle_home "
+                             "- the home whose rman runs the backup; none is looked for (rules R59). Add it to its "
+                             "db_instances.json record.")
+    stated = str(env.get("ORACLE_HOME") or "").strip()
+    if stated and stated != home:
+        raise SpecBuildError(f"{job.label}: env.ORACLE_HOME {stated!r} is not {target.server_id}'s oracle_home {home!r} "
+                             "- the home is the instance's, stated once; take it off the job.")
+    return {"ORACLE_HOME": home}
 
 
 def _refuse_a_script_the_host_cannot_run(job: Any, target: Any, script_path: Path) -> None:

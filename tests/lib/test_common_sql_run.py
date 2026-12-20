@@ -112,7 +112,7 @@ def test_register_output_converters_ignores_drivers_without_support():
 
 
 def test_request_from_json_accepts_dict_and_text():
-    payload = {**_STATED, "target": "ACME-x", "sql": "SELECT 1", "database": "SALESDB", "max_rows": 10}
+    payload = {**_STATED, "target": "ACME-x", "sql_text": "SELECT 1", "database_name": "SALESDB", "max_rows": 10}
     parsed = sql_run.SqlRunRequest.from_json(payload)
     assert parsed.target == "ACME-x"
     assert parsed.database == "SALESDB"
@@ -132,12 +132,12 @@ def test_request_from_json_reads_sql_file(tmp_path):
 @pytest.mark.parametrize(
     "payload, message",
     [
-        ({"target": "ACME-x", "sql": "SELECT 1"}, 'needs a "connection"'),
+        ({"target": "ACME-x", "sql_text": "SELECT 1"}, 'needs a "connection"'),
         ({**_STATED, "target": "ACME-x"}, "sql is required"),
-        ({**_STATED, "target": "ACME-x", "sql": "SELECT 1", "sql_file": "q.sql"}, "not both"),
+        ({**_STATED, "target": "ACME-x", "sql_text": "SELECT 1", "sql_file": "q.sql"}, "not both"),
         ({**_STATED, "target": "ACME-x", "sql_file": "missing.sql"}, "not found"),
-        ({**_STATED, "target": "ACME-x", "sql": "SELECT 1", "max_rows": 0}, "max_rows must be >= 1"),
-        ({**_STATED, "target": "ACME-x", "sql": "SELECT 1", "timeout_seconds": "soon"}, "must be an integer"),
+        ({**_STATED, "target": "ACME-x", "sql_text": "SELECT 1", "max_rows": 0}, "max_rows must be >= 1"),
+        ({**_STATED, "target": "ACME-x", "sql_text": "SELECT 1", "timeout_seconds": "soon"}, "must be an integer"),
         ("[]", "must be a JSON object"),
         ("{oops", "not valid JSON"),
     ],
@@ -254,7 +254,7 @@ def test_run_sql_returns_first_result_set_and_rolls_back(monkeypatch):
     conn = FakeConn(FakeCursor([([("Id",), ("Name",)], [[1, "a"], [2, "b"]], -1)]))
     _patch(monkeypatch, conn)
 
-    result = sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "SELECT Id, Name FROM t", "database": "SALESDB"})
+    result = sql_run.run_sql({**_STATED, "target": "ACME-x", "sql_text": "SELECT Id, Name FROM t", "database_name": "SALESDB"})
     assert result["ok"] is True
     assert result["columns"] == ["Id", "Name"]
     assert result["row_count"] == 2
@@ -267,7 +267,7 @@ def test_run_sql_commit_true_commits_and_does_not_roll_back(monkeypatch):
     conn = FakeConn(FakeCursor([(None, [], 4)]))
     _patch(monkeypatch, conn)
 
-    result = sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "UPDATE t SET a=1", "commit": True})
+    result = sql_run.run_sql({**_STATED, "target": "ACME-x", "sql_text": "UPDATE t SET a=1", "commit": True})
     assert result["affected_rows"] == 4
     assert result["committed"] is True
     assert conn.committed is True and conn.rolled_back is False
@@ -278,7 +278,7 @@ def test_run_sql_splits_go_batches(monkeypatch):
     conn = FakeConn(cursor)
     _patch(monkeypatch, conn)
 
-    sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "USE SALESDB;\nGO\nSELECT 1 AS x"})
+    sql_run.run_sql({**_STATED, "target": "ACME-x", "sql_text": "USE SALESDB;\nGO\nSELECT 1 AS x"})
     assert cursor.executed == ["USE SALESDB;", "SELECT 1 AS x"]
 
 
@@ -291,7 +291,7 @@ def test_run_sql_wraps_driver_errors_and_still_closes(monkeypatch):
     _patch(monkeypatch, conn)
 
     with pytest.raises(sql_run.SqlRunError, match="SQL failed"):
-        sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "SELECT 1"})
+        sql_run.run_sql({**_STATED, "target": "ACME-x", "sql_text": "SELECT 1"})
     assert conn.rolled_back is True and conn.closed is True
 
 
@@ -307,7 +307,7 @@ def test_a_statement_past_its_timeout_names_the_limit_and_says_nothing_was_kept(
     _patch(monkeypatch, conn)
 
     with pytest.raises(sql_run.SqlRunError) as raised:
-        sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "DELETE FROM t", "commit": True,
+        sql_run.run_sql({**_STATED, "target": "ACME-x", "sql_text": "DELETE FROM t", "commit": True,
                          "timeout_seconds": 30})
     message = str(raised.value)
     assert "timeout_seconds=30" in message and "larger timeout_seconds" in message
@@ -319,7 +319,7 @@ def test_under_autocommit_a_timeout_says_what_finished_before_it_stays(monkeypat
     _patch(monkeypatch, FakeConn(_SlowCursor([])))
 
     with pytest.raises(sql_run.SqlRunError, match="finished before it stay committed"):
-        sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "DELETE FROM t", "autocommit": True})
+        sql_run.run_sql({**_STATED, "target": "ACME-x", "sql_text": "DELETE FROM t", "autocommit": True})
 
 
 class _DroppedConn(FakeConn):
@@ -343,7 +343,7 @@ def test_a_target_that_drops_mid_statement_is_reported_as_the_statement_failing(
     _patch(monkeypatch, _DroppedConn(Dropped([])))
 
     with pytest.raises(sql_run.SqlRunError, match="SQL failed: server closed the connection"):
-        sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "SELECT pg_sleep(60)"})
+        sql_run.run_sql({**_STATED, "target": "ACME-x", "sql_text": "SELECT pg_sleep(60)"})
 
 
 def test_run_sql_answers_in_its_envelope_whatever_escapes(monkeypatch, capsys):
@@ -354,7 +354,7 @@ def test_run_sql_answers_in_its_envelope_whatever_escapes(monkeypatch, capsys):
 
     monkeypatch.setattr(sql_run, "run_sql", explode)
 
-    assert cli.main(["run-sql", json.dumps({**_STATED, "sql": "SELECT 1"})]) == 1
+    assert cli.main(["run-sql", json.dumps({**_STATED, "sql_text": "SELECT 1"})]) == 1
     answer = json.loads(capsys.readouterr().out)
     assert answer["success"] is False and "ConnectionResetError: network error" in answer["error"]
 
@@ -364,7 +364,7 @@ def test_json_safe_result_makes_rows_serializable(monkeypatch):
     conn = FakeConn(FakeCursor([([("when",)], [[stamp]], -1)]))
     _patch(monkeypatch, conn)
 
-    result = sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "SELECT SYSDATETIMEOFFSET() AS [when]"})
+    result = sql_run.run_sql({**_STATED, "target": "ACME-x", "sql_text": "SELECT SYSDATETIMEOFFSET() AS [when]"})
     assert result["rows"] == [[stamp]]  # native value for the caller
     assert json.dumps(sql_run.json_safe_result(result))  # and a serializable copy
 
@@ -380,9 +380,9 @@ def test_run_sql_cli_prints_json_result(monkeypatch, capsys):
         "run_sql",
         lambda payload: {"ok": True, "server_id": "ACME-x", "columns": ["Id"], "rows": [[1]],
                          "row_count": 1, "affected_rows": 0, "truncated": False,
-                         "database": "SALESDB", "committed": False},
+                         "database_name": "SALESDB", "committed": False},
     )
-    assert cli.main(["run-sql", '{"target": "ACME-x", "sql": "SELECT 1"}']) == 0
+    assert cli.main(["run-sql", '{"target": "ACME-x", "sql_text": "SELECT 1"}']) == 0
     payload = json.loads(capsys.readouterr().out)
     # The response envelope since 2026-08-16; the run itself is `data`, unchanged, so a caller
     # that read `rows` reads `data.rows`.
@@ -396,10 +396,10 @@ def test_run_sql_cli_reads_request_from_file_and_stdin(monkeypatch, stdin_holdin
     monkeypatch.setattr(sql_run, "run_sql", lambda payload: seen.append(payload) or
                         {"ok": True, "rows": [], "columns": [], "row_count": 0})
     request = tmp_path / "req.json"
-    request.write_text('{"target": "ACME-x", "sql": "SELECT 1"}', encoding="utf-8")
+    request.write_text('{"target": "ACME-x", "sql_text": "SELECT 1"}', encoding="utf-8")
 
     assert cli.main(["run-sql", f"@{request}"]) == 0
-    stdin_holding('{"target": "B", "sql": "SELECT 2"}')
+    stdin_holding('{"target": "B", "sql_text": "SELECT 2"}')
     assert cli.main(["run-sql", "-"]) == 0
     capsys.readouterr()
     # The CLI hands run_sql the already-parsed object rather than re-parsing the same text a
@@ -414,7 +414,7 @@ def test_run_sql_cli_reports_failure_as_json_and_exit_1(monkeypatch, capsys):
         raise sql_run.SqlRunError("Unknown target: ACME-nope.")
 
     monkeypatch.setattr(sql_run, "run_sql", boom)
-    assert cli.main(["run-sql", '{"target": "ACME-nope", "sql": "SELECT 1"}']) == 1
+    assert cli.main(["run-sql", '{"target": "ACME-nope", "sql_text": "SELECT 1"}']) == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload["success"] is False and payload["operation"] == "run-sql"
     assert payload["error"] == "Unknown target: ACME-nope."
@@ -432,7 +432,7 @@ def test_run_sql_cli_key_flag_sets_the_secret_env(monkeypatch):
     # the CLI writes it into os.environ for real, and it must not leak into other tests.
     monkeypatch.setenv(SECRET_KEY_ENV_VAR, "")
     monkeypatch.setattr(sql_run, "run_sql", lambda payload: {"ok": True, "rows": [], "columns": []})
-    assert cli.main(["run-sql", '{"target": "ACME-x", "sql": "SELECT 1"}', "--key", "s3cret"]) == 0
+    assert cli.main(["run-sql", '{"target": "ACME-x", "sql_text": "SELECT 1"}', "--key", "s3cret"]) == 0
     import os
 
     assert os.environ[SECRET_KEY_ENV_VAR] == "s3cret"
@@ -464,7 +464,7 @@ def test_run_sql_reports_the_login_it_connected_as(monkeypatch):
 
     monkeypatch.setattr(sql_run, "connect_target", fake_connect)
 
-    result = sql_run.run_sql({"target": "ACME-x", "sql": "SELECT 1", "connection": {
+    result = sql_run.run_sql({"target": "ACME-x", "sql_text": "SELECT 1", "connection": {
         **_STATED["connection"], "credential_name": "readonly", "username": "monitor", "password": "p2"}})
     assert result["credential_name"] == "readonly"
     assert result["username"] == "monitor"
@@ -482,7 +482,7 @@ def test_autocommit_connects_without_a_transaction_and_never_rolls_back(monkeypa
     conn = FakeConn(FakeCursor([([("x",)], [[1]], -1)]))
     _patch(monkeypatch, conn)
 
-    result = sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "SELECT 1", "autocommit": True})
+    result = sql_run.run_sql({**_STATED, "target": "ACME-x", "sql_text": "SELECT 1", "autocommit": True})
 
     assert conn.opened_autocommit is True
     # Nothing to undo: the driver committed each statement as it ran.
@@ -494,7 +494,7 @@ def test_without_autocommit_the_rollback_contract_is_unchanged(monkeypatch):
     conn = FakeConn(FakeCursor([([("x",)], [[1]], -1)]))
     _patch(monkeypatch, conn)
 
-    sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "SELECT 1"})
+    sql_run.run_sql({**_STATED, "target": "ACME-x", "sql_text": "SELECT 1"})
 
     assert conn.opened_autocommit is False
     assert conn.rolled_back is True
@@ -507,7 +507,7 @@ def test_autocommit_does_not_also_issue_an_explicit_commit(monkeypatch):
     _patch(monkeypatch, conn)
 
     result = sql_run.run_sql(
-        {**_STATED, "target": "ACME-x", "sql": "UPDATE t SET a=1", "autocommit": True, "commit": True})
+        {**_STATED, "target": "ACME-x", "sql_text": "UPDATE t SET a=1", "autocommit": True, "commit": True})
 
     assert conn.committed is False
     assert result["committed"] is True
@@ -530,7 +530,7 @@ def test_params_are_bound_and_never_reach_the_sql_text(monkeypatch):
     conn = FakeConn(cursor)
     _patch(monkeypatch, conn)
 
-    sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "SELECT * FROM t WHERE spid = ?",
+    sql_run.run_sql({**_STATED, "target": "ACME-x", "sql_text": "SELECT * FROM t WHERE spid = ?",
                      "params": [505, "'; DROP TABLE t; --"]})
 
     assert cursor.executed == ["SELECT * FROM t WHERE spid = ?"]
@@ -554,7 +554,7 @@ def test_a_run_that_needs_no_parameters_is_unchanged(monkeypatch, request_extra)
     cursor = FakeCursor([([("n",)], [[1]], -1)])
     _patch(monkeypatch, FakeConn(cursor))
 
-    result = sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "SELECT 1 AS n", **request_extra})
+    result = sql_run.run_sql({**_STATED, "target": "ACME-x", "sql_text": "SELECT 1 AS n", **request_extra})
 
     assert result["ok"] is True and result["rows"] == [[1]]
     assert cursor.arity == [1]               # execute(sql), not execute(sql, ())
@@ -568,7 +568,7 @@ def test_an_empty_prelude_does_not_touch_the_sql_text(monkeypatch):
     cursor = FakeCursor([([("n",)], [[1]], -1)])
     _patch(monkeypatch, FakeConn(cursor))
 
-    sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "  SELECT 1 AS n  ", "prelude": ""})
+    sql_run.run_sql({**_STATED, "target": "ACME-x", "sql_text": "  SELECT 1 AS n  ", "prelude": ""})
 
     assert cursor.executed == ["SELECT 1 AS n"]
 
@@ -583,7 +583,7 @@ def test_the_prelude_goes_in_front_of_every_batch_with_the_values_bound_again(mo
     sql_run.run_sql({
         **_STATED,
         "target": "ACME-x",
-        "sql": "SELECT @spid AS n\nGO\nSELECT @spid AS n",
+        "sql_text": "SELECT @spid AS n\nGO\nSELECT @spid AS n",
         "prelude": "DECLARE @spid int = ?;\n",
         "params": [505],
     })
@@ -599,13 +599,13 @@ def test_params_as_an_object_is_refused_by_name():
     """
     with pytest.raises(sql_run.SqlRunError, match="not an object"):
         sql_run.SqlRunRequest.from_json(
-            {**_STATED, "target": "ACME-x", "sql": "SELECT 1", "params": {"spid": 505}})
+            {**_STATED, "target": "ACME-x", "sql_text": "SELECT 1", "params": {"spid": 505}})
 
 
 def test_a_bare_string_is_not_a_parameter_list():
     """`"params": "505"` would otherwise bind three characters as three parameters."""
     with pytest.raises(sql_run.SqlRunError, match="got a single string"):
-        sql_run.SqlRunRequest.from_json({**_STATED, "target": "ACME-x", "sql": "SELECT 1", "params": "505"})
+        sql_run.SqlRunRequest.from_json({**_STATED, "target": "ACME-x", "sql_text": "SELECT 1", "params": "505"})
 
 
 def test_the_legacy_oracle_bridge_refuses_params_instead_of_dropping_them(monkeypatch):
@@ -624,7 +624,7 @@ def test_the_legacy_oracle_bridge_refuses_params_instead_of_dropping_them(monkey
         })
 
     with pytest.raises(sql_run.SqlRunError, match="binds no parameters"):
-        sql_run.run_sql({**_STATED, "target": "LEGACYDB-8I", "sql": "SELECT 1 FROM dual", "params": [1]})
+        sql_run.run_sql({**_STATED, "target": "LEGACYDB-8I", "sql_text": "SELECT 1 FROM dual", "params": [1]})
 
 
 # --------------------------------------------------------------------------- #
@@ -646,7 +646,7 @@ def test_the_default_still_keeps_only_the_first_set_and_drains_the_rest(monkeypa
     ])
     _patch(monkeypatch, FakeConn(cursor))
 
-    result = sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "SELECT 1; SELECT 2"})
+    result = sql_run.run_sql({**_STATED, "target": "ACME-x", "sql_text": "SELECT 1; SELECT 2"})
 
     assert result["columns"] == ["a"] and result["rows"] == [[1]]
     assert len(result["result_sets"]) == 1          # always present, holding the one set
@@ -660,7 +660,7 @@ def test_capture_all_returns_every_set_as_an_array(monkeypatch):
     ])
     _patch(monkeypatch, FakeConn(cursor))
 
-    result = sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "SELECT 1; SELECT 2", "capture": "all"})
+    result = sql_run.run_sql({**_STATED, "target": "ACME-x", "sql_text": "SELECT 1; SELECT 2", "capture": "all"})
 
     assert [item["columns"] for item in result["result_sets"]] == [["a"], ["b", "c"]]
     assert result["result_sets"][1]["rows"] == [[2, "x"], [3, "y"]]
@@ -679,7 +679,7 @@ def test_each_set_is_capped_and_says_so_on_its_own(monkeypatch):
     _patch(monkeypatch, FakeConn(cursor))
 
     result = sql_run.run_sql(
-        {**_STATED, "target": "ACME-x", "sql": "SELECT 1; SELECT 2", "capture": "all", "max_rows": 3})
+        {**_STATED, "target": "ACME-x", "sql_text": "SELECT 1; SELECT 2", "capture": "all", "max_rows": 3})
 
     assert result["result_sets"][0]["truncated"] is False
     assert result["result_sets"][1]["truncated"] is True
@@ -692,7 +692,7 @@ def test_more_sets_than_the_cap_is_reported_not_swallowed(monkeypatch):
     cursor = FakeCursor([([("a",)], [[n]], -1) for n in range(5)])
     _patch(monkeypatch, FakeConn(cursor))
 
-    result = sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "SELECT 1", "capture": "all",
+    result = sql_run.run_sql({**_STATED, "target": "ACME-x", "sql_text": "SELECT 1", "capture": "all",
                               "max_result_sets": 2})
 
     assert len(result["result_sets"]) == 2
@@ -703,7 +703,7 @@ def test_max_result_sets_zero_means_no_cap(monkeypatch):
     cursor = FakeCursor([([("a",)], [[n]], -1) for n in range(5)])
     _patch(monkeypatch, FakeConn(cursor))
 
-    result = sql_run.run_sql({**_STATED, "target": "ACME-x", "sql": "SELECT 1", "capture": "all",
+    result = sql_run.run_sql({**_STATED, "target": "ACME-x", "sql_text": "SELECT 1", "capture": "all",
                               "max_result_sets": 0})
 
     assert len(result["result_sets"]) == 5 and result["result_sets_truncated"] is False
@@ -713,8 +713,8 @@ def test_a_misspelled_capture_mode_is_refused_rather_than_defaulted():
     """Defaulting would be invisible: the caller asked for every set, got one, and the only
     symptom is a report that looks a little short."""
     with pytest.raises(sql_run.SqlRunError, match="capture must be one of"):
-        sql_run.SqlRunRequest.from_json({**_STATED, "target": "ACME-x", "sql": "SELECT 1", "capture": "ALL "})
-        sql_run.SqlRunRequest.from_json({**_STATED, "target": "ACME-x", "sql": "SELECT 1", "capture": "every"})
+        sql_run.SqlRunRequest.from_json({**_STATED, "target": "ACME-x", "sql_text": "SELECT 1", "capture": "ALL "})
+        sql_run.SqlRunRequest.from_json({**_STATED, "target": "ACME-x", "sql_text": "SELECT 1", "capture": "every"})
 
 
 def test_json_safe_result_converts_the_rows_inside_every_set():
@@ -870,7 +870,7 @@ def test_the_version_stated_beside_the_connection_decides_the_driver_too(monkeyp
     monkeypatch.setattr(sql_run, "connect_target", never)
 
     with pytest.raises(sql_run.SqlRunError, match="thin mode"):
-        sql_run.run_sql({"connection": _ORACLE_8I, "major_version": 8, "sql": "SELECT 1 FROM dual"})
+        sql_run.run_sql({"connection": _ORACLE_8I, "major_version": 8, "sql_text": "SELECT 1 FROM dual"})
 
 
 def test_the_same_8i_target_is_not_refused_when_it_is_routed_to_the_bridge():
@@ -893,3 +893,29 @@ def test_a_modern_target_reports_its_driver_and_who_chose_it():
     assert resolved["tool"] == {"tool": "pymssql", "chosen_by": "request",
                                 "reason": "explicitly requested"}
     assert resolved["sqlserver_driver"] == "pymssql"
+
+
+def test_an_answer_through_the_8i_bridge_is_the_one_run_sql_declares(monkeypatch):
+    """2.2, 1.640: 2.89.86 held run-sql's answer to its strict model, and the scheduled task on the two 8i
+    Oracles (task 42) failed on the worker with `db_version: Extra inputs are not permitted` - the bridge's
+    answer carries the version it observed, which had never been declared."""
+    from dbabrain.common import oracle_bridge
+    from dbabrain.lib import response
+
+    monkeypatch.setattr(
+        sql_run, "resolve_connection_spec",
+        lambda spec, **_kwargs: {
+            "server_id": "LEGACYDB-8I", "db_type": "oracle", "database_name": "LTR",
+            "credential_name": "c", "username": "sys", "password": "x", "ip": "10.0.0.1",
+            "port": 1521, "service_name": "LEGACYDB",
+            "sql_access": {"method": "api", "bridge_url": "http://192.0.2.93:8765/query"},
+            "profile": TargetProfile(db_type="oracle", major_version=8),
+            "tool": {"tool": "api", "chosen_by": "config", "reason": "legacy bridge"},
+        })
+    monkeypatch.setattr(oracle_bridge, "run_query", lambda **_kwargs: {
+        "columns": ["N"], "rows": [[1]], "transport": "api", "db_version": "8.1.7.0.0"})
+
+    answer = sql_run.run_sql({**_STATED, "target": "LEGACYDB-8I", "sql_text": "SELECT 1 FROM dual"})
+    held = response.held_to_its_answer(response.ok("run-sql", data=answer))
+
+    assert answer["db_version"] == "8.1.7.0.0" and held["success"], held.get("message")

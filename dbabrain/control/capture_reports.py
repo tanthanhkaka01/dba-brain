@@ -35,6 +35,11 @@ DEFAULT_OUTPUT = Path("runtime") / "reports_capture"
 _LINK = re.compile(r'(?:href|src)="([^"#?]+)')
 _DATA_FILE = re.compile(r"""['"]([A-Za-z0-9_.-]+\.json)['"]""")
 _CSRF = re.compile(r'name="csrf" value="([^"]*)"')
+#: What a browser never follows as a link: a script's body (kit 1.19's corner box builds ``href="' + esc(c.href) + '"``
+#: and ``'<use href="' + SPRITE + '#'``; a comment there shows ``<a href="big.jpg">``) and an HTML comment. Only the
+#: opening ``<script ...>`` tag stays, so a ``src`` it names is still fetched (2.1.0's capture failed three such "links").
+_SCRIPT_BODY = re.compile(r"(<script\b[^>]*>).*?(</script\s*>)", re.S | re.I)
+_COMMENT = re.compile(r"<!--.*?-->", re.S)
 #: The most files one capture writes: a report root is ~70 today; a crawl past this is following something wrong.
 MAX_FILES = 2000
 
@@ -118,7 +123,8 @@ def capture(*, base_url: str, reports_mount: str, console_mount: str, username: 
         if not name.endswith((".html", ".htm")):
             continue
         text = data.decode("utf-8", "replace")
-        for ref in _LINK.findall(text):
+        markup = _COMMENT.sub("", _SCRIPT_BODY.sub(r"\1\2", text))
+        for ref in _LINK.findall(markup):
             # A link a script builds (``href="${esc(s.reportUrl)}"``) is not an address until the script runs.
             if ref.startswith(("mailto:", "data:", "javascript:")) or "${" in ref:
                 continue

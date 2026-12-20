@@ -24,7 +24,7 @@ own.
 | MySQL | `mysql` | single, `ha-lab` (async replica) | **not shipped**: there is no MySQL backup script, and the restore refuses `mysql` | - | - |
 
 For a MySQL lab, sections 1 and 10 apply. Oracle XE follows the Oracle rows below, with SID and
-service `XE` and `"env": {"ORACLE_SID": "XE"}` on the restore. Register **both** of its jobs:
+service `XE`, and `instance_name` `XE` on the target instance the restore reads it from. Register **both** of its jobs:
 the level 0 and the archived logs. A duplicate from a level 0 alone stops with RMAN-05541 (*no
 archived logs found*). The rest of this page is SQL Server, PostgreSQL and Oracle Free.
 
@@ -125,7 +125,9 @@ stored.
 # the database record (the source; repeat for the target with _B, .50 and REMOTE_192_0_2_50_*)
 echo '{"server_id": "LAB-192-0-2-49-PG-5432", "db_type": "postgresql", "ip": "192.0.2.49", "port": 5432,
   "database_name": "postgres", "username": "postgres", "password_ref": "PG_LAB_A_PASSWORD",
-  "container_name": "PG_LAB_A", "site": "LAB", "environment": "lab", "active": false,
+  "container_name": "PG_LAB_A", "pg_data_dir": "/var/lib/postgresql/18/docker", "major_version": 18,
+  "os": "Ubuntu 24.04", "platform": "linux", "owner": "DBA",
+  "site": "LAB", "environment": "lab", "active": false,
   "metrics": {"enabled": false}}' | dbabrain common instance-add -
 
 # the SSH login, and the cmd_access block that uses it
@@ -138,13 +140,16 @@ Per engine, the record differs in:
 
 | Engine | `db_type` | `port` | `username` | also |
 | --- | --- | --- | --- | --- |
-| SQL Server | `sqlserver` | `1433` | `sa` | `"instance_name": "MSSQLSERVER"` |
-| PostgreSQL | `postgresql` | `5432` | `postgres` | `"database_name": "postgres"` |
+| SQL Server | `sqlserver` | `1433` | `sa` | `"instance_name": "MSSQLSERVER", "server_name": "<its container's name>"` |
+| PostgreSQL | `postgresql` | `5432` | `postgres` | `"database_name": "postgres", "pg_data_dir": "/var/lib/postgresql/18/docker"` - the folder a restore rebuilds |
 | Oracle Free | `oracle` | `1521` | `system` | `"service_name": "FREEPDB1", "sid": "FREE", "instance_name": "FREE"` |
 | Oracle XE | `oracle` | `1521` | `system` | `"service_name": "XE", "sid": "XE", "instance_name": "XE"` |
 
 `"active": false` with metrics off keeps a throwaway lab out of the reports while leaving it usable
-as a backup source and a restore target. **`auth_type` must be stated**: it defaults to `key`, and
+as a backup source and a restore target. Switched on, a record is held to what its engine requires
+(`describe-object db_instance`, each field's `required_by`): every engine its `os`, `platform`, `owner`,
+`major_version` and login. The SID and the data directory a restore uses are read from the target's
+record, never from the restore entry. **`auth_type` must be stated**: it defaults to `key`, and
 a password given without it would be stored and never read.
 
 **Proves:** `dbabrain check-credentials` resolves both logins, and
@@ -263,7 +268,7 @@ echo '{"restore_id": "PG_LAB_A_TO_B", "db_type": "postgresql",
 | Engine | `script` | `target_container` | also |
 | --- | --- | --- | --- |
 | PostgreSQL | `assets/restore/postgresql/pg_restore_basebackup.sh` | `PG_LAB_B` | - |
-| Oracle | `assets/restore/oracle/oracle_rman_restore.sh` | `ORA_LAB_B` | `"env": {"ORACLE_SID": "FREE"}` |
+| Oracle | `assets/restore/oracle/oracle_rman_restore.sh` | `ORA_LAB_B` | the SID is the target instance's `instance_name` (`FREE`) - never the entry's env |
 | SQL Server | `assets/restore/sqlserver/mssql_restore.sh` | `MSSQL_LAB_B` | `"env_secrets": {"MSSQL_PASSWORD": "MSSQL_LAB_B_PASSWORD", "BACKUP_ENCRYPTION_PASSWORD": "LAB_BACKUP_ENC"}`. `MSSQL_PASSWORD` is the **target's** `sa` |
 
 **Give every restore its own `target_backup_dir`.** The copy mirrors the source: a staged file the
@@ -443,7 +448,7 @@ echo '{"server_id": "LAB-192-0-2-49-XE-1521", "db_type": "oracle", "ip": "192.0.
 
 Then register the two backup entries, `XE_LAB_A_DB` (`oracle_rman_database.sh`, `BACKUP_LEVEL 0`)
 and `XE_LAB_A_ARCHIVELOG` (`oracle_rman_archivelog.sh`), shaped as Oracle's in section 3. Register
-one restore entry shaped as section 4's, with `"env": {"ORACLE_SID": "XE"}`. On the drill: a level 0
+one restore entry shaped as section 4's, onto a target whose `instance_name` is `XE`. On the drill: a level 0
 in 8 s and a restore in 45 s, READ WRITE with every row.
 
 ---

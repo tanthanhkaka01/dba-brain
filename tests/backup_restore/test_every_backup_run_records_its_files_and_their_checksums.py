@@ -3,7 +3,7 @@
 Why it matters: the operator, 2026-10-29 - *every backup run must be saved into the db: file name,
 server, checksum - so every run is verified*. Until now a run left a ``job_runs`` row and one
 ``RESULT=ok`` line; which files it wrote, how big, with what hash, was nowhere. The scripts now
-print one ``FILE`` line per file - its sha256 taken where the file lies and the engine's own check
+print one receipt line per file (a ``{"backup_file": ...}`` JSON line since 2.2, 1.620) - its sha256 taken where the file lies and the engine's own check
 (VERIFYONLY WITH CHECKSUM, pg_verifybackup, RMAN VALIDATE) - and the run writes them to the catalog.
 
 Two outcomes are new and are the point: a file the script could not hash, or whose engine check
@@ -13,6 +13,8 @@ green run that is neither verified nor recorded is the failure this exists to en
 
 from __future__ import annotations
 
+import dataclasses
+import json
 import hashlib
 import shutil
 import subprocess
@@ -21,7 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import restore_run
+from conftest import no_repository, receipt_file, receipt_result, restore_run, step_row
 
 from dbabrain.backup_restore import backup as backup_module
 
@@ -41,9 +43,10 @@ SHA_A, SHA_B = "a" * 64, "b" * 64
 BASH = shutil.which("bash")
 
 
-def _line(db, file_type, path, sha=SHA_A, verify="passed", size=1024, note=""):
-    extra = f"\tnote={note}" if note else ""
-    return f"FILE\tdb={db}\ttype={file_type}\tsize={size}\tsha256={sha}\tverify={verify}{extra}\tpath={path}"
+def _line(db, file_type, path, sha=SHA_A, verify="passed", size=1024, note=None, **more):
+    if note:
+        more["note"] = note
+    return receipt_file(db, file_type, path, sha=sha, verify=verify, size=size, **more)
 
 
 # --------------------------------------------------------------------------- #
@@ -54,7 +57,7 @@ def test_a_receipt_line_is_read_into_the_catalogs_own_words():
         "-- APPDB full -> /b/APPDB/FULL/APPDB_FULL_20261029_010000Z.bak",
         _line("APPDB", "FULL", "/b/APPDB/FULL/APPDB_FULL_20261029_010000Z.bak"),
         _line("HR DB", "LOG", r"D:\SQL BK\HR DB\LOG\HR DB_LOG_1.trn", sha=SHA_B.upper()) + "\r",
-        "RESULT=ok level=full databases=APPDB encrypted=no",
+        receipt_result(level="full", databases=["APPDB"], encrypted=False),
     ])
     files = I.parse_file_lines(out)
 
@@ -76,15 +79,15 @@ def test_a_file_the_script_could_not_hash_is_kept_as_unverified_not_dropped():
 
 def test_a_file_whose_size_could_not_be_read_is_not_ok():
     """Every file records its size in bytes (the operator, 2026-10-29). A script whose ``stat`` failed
-    prints ``size=`` empty: the file is kept, hashed, and called ``size_failed`` - never ``ok``."""
-    files = I.parse_file_lines(_line("APPDB", "FULL", "/b/x.bak", size=""))
+    prints a null ``size``: the file is kept, hashed, and called ``size_failed`` - never ``ok``."""
+    files = I.parse_file_lines(_line("APPDB", "FULL", "/b/x.bak", size=None))
     assert files[0]["size_bytes"] is None and files[0]["sha256"] == SHA_A
     assert I.file_verdict(files[0]) == "size_failed"
     assert I.file_verdict({"sha256": SHA_A, "size_bytes": 0}) == "ok", "an empty file has a size: 0"
 
 
 def test_backup_database_answers_the_files_its_script_printed(monkeypatch):
-    out = _line("APPDB", "FULL", "/b/a.bak") + "\nRESULT=ok level=full\n"
+    out = _line("APPDB", "FULL", "/b/a.bak") + "\n" + receipt_result(level="full") + "\n"
     monkeypatch.setattr(common_backup, "run_script",
                         lambda host, script, **k: {"stdout": out, "stderr": "", "exit_code": 0})
     spec = common_backup.parse_backup_spec({"db_type": "sqlserver", "script": "echo", "level": "full",
@@ -106,11 +109,12 @@ def catalog(tmp_path):
     return store
 
 
-def _job(backup_id="ACME_250_APPDB", db_type="sqlserver", job="full"):
+def _job(backup_id="ACME_250_APPDB", db_type="sqlserver", job="full", level="full"):
+    """A job as the loader gives it: its level stated (2.5.0, Q10) and its entry with no repository."""
     return backup_module.BackupJob(
-        backup_id=backup_id, job=job, db_type=db_type, server_id="ACME-192-0-2-250",
+        backup_id=backup_id, job=job, level=level, db_type=db_type, server_id="ACME-192-0-2-250",
         script="x.sh", backup_dir="/b", cleanup_retention=691200, time_window=TimeWindow(timeout=3600),
-        server_metadata=ServerMetadataPlan())
+        server_metadata=ServerMetadataPlan(), offload=no_repository())
 
 
 def _result(job, lines, status="done"):
@@ -120,7 +124,7 @@ def _result(job, lines, status="done"):
 
 
 def test_a_run_and_its_files_are_written_whole_and_a_log_finds_its_full(catalog):
-    full_job, log_job = _job(job="full"), _job(job="log")
+    full_job, log_job = _job(job="full"), _job(job="log", level="log")
     first = backup_module.record_in_catalog(
         catalog, full_job, _result(full_job, [_line("APPDB_PROD", "FULL", "/b/APPDB_PROD/FULL/f.bak")]),
         job_run_id=10, started_at="2026-10-29T01:00:00Z", finished_at="2026-10-29T01:10:00Z")
@@ -141,11 +145,18 @@ def test_a_run_and_its_files_are_written_whole_and_a_log_finds_its_full(catalog)
         ("DONE", "full", 1, "passed"), ("DONE", "log", 1, "passed")]
 
 
-def test_a_run_that_wrote_nothing_is_recorded_with_no_level(catalog):
+def test_a_run_that_wrote_nothing_is_recorded_at_its_jobs_level(catalog):
+    """Its level is its job's (2.5.0, Q10): a failed run with no file is still a FULL a later run's recover step reads
+    - and a job loaded before it stated one has none to give."""
     job = _job()
     summary = backup_module.record_in_catalog(catalog, job, _result(job, ["no database to back up"]),
                                               job_run_id=1, started_at="2026-10-29T01:00:00Z",
                                               finished_at="2026-10-29T01:00:01Z")
+    assert summary["files"] == 0 and summary["level"] == "full"
+    unstated = dataclasses.replace(job, level="")
+    summary = backup_module.record_in_catalog(catalog, unstated, _result(unstated, ["no database to back up"]),
+                                              job_run_id=2, started_at="2026-10-29T02:00:00Z",
+                                              finished_at="2026-10-29T02:00:01Z")
     assert summary["files"] == 0 and summary["level"] is None
 
 
@@ -193,7 +204,7 @@ class _Store:
                                        metadata=metadata, level=kwargs.get("level"))
 
 
-def _scheduled(monkeypatch, catalog, job, lines, *, seen_env=None):
+def _scheduled(monkeypatch, catalog, job, lines, *, seen_env=None, runtime_dir=None):
     _Store.rows = []
     monkeypatch.setattr(backup_module, "DbaBrainStore", _Store)
     monkeypatch.setattr(backup_module, "BackupCatalogStore",
@@ -209,10 +220,10 @@ def _scheduled(monkeypatch, catalog, job, lines, *, seen_env=None):
     def execute(item, **kwargs):
         if seen_env is not None:
             seen_env.update(kwargs.get("env_overrides") or {})
-        return _result(item, lines + ["RESULT=ok"])
+        return _result(item, lines + [receipt_result()])
 
     monkeypatch.setattr(backup_module, "execute_backup_job", execute)
-    workflow_module.run_backup(app_config=SimpleNamespace(), config_path="x", force=True)
+    workflow_module.run_backup(app_config=SimpleNamespace(runtime_dir=runtime_dir), config_path="x", force=True)
     return _Store.rows[0]
 
 
@@ -231,21 +242,28 @@ def test_a_run_with_an_unverified_file_ends_as_an_error_that_names_it(monkeypatc
     assert "not verified" in row["message"]
 
 
-def test_a_catalog_that_cannot_be_written_ends_the_run_as_an_error(monkeypatch, catalog):
+def test_a_catalog_that_cannot_be_written_ends_the_run_as_an_error(monkeypatch, catalog, tmp_path):
+    """And its whole receipt is kept on the node (2.5.0, 2.2.0.5 S6): nothing else names the files it wrote."""
     def refuse(**_kwargs):
         raise OSError("the store is unreachable")
 
     monkeypatch.setattr(catalog, "record_backup", refuse)
-    row = _scheduled(monkeypatch, catalog, _job(), [_line("A", "FULL", "/b/a.bak")])
+    row = _scheduled(monkeypatch, catalog, _job(), [_line("A", "FULL", "/b/a.bak")], runtime_dir=tmp_path)
     assert row["status"] == "ERROR"
     assert "the backup catalog could not be written: OSError: the store is unreachable" in row["error_text"]
+    [kept] = (tmp_path / "receipts").glob("*.json")
+    assert str(kept) in row["error_text"]
+    assert [file["path"] for file in json.loads(kept.read_text(encoding="utf-8"))["files"]] == ["/b/a.bak"]
 
 
 def test_a_postgresql_job_is_told_where_the_wal_catalog_left_off(monkeypatch, catalog):
-    job = _job(backup_id="A1A_STORE_WAL", db_type="postgresql", job="wal")
-    _scheduled(monkeypatch, catalog, job, [
+    job = _job(backup_id="A1A_STORE_WAL", db_type="postgresql", job="wal", level="log")
+    # The earlier run catalogued an hour before: two runs of one entry are never one moment (its catalog row is
+    # keyed on the entry and its start).
+    backup_module.record_in_catalog(catalog, job, _result(job, [
         _line("cluster", "WAL", "/b/wal/000000010000000000000007", verify="not_run"),
-        _line("cluster", "WAL", "/b/wal/000000010000000000000008", verify="not_run", sha=SHA_B)])
+        _line("cluster", "WAL", "/b/wal/000000010000000000000008", verify="not_run", sha=SHA_B),
+        receipt_result()]), job_run_id=900, started_at="2026-10-29T01:00:00Z", finished_at="2026-10-29T01:00:05Z")
     seen: dict = {}
     _scheduled(monkeypatch, catalog, job, [], seen_env=seen)
     assert seen["CATALOG_AFTER"] == "000000010000000000000008"
@@ -257,7 +275,7 @@ def test_a_wal_job_whose_catalog_holds_no_segment_yet_is_given_none_rather_than_
     how a missing secret arrives - and the store's own WAL job failed its first run on the worker
     (2.87.51, 2026-10-29). Absent, the script starts from the first segment."""
     seen: dict = {}
-    _scheduled(monkeypatch, catalog, _job(backup_id="A1A_STORE_WAL", db_type="postgresql", job="wal"), [],
+    _scheduled(monkeypatch, catalog, _job(backup_id="A1A_STORE_WAL", db_type="postgresql", job="wal", level="log"), [],
                seen_env=seen)
     assert "CATALOG_AFTER" not in seen
 
@@ -277,18 +295,29 @@ def test_a_sql_server_job_is_given_no_wal_position(monkeypatch, catalog):
     "oracle/oracle_rman_database.sh", "oracle/oracle_rman_archivelog.sh",
 ])
 def test_every_backup_script_prints_the_one_receipt_line(script):
+    """A ``{"backup_file": ...}`` JSON line with every key of ``output_receipt_backup_file`` (2.2, 1.620),
+    and a ``{"result": ...}`` line - the ``FILE<TAB>`` and ``RESULT=`` text is gone."""
     text = (SCRIPTS / script).read_text(encoding="utf-8")
-    sep = "`t" if script.endswith(".ps1") else r"\t"
-    assert f"FILE{sep}db=" in text
-    for key in ("type=", "size=", "sha256=", "verify="):
-        assert f"{sep}{key}" in text, f"{script}: no {key}"
-    assert f"{sep}path=" in text, f"{script}: the path is last, so a space in it needs no quoting"
+    assert '{"backup_file":{"db":' in text, script
+    for key in ("type", "size", "sha256", "verify", "encrypted", "host_path", "container", "path"):
+        assert f'"{key}":' in text, f"{script}: no {key}"
+    assert '{"result":{"status":' in text, script
+    assert "FILE\t" not in text and "FILE`t" not in text and "RESULT=" not in text, script
 
 
 def test_sql_server_verifyonly_checks_the_page_checksums_too():
     for script in ("sqlserver/mssql_backup_database.sh", "sqlserver/mssql_backup_database.ps1"):
         text = (SCRIPTS / script).read_text(encoding="utf-8")
         assert "RESTORE VERIFYONLY" in text and "WITH CHECKSUM;" in text, script
+
+
+def _json_helpers(script):
+    """The script's own json_text / json_int / json_bool (2.2, 1.620): a block cut out of it prints its
+    receipt through them."""
+    lines = (SCRIPTS / script).read_text(encoding="utf-8").splitlines()
+    first = next(i for i, line in enumerate(lines) if line.startswith("json_text() {"))
+    last = next(i for i, line in enumerate(lines) if i > first and line.startswith("die() {"))
+    return "\n".join(lines[first:last])
 
 
 def _bash_block(script, start, end):
@@ -309,10 +338,10 @@ def test_the_wal_receipt_lists_only_full_segments_after_the_catalogs_last(tmp_pa
     block = _bash_block("postgresql/pg_archive_wal.sh", "# The file's path on this server, not inside the container (0.34.0)", "# --- 3.")
     harness = "\n".join([
         'die() { echo "DIE $1"; exit 1; }',
-        'run_db() { bash -c "$1" </dev/null; }',
+        'run_db() { bash -c "$1" </dev/null; }', _json_helpers("postgresql/pg_archive_wal.sh"),
         f"wal_dir='{wal.as_posix()}'", "container=''",
         "CATALOG_AFTER=000000010000000000000001", "CATALOG_MAX_FILES=200", block])
-    out = subprocess.run([BASH, "-c", harness], capture_output=True, text=True, timeout=60).stdout
+    out = subprocess.run([BASH, "-s"], input=harness.encode(), capture_output=True, timeout=60).stdout.decode()
     files = I.parse_file_lines(out)
 
     assert [f["file_name"] for f in files] == ["000000010000000000000002", "000000010000000000000003"]
@@ -334,10 +363,10 @@ def test_segment_names_are_compared_as_text_never_as_numbers(tmp_path):
     block = _bash_block("postgresql/pg_archive_wal.sh", "# The file's path on this server, not inside the container (0.34.0)", "# --- 3.")
     harness = "\n".join([
         'die() { echo "DIE $1"; exit 1; }',
-        'run_db() { bash -c "$1" </dev/null; }',
+        'run_db() { bash -c "$1" </dev/null; }', _json_helpers("postgresql/pg_archive_wal.sh"),
         f"wal_dir='{wal.as_posix()}'", "container=''",
         "CATALOG_AFTER=000000010000008400000067", "CATALOG_MAX_FILES=200", block])
-    out = subprocess.run([BASH, "-c", harness], capture_output=True, text=True, timeout=60).stdout
+    out = subprocess.run([BASH, "-s"], input=harness.encode(), capture_output=True, timeout=60).stdout.decode()
 
     assert [f["file_name"] for f in I.parse_file_lines(out)] == [
         "000000010000008400000068", "0000000100000084000000A0"]
@@ -352,14 +381,14 @@ def test_rman_pieces_are_typed_by_their_tag_hashed_and_validated(tmp_path):
                 f"piece handle={tmp_path.as_posix()}/arch_ORCL_b.bkp tag=DBOPS_ARCH comment=NONE")
     harness = "\n".join([
         'die() { echo "DIE $1"; exit 1; }',
-        'run_db() { bash -c "$1" </dev/null; }',
+        'run_db() { bash -c "$1" </dev/null; }', _json_helpers("oracle/oracle_rman_database.sh"),
         # A fake RMAN: the summary lists two sets of this run, the validation is clean.
         "run_rman() { input=$(cat); case \"$input\" in "
         "LIST*) printf '12      B  0  A DISK  29-OCT-26  1  1  NO  DBOPS_L0\\n13      B  A  A DISK  29-OCT-26  1  1  NO  DBOPS_ARCH\\n';; "
         "VALIDATE*) printf 'Finished validate\\n';; esac; }",
         "run_started=$(date +%s); sid_export=''; oracle_sid=ORCL; container=''", block,
         f"emit_pieces '{rman_out}'"])
-    out = subprocess.run([BASH, "-c", harness], capture_output=True, text=True, timeout=60).stdout
+    out = subprocess.run([BASH, "-s"], input=harness.encode(), capture_output=True, timeout=60).stdout.decode()
     files = {f["file_name"]: f for f in I.parse_file_lines(out)}
 
     assert files["ORCL_L0_a.bkp"]["file_type"] == "RMAN_L0"
@@ -385,13 +414,13 @@ def test_a_piece_rman_only_crosschecked_or_deleted_is_not_this_runs(tmp_path, sc
                 f"backup piece handle={tmp_path.as_posix()}/arch_ORCL_gone.bkp RECID=2 STAMP=1216000000")
     harness = "\n".join([
         'die() { echo "DIE $1"; exit 1; }',
-        'run_db() { bash -c "$1" </dev/null; }',
+        'run_db() { bash -c "$1" </dev/null; }', _json_helpers(script),
         "run_rman() { input=$(cat); case \"$input\" in "
         "LIST*) printf '14      B  0  A DISK  16-NOV-26  1  1  NO  DBOPS_L0\\n';; "
         "VALIDATE*) printf 'Finished validate\\n';; esac; }",
         "run_started=$(date +%s); sid_export=''; oracle_sid=ORCL; container=''; enc_line=''", block,
         f"emit_pieces '{rman_out}'"])
-    out = subprocess.run([BASH, "-c", harness], capture_output=True, text=True, timeout=60).stdout
+    out = subprocess.run([BASH, "-s"], input=harness.encode(), capture_output=True, timeout=60).stdout.decode()
 
     assert [f["file_name"] for f in I.parse_file_lines(out)] == ["ORCL_L0_new.bkp"]
 
@@ -411,15 +440,14 @@ def test_a_file_in_a_container_is_given_its_path_on_the_server_through_the_mount
         'echo "[$(host_path_of /var/opt/mssql/data/x.mdf)]"',
         'echo "[$(host_path_of /tmp/orphan.bak)]"',
         "container=''", 'echo "[$(host_path_of /opt/b/a.bak)]"'])
-    out = subprocess.run([BASH, "-c", harness], capture_output=True, text=True, timeout=60).stdout.split()
+    out = subprocess.run([BASH, "-s"], input=harness.encode(), capture_output=True, timeout=60).stdout.decode().split()
     assert out == ["[/opt/db_backups/mssql/APPDB/FULL/a.bak]", "[/srv/mssql/data/x.mdf]", "[]",
                    "[/opt/b/a.bak]"], "no mount holds the third: it lives in the container alone"
 
 
 def test_the_receipt_carries_the_host_path_and_the_container():
-    line = ("FILE\tdb=APPDB\ttype=FULL\tsize=1\tsha256=" + SHA_A + "\tverify=passed"
-            "\thost_path=/opt/db_backups/mssql/APPDB/FULL/a.bak\tcontainer=mssql"
-            "\tpath=/var/opt/mssql/backup/APPDB/FULL/a.bak")
+    line = _line("APPDB", "FULL", "/var/opt/mssql/backup/APPDB/FULL/a.bak", size=1,
+                 host_path="/opt/db_backups/mssql/APPDB/FULL/a.bak", container="mssql")
     item = I.parse_file_lines(line)[0]
     assert item["host_path"] == "/opt/db_backups/mssql/APPDB/FULL/a.bak"
     assert item["container_name"] == "mssql"
@@ -429,8 +457,7 @@ def test_the_receipt_carries_the_host_path_and_the_container():
 
 def test_a_written_file_is_on_disk_and_matches_its_stored_checksum(catalog):
     job = _job()
-    line = ("FILE\tdb=APPDB\ttype=FULL\tsize=1\tsha256=" + SHA_A + "\tverify=passed"
-            "\thost_path=/opt/bk/a.bak\tcontainer=mssql\tpath=/var/opt/mssql/backup/a.bak")
+    line = _line("APPDB", "FULL", "/var/opt/mssql/backup/a.bak", size=1, host_path="/opt/bk/a.bak", container="mssql")
     backup_module.record_in_catalog(catalog, job, _result(job, [line]), job_run_id=1,
                                     started_at="2026-10-29T01:00:00Z", finished_at="2026-10-29T01:10:00Z")
     row = catalog.backup_history(server_id="ACME-192-0-2-250")[0]
@@ -508,8 +535,7 @@ def test_the_copy_gate_fills_both_sides_as_it_copies(catalog):
 
 
 def _receipt(db, file_type, sha, host_path, path):
-    return (f"FILE\tdb={db}\ttype={file_type}\tsize=1\tsha256={sha}\tverify=passed"
-            f"\thost_path={host_path}\tcontainer=m\tpath={path}")
+    return _line(db, file_type, path, sha=sha, size=1, host_path=host_path, container="m")
 
 
 def test_verify_backup_files_rehashes_on_the_server_and_names_what_changed(monkeypatch, catalog):
@@ -556,12 +582,11 @@ def test_verify_backup_files_rehashes_on_the_server_and_names_what_changed(monke
 def test_every_file_says_whether_its_script_wrote_it_encrypted(catalog):
     """The operator, 2026-10-30: the page shows whether each backup file is encrypted. The answer is
     the script's own - it wrote the file WITH ENCRYPTION (SQL Server) or SET ENCRYPTION ON (RMAN)
-    exactly when a passphrase was given - and a line that does not say stays unknown, never "no"."""
+    exactly when a passphrase was given - and a line that says null stays unknown, never "no"."""
     job = _job()
-    lines = [_line("APPDB", "FULL", "/b/a.bak").replace("\tpath=", "\tencrypted=yes\tpath="),
-             _line("APPDB", "FULL", "/b/b.bak").replace("\tpath=", "\tencrypted=no\tpath="),
-             _line("APPDB", "FULL", "/b/c.bak")]
-    assert [item["encrypted"] for item in I.parse_file_lines("\n".join(lines))] == [1, 0, None]
+    lines = [_line("APPDB", "FULL", "/b/a.bak", encrypted=True), _line("APPDB", "FULL", "/b/b.bak", encrypted=False),
+             _line("APPDB", "FULL", "/b/c.bak", encrypted=None)]
+    assert [item["encrypted"] for item in I.parse_file_lines("\n".join(lines))] == [True, False, None]
     backup_module.record_in_catalog(catalog, job, _result(job, lines), job_run_id=1,
                                     started_at="2026-10-29T01:00:00Z", finished_at="2026-10-29T01:10:00Z")
     rows = {r["file_name"]: r["encrypted"] for r in catalog.backup_history(server_id="ACME-192-0-2-250")}
@@ -573,13 +598,13 @@ def test_every_file_says_whether_its_script_wrote_it_encrypted(catalog):
     ("sqlserver/mssql_backup_database.ps1", "$fileEncrypted = if ($encPassword)"),
     ("oracle/oracle_rman_database.sh", 'enc_line" ] && p_encrypted=yes'),
     ("oracle/oracle_rman_archivelog.sh", 'enc_line" ] && p_encrypted=yes'),
-    ("postgresql/pg_basebackup_database.sh", r"\tencrypted=no\t"),
-    ("postgresql/pg_archive_wal.sh", r"\tencrypted=no\t"),
+    ("postgresql/pg_basebackup_database.sh", '"encrypted":false'),
+    ("postgresql/pg_archive_wal.sh", '"encrypted":false'),
 ])
 def test_every_backup_script_states_encrypted_on_each_file_line(script, says):
     text = (SCRIPTS / script).read_text(encoding="utf-8")
     assert says in text
-    assert "encrypted=" in text[text.index("FILE"):], script
+    assert '"encrypted":' in text[text.index('{"backup_file":'):], script
 
 
 # --------------------------------------------------------------------------- #
@@ -587,21 +612,21 @@ def test_every_backup_script_states_encrypted_on_each_file_line(script, says):
 # --------------------------------------------------------------------------- #
 def test_a_file_carries_the_moment_its_own_backup_began():
     """The run's start is the first database's; a run of twenty databases put hours between the two."""
-    line = _line("APPDB", "FULL", "/b/x.bak").replace("\tpath=", "\tstart=2026-11-02T01:15:00Z\tpath=")
+    line = _line("APPDB", "FULL", "/b/x.bak", start="2026-11-02T01:15:00Z")
     assert I.parse_file_lines(line)[0]["backup_started_at"] == "2026-11-02T01:15:00Z"
 
 
 @pytest.mark.parametrize("start", ["", "2026-11-02 01:15", "yesterday", "2026-11-02T01:15:00+07:00"])
 def test_a_start_that_is_not_a_utc_stamp_is_unknown_never_a_guess(start):
-    line = _line("APPDB", "FULL", "/b/x.bak").replace("\tpath=", f"\tstart={start}\tpath=")
+    line = _line("APPDB", "FULL", "/b/x.bak", start=start)
     assert I.parse_file_lines(line)[0]["backup_started_at"] is None
 
 
 def test_the_catalog_keeps_each_files_start_and_not_the_runs(catalog):
     job = _job()
-    lines = [_line(db, "FULL", f"/b/{db}/f.bak").replace("\tpath=", f"\tstart={start}\tpath=")
+    lines = [_line(db, "FULL", f"/b/{db}/f.bak", start=start)
              for db, start in (("APPDB", "2026-11-02T01:00:05Z"), ("HRDB", "2026-11-02T03:40:00Z"))]
-    lines.append(_line("OLDDB", "FULL", "/b/OLDDB/f.bak"))      # an older script says nothing
+    lines.append(_line("OLDDB", "FULL", "/b/OLDDB/f.bak"))      # a script that knows no start says ""
     backup_module.record_in_catalog(catalog, job, _result(job, lines), job_run_id=1,
                                     started_at="2026-11-02T01:00:00Z", finished_at="2026-11-02T04:00:00Z")
     rows = {r["database_name"]: r for r in catalog.backup_history(server_id="ACME-192-0-2-250")}
@@ -616,9 +641,8 @@ def test_the_catalog_keeps_each_files_start_and_not_the_runs(catalog):
 ])
 def test_every_script_that_starts_a_backup_says_when(script):
     text = (SCRIPTS / script).read_text(encoding="utf-8")
-    sep = "`t" if script.endswith(".ps1") else r"\t"
-    receipt = text[text.index(f"FILE{sep}db="):]
-    assert f"{sep}start=" in receipt[:receipt.index(f"{sep}path=")], script
+    receipt = text[text.index('{"backup_file":'):]
+    assert '"start":' in receipt[:receipt.index('"path":')], script
 
 
 # --------------------------------------------------------------------------- #
@@ -731,13 +755,252 @@ def test_a_scrub_that_could_read_nothing_says_so(monkeypatch, catalog):
     assert row["level"] == "warning" and "SCRUB could not read 1 stored file(s): ACME: Permission denied" in row["message"]
 
 
+def _unhashed_world(monkeypatch, catalog, *, read_size=1, read_mtime="2026-10-29T01:05:00Z", read_sha=SHA_B,
+                    now="2026-10-29T01:30:00Z", window=1500, replaced=True, locked=False, deletes=None,
+                    delete_status="deleted", backup_dir="/c"):
+    """One file its run hashed and one whose hash step failed (verdict hash_failed, no checksum), the scrub
+    reading both on their server - the second at ``read_size`` bytes, last written at ``read_mtime`` - at ``now``,
+    its backup having ended at 01:10:00Z and its entry's late_hash_window_seconds ``window``. ``replaced``: a
+    later full run ended DONE (the one that stands in for a file never proven); ``deletes`` collects each
+    ``delete-verified-file`` request, answered ``delete_status``. The script writes into ``backup_dir`` (``/c``, inside
+    its container), which its server names ``/srv``."""
+    job = dataclasses.replace(_job(), late_hash_window_seconds=window, backup_dir=backup_dir)
+    rows = [{"backup_id": job.backup_id, "server_id": job.server_id, "database_name": "A", "engine": "sqlserver",
+             "file_name": name, "file_type": "FULL", "file_path": f"/c/{name}", "host_path": f"/srv/{name}",
+             "backup_started_at": "2026-10-29T01:00:00Z", "backup_ended_at": "2026-10-29T01:10:00Z",
+             "size_bytes": 1, "checksum_after_backup": sha, "verdict": "ok" if sha else "hash_failed",
+             "engine_verify": "passed", "on_disk": 1} for name, sha in (("hashed.bak", SHA_A), ("unhashed.bak", None))]
+    catalog.record_backup(run={"backup_id": job.backup_id, "server_id": job.server_id, "engine": "sqlserver",
+                               "level": "full", "started_at": "2026-10-29T01:00:00Z", "status": "ERROR"}, files=rows)
+    if replaced:
+        catalog.record_backup(run={"backup_id": job.backup_id, "server_id": job.server_id, "engine": "sqlserver",
+                                   "level": "full", "started_at": "2026-10-29T01:20:00Z",
+                                   "ended_at": "2026-10-29T01:25:00Z", "status": "DONE"}, files=[])
+
+    def delete_verified(command, request, **_kw):
+        assert command == "delete-verified-file"
+        (deletes if deletes is not None else []).append(request)
+        return True, {"file": {"status": delete_status, "reason": "" if delete_status == "deleted"
+                               else "its sha256 is not the one stated"}}, ""
+
+    def file_checksum(command, request, **_kw):
+        return {"files": [{"path": "/srv/hashed.bak", "sha256": SHA_A, "size_bytes": 1,
+                           "mtime_utc": "2026-10-29T01:04:00Z"},
+                          {"path": "/srv/unhashed.bak", "sha256": read_sha, "size_bytes": read_size,
+                           "mtime_utc": read_mtime}], "missing": []}
+
+    target = SimpleNamespace(host="192.0.2.10", port=22, username="u", key_file="", password_ref="",
+                             platform="linux", access="ssh", ssl=False)
+    monkeypatch.setattr(backup_module, "BackupCatalogStore", SimpleNamespace(from_config=lambda c: catalog))
+    monkeypatch.setattr(backup_module, "load_backup_jobs", lambda _p: [job])
+    monkeypatch.setattr(backup_module, "resolve_backup_target", lambda *a, **k: target)
+    monkeypatch.setattr(backup_module.common_cli, "run", file_checksum)
+    monkeypatch.setattr(backup_module.common_cli, "run_allowing_failure", delete_verified)
+    monkeypatch.setattr(backup_module.lockdown_store, "lockdown_on", lambda *_a, **_k: locked)
+    monkeypatch.setattr(backup_module, "utc_now_text", lambda: now)
+    summary = backup_module.verify_backup_files(app_config=SimpleNamespace(), config_path="x")
+    return summary, {r["file_name"]: r for r in catalog.backup_history(server_id=job.server_id)}, job
+
+
+def test_a_hash_step_its_run_could_not_finish_is_finished_by_the_next_pass_and_the_file_goes_on(monkeypatch, catalog):
+    """2.2, 1.621 (ACME_ORACLE8I_198_51_100_235_EXP, 2026-12-14): the SMB1 read hashing a 6 GB dump was reset,
+    the run said its hash step failed (verdict hash_failed), and the file stayed so: never offloaded, never
+    encrypted, and the scrub, holding it to a stored nothing, called it changed - CRITICAL on every run after.
+    The answer says which step failed, so the next pass finishes that step: the file read at the size its
+    script stated, last written before its backup ended, takes that hash as its first - and goes on.
+
+    2.2.0.1 (the operator, 2026-12-17): only within its entry's late_hash_window_seconds - here 20 minutes after its
+    backup ended, inside 1500 s - and the row says how late: ``checksum_late_gap_seconds``."""
+    summary, rows, job = _unhashed_world(monkeypatch, catalog)
+
+    assert summary["mismatch"] == [] and summary["unhashed"] == [] and summary["discarded"] == []
+    assert summary["hashed_late"] == [{"server_id": job.server_id, "file": "unhashed.bak",
+                                       "host_path": "/srv/unhashed.bak", "sha256": SHA_B,
+                                       "gap_seconds": 1200, "window_seconds": 1500}]
+    assert summary["checked"] == 2 and summary["match"] == 2, "then checked against it like any other"
+    row = rows["unhashed.bak"]
+    assert (row["checksum_after_backup"], row["verdict"], row["state"]) == (SHA_B, "ok", "present")
+    assert row["checksum_taken_late_at"], "that it was late is recorded"
+    assert row["checksum_late_gap_seconds"] == 1200, "and how late: from its backup's end to the hash"
+    assert [r["file_name"] for r in catalog.files_to_offload(backup_id=job.backup_id)] == ["hashed.bak", "unhashed.bak"]
+    assert catalog.verify_row_chain(backup_id=job.backup_id)["broken"] == 0, "the row hash is the row as written"
+
+
+@pytest.mark.parametrize("read, why", [
+    ({"read_size": 2}, "read at 2 bytes, its script stated 1"),
+    ({"read_mtime": "2026-10-29T02:00:00Z"}, "after its backup ended"),
+    ({"read_mtime": None}, "no modified time read"),
+])
+def test_a_file_no_longer_the_one_its_run_wrote_is_never_given_a_hash_and_says_why(monkeypatch, catalog, read, why):
+    summary, rows, _job_ = _unhashed_world(monkeypatch, catalog, **read)
+    assert summary["mismatch"] == [] and summary["hashed_late"] == []
+    [unhashed] = summary["unhashed"]
+    assert unhashed["file"] == "unhashed.bak" and why in unhashed["reason"]
+    row = rows["unhashed.bak"]
+    assert (row["checksum_after_backup"], row["verdict"], row["last_check_result"]) == (None, "hash_failed", None)
+
+
+def test_a_first_checksum_is_never_taken_twice(catalog):
+    job = _job()
+    catalog.record_backup(run={"backup_id": job.backup_id, "server_id": job.server_id, "engine": "sqlserver",
+                               "started_at": "2026-10-29T01:00:00Z", "status": "DONE"},
+                          files=[{"backup_id": job.backup_id, "server_id": job.server_id, "database_name": "A",
+                                  "engine": "sqlserver", "file_name": "a.bak", "file_type": "FULL",
+                                  "file_path": "/c/a.bak", "host_path": "/srv/a.bak",
+                                  "backup_ended_at": "2026-10-29T01:10:00Z", "size_bytes": 1,
+                                  "checksum_after_backup": SHA_A, "verdict": "ok", "on_disk": 1}])
+    [row] = catalog.backup_history(server_id=job.server_id)
+    answer = catalog.take_late_checksum(row["file_id"], sha256=SHA_B, size_bytes=1, mtime_utc="2026-10-29T01:00:00Z",
+                                        window_seconds=1500, now="2026-10-29T01:20:00Z")
+    assert answer["taken"] is False and "its run took its checksum" in answer["reason"]
+    assert catalog.backup_history(server_id=job.server_id)[0]["checksum_after_backup"] == SHA_A
+
+
+# --------------------------------------------------------------------------- #
+# The late hash's window (2.2.0.1)
+# --------------------------------------------------------------------------- #
+def test_a_file_read_past_its_window_is_deleted_at_its_source_unproven_and_never_offloaded(monkeypatch, catalog):
+    """2.2.0.1 (the operator, 2026-12-17, on LBR_FULL_20261214_185900Z.dmp - hashed 48 hours after its backup, then
+    copied, encrypted and released: *why hash a file of unknown origin late? It should be deleted*). What a late
+    read proves is the size and an older modified time, not that nothing touched the file while it lay unproven. Past
+    the entry's late_hash_window_seconds the file is deleted where it lies - held to the bytes and sha256 just read -
+    never offloaded, never restored, and the run that stands in for it is named."""
+    deletes: list = []
+    summary, rows, job = _unhashed_world(monkeypatch, catalog, now="2026-10-29T02:00:00Z", deletes=deletes)
+
+    assert summary["hashed_late"] == [] and summary["unhashed"] == [] and summary["mismatch"] == []
+    [gone] = summary["discarded"]
+    assert gone["file"] == "unhashed.bak" and gone["deleted"] is True
+    assert (gone["gap_seconds"], gone["window_seconds"]) == (3000, 1500)
+    assert gone["replaced_by_run_id"] is not None and gone["replaced_by_started_at"] == "2026-10-29T01:20:00Z"
+    assert f"replaced by run {gone['replaced_by_run_id']}" in gone["reason"]
+    assert deletes == [{"host": deletes[0]["host"], "path": "/srv/unhashed.bak", "file_name": "unhashed.bak",
+                        "size_bytes": 1, "sha256": SHA_B, "must_be_under": "/srv", "timeout_seconds": 3600}]
+    row = rows["unhashed.bak"]
+    assert (row["state"], row["verdict"], row["checksum_after_backup"]) == ("pruned", "hash_failed", None)
+    assert "late_hash_window_seconds (1500 s)" in row["pruned_by"] and "never offloaded" in row["pruned_by"]
+    assert row["checksum_taken_late_at"] is None and row["checksum_late_gap_seconds"] is None
+    assert [r["file_name"] for r in catalog.files_to_offload(backup_id=job.backup_id)] == ["hashed.bak"]
+
+
+def test_a_run_whose_scrub_deleted_an_unproven_file_is_a_warning_that_names_it(monkeypatch, catalog):
+    """Not a change - nothing was stored to change from - and not silence either: a backup that will never be
+    offloaded or restored is a warning, the file and the run standing in for it in the message (2.2.0.1)."""
+    gone = {"server_id": "ACME-192-0-2-250", "file": "a.dmp", "host_path": "/srv/a.dmp", "gap_seconds": 3600,
+            "window_seconds": 1500, "deleted": True, "replaced_by_run_id": 7,
+            "replaced_by_started_at": "2026-10-29T02:00:00Z",
+            "reason": "deleted at its source (deleted); replaced by run 7 (started 2026-10-29T02:00:00Z)"}
+    monkeypatch.setattr(backup_module, "verify_backup_files", lambda **k: {
+        "checked": 0, "match": 0, "mismatch": [], "missing": [], "discarded": [gone]})
+    row = _scheduled(monkeypatch, catalog, _job(), [_line("A", "FULL", "/b/a.bak")])
+    assert row["status"] == "DONE" and row["level"] == "warning"
+    assert "SCRUB: 1 file(s) never hashed within late_hash_window_seconds: a.dmp" in row["message"]
+    assert "replaced by run 7" in row["message"]
+    assert row["metadata"]["scrub"]["discarded_count"] == 1
+
+
+def test_a_window_of_zero_never_hashes_late(monkeypatch, catalog):
+    summary, rows, _job_ = _unhashed_world(monkeypatch, catalog, now="2026-10-29T01:10:01Z", window=0)
+    assert summary["hashed_late"] == [] and [g["file"] for g in summary["discarded"]] == ["unhashed.bak"]
+    assert rows["unhashed.bak"]["state"] == "pruned"
+
+
+def test_a_file_past_its_window_with_no_run_to_stand_in_says_so(monkeypatch, catalog):
+    summary, rows, _job_ = _unhashed_world(monkeypatch, catalog, now="2026-10-29T02:00:00Z", replaced=False)
+    [gone] = summary["discarded"]
+    assert gone["deleted"] is True and gone["replaced_by_run_id"] is None
+    assert "no later run of its level has ended DONE yet" in gone["reason"]
+    assert "no later run of its level has ended DONE yet" in rows["unhashed.bak"]["pruned_by"]
+
+
+@pytest.mark.parametrize("world, why", [
+    ({"locked": True}, "a lockdown is on"),
+    ({"backup_dir": "/elsewhere"}, "is not a file of /elsewhere"),
+    ({"delete_status": "refused"}, "delete refused - its sha256 is not the one stated"),
+])
+def test_a_file_past_its_window_that_cannot_be_deleted_now_stays_and_says_why(monkeypatch, catalog, world, why):
+    """Never while a lockdown is on (a delete at the source is what it stops), never outside its entry's backup
+    folder, never on a host that refuses the delete: the file stays as it was - still hash_failed, never offloaded
+    - and the next scrub tries again."""
+    deletes: list = []
+    summary, rows, job = _unhashed_world(monkeypatch, catalog, now="2026-10-29T02:00:00Z", deletes=deletes, **world)
+    [gone] = summary["discarded"]
+    assert gone["deleted"] is False and why in gone["reason"]
+    if "delete_status" not in world:
+        assert deletes == [], "nothing was asked of the host"
+    row = rows["unhashed.bak"]
+    assert (row["state"], row["verdict"], row["pruned_by"]) == ("present", "hash_failed", None)
+    assert [r["file_name"] for r in catalog.files_to_offload(backup_id=job.backup_id)] == ["hashed.bak"]
+
+
+def test_a_row_hashed_late_before_the_gap_was_kept_is_given_its_gap(catalog):
+    """Catalog schema 19 fills the gap of a row hashed late before it, from the two moments the row holds - on the
+    estate, LBR_FULL_20261214_185900Z.dmp: 172164 s."""
+    job = _job()
+    catalog.record_backup(run={"backup_id": job.backup_id, "server_id": job.server_id, "engine": "sqlserver",
+                               "started_at": "2026-12-14T18:59:00Z", "status": "ERROR"},
+                          files=[{"backup_id": job.backup_id, "server_id": job.server_id, "database_name": "LBR",
+                                  "engine": "sqlserver", "file_name": "a.dmp", "file_type": "FULL",
+                                  "file_path": "/c/a.dmp", "host_path": "/srv/a.dmp",
+                                  "backup_ended_at": "2026-12-14T19:30:34Z", "size_bytes": 1,
+                                  "checksum_after_backup": None, "verdict": "hash_failed", "on_disk": 1}])
+    [row] = catalog.backup_history(server_id=job.server_id)
+    assert catalog.take_late_checksum(row["file_id"], sha256=SHA_B, size_bytes=1, mtime_utc="2026-12-14T19:10:00Z",
+                                      window_seconds=604800, now="2026-12-16T19:19:58Z")["taken"]
+    with catalog.connect() as conn:
+        conn.execute("UPDATE backup_files SET checksum_late_gap_seconds = NULL WHERE file_id = ?", (row["file_id"],))
+        conn.commit()
+    catalog.initialize(force=True)
+    assert catalog.backup_history(server_id=job.server_id)[0]["checksum_late_gap_seconds"] == 172164
+
+
+def test_a_file_deleted_unproven_is_a_line_that_names_the_run_standing_in_for_it():
+    from dbabrain.backup_restore import backup_messages as BM
+
+    item = SimpleNamespace(backup_id="ACME_EXP", server_id="ACME", backup_dir="D:/b", label="exp",
+                           server_metadata=None, db_type="oracle")
+    scrub = {"mismatch": [], "missing": [],
+             "hashed_late": [{"file": "a.trn", "gap_seconds": 900, "window_seconds": 1500}],
+             "discarded": [{"file": "LBR_FULL_20261214_185900Z.dmp", "deleted": True, "gap_seconds": 172164,
+                            "window_seconds": 1500, "replaced_by_run_id": 24305,
+                            "reason": "deleted at its source (deleted); replaced by run 24305 (started "
+                                      "2026-12-14T20:02:11Z)"}]}
+    text = "\n".join(BM.backup_done(item, step_row("backup_done", 3, "Backup on ACME done"), result=SimpleNamespace(status="done", error_text=""),
+                                    started_at="2026-12-15T12:37:06Z", finished_at="2026-12-15T12:59:32Z",
+                                    catalog_summary={"files": 1, "verified": 1}, scrub=scrub, anomalies=[],
+                                    markers=[], server_metadata=None)["flow_lines"])
+    assert "a.trn (900 s after its backup ended)" in text
+    assert "deleted unproven: LBR_FULL_20261214_185900Z.dmp" in text and "replaced by run 24305" in text
+    assert "(1500 s; read 172164 s after its backup ended)" in text
+    assert "stored backups changed" not in text
+
+
+def test_the_late_hash_and_the_unhashed_are_lines_of_their_own_never_a_change():
+    from dbabrain.backup_restore import backup_messages as BM
+
+    item = SimpleNamespace(backup_id="ACME_EXP", server_id="ACME", backup_dir="D:/b", label="exp",
+                           server_metadata=None, db_type="oracle")
+    scrub = {"mismatch": [], "missing": [], "hashed_late": [{"file": "LBR_FULL_20261214_185900Z.dmp", "gap_seconds": 600,
+                                                              "window_seconds": 1500}],
+             "unhashed": [{"file": "b.dmp", "reason": "no modified time read"}]}
+    lines = BM.backup_done(item, step_row("backup_done", 3, "Backup on ACME done"), result=SimpleNamespace(status="done", error_text=""),
+                           started_at="2026-12-15T12:37:06Z", finished_at="2026-12-15T12:59:32Z",
+                           catalog_summary={"files": 1, "verified": 1}, scrub=scrub, anomalies=[], markers=[],
+                           server_metadata=None)["flow_lines"]
+    text = "\n".join(lines)
+    assert "stored backups changed" not in text
+    assert ("✅ hash step finished late: 1 - LBR_FULL_20261214_185900Z.dmp (600 s after its backup ended) "
+            "(offloaded next)") in text
+    assert "⚠ stored backups never hashed: 1 - b.dmp: no modified time read" in text
+
+
 def test_a_file_the_offload_released_after_the_listing_is_pruned_not_gone(monkeypatch, catalog):
     """The lockdown of 2026-12-03 17:29:53Z (1.508): the scrub listed three of the store's WAL segments,
     the offload released them at source (their copies verified on the repository) at 17:29:36-40Z, and
     the scrub hashed them at 17:29:42Z - gone, three of them, a lockdown for 34 hours. Released between
     the listing and the hashing, a file is the offload's, as its row already says; a file gone with no
     such row is still the signal."""
-    wal = _job(backup_id="ACME_PG_WAL", db_type="postgresql", job="wal")
+    wal = _job(backup_id="ACME_PG_WAL", db_type="postgresql", job="wal", level="log")
     backup_module.record_in_catalog(catalog, wal, _result(wal, [
         _receipt("cluster", "WAL", SHA_A, "/srv/wal/released", "/c/wal/released"),
         _receipt("cluster", "WAL", SHA_B, "/srv/wal/lost", "/c/wal/lost")]),
@@ -774,7 +1037,8 @@ def test_a_wal_segment_before_the_oldest_kept_base_was_the_cleanups(monkeypatch,
     """pg_archivecleanup cuts the archive at the oldest kept base's START WAL - by position, not by
     age - so twenty segments well inside their 7-day window went at once and the scrub engaged the
     lockdown on them (2026-11-03). Before the oldest kept full base they are pruned; after it, gone."""
-    base, wal = _job(db_type="postgresql", job="database"), _job(backup_id="ACME_PG_WAL", db_type="postgresql", job="wal")
+    base = _job(db_type="postgresql", job="database")
+    wal = _job(backup_id="ACME_PG_WAL", db_type="postgresql", job="wal", level="log")
     backup_module.record_in_catalog(catalog, wal, _result(wal, [
         _receipt("cluster", "WAL", SHA_A, "/srv/wal/old", "/c/wal/old"),
         _receipt("cluster", "WAL", SHA_B, "/srv/wal/new", "/c/wal/new")]),
@@ -809,7 +1073,7 @@ def test_a_gone_file_is_held_to_every_window_that_prunes_its_folder(monkeypatch,
     import dataclasses
 
     full = dataclasses.replace(_job(backup_id="ACME_FULL", job="full"), cleanup_retention=14 * 86400)
-    log = dataclasses.replace(_job(backup_id="ACME_LOG", job="log"), cleanup_retention=7 * 86400)
+    log = dataclasses.replace(_job(backup_id="ACME_LOG", job="log", level="log"), cleanup_retention=7 * 86400)
     backup_module.record_in_catalog(catalog, full, _result(full, [_receipt("A", "FULL", SHA_A, "/srv/a.bak", "/c/a.bak")]),
                                     job_run_id=1, started_at="2026-10-24T01:00:00Z", finished_at="2026-10-24T01:10:00Z")
     target = SimpleNamespace(host="192.0.2.10", port=22, username="u", key_file="", password_ref="",
@@ -823,3 +1087,14 @@ def test_a_gone_file_is_held_to_every_window_that_prunes_its_folder(monkeypatch,
     summary = backup_module.verify_backup_files(app_config=SimpleNamespace(), config_path="x")
 
     assert [m["file"] for m in summary["pruned"]] == ["a.bak"] and summary["missing"] == []
+
+
+@pytest.mark.parametrize("word", ["error", "fail", "FAILED_PARTIAL", "skipped"])
+def test_a_verify_word_the_reader_does_not_know_is_not_a_pass(word):
+    # 2.2, 1.615: any verify= outside passed / failed / not_run was read as not_run, and the file graded ok.
+    line = _line("X", "FULL", "/b/x.bak", size=10, verify=word)
+    [item] = I.parse_file_lines(line)
+
+    assert item["engine_verify"] == "failed"
+    assert word.lower() in item["engine_verify_text"]
+    assert I.file_verdict(item) == "verify_failed"

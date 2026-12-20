@@ -110,7 +110,7 @@ def test_run_sql_reads_no_inventory_when_the_request_carries_the_connection(monk
     result = sql_run.run_sql({
         "connection": {"db_type": "sqlserver", "host": "10.0.0.5", "username": "monitor",
                        "password": "secret", "major_version": 16, "label": "lab-mssql"},
-        "sql": "SELECT 1 AS x",
+        "sql_text": "SELECT 1 AS x",
         "data_dir": str(tmp_path),
     })
 
@@ -124,7 +124,7 @@ def test_run_sql_reads_no_inventory_when_the_request_carries_the_connection(monk
 
 def test_without_either_door_the_error_names_both(tmp_path):
     with pytest.raises(sql_run.SqlRunError, match='"connection" object'):
-        sql_run.run_sql({"sql": "SELECT 1", "data_dir": str(tmp_path)})
+        sql_run.run_sql({"sql_text": "SELECT 1", "data_dir": str(tmp_path)})
 
 
 def test_a_version_in_the_connection_still_refuses_an_impossible_driver(tmp_path):
@@ -134,7 +134,7 @@ def test_a_version_in_the_connection_still_refuses_an_impossible_driver(tmp_path
         sql_run.run_sql({
             "connection": {"db_type": "oracle", "host": "192.0.2.9", "service_name": "LEGACYDB",
                            "username": "sys", "password": "x", "major_version": 8},
-            "sql": "select 1 from dual",
+            "sql_text": "select 1 from dual",
             "data_dir": str(tmp_path),
         })
 

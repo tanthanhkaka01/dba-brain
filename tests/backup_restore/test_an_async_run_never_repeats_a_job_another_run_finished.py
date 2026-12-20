@@ -17,17 +17,15 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import pytest
 
 from dbabrain.backup_restore import backup as backup_module
 
 from dbabrain.backup_restore import workflow as workflow_module
-from dbabrain.backup_restore import schedule, workflow
 from dbabrain.backup_restore.server_metadata import ServerMetadataPlan
 from dbabrain.db.store import RunAlreadyClaimed, utc_now_text
 from dbabrain.lib.time_window import TimeWindow
 
-from conftest import patch_sql_runner
+from conftest import no_repository, patch_sql_runner
 
 
 class _Store:
@@ -62,11 +60,6 @@ class _Store:
         _Store.rows[log_id - 1]["status"] = status
 
 
-@pytest.fixture(autouse=True)
-def _fresh_store():
-    _Store.rows = []
-
-
 def _other_run_does(job_code: str) -> None:
     """What the overlapping run does meanwhile: claim the job, run it, finish it."""
     store = _Store()
@@ -77,13 +70,24 @@ def _other_run_does(job_code: str) -> None:
 
 def _backup_job(backup_id):
     return backup_module.BackupJob(
-        backup_id=backup_id, job="full", db_type="postgresql", server_id="S", script="x.sh",
+        backup_id=backup_id, job="full", level="full", db_type="postgresql", server_id="S", script="x.sh",
         backup_dir="/b", cleanup_retention=1, time_window=TimeWindow(),
-        server_metadata=ServerMetadataPlan())
+        server_metadata=ServerMetadataPlan(), offload=no_repository())
 
 
-def _run_backups(monkeypatch, *, force):
+def _catalog(monkeypatch, tmp_path):
+    """A real backup catalog: a run's step 0 opens its row there and writes its steps (2.5.0, item 2.2.0.5)."""
+    from dbabrain.db.backup_catalog import BackupCatalogStore
+
+    catalog = BackupCatalogStore(tmp_path / "catalog.sqlite")
+    catalog.initialize()
+    monkeypatch.setattr(backup_module, "_open_catalog", lambda _config: catalog)
+    return catalog
+
+
+def _run_backups(monkeypatch, tmp_path, *, force):
     long_a, short_b = _backup_job("LONG_A"), _backup_job("SHORT_B")
+    _catalog(monkeypatch, tmp_path)
     executed: list[str] = []
     monkeypatch.setattr(backup_module, "DbaBrainStore", _Store)
     _emit = lambda **k: None
@@ -107,47 +111,17 @@ def _run_backups(monkeypatch, *, force):
     return executed, summary
 
 
-def test_a_scheduled_backup_does_not_repeat_a_job_another_run_finished(monkeypatch):
-    executed, summary = _run_backups(monkeypatch, force=False)
+def test_a_scheduled_backup_does_not_repeat_a_job_another_run_finished(monkeypatch, tmp_path):
+    executed, summary = _run_backups(monkeypatch, tmp_path, force=False)
 
     assert executed == ["LONG_A"], "SHORT_B had been done by the overlapping run"
     assert summary["taken_by_another_run"] == [{"backup_id": "SHORT_B", "job": "full"}]
 
 
-def test_an_explicit_force_still_runs_what_it_was_asked_to(monkeypatch):
-    executed, _summary = _run_backups(monkeypatch, force=True)
+def test_an_explicit_force_still_runs_what_it_was_asked_to(monkeypatch, tmp_path):
+    executed, _summary = _run_backups(monkeypatch, tmp_path, force=True)
 
     assert executed == ["LONG_A", "SHORT_B"]
-
-
-def test_a_scheduled_restore_does_not_repeat_a_restore_another_run_finished(monkeypatch):
-    jobs = [SimpleNamespace(restore_id=rid, label=rid, active=True, db_type="postgresql", server_id="S",
-                            target_container="c", target_server_id="T", notify={},
-                            job_code=schedule.restore_job_code(rid),
-                            time_window=SimpleNamespace(timeout=7200), action="restore", restore_from="server")
-            for rid in ("LONG_ORA", "SHORT_PG")]
-    restored: list[str] = []
-    monkeypatch.setattr(workflow, "DbaBrainStore", _Store)
-    monkeypatch.setattr(workflow, "emit_backup_restore_event", lambda **k: None)
-    monkeypatch.setattr(workflow.schedule, "reap_stale_runs", lambda **k: [])
-    monkeypatch.setattr(workflow, "load_restore_configs", lambda _p: [])
-    monkeypatch.setattr(workflow, "load_script_restores", lambda _p: jobs)
-    monkeypatch.setattr(workflow, "select_due_script_restores", lambda *, jobs, latest_runs: list(jobs))
-
-    def restore(request, **kwargs):
-        restored.append(request["restore_id"])
-        if request["restore_id"] == "LONG_ORA":
-            _other_run_does(jobs[1].job_code)
-        return {"restore_id": request["restore_id"], "db_type": "postgresql", "steps": []}
-
-    # The workflow runs a restore's steps itself (0.40.0, 1.375).
-    monkeypatch.setattr(workflow, "run_restore_by_id", restore)
-
-    summary = workflow.run_scheduled_restores(app_config=SimpleNamespace(sqlite_path=":memory:"),
-                                              config_path="x.json")
-
-    assert restored == ["LONG_ORA"], "SHORT_PG had been restored by the overlapping run"
-    assert {"restore_id": "SHORT_PG", "db_type": "postgresql", "status": "taken-by-another-run"} in summary["restores"]
 
 
 def test_a_scheduled_sql_scan_does_not_repeat_a_task_another_scan_finished(tmp_path, monkeypatch):
@@ -160,12 +134,12 @@ def test_a_scheduled_sql_scan_does_not_repeat_a_task_another_scan_finished(tmp_p
 
     data_dir = tmp_path / "data"
     data_dir.mkdir()
-    commands = [{"sql_id": n, "sql_code": f"SQLSERVER-00{n}", "sql_name": f"task {n}", "db_type": "sqlserver",
+    commands = [{"sql_id": n, "sql_code": f"SQLSERVER-00{n}", "display_name": f"task {n}", "db_type": "sqlserver",
                  "script_type": "single", "script_path": "sql/tasks/sqlserver/test.sql", "active": True}
                 for n in (1, 2)]
     targets = [{"sql_id": n, "target_no": 1, "output": {"format": "plain", "telegram_chat": "sql", "chat_id": ""},
                 "notify": {"logging_on_run": {"enabled": True, "telegram_chat": "sql"},
-                           "alert_on_error": {"enabled": True, "telegram_chat": "sql"}},
+                           "alert_on_warning": {"enabled": True, "telegram_chat": "sql"}, "alert_on_error": {"enabled": True, "telegram_chat": "sql"}},
                 "server_id": "server", "db_type": "sqlserver", "service_name": "svc", "instance_name": "inst",
                 "credential_name": "cred", "time_window": {"repeat_interval": 60}, "active": True}
                for n in (1, 2)]

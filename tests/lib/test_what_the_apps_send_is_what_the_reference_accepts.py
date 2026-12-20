@@ -171,7 +171,7 @@ def test_the_check_would_have_caught_the_field_0_27_0_shipped_wrong() -> None:
     written = next(request for _, command, request in _bot_requests() if command == "kill-spid")
 
     assert _wrong_values("kill-spid", written, entries=stale) == [
-        "authorized_by: must be text; got dict"]
+        "authorized_by: Input should be a valid string; got {'channel': 'telegram'}"]
 
 
 # --------------------------------------------------------------------------- #

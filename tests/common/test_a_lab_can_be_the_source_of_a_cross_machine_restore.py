@@ -64,7 +64,7 @@ def test_the_sqlserver_script_opens_its_pieces_to_the_copy_after_every_run():
     text = MSSQL.read_text(encoding="utf-8")
 
     assert 'exec_here chmod -R a+rX "$backup_dir"' in text
-    assert text.index('exec_here chmod -R a+rX "$backup_dir"') < text.index("printf 'RESULT=ok level=")
+    assert text.index('exec_here chmod -R a+rX "$backup_dir"') < text.index("""printf '{"result":{"status":"ok","level":%s,"databases":[%s]""")
 
 
 # --------------------------------------------------------------------------- #

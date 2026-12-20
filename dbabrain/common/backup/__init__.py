@@ -6,7 +6,8 @@ one did: a ``docker exec -i`` inside it read the rest of the script as its own s
 ran out of work and reported success having backed up nothing. A backup that lies about succeeding
 is worse than one that fails, because the failure is only discovered by the restore that needed it.
 
-So every script ends by printing ``RESULT=ok``, and success here means **that receipt was seen**.
+So every script ends by printing its receipt - ``{"result": {"status": "ok", ...}}``, one declared JSON line
+(2.2, 1.620; it was ``RESULT=ok``) - and success here means **that receipt was seen**.
 Exit 0 without it is reported as an error naming exactly that, which is a sentence an operator can
 act on rather than a silent green run.
 """
@@ -26,7 +27,8 @@ from dbabrain.common.backup.spec import (
     parse_backup_spec,
 )
 from dbabrain.common.hostcmd import HostCommandError, HostCommandTimeout, run_script
-from dbabrain.lib import integrity
+from dbabrain.lib import integrity, script_receipt
+from dbabrain.lib.declared import declared
 
 __all__ = [
     "BACKUP_LEVEL_BY_ENGINE",
@@ -45,6 +47,7 @@ __all__ = [
 EXCERPT = 2000
 
 
+@declared(answers="output_backup_database")
 def plan_backup(spec: BackupSpec) -> dict[str, Any]:
     """What the run would do, without doing it. Also the dry-run answer.
 
@@ -54,7 +57,8 @@ def plan_backup(spec: BackupSpec) -> dict[str, Any]:
     return {
         "db_type": spec.db_type,
         "label": spec.label,
-        "level": spec.level or "(the script decides)",
+        # Null when the request names none - the script decides; a sentence stood in this field (2.2, 1.617).
+        "level": spec.level or None,
         "script": spec.script_source,
         "script_lines": len(spec.script.splitlines()),
         "host": spec.host.host or "(this machine)",
@@ -65,6 +69,7 @@ def plan_backup(spec: BackupSpec) -> dict[str, Any]:
     }
 
 
+@declared(answers="output_backup_database")
 def run_backup(spec: BackupSpec) -> dict[str, Any]:
     """Run the backup and return what happened. Never raises for a backup that merely failed."""
     planned = plan_backup(spec)
@@ -87,18 +92,23 @@ def run_backup(spec: BackupSpec) -> dict[str, Any]:
     out = result.get("stdout") or ""
     err = result.get("stderr") or ""
     exit_code = result.get("exit_code")
-    receipt = RECEIPT in out
+    receipt = _ended_ok(out)
+    # A receipt line that breaks its declaration is a receipt nobody can read (2.2, 1.620): the run fails on it.
+    problems = script_receipt.read(out, where="backup receipt")["problems"]
     status = "done" if exit_code == 0 and receipt else "error"
 
     if status == "done":
         error = None
+    elif problems:
+        error = "the backup script's receipt is not as declared (output_script_line): " + "; ".join(problems)[:EXCERPT]
     elif exit_code == 0 and not receipt:
         error = (
-            f"Backup script exited 0 without printing {RECEIPT} - it did not run to completion. "
+            f"Backup script exited 0 without printing {RECEIPT}...}} - it did not run to completion. "
             f"stdout={out.strip()[-800:]!r} stderr={err.strip()[-800:]!r}"
         )
     else:
-        error = (err.strip() or out.strip())[-EXCERPT:] or f"exit {exit_code}"
+        # The reason its own error line gave, where it printed one; the raw text where it did not.
+        error = (script_receipt.error_reason(err, out) or err.strip() or out.strip())[-EXCERPT:] or f"exit {exit_code}"
 
     # The files the script wrote, each with the sha256 it took where the file lies and its engine's
     # verdict (0.34.0) - read from the script's own FILE lines, never by listing a folder after it.
@@ -110,6 +120,15 @@ def run_backup(spec: BackupSpec) -> dict[str, Any]:
     result = {**planned, "status": status, "exit_code": exit_code, "duration_ms": _ms(started),
               "stdout": out, "stderr": err, "error": error, "receipt": receipt, "files": files}
     return result
+
+
+def _ended_ok(out: str) -> bool:
+    """Whether the script's last result line is its receipt (2.2, 1.615), read as JSON (1.620).
+
+    It was ``RECEIPT in out``: a substring anywhere in stdout, so an inner tool's line, or an early ok
+    followed by an error, read as a backup that ran to its end. Only the last ``{"result": ...}`` line
+    speaks for the run, and its ``status`` is ``ok`` - with every receipt line as declared."""
+    return script_receipt.ended_ok(out, where="backup receipt")
 
 
 def _hash_over_share(spec: BackupSpec, files: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str]:
@@ -126,7 +145,9 @@ def _hash_over_share(spec: BackupSpec, files: list[dict[str, Any]]) -> tuple[lis
     if not wanted:
         return files, ""
     try:
-        found = filechecksum._hash_on(spec.host, wanted, timeout=spec.hash_timeout)
+        # Two answers since 2.90.00: what was hashed, and what was opened and not readable (2.5.0.4: read as one,
+        # every Oracle 8i export of 2026-12-18 ran to its end and was then lost to an AttributeError here).
+        found, unreadable = filechecksum._hash_on(spec.host, wanted, timeout=spec.hash_timeout)
     except Exception as exc:  # noqa: BLE001 - the run's own error, named
         return files, f"the backup ran, and its files could not be hashed over the share: {exc}"
     problems = []
@@ -134,7 +155,9 @@ def _hash_over_share(spec: BackupSpec, files: list[dict[str, Any]]) -> tuple[lis
         got = found.get(entry.get("host_path") or "")
         if entry.get("sha256") or not entry.get("host_path"):
             continue
-        if got is None:
+        if entry["host_path"] in unreadable:
+            problems.append(f"{entry['host_path']}: could not be read: {unreadable[entry['host_path']]['reason']}")
+        elif got is None:
             problems.append(f"{entry['host_path']}: not found on the share")
         elif entry.get("size_bytes") is not None and got["size_bytes"] != entry["size_bytes"]:
             problems.append(f"{entry['host_path']}: the script stated {entry['size_bytes']} bytes, the share read "
