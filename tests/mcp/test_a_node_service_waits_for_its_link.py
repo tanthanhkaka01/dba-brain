@@ -177,7 +177,10 @@ def test_by_hand_a_store_it_cannot_read_ends_in_a_sentence():
         _connect(_Node([RuntimeError("no key")]), run=lambda _t: pytest.fail("connected"))
 
 
-def test_a_link_that_was_not_made_ends_in_a_sentence(monkeypatch, capsys):
+def test_a_link_that_was_not_made_ends_in_a_sentence(monkeypatch, capfd):
+    # capfd, not capsys: `connect` hands faulthandler sys.stderr (SIGUSR1 dumps the stacks, on Linux), which needs a
+    # real file under it - capsys's has no fileno, and 2.6.0's CI failed here on Linux while Windows, with no
+    # SIGUSR1, never reached it.
     def refused(*_a, **_k):
         raise relay.RelayError("dbabrain.dev did not link this node with its key (403: key_revoked)")
 
@@ -186,7 +189,7 @@ def test_a_link_that_was_not_made_ends_in_a_sentence(monkeypatch, capsys):
                                   accounts_answered=lambda _terms: None)
     monkeypatch.setattr(cli, "_node", lambda _home: types.SimpleNamespace(users=lambda: users))
     assert cli.main(["connect"]) == 1
-    err = capsys.readouterr().err
+    err = capfd.readouterr().err
     assert "key_revoked" in err and "Traceback" not in err
 
 

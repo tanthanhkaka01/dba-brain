@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -99,6 +100,8 @@ def test_the_powershell_script_still_parses():
     assert done.stdout.strip() == "0", done.stdout + done.stderr
 
 
+# The fake sqlcmd is a .cmd file, which only Windows runs: on Linux pwsh hands it to xdg-open (2.6.0's CI).
+@pytest.mark.skipif(sys.platform != "win32", reason="the fake sqlcmd is a Windows .cmd file")
 def test_a_line_sqlcmd_wrote_to_stderr_is_not_a_row(tmp_path):
     """2.2, 1.615: Get-SqlRows read stdout and stderr as one list, so a warning printed before the answer
     became the edition - or the count of FULL backups that decides the weekly full."""
