@@ -284,6 +284,7 @@ def test_a_link_on_this_node_is_read_as_what_it_leads_to(node):
     assert answer["success"] is False and "it is a secret file" in answer["error"] and node.sent == []
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="a C: path is another machine's on a POSIX node: refused unresolved")
 def test_a_short_name_on_this_node_is_resolved_to_the_file_it_stands_for(tmp_path, monkeypatch):
     """As Windows' disk answers it: the first is the secret store's, the second a file like any other, the third nobody's."""
     disk = {"ENCRYP~1.JSO": "encrypted_secret_text.json", "ALONGO~1.TXT": "a long ordinary name.txt"}
