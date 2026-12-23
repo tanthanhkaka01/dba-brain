@@ -42,7 +42,7 @@ def _answer(*, sets: int = 1) -> dict:
                      "tool": {"tool": "auto", "attempts": [{"driver": "ODBC Driver 18", "ok": True}]},
                      "columns": ["n"], "rows": [[0]], "row_count": 1, "affected_rows": 0, "truncated": False,
                      "result_sets": result_sets, "result_sets_truncated": False, "committed": False, "warnings": []},
-            "metrics": {"row_count": 1}}
+            "metrics": {"row_count": 1, "affected_rows": 0, "result_sets": sets}}
 
 
 def test_a_sql_answer_keeps_the_rows_once_and_drops_how_the_connection_was_opened():
@@ -116,6 +116,8 @@ def test_the_mcp_answers_run_sql_on_one_line_with_the_rows_once(tmp_path, monkey
     from dbabrain.lib.data_sources import request_fill
 
     monkeypatch.setattr(request_fill, "fill_request", lambda command, request, **_k: dict(request))
+    # These servers are in no inventory: the engine is stated as the connection is.
+    monkeypatch.setattr("dbabrain.lib.mcp_calls.engine_of", lambda _request, **_k: "sqlserver")
     monkeypatch.setattr(S.common_cli, "spawn", lambda *_a, **_k: (
         SimpleNamespace(stdout=json.dumps(_answer(), indent=1), stderr="", returncode=0), ""))
     monkeypatch.setattr(S, "_log", lambda node, **row: None)
@@ -129,4 +131,9 @@ def test_the_mcp_tools_answer_as_text_with_no_structured_wrapper(tmp_path):
     pytest.importorskip("mcp.server")
     server = S.build_server(_node(tmp_path))
     tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
-    assert tools["run-select"].output_schema is None, "a structured wrapper sends the JSON again as an escaped string"
+    # No `{"result": "<the JSON as a string>"}` wrapper: every tool's outputSchema (2.7.0.27) is its answers' objects
+    # themselves - never a string to unescape.
+    assert all("result" not in (tool.output_schema or {}).get("properties", {}) for tool in tools.values()), \
+        "a structured wrapper sends the JSON again as an escaped string"
+    assert all(tool.output_schema for tool in tools.values())
+    assert len(tools["run-select"].output_schema["anyOf"]) == 2

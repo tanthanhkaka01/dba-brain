@@ -30,10 +30,145 @@ request as it reaps the process, and sweeps any left `started` by a daemon that 
 See [01_runtime_store.md](01_runtime_store.md) for the table and
 [12_webhost_app.md](12_webhost_app.md) for the button.
 
+## Two nodes, one scheduler: the lease
+
+**Every daemon keeps the scheduler lease** (`jobs/scheduler_lease.py`), a row of the store: the
+node that holds it schedules, any other node on the same store **stands by** and takes the lease
+when the holder stops or goes silent. One node alone takes the lease on its first pass and
+schedules exactly as it did before - nothing else about a single-node estate changes.
+
+**The three numbers are the node's own, in `data/store_config.json`** - none lives in the code, and
+a daemon whose node states no block refuses to start, naming it (`upgrade-config`, step
+`scheduler-lease`, writes it into a node from before 2.7):
+
+```json
+"scheduler_lease": {"lease_seconds": 60, "renew_seconds": 10, "handover_wait_seconds": 1800}
+```
+
+| Field | Decides |
+| --- | --- |
+| `lease_seconds` | how long a granted lease lasts **on the store's clock** - and so how long the estate has no scheduler after the holder dies. Also the one age a node's last report may have before the node counts as not reporting: for a standby to be handed the lease, for a silent node's command to stop being waited for, and for a daemon at its start to take over from an earlier daemon of its own node that died without a word |
+| `renew_seconds` | how often every daemon reports: the holder renews, a standby asks. `lease_seconds` is at least three times it - one lost renewal changes nothing, and a holder that loses two in a row stops by its own clock before the store lets the lease go |
+| `handover_wait_seconds` | how long a node that no longer holds the lease lets its runs in flight finish before it cuts them |
+
+Both nodes of an estate state the same three: a node reads its own, and two nodes that disagree
+judge each other by different numbers.
+
+**How it holds, and where such a design usually fails:**
+
+- **One statement decides.** Taking and renewing is one conditional `UPDATE` of the one row of
+  `scheduler_lease`: it lands when the lease is this node's already, has ended, or was handed to
+  this node. Two nodes asking at once are two UPDATEs of one row; the second finds its `WHERE` no
+  longer true. A store with no row yet is given one that nobody holds.
+- **The store's clock is the only clock that dates a lease**, and each node believes its own lease
+  by a clock that does not step. The worker's wall clock is set back about a minute a day; no
+  node's wall clock is compared with anything. A holder counts `lease_seconds - renew_seconds` on
+  `time.monotonic()` from the moment *before* its renewal was sent, and then stops starting runs -
+  a whole renewal before the store lets anyone take the lease.
+- **The window between "I hold the lease" and "the run exists" is closed, not narrowed.** A holder
+  frozen for two minutes after its check wakes up believing a lease the other node took long ago.
+  So a run's row is written only while the lease names this node and number, **and the lease is
+  read again after the row is committed**: a lease that still names them then was not taken before
+  the row existed, and whoever takes it next reads that row in every pass it starts. A lease that
+  moved in between closes the row as *Not started* - by UPDATE; no run row is ever deleted - and
+  the child that was spawned for it is stopped. The lease's **number** rises each time the holder
+  changes and travels to every child (`DBABRAIN_SCHEDULER_LEASE`), so a backup entry or a SQL task
+  target claimed by a child of an old term is refused by the store the same way.
+- **A lost lease is not proof that the node's runs ended.** A node cut off from the store loses
+  the lease while its backup still writes. So **another node's open run is never closed from
+  here** - no age, no timeout plus an hour, not the SQL tasks' rule of closing at the timeout - and
+  the entry it holds is not started a second time. It is closed by the node that owns it (its daemon when it starts again, or while it
+  stands by: `run_claim.ended_verdict`, its own pid proven gone), or by a person's word:
+  `db.cli scheduler-node-gone` (docs/01). The lease holder says once, on Telegram, which runs of a
+  silent node are open and that command.
+- **Services stop with the lease, the store answering or not.** A command with `timeout: 0` that
+  runs on the holder only - the Telegram poller, the link to dbabrain.dev - is stopped the moment
+  this node's own view of the lease ends, also when the store does not answer: cut off from the
+  store is exactly when the other node takes over. Anything else in flight may finish, for
+  `handover_wait_seconds`; then it is stopped and its row closed as `timeout`, the word after which
+  the schedule starts it again - on the node that holds the lease.
+
+**Where each command runs** is stated on the command: two required fields of every record of
+`app_commands.json`, `true` or `false`, and a record that leaves one out is not scheduled (the
+daemon says which field, once, in the log and on Telegram).
+
+| Field | `true` means |
+| --- | --- |
+| `on_standby` | every node runs it, each by its own last run - not only the lease holder |
+| `beside_another_node` | the holder may start it while a run of it is still open on another node that is reporting (a hand-over's drain) |
+
+| Shipped command | `on_standby` | `beside_another_node` | Why |
+| --- | :-: | :-: | --- |
+| `APP-WEBHOST` | true | false | each node serves its own console and report pages; its first page says which node schedules |
+| `APP-SQL_TASKS` | false | true | a pass claims each task's target in the store under the lease's number: the claim, not the pass, is what must not double |
+| `APP-BACKUP-RESTORE` | false | true | the same, per backup / restore / offload entry |
+| `APP-METRICS` | false | false | a batch is claimed by a file on the node that runs it: two nodes' passes at once would collect a batch twice |
+| `APP-REPORTS-CREATE` | false | false | the same for a report - and a report sent twice is two Telegram messages |
+| `APP-TELEGRAM` | false | false | one poller of the bot: Telegram answers a second with 409 |
+| `APP-TELEGRAM-AI` | false | false | one answer to a question |
+| `APP-SLA-VALIDATE`, `APP-CONTROL` | false | false | one pass at a time is what `sync` promised on one node |
+| a command the node made itself (e.g. a scheduled `mcp connect`: one link to dbabrain.dev for the one registration the nodes share) | false | false | written by `upgrade-config`; the placement that cannot start anything twice - the node may change it |
+
+The shipped placements are stated once, in the shipped `app_commands.json` (`jobs/catalogue`), and
+`upgrade-config` reads them from there: no table of them is in the code.
+
+**What a node that stands by runs - and does not.** A standby is not a second worker: it starts
+**no metric batch, no scan of SQL tasks or backups, no report build and no poller** of its own: a
+standby that collected would double the load on the hosts it is there to protect.
+
+| The daemon's loop, each pass | Lease holder | Standby |
+| --- | :-: | :-: |
+| collect its own finished children, write their rows | yes | yes |
+| report to the store and renew / ask for the lease, once per `renew_seconds` | yes | yes |
+| read `app_commands.json` and the newest run of each command | yes | yes |
+| start a command with `on_standby: true` (`APP-WEBHOST`) | yes | yes |
+| start every other due command | yes | **no** |
+| the "Run now" queue (`app_command_requests`): sweep, claim, start | yes | **no** - the request waits in the store for the holder |
+| the certificate watch: contact with dbabrain.dev, the warnings before a key ends | yes | **no** - it reads the gate and asks nobody |
+| move old `job_runs` rows to `job_runs_history` | yes | **no** |
+| close **its own** open runs whose process is proven gone | by the apps' reapers | yes |
+| sweep its own `runtime/output`, the sealed tree's backstop and sealer | yes | yes |
+
+So a standby costs its host the daemon's loop - each pass reads `app_commands.json`, the newest run
+of each command and the gate, as the holder's does - two small UPDATEs and a handful of reads every
+`renew_seconds` (its report, its ask for the lease; the lease, the nodes, the open runs), and the
+console. It costs about a third of one core, nearly all of it the store connections its loop opens each second.
+
+**Two daemons that must not both report** are refused at their start (`LeaseKeeper.start`):
+
+- **One `runtime/` folder for two daemons** - two containers that mount the same folder, or a tool
+  root copied whole - is one `runtime/node_identity`: each would read the other's runs as "left by
+  an earlier host of this node" and close them. The second daemon finds its identity being
+  reported, looks again a `renew_seconds` later, and refuses, naming the file both read. (A daemon
+  that died without a word costs its successor a wait of `lease_seconds` at its start - the one age
+  a node's sign of life may have anywhere; one that stopped cleanly costs nothing.)
+- **Two nodes under one host name** - two containers given the same `hostname:` - would look each
+  other's pids up in the wrong process table. Refused, naming both. A claim's node is read before
+  its host and pid, so even then no pid is judged across two nodes.
+
+**A daemon from before 2.7 does not look at the lease.** A node that knows the lease does not take
+it while such a daemon has started a run on the store within the last `lease_seconds` from another
+host (seen by a daemon's run row without a lease number), and says once which host it waits for.
+That guard is a backstop for a mistake, not a way to run two versions side by side: see
+"The first upgrade to a version with the lease" in [11_control_app.md](11_control_app.md).
+
+`dbabrain daemon --once` is a pass, not a node's daemon: it takes a free lease for the length of
+the pass, never reports as a node and never ends a lease - beside a running holder it starts only
+what every node runs.
+
+**What is not covered**:
+a store outage longer than `lease_seconds - renew_seconds` stops the holder's services even on one
+node (they start again with the store); a daemon that is frozen cannot stop its services until it
+thaws - the store still refuses every run it then tries to start; report pages are files:
+nodes behind one proxy state one shared `reports_dir`, others serve what they last built until their next build; a metric batch and a report are claimed by a file on their node, which
+is why those two commands wait for another node's run instead of starting beside it.
+
 
 ## Package / Files
 
-- `dbabrain/jobs/` (`sealed_node.py`: a sealed worker's tree opened into memory, 2.0.0)
+- `dbabrain/jobs/` (`sealed_node.py`: a sealed worker's tree opened into memory, 2.0.0;
+  `scheduler_lease.py`: the daemon's keeper of the scheduler lease - `LeaseKeeper`: `start` / `tick` /
+  `plan` / `runs_to_stop` / `stop`)
 - `data/app_commands.json`
 - `config.json`
 - `logs/jobs.log`
@@ -43,10 +178,11 @@ See [01_runtime_store.md](01_runtime_store.md) for the table and
 
 - Reads `job_runs` to find the latest row for each `job_code`/`app_command_id`.
 - Writes `job_runs` when each app command starts and when it finishes, errors, or times out.
+- Reads and writes `scheduler_lease` (who schedules) and `scheduler_nodes` (which daemons report).
 
 ## Config Files
 
-`data/app_commands.json` is the source of truth. Every field in the record is required — all 14 fields must be stated on each record: `node_role`, `sort_order`, `app_command_id`, `app_code`, `app_name`, `display_name`, `log_scope`, `working_dir`, `command_text`, `active`, `run_mode`, `max_parallel`, `time_window`, and `note`.
+`data/app_commands.json` is the source of truth. Every field in the record is required — all 16 fields must be stated on each record: `node_role`, `sort_order`, `app_command_id`, `app_code`, `app_name`, `display_name`, `log_scope`, `working_dir`, `command_text`, `active`, `run_mode`, `max_parallel`, `on_standby`, `beside_another_node`, `time_window`, and `note`. The two before `time_window` say where the command runs on an estate of two nodes - "Two nodes, one scheduler" above.
 
 `time_window.repeat_interval` and `time_window.timeout` are in seconds by default. `repeat_interval` is measured from the previous run's `started_at`, not from `finished_at` — and that is true of **every** app that carries a `time_window`, not only this one: the rule, the anchor column and the explanation all live in `dbabrain/lib/time_window.py` (`due_from_row`, `run_anchor`, `explain_due`), and [`configuration.md` §5](./configuration.md) is the field reference. For example, if an app has `repeat_interval: 10` and the previous run started at `00:00:00` then finished at `00:00:09`, the app becomes due again at `00:00:10` — at `00:00:09.5` in fact, because a run may start up to `min(interval × 5%, 30s)` early so a scan boundary does not cost a whole cycle. If that same `app_command_id` is still running when it becomes due, the daemon skips it until the running process exits or times out. Date/time bounds use `from_*` and `to_*` names, for example `from_day`, `to_day`, `from_hour`, and `to_hour`.
 
@@ -54,13 +190,11 @@ See [01_runtime_store.md](01_runtime_store.md) for the table and
 
 - `repeat_interval: 0` — **run once**: due only when it has never run yet; it is *not* repeated after a successful run (a failed run is still retried after `retry_interval`, and a stale `running` row is recovered). This is the careful fix for the old "repeat every 0 seconds" trap.
 - `timeout: 0` — **no timeout-kill**: the daemon never terminates the process for running too long. Use this for long-running services.
+- `retry_interval: 0` — **retry/restart immediately** once the previous run has exited.
 
 A run's length and its timeout are measured by the monotonic clock (`RunningAppCommand.started_monotonic`), never
-by the wall clock, and the store writes a length below 0 as 0. The wall clock steps: a Hyper-V guest's clock is set
-back to its host's every day, which the worker saw at 12:00Z each day from 2026-11-01 (44 s then, 58 s by
-2026-12-03); a run straddling the step ended "before it started", the typed store refused the row, and the daemon
-stopped (2026-12-03).
-- `retry_interval: 0` — **retry/restart immediately** once the previous run has exited.
+by the wall clock, and the store writes a length below 0 as 0: a wall clock can step back (a virtual machine's is
+set to its host's), and a run straddling the step would end "before it started".
 
 A long-running service (e.g. `APP-WEBHOST`, the report web host) combines all three: `repeat_interval: 0` (started once), `timeout: 0` (never killed while serving), `retry_interval: 0` (restarted at once if it dies). Leave the `from_*`/`to_*` date-time bounds `null` for such services — do **not** set them to `0` (e.g. `to_hour: 0` would only open the window at midnight).
 
@@ -96,8 +230,8 @@ command runs — three clocks in a row, each a floor under the next:
 | `app_commands[].time_window.repeat_interval` | per command | how often that app is started |
 | the app's own config (a SQL task's target, a backup job) | per entry | when the work actually runs |
 
-Both of the outer two are one second for the two apps that are polled rather than scheduled —
-`APP-TELEGRAM` and `APP-SQL_TASKS` — so neither is ever the answer to "why did it run then". A
+Both of the outer two are one second for the four apps that are polled rather than scheduled —
+`APP-TELEGRAM`, `APP-SQL_TASKS`, `APP-METRICS` and `APP-BACKUP-RESTORE` — so neither is ever the answer to "why did it run then". A
 scan reads one JSON file and compares timestamps, and an app with nothing due exits immediately;
 the cost of asking is far below the cost of an interval nobody can see in the config they are
 reading.
@@ -107,7 +241,7 @@ reading.
 A node that sets `DBABRAIN_UNLOCK_FILE` (a path on a tmpfs - the worker's compose file names
 `/run/dbabrain/unlock`) is given its passphrase **after** it starts, never in its environment or on
 its command line: Docker kept a container's environment in its configuration, in clear on the host's
-disk (item 1.409, plan `audits/20261120_plan_worker_secret_exposure.md`). `dbabrain/jobs/unlock.py`:
+disk. `dbabrain/jobs/unlock.py`:
 
 - Before it opens the store the daemon waits - **locked**, running nothing - for the file. It reads
   it, **removes it whatever it held**, and keeps the passphrase only if it opens
@@ -126,12 +260,11 @@ disk (item 1.409, plan `audits/20261120_plan_worker_secret_exposure.md`). `dbabr
 
 ## The secret broker: no child holds the passphrase (2.0.0)
 
-On a worker the passphrase used to be in the daemon's environment and so in every child's - the
-scheduled apps, the web console, the MCP connector, every `common.cli` call they start - where
-`/proc/<pid>/environ` showed it to root and to anyone with `docker exec` (plan
-`audits/20261202_plan_worker_sealed_at_rest.md`, 1.4, E1-E5, E10). A node whose environment names
-**`DBABRAIN_SECRET_SOCKET`** (the worker's compose file: `/run/dbabrain/broker.sock`, written by
-`deploy-code`) now runs a **secret broker** (`dbabrain/jobs/secret_broker.py`):
+A passphrase in the daemon's environment is in every child's too - the scheduled apps, the web console, the MCP
+connector, every `common.cli` call they start - where `/proc/<pid>/environ` shows it to root and to anyone with
+`docker exec`. A node whose environment names **`DBABRAIN_SECRET_SOCKET`** (the worker's compose file:
+`/run/dbabrain/broker.sock`, written by `deploy-code`) runs a **secret broker** instead
+(`dbabrain/jobs/secret_broker.py`):
 
 - Once unlocked, the daemon keeps the passphrase in its memory only (`secret_text.hold_key`; a
   passphrase that came in the environment is taken out of it) and listens on the socket - `0600`,
@@ -149,10 +282,10 @@ scheduled apps, the web console, the MCP connector, every `common.cli` call they
 - `docker exec` (`worker-run`, `worker-status`) finds the socket in the container's configuration;
   with the daemon unlocked the passphrase the master sends is dropped unused.
 - An operator Python `input` script is not given the socket, as it is not given the passphrase.
-- What it cannot close: root on the host reads the daemon's memory (E9). A node without the
+- What it cannot close: root on the host reads the daemon's memory. A node without the
   variable - a master, which may run clear - works as before.
 
-**In RAM while it runs, nowhere once it stops** (the operator, 2026-12-02). On Linux the daemon,
+**In RAM while it runs, nowhere once it stops**. On Linux the daemon,
 before it takes the passphrase, sets its core limit to 0 - its children inherit it - and marks
 itself not dumpable (`jobs/memory_guard.py`, event `app.daemon.memory_guard`): a crash writes no
 memory to a disk, and no process of its own user reads its memory or `/proc/<pid>/environ`. A swap
@@ -165,17 +298,14 @@ target, an opened instance bundle - is written to a tmpfs (`lib/secret_temp.py`:
 
 ## A sealed worker: its files in memory, sealed on disk (2.0.0)
 
-The operator, 2026-12-02: *on the worker the json files, the data, the secrets, even the sql, py,
-metric sql files must all be encrypted*, and *once dbabrain is stopped nothing shows* (item 1.500,
-plan `audits/20261202_plan_worker_sealed_at_rest.md`, Part A, S4). A node whose environment names
+A node whose environment names
 `DBABRAIN_SEALED_TREE` keeps its tool root's files on disk only as the sealed tree
 ([13](./13_common.md#a-tool-roots-files-sealed-one-by-one-sealed-file-200)): `sealed/<path>.age`
 for `config.json`, `data/`, `assets/`, `runtime/instance_bundles/` and `runtime/evidence/`, and the
 secret store as it is - the passphrase already seals it. `data/`, `assets/`, those two `runtime/`
 folders and `runtime/sealed_open/` (where `config.json` opens; its place is a link) are `tmpfs`
-mounts (`docker-compose.runtime.yml` shows the layout; `jobs/sealed_node.py`). The rest of
-`runtime/` stays on the host's disk: report pages (20 GB on the worker on 2026-12-02 - the plan's
-Q2), the certificate vault's own sealed files, SLA months, claims, `node_identity`.
+mounts (`jobs/sealed_node.py`). The rest of
+`runtime/` stays on the host's disk: report pages, the certificate vault's own sealed files, SLA months, claims, `node_identity`.
 
 1. **Before anything** the daemon refuses to start when any of them is not a `tmpfs` - a
    clear file would land on a disk - and puts the secret store where the unlock looks for it.
@@ -212,8 +342,8 @@ anywhere. A worker with no tree says so at every start (`app.daemon.worker_unsea
 `tmpfs` pages can be swapped out like any memory: a host swapping to an unencrypted disk can
 carry clear files there, and that is the host's to turn off or encrypt (as above).
 
-**Report pages and archived logs, sealed in place** (plan S7, the operator 2026-12-02). They are too
-big for memory (the worker held 20 GB of pages and 73 GB of logs), so they stay on the host's disk
+**Report pages and archived logs, sealed in place**. They are too
+big for memory, so they stay on the host's disk
 sealed where they are ([13](./13_common.md#a-tool-roots-files-sealed-one-by-one-sealed-file-200)):
 every pass (at most each 10 s) the daemon seals each file of `runtime/reports/` and each archived
 day `logs/<name>_YYYYMMDD.log` that is clear and has been still for 2 s - streamed, at most 256 MB a
@@ -224,27 +354,23 @@ a sealed page in memory when it is asked for; every reader of a page or a log op
 `lib.sealed_tree.read_opened`. `runtime/output/` (a task's file, sent and done with) is a `tmpfs`,
 added by `deploy-code` to a compose file sealed before it.
 
-Plan S9 closed what S7 left: `runtime/sla/` (the closed months' availability, read by the SLA page) is
-sealed in place the same way; `runtime/metric_claims/` (the collector's lock files, held by an open handle)
-is a `tmpfs`; and a sealed compose file caps what Docker keeps of the container's output
-(`logging: json-file`, `max-size` 10m, `max-file` 1) - uncapped it held every day's daemon lines in clear
-under `/var/lib/docker` for the container's life; capped it is the last hours, like the day's live log.
-`deploy-code` adds the tmpfs and the cap to a compose file sealed before; a `logging:` already there is left
-as it is.
+`runtime/sla/` (the closed months' availability, read by the SLA page) is sealed in place the same way;
+`runtime/metric_claims/` (the collector's lock files, held by an open handle) is a `tmpfs`; and a sealed compose
+file caps what Docker keeps of the container's output (`logging: json-file`, `max-size` 10m, `max-file` 1) -
+uncapped, every day's daemon lines stay in clear under `/var/lib/docker` for the container's life. `deploy-code`
+adds the tmpfs and the cap to a compose file sealed before; a `logging:` already there is left as it is.
 
 ## The gate: what starts without the node's certificate, and the warnings (2.3)
 
 Reports, backup / restore, SRE, the MCP tools that change something and the assistant need the node's
-**registration certificate** (2.3, the operator 2026-12-17: *a node not registered does not run them at all*) -
+**registration certificate** (2.3) -
 whatever dbabrain key the node holds. The node's admin gets it with `dbabrain mcp register`
-([16](./16_mcp_app.md#the-certificate-opens-the-premium-features-23)) once the node is linked, and
+([16](./16_mcp_app.md#the-certificate-opens-the-premium-features)) once the node is linked, and
 **again before each certificate's term ends - 14 days at most** (dbabrain.dev's policy; nothing renews it by itself).
 The **dbabrain key** (free, `dbabrain key-request`, [13](./13_common.md#a-dbabrain-key-key-request-key-renew-key-status-100))
 now decides only the link to dbabrain.dev - `dbabrain mcp connect` and the scheduled `mcp connect --wait-for-link` -
 since a node is linked before it can register. Metrics, SLA, SQL tasks, the console, the MCP tools that only read
-and everything else need neither - **the metric alerts are reports, and need the certificate** (2.3, the operator
-2026-12-17: *no exceptions, no fallback*) (plans `audits/20261121_plan_dbabrain_key_and_ai_relay.md`,
-`audits/20261217_plan_mcp_users_levels_grants.md` 0b item 10). The rules are `lib.node_registration`'s (the
+and everything else need neither - **the metric alerts are reports, and need the certificate** (2.3). The rules are `lib.node_registration`'s (the
 certificate) and `lib.dbabrain_key`'s (the link); `db.node_certificate` reads what they decide from; the daemon asks
 them once a scan:
 
@@ -254,18 +380,16 @@ them once a scan:
   admin user of the store (`level` at the tool table's `admin_level`, `active`) - **and confirmed by dbabrain.dev
   within N seconds**: the node keeps dbabrain.dev's signed `GET /node/status` answer (`dbbs1`), and it must be about
   **this** certificate (its `cert_id`), say `active`, and have been signed no more than N seconds ago. N is
-  dbabrain.dev's, signed into the certificate (`contact_seconds`, plan 0b item 16 - the `mcp contact-set` command, which
-  let the node's admin set it, is gone; a new N comes in a new certificate, `dbabrain mcp register`); a certificate without it, or with one that is not a whole number of seconds,
+  dbabrain.dev's, signed into the certificate (`contact_seconds`; a new N comes in a new certificate, `dbabrain mcp register`); a certificate without it, or with one that is not a whole number of seconds,
   1 or more, is invalid, naming `dbabrain mcp register`. Since 2.3 all of it - the node token, the linked account,
   dbabrain.dev's server record, the certificate and the signed status - is **one row of the runtime store** (`mcp_node_registration`, sealed with the store's passphrase, beside the
   node_id; `db.node_certificate`), never refs of the secret file - so the master and the worker read the same, and a
-  deploy carries nothing ([01](./01_runtime_store.md), [16](./16_mcp_app.md#the-certificate-opens-the-premium-features-23)). Each failure is refused naming why - absent, expired at a moment, another node or token, the admin not
+  deploy carries nothing ([01](./01_runtime_store.md), [16](./16_mcp_app.md#the-certificate-opens-the-premium-features)). Each failure is refused naming why - absent, expired at a moment, another node or token, the admin not
   active, revoked, superseded, a state this release does not know, no signed answer, an answer older than N, no N in
   the certificate - and `dbabrain mcp register`. There is no grace and no carve-out.
 - **The gate** (`jobs/key_gate.py`): a due command whose module needs a feature
   (`lib.dbabrain_key.COMMAND_FEATURES`) is not started while the certificate (the key, for `mcp connect`) does not
-  allow it - logged `app.daemon.command.skip_key` with `reason=node_certificate` (`reason=dbabrain_key` for the link;
-  every skip said `dbabrain_key` until 2026-12-17), like a closed window, and said on Telegram **once per process**
+  allow it - logged `app.daemon.command.skip_key` with `reason=node_certificate` (`reason=dbabrain_key` for the link), like a closed window, and said on Telegram **once per process**
   per reason - only what it refuses; the certificate's end, coming or come, is the watch's. A run a person requested
   is refused as a scheduled one is (a restore included) and closed with the reason, not put back. **A gate that
   cannot be built** (the store or the node's facts unreadable) is `KeyGate.unreadable(why)`: it refuses every
@@ -273,8 +397,7 @@ them once a scan:
   (`db.node_certificate.gate_here`): no certificate exits 0 (a state), one that no longer holds exits 3.
 - **The metric alerts wait with the other reports** (2.3): `rp_metric_hourly_warning` and
   `rp_metric_hourly_critical` are scheduled reports run by `reports run-scheduled`, and that command needs the
-  certificate as every report does. From 1.5.0 (1.478) to 2.2 it was started with no key for those two alone
-  (`alerts_only`); the operator ended that carve-out on 2026-12-17.
+  certificate as every report does.
 - **The watch** (`jobs/key_watch.py`): **every N/4 seconds** (N stated; nothing is asked while it is not) dbabrain.dev
   is asked (`db.node_certificate.keep_status_on` - `GET /node/status` with the node token, at the address of the
   node's server record, verified on every read; its signed answer kept in the node's row when the signature is
@@ -311,9 +434,8 @@ python -m dbabrain.jobs.daemon --config config.json --once
 **`--once` waits for the jobs it started, and does not start a service.** A command with
 `timeout: 0` is a long-running service (`AppCommand.timeout_disabled`) — `APP-WEBHOST` serves and
 never completes by design — so a single pass skips it and logs
-`app.daemon.command.skip_service reason=long_running_service_not_run_by_once`. Until 2026-09-11 it
-started it and then waited for ever; that is why the web host shipped `active: false` from v0.4.0,
-a flag hiding the defect instead of fixing it. Every shipped command is active now, and on a fresh
+`app.daemon.command.skip_service reason=long_running_service_not_run_by_once`. Every shipped command is
+active, and on a fresh
 `dbabrain init` root one `--once` pass finishes every job `status=done` in a few seconds —
 `tests/jobs/test_every_app_command_runs_on_an_unconfigured_install.py` holds it to that. A service is
 proved by starting the daemon normally, not by `--once`.
@@ -369,7 +491,7 @@ a SELECT taken before the decision.
 row is `running`. A run lists what is due, then works through the list; an overlapping run 30 s
 later takes what the first has not reached yet. Once the second has **finished** such a job, the
 first used to run it again when it got there: the claim had nothing left to refuse. Driving the
-real `run_backup` showed it, `['LONG_A', 'SHORT_B (by the other run)', 'SHORT_B']` (2026-09-25),
+real `run_backup` showed it, `['LONG_A', 'SHORT_B (by the other run)', 'SHORT_B']`,
 and the SQL task scan had the same gap - on a production target, the same SQL twice.
 
 Since then a scheduled run asks again just before each claim, with one indexed probe per key,
@@ -413,12 +535,12 @@ carries it is never walked. A stopping daemon stops its children **before** it c
 rows as interrupted, so the next daemon does not start a duplicate beside a survivor; a SIGTERM that
 arrives during start-up no longer fails in the stop handler; and at start-up a `running` row of an app
 command that was removed from `app_commands.json` is closed (`app_command_removed`) instead of staying
-open for ever - rows other apps write into `job_runs` are left to them (review 0.25.0, B2.3, F1.1, B2.5).
+open for ever - rows other apps write into `job_runs` are left to them.
 
 ## Result files are swept by age (0.26.0)
 
 Query results, xlsx exports and config exports land under `<runtime_dir>/output` and nothing removed
-them - the folder only grew, holding business data no one would read again (review 0.25.0, F4.3).
+them - the folder only grew, holding business data no one would read again.
 The daemon deletes files there older than `output_retention_days` (`config.json`, default 7; `0`
 keeps them), once an hour, after scheduling, by age only. Nothing outside that folder is touched, and
 a failed sweep is swallowed like the `job_runs` one.
@@ -427,9 +549,9 @@ a failed sweep is swallowed like the `job_runs` one.
 
 When the daemon process is killed or crashes while a child subprocess is active, the corresponding `job_runs` row can be left in `status = 'running'` indefinitely. The daemon handles this in two ways:
 
-**Startup recovery** — `recover_stale_running_jobs` runs once at daemon startup. It queries `job_runs` for rows where `status = 'running'` and `started_at + timeout_seconds <= now`. Any matching row is updated to `status = 'timeout'` with a `finished_at` timestamp so the command is eligible to be scheduled again on the next scan.
+**Startup recovery** — `recover_stale_running_jobs` runs once at daemon startup, over **every** `job_runs` row still `running`, not only the newest of each command. A daemon that has just started owns no children, so a row this host left is closed at once - as `timeout`, with a `finished_at`, so the command is due again on the next scan - whatever its age, unless its recorded pid is still alive (a child that outlived its daemon). Another host's row waits for its timeout plus the grace, and another node's is never closed from here (the table below).
 
-**It closes only this node's rows** (0.27.0). A row of a command whose `node_role` this daemon does not run is skipped; a row's owner is read with its `host_name` column as well as its claim, so a row an older build wrote is another host's when that column says so, not "pid gone"; a service (timeout 0) is closed only when the verdict allows it - left by this host with no live pid - and another host's service is never reaped on age. On 2026-09-30 a daemon started on the master against the worker's store closed the worker's live web host and two runs two seconds old; `worker-status` then showed the web host as timed out for five days while it served.
+**It closes only this node's rows** (0.27.0). A row of a command whose `node_role` this daemon does not run is skipped; a row's owner is read with its `host_name` column as well as its claim, so a row an older build wrote is another host's when that column says so, not "pid gone"; a service (timeout 0) is closed only when the verdict allows it - left by this host with no live pid - and another host's service is never reaped on age: a daemon started on a master against its worker's store must not close the worker's live web host.
 
 **Per-scan detection** — `app_command_is_due` also handles stale RUNNING rows. If the latest row for a command has `status = 'running'` and `started_at + timeout_seconds <= now`, the command is treated as due (not blocked by a live run). The daemon will start a new subprocess and insert a fresh `job_runs` row; the stale row remains in the table as historical evidence.
 
@@ -446,7 +568,8 @@ host that own it, and the reaper asks whether that process is still there
 | this host, pid alive | **held**, however old it is |
 | this host, pid gone | **freed at once** — a dead process will not come back |
 | **this node under a host name it no longer has** | **freed at once** — a container recreated without a pinned `hostname` (0.26.0) |
-| another host | **freed only after its timeout plus an hour**, because this host cannot check that one's processes |
+| **another node** (its claim names a node identity that is not this one) | **never freed from here** - that node closes it, or `db.cli scheduler-node-gone` does on a person's word; read before the host and the pid, so two containers on one host never judge each other's pids |
+| another host, and the claim names no node (a run started by hand, or by an older build) | **freed only after its timeout plus an hour**, because this host cannot check that one's processes |
 | no pid recorded (written by an older build) | age alone, exactly as before |
 
 Closing the row is what releases its claim, so "is it stale?" and "may another run start?" are the
@@ -490,7 +613,7 @@ target. The order is now status first, interval second, which is what the daemon
 - A command is not starting and nothing says why: the `app.daemon.command.not_due` log line carries `reason=` and `next_retry_at=`, both taken from the verdict that made the decision. The same answer without the daemon is `python -m dbabrain.common.cli due-check '<json>'`.
 - A command exits with `error`: inspect `metadata_json`, `error_text`, and the matching `{log_scope}_runtime.log`.
 - A command times out: increase `time_window.timeout` only after checking whether the child app is stuck.
-- **The store goes away for a moment**: a failure the store classifies as transient — the PostgreSQL SQLSTATEs `08xxx` (connection), `57P01`–`57P03` (shutting down / starting up), `53300` (too many connections) and, since 0.24.0, `53000`/`53100`/`53200` (the store out of disk or memory), plus a socket that never reached the server (since 0.27.0 including pg8000's *Can't create a connection to host …*, the one sentence it raises for every refused or timed-out connect: on 2026-10-06 a ten-second connect timeout ended the 0.27.0 soak's daemon at hour 1.5) — is waited out rather than raised, 2 s then 4, 8, 16 and 30, for at most **6 hours per outage** (10 minutes until 0.24.0: on 2026-09-27 a full disk under the store raised `53100`, the daemon exited, and the store was back 62 minutes later without it). Every wait is logged as `app.daemon.store_outage` with the code and the budget left, so the gap in `job_runs` carries its own explanation. Past the budget, or for any other error, the daemon exits as it always did. Before this, a two-second restart of the store's container ended the process on `FATAL 57P03` and nothing restarted it — nineteen hours of silence, and candidate 0.18.0 abandoned at hour 21.8. The rule is `dbabrain/lib/store_outage.py`; SQLite's `database is locked` keeps its own older backoff beside it.
+- **The store goes away for a moment**: a failure the store classifies as transient — the PostgreSQL SQLSTATEs `08xxx` (connection), `57P01`–`57P03` (shutting down / starting up), `53300` (too many connections), `53000`/`53100`/`53200` (the store out of disk or memory), plus a socket that never reached the server (pg8000's *Can't create a connection to host …* among them: the one sentence it raises for every refused or timed-out connect) — is waited out rather than raised, 2 s then 4, 8, 16 and 30, for at most **6 hours per outage**: long enough for a person to free a full disk. Every wait is logged as `app.daemon.store_outage` with the code and the budget left, so the gap in `job_runs` carries its own explanation. Past the budget, or for any other error - a wrong password, a database that is not there - the daemon exits at once. The rule is `dbabrain/lib/store_outage.py`; SQLite's `database is locked` keeps its own backoff beside it.
 - A command appears stuck in `running` after a daemon restart: `recover_stale_running_jobs` should resolve this at next startup. If the row is still `running` after restart, check that the daemon started without error.
 - **The daemon starts and runs nothing at all**, logging `app.daemon.nothing_scheduled`: every command is declared for a `node_role` this process does not have. A process that was not told otherwise is `master`, and an estate exported from a worker declares `worker` on all of them. Set `DBABRAIN_NODE_ROLE=worker` on the process, or `node_role: "all"` in `data/app_commands.json`. This is the first thing to check on a machine that has just imported an estate — see [`docs/configuration.md` §9](./configuration.md#9-moving-a-whole-estate-to-another-machine).
 
@@ -526,7 +649,7 @@ for the tool root** and resolves it to `TOOL_ROOT`, wherever the project physica
 | Where it runs | `tools/dbabrain` resolves to |
 | --- | --- |
 | Local checkout on the master | the repository root (e.g. `D:\Projects\dbabrain`) |
-| `dbabrain_daemon` container on the worker | `/app/tools/dbabrain` (the image's fixed layout) |
+| the container on the worker | `/app/tools/dbabrain` (the image's fixed layout) |
 
 This is why the same `app_commands.json` is deployed to both sides unchanged. Any other
 relative `working_dir` is tried against `REPO_ROOT`, `TOOL_ROOT`, then `data_dir`, and must
@@ -545,7 +668,8 @@ The daemon spawns all other apps as subprocesses. If a child app binary or confi
 ## Stale run recovery, and what is worth waking someone for
 
 At startup the daemon reconciles `job_runs` rows still marked `running`. It owns no child
-processes at that moment, so every open row belongs to a life that has ended.
+processes at that moment, so every open row **of this node** belongs to a life that has ended. A row
+another node's claim names is left alone, whatever its age: that node may be running it.
 
 Three rules, each of which has been got wrong at least once:
 

@@ -10,7 +10,7 @@ ended (Q6, the operator, 2026-12-17: *do both, by time - the newest 1500 s are r
 check size, sha256 ... and recover when everything matches*):
 
 - up to the entry's ``late_hash_window_seconds``: every file hashed now and recorded, held to what its receipt says of
-  it - a file its run could not hash takes the hash read now;
+  it - a file its run could not hash takes the hash read now, as a late checksum (``take_late_checksum``);
 - up to ``unrecorded_recover_window_seconds``: recorded only when **every** file is the one its receipt names - its
   size and its sha256;
 - past it: never recorded.
@@ -19,6 +19,11 @@ In both windows a file last written after its backup ended is not the file its r
 time, so it is held to the backup's end, as the late hash is). One file that differs abandons the run: its rows are
 written as what they are, never proven, and each file is deleted at its source held to the bytes just read
 (``backup._discard_unproven``). Both numbers are the entry's, never this module's.
+
+**A checksum its receipt states was taken by its run**, and the row is written with it: it is not a late one, however
+late the row is (2.7.0.58). Every row was marked ``checksum_taken_late_at`` after it was written, and a row so marked is
+verified as one written with no checksum - so the 11 files of the first run recorded this way on a node read as
+*changed after it was signed*, and were never copied to the repository (2026-12-22).
 """
 
 from __future__ import annotations
@@ -210,15 +215,24 @@ def _by_receipt(run: dict[str, Any], receipt: dict[str, Any], job: Any, *, catal
     result = B.BackupRunResult(
         job=job, status=receipt["status"], exit_code=None, duration_ms=0, stdout="", stderr="",
         error_text=refused or receipt["error_text"],
-        files=[{**entry, "sha256": None if refused else str(found[paths[index]]["sha256"]).lower()}
+        files=[{**entry, "sha256": None if refused else (str(entry.get("sha256") or "").lower() or None)}
                for index, entry in enumerate(files)])
     B.record_in_catalog(catalog, job, result, job_run_id=run.get("job_run_id"), started_at=receipt["started_at"],
                         finished_at=receipt["ended_at"], backup_run_id=int(run["backup_run_id"]))
     rows = {row["file_name"]: row for row in catalog.backup_run_rows(int(run["backup_run_id"]))}
     stamp = f"{now:%Y-%m-%dT%H:%M:%SZ}"
     if not refused:
-        for row in rows.values():
-            catalog.set_backup_file(int(row["file_id"]), checksum_taken_late_at=stamp, checksum_late_gap_seconds=age)
+        unhashed = [index for index, entry in enumerate(files) if rows[entry["file_name"]]["verdict"] == "hash_failed"]
+        for index in unhashed:
+            item, row = found[paths[index]], rows[files[index]["file_name"]]
+            taken = catalog.take_late_checksum(int(row["file_id"]), sha256=item["sha256"], size_bytes=item["size_bytes"],
+                                               mtime_utc=item["mtime_utc"], window_seconds=late, now=stamp)
+            if not taken["taken"]:
+                raise UnrecordedError(f"{row['file_name']} was recorded with no checksum: {taken['reason']}")
+        if unhashed and receipt["status"] == "done" and all(
+                row["verdict"] == "ok" for row in catalog.backup_run_rows(int(run["backup_run_id"]))):
+            # Written as a run with files nobody had hashed; each is hashed now, so it is what its script said.
+            catalog.finish_backup_run(int(run["backup_run_id"]), status="DONE", ended_at=receipt["ended_at"])
         B.coordinates_after_run(catalog, job, int(run["backup_run_id"]), data_dir=data_dir, key=key,
                                 key_base64=key_base64)
         how = ("hashed now, each file the one its receipt names" if way == LATE_HASH

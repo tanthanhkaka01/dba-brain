@@ -198,7 +198,7 @@ def test_a_target_key_that_is_not_a_field_is_refused_before_anything_is_read(roo
     data, root = roots
     _command(data, root)
     with pytest.raises(sql_task_admin.SqlTaskAdminError) as excinfo:
-        sql_task_admin.add_sql_target({"sql_id": 1, "server_id": "ACME-192-0-2-10",
+        sql_task_admin.add_sql_target({"sql_id": 1, "server_id": "ACME-192-0-2-10", "credential_name": "c",
                                        "databse_name": "PAYROLL"}, data_dir=data)
     assert "databse_name" in str(excinfo.value)
 
@@ -216,7 +216,7 @@ def test_a_notify_block_in_the_request_is_the_one_written(roots):
     data, root = roots
     _command(data, root)
     sql_task_admin.add_sql_target({
-        "sql_id": 1, "server_id": "ACME-192-0-2-10",
+        "sql_id": 1, "server_id": "ACME-192-0-2-10", "credential_name": "c",
         "notify": {"logging_on_run": {"enabled": False, "telegram_chat": "sql", "chat_id": ""},
                    "alert_on_error": {"enabled": True, "telegram_chat": "sql", "chat_id": ""}},
     }, data_dir=data)
@@ -228,7 +228,7 @@ def test_a_notify_block_in_the_request_is_the_one_written(roots):
 def test_a_target_may_override_the_servers_transport(roots):
     data, root = roots
     _command(data, root)
-    sql_task_admin.add_sql_target({"sql_id": 1, "server_id": "ACME-192-0-2-10",
+    sql_task_admin.add_sql_target({"sql_id": 1, "server_id": "ACME-192-0-2-10", "credential_name": "c",
                                    "sql_access": {"method": "direct"}}, data_dir=data)
     written = json.loads((data / "sql_targets.json").read_text())["sql_targets"][0]
     assert written["sql_access"] == {"method": "direct"}

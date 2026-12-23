@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from dbabrain.db.backup_catalog import BackupCatalogStore
+from dbabrain.db import DbaBrainStore
 from dbabrain.lib import page_banner, webhost_endpoints
 from dbabrain.reports import backup_catalog_sections as sections
 from dbabrain.reports import backup_restore_report as page
@@ -33,6 +34,7 @@ NODE = shutil.which("node")
 def catalog(tmp_path):
     store = BackupCatalogStore(tmp_path / "catalog.sqlite")
     store.initialize()
+    DbaBrainStore(tmp_path / "catalog.sqlite").initialize()  # The metric rows are read beside it, in the one store.
     return store
 
 
@@ -73,16 +75,17 @@ def test_each_row_says_its_server_and_one_copy_is_one_row(catalog):
     assert [(f["host"], f["name"]) for f in fleet["files"]] == [
         ("SRV-B", "APPDB_LOG_1.trn"), ("SRV-A", "APPDB_FULL_1.bak")], "newest first, across servers"
     assert fleet["servers"] == ["SRV-A", "SRV-B"] and fleet["types"] == ["FULL", "LOG"]
-    assert fleet["files"][1]["mark"]["target"] == "LAB-B", "the copy is on the source's row"
+    assert fleet["files"][1]["lastRestore"]["target"] == "LAB-B", "the copy is on the source's row"
+    assert fleet["files"][1]["mark"] is None, "copied and never applied: no restore's mark (2.7.0.12)"
     assert not any(f["kind"] == "restored_here" for f in fleet["files"]), "not listed a second time on LAB-B"
-    assert (fleet["used"], fleet["restoredOk"]) == (1, 1), "counted by the same summarize as a server's table"
+    assert (fleet["used"], fleet["restoredOk"]) == (1, 0), "copied once, restored never - summarize's own counts"
 
 
 def test_the_page_is_written_under_its_stable_name_and_its_day(tmp_path, catalog):
     _backup(catalog, "SRV-A", "APPDB_FULL_1.bak")
 
     written = page.build_page(sqlite_path=catalog.sqlite_path, output_dir=tmp_path / "reports",
-                              stamp="20261030T0100Z", snapshot_date="2026-10-30 08:00:00 +07")
+                              stamp="20261030T0100Z", snapshot_date="2026-10-30 08:00:00 +07", days=7)
 
     assert written.endswith("backup.html")
     html = (tmp_path / "reports" / "backup.html").read_text(encoding="utf-8")
@@ -99,14 +102,14 @@ def test_the_page_is_written_under_its_stable_name_and_its_day(tmp_path, catalog
 
 def test_a_catalog_that_cannot_be_opened_writes_no_page_so_no_banner_offers_one(tmp_path):
     assert page.build_page(sqlite_path=tmp_path / "no-such-dir" / "x" / "catalog.sqlite\0",
-                           output_dir=tmp_path / "reports", stamp="s", snapshot_date="d") == ""
+                           output_dir=tmp_path / "reports", stamp="s", snapshot_date="d", days=7) == ""
     for name in ("backup.html", "restore.html", "backup-restore.html"):
         assert not (tmp_path / "reports" / name).exists()
 
 
 def test_the_banner_offers_it_beside_the_others_only_once_it_is_published():
     labels = [label for label, _href in page_banner.SIBLING_PAGES]
-    assert labels[-2:] == ["Backups", "Restores"] and labels[:4] == ["Overview", "Fleet inventory", "Server metrics", "SLA"]
+    assert labels[-3:-1] == ["Backups", "Restores"] and labels[:4] == ["Overview", "Fleet inventory", "Server metrics", "SLA"]
     assert ("Backups", "backup.html") not in page_banner.siblings_present(lambda name: name != "backup.html")
     assert ("Restores", "restore.html") not in page_banner.siblings_present(lambda name: name != "restore.html")
     assert (webhost_endpoints.STABLE_PAGES["backup"], webhost_endpoints.STABLE_PAGES["restore"]) == (

@@ -189,7 +189,7 @@ def test_a_postgresql_record_without_its_database_is_refused_and_nothing_stands_
              "environment": "lab", "username": "monitor", "password": "x"},
             data_dir=root, key=KEY)
     assert "database_name" in str(excinfo.value)
-    # P14 (the tanthanhkaka02 run): the refusal itself still said "falls back to the server_id" after F02.
+    # P14 (a first-install run): the refusal itself still said "falls back to the server_id" after F02.
     assert "falls back" not in str(excinfo.value) and "nothing is taken in its place" in str(excinfo.value)
     assert _instances(root) == []
     assert "falls back" not in instance_admin.USAGE
@@ -433,7 +433,7 @@ def test_the_command_says_a_login_was_added_not_that_the_server_was_registered(t
 
 
 def test_the_next_steps_read_the_same_on_powershell_and_a_missing_version_is_said(tmp_path):
-    """ORD 535 P15 and P17 (the tanthanhkaka02 run). `next` named the ref in single-quoted JSON with double quotes
+    """ORD 535 P15 and P17 (a first-install run). `next` named the ref in single-quoted JSON with double quotes
     inside - PowerShell 5.1 drops them, so the first command after adding a server failed. And a record without
     major_version was collected with a guessed variant: the pre-17 checkpoint query on PostgreSQL 18. Now the answer
     says, when the record is written, that the version-split metrics wait for it."""
@@ -450,7 +450,7 @@ def test_the_next_steps_read_the_same_on_powershell_and_a_missing_version_is_sai
 
 
 def test_the_help_reads_in_whole_groups():
-    """ORD 535 P13 (the tanthanhkaka02 run): the help cut a sentence ("... the same warnings apply here as in the")
+    """ORD 535 P13 (a first-install run): the help cut a sentence ("... the same warnings apply here as in the")
     with the database_name block and ended it on the last line, and put the login fields under the host paragraph.
     The fields, the login, the changes and the host now read as groups, each sentence whole."""
     usage = instance_admin.USAGE

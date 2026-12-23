@@ -96,10 +96,11 @@
      silenced). The badge carries the word, because a border is a hint and not a sentence. */
   .area.sil{border-left-style:dashed}
   .area.sil-crit{border-left-color:var(--crit)} .area.sil-warn{border-left-color:var(--warn)}
-  .area .sil-tag{font-family:var(--mono); font-size:9.5px; font-weight:700; letter-spacing:.04em;
+  .area .sil-tag,.vcard .sil-tag{font-family:var(--mono); font-size:9.5px; font-weight:700; letter-spacing:.04em;
     text-transform:uppercase; border:1px dashed currentColor; border-radius:99px; padding:0 5px;
     margin-left:6px; white-space:nowrap; vertical-align:1px}
-  .area .sil-tag.crit{color:var(--crit)} .area .sil-tag.warn{color:var(--warn)}
+  .area .sil-tag.crit,.vcard .sil-tag.crit{color:var(--crit)} .area .sil-tag.warn,.vcard .sil-tag.warn{color:var(--warn)}
+  .vcard .silenced-n{font-size:11px; font-weight:600; color:var(--faint)}
   .area .sil-why{font-size:11px; margin-top:5px}
   .area .sil-why.crit{color:var(--crit)} .area .sil-why.warn{color:var(--warn)}
 
@@ -486,7 +487,7 @@ function verdict(h, server, clock){
     : "fresh";
   return `<div class="verdict">
     <div class="vcard ${c}">
-      <div class="vstatus ${c}">${esc(h.status)}</div>
+      <div class="vstatus ${c}">${esc(h.status)}${h.silenced?` <span class="sil-tag ${c}" title="a severity_map in data/db_instances.json lowers the alert of every critical finding below: graded as it is, told to nobody at this level">all silenced</span>`:""}</div>
       <div class="vsub">${esc([server.name, server.role && server.role !== server.name ? server.role : "",
                                server.platform||""].filter(Boolean).join(" · "))}</div>
       <div class="score">
@@ -496,8 +497,9 @@ function verdict(h, server, clock){
     </div>
     <div class="vcard">
       <div class="facts">
-        <div class="fact"><div class="k">Critical</div><div class="v ${h.critical?"crit":""}">${h.critical}</div></div>
-        <div class="fact"><div class="k">Warning</div><div class="v ${h.warning?"warn":""}">${h.warning}</div></div>
+        <div class="fact"><div class="k">Critical</div><div class="v ${h.critical?"crit":""}">${h.critical}${silencedOf(h.criticalSilenced)}</div></div>
+        <div class="fact"><div class="k">Warning</div><div class="v ${h.warning?"warn":""}">${h.warning}${silencedOf(h.warningSilenced)}</div></div>
+        ${h.standingDebt?`<div class="fact"><div class="k" title="findings of the metrics page_rules.standing_debt names in data/reports_config.json: listed and scored below, and no more than a warning to the verdict">Standing debt</div><div class="v">${h.standingDebt}</div></div>`:""}
         <div class="fact"><div class="k">Last collected</div><div class="v" style="font-size:13px">${h.lastCollected?esc(when(h.lastCollected)):"never"}</div></div>
         <div class="fact"><div class="k">Data freshness</div><div class="v ${h.stale?"stale":""}" style="font-size:13px">${esc(ago(h.ageSeconds))}</div></div>
         <div class="fact"><div class="k">Series</div><div class="v">${h.seriesCount}</div></div>
@@ -511,13 +513,15 @@ function verdict(h, server, clock){
   </div>`;
 }
 
-/* What the verdict counts that no metric carries (2.4.0.2): a damaged backup inside its restore window (CRITICAL) and
-   an OS nobody watches (WARNING) - said where the verdict is, not in a card under it (a server read HEALTHY
+const silencedOf = n => n ? ` <small class="silenced-n">${n} silenced</small>` : "";
+
+/* What the verdict counts that no metric carries (2.4.0.2): a damaged backup inside its restore window (CRITICAL), the
+   databases outside the backup policy (2.7.0.51) and an OS nobody watches (WARNING) - said where the verdict is, not in a card under it (a server read HEALTHY
    with a broken LOG chain and its OS collector off). */
 function verdictFindings(findings){
   if (!findings || !findings.length) return "";
   return findings.map(f => `<div class="vsub" style="margin-top:6px"><span class="sev ${cls(f.severity)}">${
-    esc(f.severity)}</span> ${esc(f.text)}</div>`).join("");
+    esc(f.severity)}</span> ${esc(f.text)}${f.silencedTo?` <span class="sil-tag ${cls(f.severity)}">silenced → ${esc(f.silencedTo)}</span>`:""}</div>`).join("");
 }
 
 /* Store timestamps are UTC (docs/14); this shows them on the configured clock and names it.
@@ -617,7 +621,8 @@ function backupBlock(b){
     ? `${t.age_hours==null?"never":(t.age_hours<48?Math.round(t.age_hours)+"h":Math.round(t.age_hours/24)+"d")}`
     : `<span class="muted">n/r</span>`;
   return `<details class="fold"${s.status==="CRITICAL"?" open":""}><summary>Backup policy — ${
-      s.compliant}/${s.eligible} database(s) within policy${s.reason?" · "+esc(s.reason):""}</summary>
+      s.status==="NOT_REQUIRED" ? esc(s.reason)
+      : `${s.compliant}/${s.eligible} database(s) within policy${s.reason?" · "+esc(s.reason):""}`}</summary>
     <div class="in"><p class="sec-note">Required types come from <code>data/backup_policy.json</code>.
       "n/r" means the policy does not require that type for this database. A stale LOG backup is an
       RPO violation; whether the log chain is intact needs backup LSN evidence, which is not collected.</p>
@@ -629,7 +634,7 @@ function backupBlock(b){
         <td class="mono nowrap">${cell(d.types.FULL)}</td>
         <td class="mono nowrap">${cell(d.types.DIFF)}</td>
         <td class="mono nowrap">${cell(d.types.LOG)}</td>
-        <td class="detail">${esc(d.reason||"within policy")}</td>
+        <td class="detail">${esc(d.reason||(d.status==="NOT_REQUIRED"?"no backup asked":"within policy"))}</td>
       </tr>`).join("")}</tbody></table></div></div></details>`;
 }
 
@@ -2329,7 +2334,11 @@ function problemList(problems){
     <tbody>${problems.map(p=>{
       const c = cls(p.severity);
       const worst = (p.items||[])[0]||{};
-      const more = p.count>1
+      /* One finding for every check nobody could read (2.7.0.74): each is named under it, with its own error. */
+      const more = (p.checks||[]).length
+        ? `<div class="detail">${esc(worst.detail)}</div><details><summary>${p.checks.length} check(s) — show all</summary><ul>${
+             p.checks.map(k=>`<li>${itemLine({item:k.label, value:k.code, silencedTo:k.silencedTo, severity:p.severity, detail:k.detail})}</li>`).join("")}</ul></details>`
+        : p.count>1
         ? `<details><summary>${p.count} items — show all</summary><ul>${
              p.items.map(it=>`<li>${itemLine(it)}</li>`).join("")}</ul></details>`
         : (worst.detail?`<div class="detail">${esc(worst.detail)}</div>`:"");

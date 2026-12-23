@@ -5,14 +5,15 @@ in the SLA app rather than inside metric collectors, which only report raw ages.
 Under the older ALL_BACKUP_HEALTH_7D policy, BACKUP_LAST_RESULT emitted OK at any
 age, so a 133-day-old log backup appeared compliant.
 
-Similarly, backup_restore_history records every drill run, but the SLA app never
-judged whether databases had been proven restorable within target RTO.
+Similarly, the backup catalog records every restore, and the SLA app judges whether each
+database a backup is held of has been proven restorable in time - by ``db.restore_drill``,
+the rule the backup and the restore page print too (2.7.0.44).
 
 The backup_rpo model evaluates newest-cycle backup ages per target against
 data/backup_policy.json, distinguishing breaches from warnings and unconfigured
-states. The restore_drill model evaluates backup_restore_history over the policy
-window at fleet scope, enforcing both drill freshness against
-data/restore_drill_policy.json and duration against rto_target_seconds.
+states. The restore_drill model counts the databases that rule does not find proven, at
+fleet scope: how old a success may be is data/restore_drill_policy.json's or the
+server's tier's, how long it may take rto_target_seconds or the tier's.
 """
 
 from __future__ import annotations
@@ -22,13 +23,13 @@ from pathlib import Path
 
 import pytest
 
-from dbabrain.db.backup_restore_history import BackupRestoreHistory
+from dbabrain.db.backup_catalog import BackupCatalogStore
 from dbabrain.metrics.models import MetricResult
 from dbabrain.metrics.storage import MetricStore
 from dbabrain.sla.compliance import validate_sla_policies
 from dbabrain.sla.models import SlaPolicy
 from dbabrain.sla.policies import parse_sla_policy
-from conftest import metric_run, whole
+from conftest import metric_run, shipped_config, whole
 
 
 def _inventory(tmp_path: Path, *targets: tuple[str, str]) -> Path:
@@ -55,16 +56,44 @@ def _inventory(tmp_path: Path, *targets: tuple[str, str]) -> Path:
 
 def _write_backup_policy(data_dir: Path, policy_dict: dict) -> None:
     (data_dir / "backup_policy.json").write_text(
-        json.dumps({"backup_policy": policy_dict}),
+        json.dumps({"backup_policy": {
+            "evidence_late_after_intervals": 1.5, "evidence_late_status": "WARNING", "catalog_unread_status": "WARNING",
+            "copy_failed_status": "CRITICAL", "system_databases": ["master", "model", "msdb"],
+            "system_databases_at_most": "WARNING", **policy_dict}}),
         encoding="utf-8",
     )
+    # How old a row may be before it is old evidence is read off the metric's own interval.
+    (data_dir / "metric_definitions.json").write_text(
+        shipped_config("metric_definitions.json").read_text(encoding="utf-8"), encoding="utf-8")
 
 
 def _write_restore_drill_policy(data_dir: Path, max_age_hours: int = 168) -> None:
     (data_dir / "restore_drill_policy.json").write_text(
-        json.dumps({"restore_drill_policy": {"defaults": {"max_age_hours": max_age_hours}}}),
+        json.dumps({"restore_drill_policy": {"defaults": {"max_age_hours": max_age_hours,
+                                                          "never_drilled_status": "WARNING"}}}),
         encoding="utf-8",
     )
+
+
+def _drilled(tmp_path: Path, *runs: tuple[str, str, str], server="ACME-192-0-2-10", database="app_db") -> None:
+    """A database whose backup the catalog holds, and its restores as ``(started, ended, phase)``."""
+    catalog = BackupCatalogStore(tmp_path / "dbabrain.sqlite")
+    catalog.initialize()
+    file_id = catalog.record_backup_file(
+        server_id=server, backup_id="E", engine="sqlserver", file_name=f"{database}.bak", file_type="FULL",
+        database_name=database, file_path=f"/b/{database}.bak", verdict="ok", size_bytes=10,
+        checksum_after_backup="0" * 64, backup_ended_at="2026-05-01T00:00:00Z")
+    for started, ended, phase in runs:
+        run = catalog.start_restore_run(action="restore", restore_id="DRILL", source_server_id=server, target_server_id="LAB",
+                                        copy_max_retry=3, started_at=started, phase="copying")
+        catalog.add_run_file(restore_run_id=run, file_id=file_id, source_server_id=server, target_server_id="LAB",
+                             file_name=f"{database}.bak", file_type="FULL", source_path=f"/b/{database}.bak",
+                             target_path=f"/r/{database}.bak", copy_max_retry=3, verdict="copied", copy_attempts=1,
+                             checksum_after_backup="0" * 64, checksum_source_before_copy="0" * 64,
+                             checksum_target_after_copy="0" * 64, size_source_bytes=10, size_target_bytes=10)
+        done = phase == "done"
+        catalog.set_restore_run(run, phase=phase, databases_ok=1 if done else None, databases_failed=0 if done else None,
+                                error_text="" if done else "no space left", ended_at=ended)
 
 
 def _backup_metric_result(
@@ -377,18 +406,7 @@ def test_a_restore_drill_older_than_the_drill_policy_is_a_breach(tmp_path):
     data_dir = _inventory(tmp_path, ("ACME-192-0-2-10", "sqlserver"))
     _write_restore_drill_policy(data_dir, max_age_hours=168)
 
-    history = BackupRestoreHistory(tmp_path / "dbabrain.sqlite")
-    history.initialize()
-    # 240 hours ago (> 168h limit)
-    with history.store.connect() as conn:
-        conn.execute(
-            """
-            INSERT INTO backup_restore_history
-            (database_name, backup_file, restore_start, duration_seconds, status)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            ("app_db", "app_db.bak", "2026-05-18T04:00:00Z", 120.0, "SUCCESS"),
-        )
+    _drilled(tmp_path, ("2026-05-18T04:00:00Z", "2026-05-18T04:02:00Z", "done"))
 
     policy = SlaPolicy(
         policy_id="RESTORE_DRILL_RTO_30D",
@@ -411,36 +429,15 @@ def test_a_restore_drill_older_than_the_drill_policy_is_a_breach(tmp_path):
     result = summary.results[0]
     assert result.status == "FAILED"
     assert result.actual_value == 1.0
-    assert "app_db" in result.reason
-    assert "7200s" in result.reason
-    assert "120s" in result.reason
+    assert result.reason == "ACME-192-0-2-10 / app_db: last restored 10d ago; one is asked every 7d"
 
 
 def test_a_newer_failed_restore_attempt_outranks_an_older_success(tmp_path):
     data_dir = _inventory(tmp_path, ("ACME-192-0-2-10", "sqlserver"))
     _write_restore_drill_policy(data_dir, max_age_hours=168)
 
-    history = BackupRestoreHistory(tmp_path / "dbabrain.sqlite")
-    history.initialize()
-    with history.store.connect() as conn:
-        # Older success 48h ago
-        conn.execute(
-            """
-            INSERT INTO backup_restore_history
-            (database_name, backup_file, restore_start, duration_seconds, status)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            ("app_db", "app_db.bak", "2026-05-26T04:00:00Z", 120.0, "SUCCESS"),
-        )
-        # Newer attempt failed 24h ago
-        conn.execute(
-            """
-            INSERT INTO backup_restore_history
-            (database_name, backup_file, restore_start, duration_seconds, status)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            ("app_db", "app_db.bak", "2026-05-27T04:00:00Z", None, "FAILED"),
-        )
+    _drilled(tmp_path, ("2026-05-26T04:00:00Z", "2026-05-26T04:02:00Z", "done"),
+             ("2026-05-27T04:00:00Z", "2026-05-27T04:05:00Z", "error"))
 
     policy = SlaPolicy(
         policy_id="RESTORE_DRILL_RTO_30D",
@@ -463,25 +460,30 @@ def test_a_newer_failed_restore_attempt_outranks_an_older_success(tmp_path):
     result = summary.results[0]
     assert result.status == "FAILED"
     assert result.actual_value == 1.0
-    assert "FAILED" in result.reason
+    assert "the last restore failed" in result.reason and "no space left" in result.reason
+
+
+def test_a_database_never_restored_is_a_breach_and_a_server_switched_off_is_not_asked(tmp_path):
+    """2.7.0.44: a database no drill was tried of was in no count at all, so an estate that drilled one database of ten
+    passed on the one; and the runs of a server switched off months ago stood in the list for ever."""
+    data_dir = _inventory(tmp_path, ("ACME-192-0-2-10", "sqlserver"))
+    _write_restore_drill_policy(data_dir)
+    _drilled(tmp_path, ("2026-05-27T16:00:00Z", "2026-05-27T16:10:00Z", "done"))
+    _drilled(tmp_path, database="untried_db")
+    _drilled(tmp_path, ("2026-01-01T00:00:00Z", "2026-01-01T00:10:00Z", "error"), server="GONE-192-0-2-99")
+    policy = SlaPolicy(policy_id="RESTORE_DRILL_RTO_30D", name="Restore drill", policy_model="restore_drill",
+                       comparison_operator="<=", target_value=0.0, window_hours=720, rto_target_seconds=7200)
+    [result] = validate_sla_policies(sqlite_path=tmp_path / "dbabrain.sqlite", policies=[policy],
+                                     window_end="2026-05-28T04:00:00Z", data_dir=data_dir).results
+    assert (result.status, result.good_count, result.bad_count, result.total_count) == ("FAILED", 1, 1, 2)
+    assert result.reason == "ACME-192-0-2-10 / untried_db: never restored: no drill of it has run"
 
 
 def test_a_successful_restore_drill_slower_than_rto_target_seconds_is_a_breach(tmp_path):
     data_dir = _inventory(tmp_path, ("ACME-192-0-2-10", "sqlserver"))
     _write_restore_drill_policy(data_dir, max_age_hours=168)
 
-    history = BackupRestoreHistory(tmp_path / "dbabrain.sqlite")
-    history.initialize()
-    # Fresh success 12h ago, but took 8500s against target of 7200s
-    with history.store.connect() as conn:
-        conn.execute(
-            """
-            INSERT INTO backup_restore_history
-            (database_name, backup_file, restore_start, duration_seconds, status)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            ("app_db", "app_db.bak", "2026-05-27T16:00:00Z", 8500.0, "SUCCESS"),
-        )
+    _drilled(tmp_path, ("2026-05-27T16:00:00Z", "2026-05-27T18:21:40Z", "done"))
 
     policy = SlaPolicy(
         policy_id="RESTORE_DRILL_RTO_30D",
@@ -504,8 +506,7 @@ def test_a_successful_restore_drill_slower_than_rto_target_seconds_is_a_breach(t
     result = summary.results[0]
     assert result.status == "FAILED"
     assert result.actual_value == 1.0
-    assert "8500s" in result.reason
-    assert "7200s" in result.reason
+    assert "in 8,500s, which exceeds target 7200s" in result.reason
 
 
 def test_a_restore_drill_policy_without_rto_target_seconds_is_refused():

@@ -24,6 +24,9 @@ from pathlib import Path
 
 import pytest
 
+from answer_samples import command_answer
+from run_sql_answer import run_select_answer
+
 from dbabrain.db import mcp_requests as R
 from dbabrain.db.store import DbaBrainStore
 from dbabrain.lib import mcp_calls
@@ -81,7 +84,7 @@ class Ran:
                                                               for item in INVENTORY["db_instances"]]},
                                          "metrics": {"target_count": 6, "active_count": 6}}}
 
-    def command_call(self, settings, entries, operations, command, request, *, data_dir, secrets, spawn):
+    def command_call(self, settings, entries, operations, command, request, *, data_dir, secrets, spawn, admin):
         # The shape of lib.mcp_calls.command_call: its refusals first, then the process the caller's spawn starts.
         if M.secrets_carried(command, request):
             raise mcp_calls.McpToolError("no secret enters through MCP")
@@ -93,7 +96,13 @@ class Ran:
             time.sleep(self.hold)
         with self.lock:
             self.commands.append(command)
-        return self.answers.get(command, {"success": True, "operation": command, "rows": [[1]]})
+        # Each its whole answer: every answer is held to its operation's model before it is sent (2.7.0.27).
+        if command in self.answers:
+            return self.answers[command]
+        if command == "run-sql":
+            # As lib.mcp_calls.command_call answers it for run-select: the rows once, named as the tool.
+            return run_select_answer(request)
+        return command_answer(command)
 
 
 class Node:
@@ -122,7 +131,7 @@ class Node:
         self.store_admin: list[bool] = []
         monkeypatch.setattr(S, "_store_tool", lambda node, tool, arguments, *, admin: (
             self.ran.commands.append(tool), self.store_admin.append(admin), {"rows": [[1]]})[2])
-        monkeypatch.setattr(U, "_operator_chat", lambda: ("chat-of-the-operator", ""))
+        monkeypatch.setattr(U, "_operator_chat", lambda level: ("chat-of-the-operator", ""))
 
     def seed(self, *extra: dict, ties: dict[str, str] | None = None) -> None:
         R.role_upsert(self.store, CMD_ROLE, by="test")
@@ -228,7 +237,7 @@ def test_a_refused_call_records_why_and_no_values(node):
     ({"server_id": "SQL-A", "view": "no-such-view"}, None),
 ], ids=["a field another operation takes", "an operation the tool does not have"])
 def test_a_call_refused_as_a_bad_request_still_records_the_tool_and_the_server_it_names(node, request_, operation):
-    """The ttkk02 run (2026-12-17): a read-instance status sent with a field only another view takes was refused as a
+    """A trial run (2026-12-17): a read-instance status sent with a field only another view takes was refused as a
     bad request, and its row said tool NULL and server_ids [] - which call it was had to be read out of request_json."""
     answer = relayed(node, "ana", "read-instance", {"request": request_})
 
@@ -254,7 +263,7 @@ def test_a_local_call_refused_as_a_bad_request_records_its_tool_and_server_too(t
 
 
 def test_a_call_its_command_did_not_carry_out_is_stored_failed_with_the_commands_error(node):
-    """The ttkk03 run (2026-12-17): two run-cmd calls the confirmation gate stopped were read, beside the ones that
+    """A trial run (2026-12-17): two run-cmd calls the confirmation gate stopped were read, beside the ones that
     ran, only as `allowed`. The verdict is the rights' decision and stays `allowed`; the status and error_text say
     the command answered that it did not succeed - and a call that did ends `done` with no error."""
     node.ran.answers["run-sql"] = {"success": False, "operation": "run-sql", "error_kind": "refused",
@@ -272,7 +281,7 @@ def test_a_call_its_command_did_not_carry_out_is_stored_failed_with_the_commands
 
 
 def test_list_targets_says_how_many_it_lists_then_how_many_are_active_and_switched_off(tmp_path, monkeypatch):
-    """The ttkk02 run (2026-12-17) read "29 target(s) you can address; 12 switched off" above a list of 41."""
+    """A trial run (2026-12-17) read "29 target(s) you can address; 12 switched off" above a list of 41."""
     made = Node(tmp_path, monkeypatch)
     made.seed(user("lister", 50, grants=[grant(["run-select"], server_id=["SQL-A", "SQL-B", "PG-A"]),
                                          grant(["list-targets"], server_id=["0"])]))
@@ -348,12 +357,12 @@ def test_a_frame_of_an_unknown_account_is_refused_before_any_tool_is_looked_up(n
 # UC-437 at the server
 # --------------------------------------------------------------------------- #
 def test_no_tool_below_admin_writes_or_deletes_a_node_config_file(node):
-    to_config = {"request": {"operation": "file", "server_id": "WIN-HOST", "local_path": "C:/work/a.json",
+    to_config = {"request": {"operation": "file", "server_id": "WIN-HOST", "local_path": "runtime/output/a.json",
                              "remote_path": "D:/dbabrain/data/mcp_tools.json"}}
 
     answer = relayed(node, "cmd", "send-file", to_config)
     assert answer["refused"] == "refused_config_file" and node.ran.commands == []
-    assert relayed(node, "cmd", "send-file", {"request": {"operation": "file", "server_id": "WIN-HOST", "local_path": "C:/work/a.txt",
+    assert relayed(node, "cmd", "send-file", {"request": {"operation": "file", "server_id": "WIN-HOST", "local_path": "runtime/output/a.txt",
                                                           "remote_path": "D:/drop/a.txt"}})["success"] is True
     assert relayed(node, "boss", "send-file", to_config)["success"] is True, "the admin's own node"
     assert [row["verdict"] for row in node.rows()] == ["refused_config_file", "allowed", "allowed"]
@@ -392,14 +401,44 @@ def test_the_tool_list_a_relayed_client_receives_is_its_users(node):
     assert len(asyncio.run(listed(None))) == len(S.tool_list(node.node))
 
 
-def test_read_stores_description_sends_no_caller_to_a_tool_by_name():
-    """read-store is offered to a user who may have no other tool (the ttkk03 run, 2026-12-17: it said "a live server
-    is read by read-instance or run-select" to a user with neither) - in both tool sets."""
-    from dbabrain.lib.mcp_tool_text import GROUPED_TEXT, TOOL_TEXT
+def test_a_user_who_sees_every_tool_runs_none(node):
+    """The operator, 2026-12-22, of the account a directory signs in with: *let it show all 45 tools, with the lowest right,
+    level 0 - only shown; to run one is not allowed* (2.7.0.68, ``tools_listed``)."""
+    R.user_upsert(node.store, user("seer", 0), by="test")
+    R.tie_account(node.store, "seer", "seer@example.org", by="test", now=datetime.now(timezone.utc) - timedelta(days=2))
+    node.node.users().accounts_answered([{"account": "seer@example.org", "tunnel_key_seconds": 1209600}])
+    names = [tool["name"] for tool in S.tool_list(node.node)]
 
-    names = set(M.TOOLS) | set(GROUPED_TEXT)
-    for text in (TOOL_TEXT["read-store"], GROUPED_TEXT["read-store"]):
-        assert not [name for name in names if name != "read-store" and name in text], text
+    def shown(who: str) -> list[str]:
+        token = S.PASS.set(a_pass(who))
+        try:
+            return S.tools_of_caller(node.node, names)
+        finally:
+            S.PASS.reset(token)
+
+    assert shown("seer") == [], "as shipped a user is shown what they may call"
+    settings = node.data / "mcp_tools.json"
+    settings.write_text(json.dumps({**json.loads(settings.read_text(encoding="utf-8")), "tools_listed": "all"}), encoding="utf-8")
+
+    assert shown("seer") == names and shown("ana") == names
+    for name in names:
+        operation = next(iter(M.TOOLS[name].operations))
+        asked = {"server_id": "SQL-A", **({"operation": operation} if operation else {})}
+        refused = relayed(node, "seer", name, {"request": asked}).get("refused")
+        assert refused in ("refused_level", "refused_grant", "refused_request"), f"{name}: {refused}"
+    assert node.ran.commands == [], "shown is not given"
+    assert shown("stranger@example.net") == []
+    R.user_remove(node.store, "seer", by="test")
+    assert shown("seer") == [], "nor is a user who was removed shown anything"
+
+
+def test_read_stores_description_sends_no_caller_to_a_tool_by_name():
+    """read-store is offered to a user who may have no other tool (a trial run, 2026-12-17: it said "a live server
+    is read by read-instance or run-select" to a user with neither)."""
+    from dbabrain.lib.mcp_tool_text import TOOL_TEXT
+
+    text = TOOL_TEXT["read-store"]
+    assert not [name for name in M.TOOLS if name != "read-store" and name in text], text
 
 
 def test_the_node_answers_server_discover_when_its_method_header_crosses_with_it(node):
@@ -470,7 +509,7 @@ def test_a_local_call_with_no_local_user_id_is_refused_naming_the_field(tmp_path
     bare.seed()
 
     answer = json.loads(S.call_tool(bare.node, "run-cmd", {"request": {"server_id": "WIN-HOST",
-                                                                       "command_text": "hostname"}}))
+                                                                       "command": "hostname"}}))
 
     assert answer["refused"] == S.REFUSED_LOCAL_USER and "local_user_id null" in answer["error"]
     assert bare.ran.commands == [] and bare.logged[-1]["verdict"] == S.REFUSED_LOCAL_USER
@@ -481,7 +520,7 @@ def test_a_local_call_runs_as_local_user_id_and_is_stored_as_a_relayed_one(tmp_p
     named.seed()
 
     assert json.loads(S.call_tool(named.node, "run-cmd", {"request": {"server_id": "WIN-HOST",
-                                                                      "command_text": "hostname"}}))["success"] is True
+                                                                      "command": "hostname"}}))["success"] is True
     row = named.rows()[-1]
     assert (row["user_id"], row["via"], row["key_id"], row["status"], row["verdict"]) == (
         "boss", "local", None, "done", "allowed")

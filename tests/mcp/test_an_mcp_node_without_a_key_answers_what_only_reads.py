@@ -23,6 +23,9 @@ from pathlib import Path
 import pytest
 from conftest import run_locally_as_an_admin
 
+from answer_samples import command_answer
+from run_sql_answer import run_select_answer
+
 from dbabrain.lib import dbabrain_key as dk
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib import secret_text, shared_objects
@@ -53,12 +56,26 @@ def node(tmp_path, monkeypatch):
     return node
 
 
+#: What read-store query answers for a SELECT that matched nothing (db.read_only_query.store_query).
+STORE_ROWS = {"columns": ["n"], "rows": [], "row_count": 0, "truncated": False}
+#: What read-store schema answers for one table (db.read_only_query.store_schema).
+STORE_COLUMNS = {"table": "job_runs", "columns": [{"name": "log_id", "type": "integer"}]}
+
+
+def ANSWERED(command):
+    """What a command answers here: its least whole answer - each is held to its model before it is sent."""
+    if command == "run-sql":
+        # As lib.mcp_calls.command_call answers it for run-select.
+        return run_select_answer({"server_id": "SRV-1", "sql_text": "select 1"})
+    return command_answer(command)
+
+
 @pytest.fixture
 def ran(monkeypatch):
     """What reached the command or the store - nothing runs for real here."""
     calls = []
-    monkeypatch.setattr(S, "_command_tool", lambda node, tool, request: (calls.append(tool), ({"success": True}, True))[1])
-    monkeypatch.setattr(S, "_store_tool", lambda node, tool, arguments, **_k: (calls.append(tool), {"rows": []})[1])
+    monkeypatch.setattr(S, "_command_tool", lambda node, tool, request, *, admin: (calls.append(tool), (ANSWERED(tool), True))[1])
+    monkeypatch.setattr(S, "_store_tool", lambda node, tool, arguments, **_k: (calls.append(tool), STORE_ROWS)[1])
     monkeypatch.setattr(S, "_log", lambda node, **row: None)
     return calls
 
@@ -91,8 +108,9 @@ def test_a_tool_needs_a_key_exactly_when_the_client_is_told_it_changes_something
 
 def test_without_a_certificate_a_tool_that_only_reads_answers(node, ran):
     answer = json.loads(S.call_tool(node, "list-objects", {"request": {"server_id": "SRV-1", "view": "databases"}}))
-    assert answer == {"success": True}
-    assert json.loads(S.call_tool(node, "read-store", {"view": "query", "sql": "select 1"})) == {"rows": []}
+    assert answer["success"] is True
+    assert json.loads(S.call_tool(node, "read-store", {"view": "query", "sql": "select 1"})) \
+        == {M.UNTRUSTED_FIELD: M.UNTRUSTED_NOTE, **STORE_ROWS}
     assert ran == ["list-databases", "store-query"]
 
 
@@ -109,7 +127,7 @@ def test_without_a_certificate_a_tool_marked_destructive_is_refused_before_it_ru
 def test_with_a_certificate_the_same_tool_runs(node, ran, monkeypatch):
     _registered(node, monkeypatch)
     answer = json.loads(S.call_tool(node, "run-select", {"request": {"server_id": "SRV-1", "sql_text": "select 1"}}))
-    assert answer == {"success": True}
+    assert answer["success"] is True
     assert ran == ["run-sql"]
 
 
@@ -126,7 +144,7 @@ def test_the_certificate_is_asked_on_every_call_never_kept(node, ran, monkeypatc
     first = json.loads(S.call_tool(node, "run-select", call))
     second = json.loads(S.call_tool(node, "run-select", call))
 
-    assert first == {"success": True} and second["success"] is False
+    assert first["success"] is True and second["success"] is False
     assert asked == ["mcp", "mcp"] and ran == ["run-sql"]
 
 
@@ -164,6 +182,18 @@ def test_call_on_a_node_without_a_certificate_reaches_the_tool_and_the_tool_deci
     assert ran == ["list-databases"]
 
 
+def test_mcp_tools_marks_each_tool_by_the_certificate_never_by_the_key(node, monkeypatch, capsys):
+    # 2.7.0.30: until then each line said `needs key` / `no key` - the door the key stopped holding at 2.3, so a
+    # reader renewed a key to get a tool back (agent E's note on dbabrain.dev's pages, 2026-12-21).
+    monkeypatch.setattr(cli, "_node", lambda home: node)
+    assert cli.main(["tools"]) == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if line and not line[0].isspace()][:-1]
+    by_name = {line.split()[0]: line for line in lines if line.split()[0] in M.TOOLS}
+    assert by_name and not any("needs key" in line or "no key" in line for line in lines)
+    assert "needs certificate" in by_name["run-select"] or "needs certificate" in by_name["run-sql-write"]
+    assert "no certificate" in by_name["list-targets"]
+
+
 def test_connect_still_needs_the_key_up_front(node, monkeypatch, capsys):
     monkeypatch.setattr(cli, "_node", lambda home: node)
     import dbabrain.mcp.relay as relay
@@ -174,10 +204,10 @@ def test_connect_still_needs_the_key_up_front(node, monkeypatch, capsys):
 
 
 def test_read_store_takes_its_fields_flat_or_wrapped_as_every_other_tool(node, monkeypatch, capsys):
-    """ORD 535 P09 (the tanthanhkaka02 run): `mcp call read-store '{"request": {"view": "schema"}}'` - the form the
+    """ORD 535 P09 (a first-install run): `mcp call read-store '{"request": {"view": "schema"}}'` - the form the
     help shows for every other tool - answered `got None`. Wrapped or flat, the store tool now reads the same view."""
     seen = []
-    monkeypatch.setattr(S, "_store_tool", lambda node, tool, arguments, **_k: (seen.append((tool, arguments)), {"rows": []})[1])
+    monkeypatch.setattr(S, "_store_tool", lambda node, tool, arguments, **_k: (seen.append((tool, arguments)), STORE_COLUMNS)[1])
     monkeypatch.setattr(S, "_log", lambda node, **row: None)
     monkeypatch.setattr(cli, "_node", lambda home: node)
     assert cli.main(["call", "read-store", '{"request": {"view": "schema", "table": "job_runs"}}']) == 0

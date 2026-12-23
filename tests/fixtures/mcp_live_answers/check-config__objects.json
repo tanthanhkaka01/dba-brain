@@ -1,0 +1,38 @@
+{
+ "operation": "check-config objects",
+ "samples": [
+  {
+   "called_on": "2026-12-21",
+   "call": {
+    "tool": "check-config",
+    "request": {
+     "check": "objects",
+     "data_dir": "/app/tools/dbabrain/runtime/evidence"
+    }
+   },
+   "answer": {
+    "success": true,
+    "operation": "check-objects",
+    "message": "1 shared object(s) in 1 record(s): no violations",
+    "error": null,
+    "error_kind": null,
+    "data": {
+     "data_dir": "/app/tools/dbabrain/runtime/evidence",
+     "records_walked": 1,
+     "objects_checked": 1,
+     "violations": [],
+     "notices": [],
+     "deprecated": [],
+     "unlisted": [],
+     "files_missing": [
+      "ai_assist.json",
+      "app_commands.json",
+      "backup_policy.json"
+     ],
+     "ok": true
+    },
+    "metrics": {}
+   }
+  }
+ ]
+}

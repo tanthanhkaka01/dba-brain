@@ -644,7 +644,7 @@ def test_relay_file(host, monkeypatch, capsys):
 def test_pack_files(host, monkeypatch, capsys):
     host.files["/backup/a.bkp"] = b"piece a"
     _holds(_answer(monkeypatch, capsys, "pack-files", {
-        "target": "LAB", "access": _SSH, "folder": "/backup", "include": ["*.bkp"],
+        "target": "LAB", "access": _SSH, "folder": "/backup", "include": "*.bkp",
         "archive_path": "/stage/pieces.tar"}), "pack-files")
 
 
@@ -871,7 +871,11 @@ def test_smb_delete(monkeypatch, capsys, smb_node):
 
 
 def test_smb_credential(monkeypatch, capsys, smb_node):
-    # On Windows it runs cmdkey (faked); elsewhere it answers that there is nothing to store.
+    # On Windows it writes the credential manager (faked: until 2.7.0.82 only cmdkey was, and a made-up login was stored
+    # on the PC that ran this); elsewhere it answers that there is nothing to store.
+    from dbabrain.common import smb
+
+    monkeypatch.setattr(smb, "_credential_write", lambda _target, _user, _password: None)
     _holds(_answer(monkeypatch, capsys, "smb-credential",
                    {"target": "192.0.2.30", "username": "LAB\\svc_backup", "password": "p"}),
            "smb-credential")

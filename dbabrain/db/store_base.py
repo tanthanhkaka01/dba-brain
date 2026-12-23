@@ -75,7 +75,15 @@ class RunAlreadyClaimed(errors.Refused):
 #:    ``db widen-catalog-check --name mcp_user_keys_ended_why_check --apply`` - a store step ``deploy-code`` reads first.
 #: 13 (2.90.07, ORD 568): ``mcp_user_clients`` - the apps (OAuth client_id) each tie may call from - a new table only,
 #:    made by the same script.
-SCHEMA_VERSION = 13
+#: 14 (2.7.0.31): ``mcp_signing_keys`` and ``mcp_request_signatures`` - the public keys people sign their changing calls
+#:    with, and what each such call was signed with (``dbabrain.db.mcp_signing``) - new tables only, by the same script.
+#:    ``mcp_user_invites.expected_account`` (2.7.0.36): the email an invite was made for
+#:    (``store_schema.add_invite_columns``: ADD COLUMN only).
+#: 15 (2.7.0.20): ``scheduler_lease`` (one row: which node schedules, until when on the store's clock, and the number
+#:    that goes up each time the holder changes) and ``scheduler_nodes`` (one row per node that runs a daemon: when it
+#:    last reported) - ``dbabrain.db.scheduler_lease``. New tables only, by the same script; an older version beside
+#:    this one reads neither and is not held by the lease (docs/03_app_command_daemon.md, the first upgrade).
+SCHEMA_VERSION = 15
 
 #: Columns copied verbatim when a job_runs row ages into job_runs_history. Listed rather than
 #: `SELECT *` so a future column added to job_runs fails loudly here instead of silently

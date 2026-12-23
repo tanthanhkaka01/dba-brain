@@ -44,8 +44,11 @@ from dbabrain.lib import run_mode as run_mode_lib
 from dbabrain.lib import app_schedule
 from dbabrain.db.store import utc_now_text
 from dbabrain.db import node_certificate
+from dbabrain.db import scheduler_lease as scheduler_lease_store
+from dbabrain.lib import scheduler_lease as scheduler_lease_rule
 from dbabrain.jobs import key_gate as key_gate_mod
 from dbabrain.jobs import key_watch
+from dbabrain.jobs import scheduler_lease as scheduler_lease_keeper
 from dbabrain.jobs import memory_guard
 from dbabrain.jobs import sealed_node
 from dbabrain.lib import sealed_tree
@@ -91,6 +94,11 @@ class RunningAppCommand:
     #: run that "finished before it started" was a negative duration_ms, refused by the typed store's
     #: CHECK, which stopped the daemon and left the worker locked for two hours.
     started_monotonic: float | None = None
+    #: The node and the scheduler lease's number this run was started under (2.7.0.20), written on its row
+    #: at the start **and** at the end - the end rewrites the row's metadata whole, and a run that no
+    #: longer said which node ran it under which lease could be neither stopped when the lease moves nor
+    #: told from the run of a daemon that knows no lease.
+    lease_metadata: dict[str, Any] = field(default_factory=dict)
 
     @property
     def request_metadata(self) -> dict[str, Any]:
@@ -298,6 +306,7 @@ def main(argv: list[str]) -> int:
     config = None
     store = None
     unlock_file = None
+    lease = None
     running_commands: dict[str, RunningAppCommand] = {}
     try:
         # Before the passphrase is in this process: a crash then dumps no memory to a disk, and no
@@ -379,6 +388,21 @@ def main(argv: list[str]) -> int:
         _identity = node_identity.ensure(config.runtime_dir)
         if _identity:
             os.environ[node_identity.ENV_VAR] = _identity
+        # Which node schedules is a lease in the store (2.7.0.20): this daemon reports for its node, and
+        # starts the lease holder's commands only while it holds it. Before the start-up recovery, which
+        # frees what "an earlier host of this node" left - the one rule a second machine carrying this
+        # node's identity would turn against the first, so a daemon that finds its identity reported by
+        # another refuses to start here. A node that states no lease, or has no identity, starts nothing
+        # and says which. Never inherited: a daemon started from inside another daemon's child is not
+        # that child's lease.
+        os.environ.pop(scheduler_lease_rule.ENV_VAR, None)
+        lease = scheduler_lease_keeper.LeaseKeeper.for_daemon(
+            config=config, store=store, node=_identity, source=str(data_dir / "store_config.json"),
+            single_pass=bool(args.once), version=dbabrain_version,
+            say=lambda event, **fields: log_app_event(logger, event, **fields),
+            push=lambda level, text: _push_daemon_telegram(
+                store=store, level=level, message=text, note="scheduler lease", source_id="scheduler_lease"))
+        lease.start()
         record_node_timezone(store=store, config=config, logger=logger)
         _startup_commands = load_app_commands(data_dir / "app_commands.json", logger=logger)
         recover_stale_running_jobs(store=store, app_commands=_startup_commands, config=config,
@@ -396,10 +420,14 @@ def main(argv: list[str]) -> int:
                     running_commands=running_commands,
                     forwarded_key_args=forwarded_key_args,
                     single_pass=bool(args.once),
+                    lease=lease,
                 )
                 # After scheduling, never before: a due app command must not wait on cleanup.
-                sweep_job_runs_history(store=store, logger=logger,
-                                       after_seconds=config.store.job_runs_archive_after_seconds)
+                # The history is one table for both nodes: moved by the lease holder only, so two
+                # sweeps never move the same rows.
+                if lease.holds():
+                    sweep_job_runs_history(store=store, logger=logger,
+                                           after_seconds=config.store.job_runs_archive_after_seconds)
                 sweep_output_files(runtime_dir=config.runtime_dir,
                                    retention_days=config.output_retention_days, logger=logger)
                 run_sealed_backstop(logger=logger)
@@ -443,6 +471,10 @@ def main(argv: list[str]) -> int:
         if store is not None:
             close_running_on_shutdown(store=store, logger=logger,
                                       running_commands=running_commands, reason=stop.reason)
+        if lease is not None:
+            # After its runs are stopped, never before: the lease ends now so the other node need not
+            # wait it out, and a lease given up over runs still going would be two schedulers.
+            lease.stop()
         if logger:
             log_app_event(logger, "app.daemon.stop", status="stopped", reason=stop.reason)
         return 0
@@ -452,6 +484,8 @@ def main(argv: list[str]) -> int:
         if store is not None:
             close_running_on_shutdown(store=store, logger=logger,
                                       running_commands=running_commands, reason="keyboard_interrupt")
+        if lease is not None:
+            lease.stop()
         if logger:
             log_app_event(logger, "app.daemon.stop", status="stopped", reason="keyboard_interrupt")
         return 0
@@ -638,8 +672,18 @@ def run_scheduler_scan(
     running_commands: dict[str, RunningAppCommand],
     forwarded_key_args: ForwardedKeyArgs | None = None,
     single_pass: bool = False,
+    lease: Any = None,
 ) -> None:
+    """One pass: collect what ended, then start what is due on this node.
+
+    ``lease`` is the daemon's keeper of the scheduler lease (2.7.0.20, ``jobs.scheduler_lease``): with it
+    the pass starts the lease holder's commands only while this node holds the lease, and a standby only
+    what every node runs. Without one - a caller that drives a single pass itself - the pass schedules as
+    it did before there was a lease; the daemon always gives one.
+    """
     collect_running_commands(store=store, logger=logger, running_commands=running_commands)
+    if lease is not None:
+        keep_the_lease(lease, store=store, logger=logger, running_commands=running_commands)
     app_commands = load_app_commands(data_dir / "app_commands.json", logger=logger)
     latest_runs = store.fetch_latest_job_runs_by_job_code()
     node_role = getattr(config, "node_role", "master")
@@ -687,28 +731,42 @@ def run_scheduler_scan(
             node_role=node_role, defined=len(app_commands), detail=detail,
         )
 
-    sweep_run_requests(store, logger=logger)
-    requests = open_run_requests(store, logger=logger)
+    open_elsewhere: set[str] = set()
+    if lease is not None:
+        # Which of them this node may start now: all of them on the lease holder, only what every node
+        # runs on a standby - and each scheduled by the run that is its own to read.
+        scan_plan = lease.plan(active_commands, latest_runs)
+        active_commands, latest_runs, open_elsewhere = (
+            scan_plan.commands, scan_plan.latest_runs, scan_plan.open_elsewhere)
+    if lease is None or lease.holds():
+        sweep_run_requests(store, logger=logger)
+        requests = open_run_requests(store, logger=logger)
+    else:
+        # "Run it now" is asked of the estate, not of a node: the lease holder answers it.
+        requests = {}
     # The gate, read once a scan (1.0.0, K4): reports (the metric alerts with them), backup / restore and SRE start
     # only while the node's registration certificate allows (2.3 - the dbabrain key decides only the link, `mcp
     # connect`); nothing else is asked. A gate that cannot be built refuses every gated command, saying why - never
     # "nothing is gated" (the operator, 2026-12-17: no exceptions, no fallback).
     try:
         key_gate = key_gate_mod.KeyGate.for_scan(data_dir, store=store)
-        try:
-            warn_days, warn_unreadable = key_watch.warn_days_of(data_dir), ""
-        except Exception as exc:  # noqa: BLE001 - said by the watch, once a day, naming the file
-            warn_days, warn_unreadable = None, f"{type(exc).__name__}: {str(exc)[:300]}"
-        # K5, 2.3: the contact with dbabrain.dev within the window its certificate carries, and the certificate's
-        # warnings - inside mcp_tools.json's certificate_warn_days before its end, once a day; every day after it.
-        key_gate = key_watch.watch(
-            data_dir, key_gate, now=datetime.now(timezone.utc),
-            push=lambda level, text: _push_daemon_telegram(
-                store=store, level=level, message=text, note="node certificate", source_id="node_certificate"),
-            check_online=lambda: _check_node_status(store),
-            regate=lambda: key_gate_mod.KeyGate.for_scan(data_dir, store=store),
-            warn_days=warn_days, warn_unreadable=warn_unreadable,
-            contact_seconds=node_certificate.contact_seconds_here(data_dir, key=resolve_store_key() or None))
+        # One registration for the estate, so one node keeps its contact with dbabrain.dev and sends its
+        # certificate's warnings: the lease holder (2.7.0.20). A standby reads the gate and asks nobody.
+        if lease is None or lease.holds():
+            try:
+                warn_days, warn_unreadable = key_watch.warn_days_of(data_dir), ""
+            except Exception as exc:  # noqa: BLE001 - said by the watch, once a day, naming the file
+                warn_days, warn_unreadable = None, f"{type(exc).__name__}: {str(exc)[:300]}"
+            # K5, 2.3: the contact with dbabrain.dev within the window its certificate carries, and the certificate's
+            # warnings - inside mcp_tools.json's certificate_warn_days before its end, once a day; every day after it.
+            key_gate = key_watch.watch(
+                data_dir, key_gate, now=datetime.now(timezone.utc),
+                push=lambda level, text: _push_daemon_telegram(
+                    store=store, level=level, message=text, note="node certificate", source_id="node_certificate"),
+                check_online=lambda: _check_node_status(store),
+                regate=lambda: key_gate_mod.KeyGate.for_scan(data_dir, store=store),
+                warn_days=warn_days, warn_unreadable=warn_unreadable,
+                contact_seconds=node_certificate.contact_seconds_here(data_dir, key=resolve_store_key() or None))
     except Exception as exc:  # noqa: BLE001 - the scan goes on for what needs no certificate
         key_gate = key_gate_mod.KeyGate.unreadable(f"{type(exc).__name__}: {str(exc)[:200]}")
         log_app_event(logger, "app.daemon.key_gate_failed", status="warning", level="warning", error=str(exc)[:200])
@@ -773,7 +831,8 @@ def run_scheduler_scan(
                 )
                 continue
             latest = latest_runs.get(app_command.app_command_id)
-            if not app_command_is_due(app_command, latest):
+            if not app_command_is_due(app_command, latest,
+                                      other_nodes_run=app_command.app_command_id in open_elsewhere):
                 _log_command_not_due(logger, app_command, latest)
                 continue
             log_app_event(logger, "app.daemon.command.due", app_command=app_command, status="due")
@@ -803,6 +862,7 @@ def run_scheduler_scan(
                 app_command=app_command,
                 forwarded_key_args=forwarded_key_args or ForwardedKeyArgs(),
                 run_request=requested,
+                lease=lease,
             )
         except Exception as exc:
             if requested is not None:
@@ -819,6 +879,76 @@ def run_scheduler_scan(
             # turned that into a crash loop that ran nothing past the bad entry.
             record_start_failure(store, app_command, exc, logger=logger)
             continue
+
+
+def keep_the_lease(lease: Any, *, store: DbaBrainStore, logger: Any,
+                   running_commands: dict[str, RunningAppCommand]) -> None:
+    """Report this node, renew or take the scheduler lease - then stop what this daemon runs outside it.
+
+    From the scheduling loop itself, at the top of every pass (the keeper paces itself to
+    ``renew_seconds``): a loop that has stalled does not renew, and must not. The stop comes whether or
+    not the store answered - a node cut off from the store is exactly the node whose lease the other
+    one takes, and its Telegram poller and its link to dbabrain.dev must be gone by then. What the store
+    raised goes on to the loop, which waits a store outage out.
+
+    A daemon that finds its node identity reported by another daemon stops: two machines carry one
+    ``runtime/node_identity``, and each would close the other's runs as its own.
+    """
+    try:
+        lease.tick(tracked_run_ids=[running.log_id for running in running_commands.values()])
+    except scheduler_lease_store.NodeIdentityShared as exc:
+        if logger:
+            log_function_error(logger, function_name="app.daemon.lease", error_text=str(exc))
+        print(f"ERROR: {exc}", file=sys.stderr)
+        raise _DaemonStopped("node_identity_shared") from None
+    finally:
+        stop_runs_outside_the_lease(lease=lease, store=store, logger=logger, running_commands=running_commands)
+
+
+def stop_runs_outside_the_lease(*, lease: Any, store: DbaBrainStore, logger: Any,
+                                running_commands: dict[str, RunningAppCommand]) -> int:
+    """Stop the runs the keeper says are outside the lease and out of time, and close their rows.
+
+    The process first, its row second: a row closed over a process still working is the duplicate the
+    lease exists to prevent. Closed as ``timeout`` for the reason :func:`close_running_on_shutdown`
+    gives - the word after which the schedule starts it again, here on the node that holds the lease. A
+    store that cannot take the row leaves the run where :func:`collect_running_commands` finds its exit
+    and closes it; nothing here raises.
+    """
+    stopped = 0
+    for slot, (running, reason) in lease.runs_to_stop(running_commands).items():
+        command_id = running.app_command.app_command_id
+        try:
+            stop_process_tree(running.process.pid, started=getattr(running, "start_marker", None),
+                              process=running.process)
+        except Exception:  # noqa: BLE001 - its exit is still collected
+            pass
+        try:
+            store.update_job_run(
+                log_id=running.log_id,
+                level="logging",
+                status="timeout",
+                message=(f"App command {command_id} was stopped on this node: {reason}. "
+                         "The node that holds the scheduler lease runs it."),
+                finished_at=utc_now_text(),
+                duration_ms=_elapsed_ms(running, datetime.now(timezone.utc)),
+                error_text=None,
+                metadata=app_command_metadata(running.app_command, pid=running.process.pid,
+                                              outside_the_lease=True, reason=reason,
+                                              **running.request_metadata, **running.lease_metadata),
+            )
+        except Exception as exc:  # noqa: BLE001 - see the docstring
+            log_app_event(logger, "app.daemon.lease.stop_not_recorded", level="warning", status="warning",
+                          app_command_id=command_id, error=str(exc)[:300])
+            continue
+        if running.run_request_id is not None:
+            finish_run_request(store, running.run_request_id, run_status="timeout", logger=logger)
+        close_process_output_files(running)
+        running_commands.pop(slot, None)
+        stopped += 1
+        log_app_event(logger, "app.daemon.command.stopped_outside_lease", app_command=running.app_command,
+                      status="timeout", pid=running.process.pid, reason=reason)
+    return stopped
 
 
 def _check_node_status(store: Any) -> None:
@@ -1077,7 +1207,7 @@ def collect_running_commands(
             error_text=error_text,
             metadata=app_command_metadata(running.app_command, pid=process.pid,
                                           returncode=process.returncode,
-                                          **running.request_metadata),
+                                          **running.request_metadata, **running.lease_metadata),
         )
         if running.run_request_id is not None:
             finish_run_request(store, running.run_request_id, run_status=status, logger=logger)
@@ -1121,7 +1251,19 @@ def start_app_command(
     app_command: AppCommand,
     forwarded_key_args: ForwardedKeyArgs | None = None,
     run_request: Any | None = None,
+    lease: Any = None,
 ) -> None:
+    # The lease this run is started under (2.7.0.20): the holder's for a command of the lease holder,
+    # none for a command every node runs. A command of the holder is not started by a node whose own
+    # clock no longer lets it believe it holds the lease - the pass may have outlived it.
+    lease_token = lease.token_for(app_command) if lease is not None else None
+    if lease is not None and lease_token is None and app_command.on_standby is not True:
+        log_app_event(logger, "app.daemon.command.skip_not_holder", app_command=app_command,
+                      status="skipped", reason="scheduler_lease_not_held")
+        if run_request is not None:
+            release_run_request(store, run_request, logger=logger,
+                                note="Not started: this node does not hold the scheduler lease.")
+        return
     working_dir = resolve_working_dir(app_command.working_dir, data_dir=data_dir)
     started = datetime.now(timezone.utc)
     started_monotonic = time.monotonic()
@@ -1135,6 +1277,11 @@ def start_app_command(
     env.pop(app_timeout.APP_TIMEOUT_ENV_VAR, None)
     if not app_command.timeout_disabled and app_command.timeout_seconds > 0:
         env[app_timeout.APP_TIMEOUT_ENV_VAR] = str(int(app_command.timeout_seconds))
+    # The child claims every unit of its work under this lease's number, and the store refuses the claim
+    # once the lease has moved (`db.store_job_runs`). Never inherited, for the reason the timeout is not.
+    env.pop(scheduler_lease_rule.ENV_VAR, None)
+    if lease_token is not None:
+        env[scheduler_lease_rule.ENV_VAR] = lease_token.as_env()
     if broker_running():
         # The child asks the broker (DBABRAIN_SECRET_SOCKET, inherited): no passphrase in its
         # environment, whatever this daemon was started with (2.0.0, E2).
@@ -1190,6 +1337,8 @@ def start_app_command(
         # alone — without it a requested run is indistinguishable from a scheduled one.
         metadata["run_request_id"] = int(run_request["request_id"])
         metadata["requested_by"] = str(run_request["requested_by"] or "")
+    lease_metadata = lease.stamp_for(app_command, lease_token) if lease is not None else {}
+    metadata.update(lease_metadata)
     try:
         log_id = store.insert_job_run(
             JobRun(
@@ -1206,13 +1355,22 @@ def start_app_command(
             started_at=started.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 host_name=socket.gethostname(),
                 metadata=metadata,
-            )
+            ),
+            # Written only while the lease still names this node under this number, and read again
+            # after the commit: the window between "this node holds the lease" and "the run exists" is
+            # closed in the store, not by how fast this function is. A run outside the lease is written
+            # as it always was.
+            **({"lease": lease_token} if lease_token is not None else {}),
         )
     except RunAlreadyClaimed as exc:
         # Somebody on this host already holds this app command's key — a second daemon, or a child
         # of a daemon that was restarted while the child kept working. The child just spawned is
         # the duplicate, so it is the one that stops: a claim that arrives second must never turn
         # into two processes doing the same work, which is the whole point of the index.
+        # The same when the store says the lease is no longer this node's (2.7.0.20): the node that
+        # holds it runs the command, and this one asks the store again before it starts anything else.
+        if lease is not None and isinstance(exc, scheduler_lease_store.LeaseNotHeld):
+            lease.refused()
         stop_process_tree(process.pid, started=start_marker, process=process)
         close_file_quietly(stdout_file)
         close_file_quietly(stderr_file)
@@ -1223,6 +1381,13 @@ def start_app_command(
             level="logging", working_dir=working_dir, exit_code="already_running",
             duration_seconds=0, status="skipped")
         return
+    except Exception:
+        # A run whose row could not be written is not a run: nothing would collect it, time it out or
+        # stop it with the lease, and the next pass would start a second beside it (2.7.0.20).
+        stop_process_tree(process.pid, started=start_marker, process=process)
+        close_file_quietly(stdout_file)
+        close_file_quietly(stderr_file)
+        raise
     running_commands[running_slot_key(app_command.app_command_id, process.pid)] = RunningAppCommand(
         app_command=app_command,
         process=process,
@@ -1236,6 +1401,7 @@ def start_app_command(
         requested_by=str(run_request["requested_by"] or "") if run_request is not None else "",
         start_marker=start_marker,
         started_monotonic=started_monotonic,
+        lease_metadata=lease_metadata,
     )
     if run_request is not None:
         mark_run_request_started(store, run_request, job_run_id=log_id, logger=logger)
@@ -1259,14 +1425,15 @@ def start_app_command(
 
 
 def app_command_due(app_command: AppCommand, latest_run: Any | None,
-                    now: datetime | None = None) -> DueVerdict:
+                    now: datetime | None = None, *, other_nodes_run: bool = False) -> DueVerdict:
     """Whether this command runs now, with the reason when it does not - :func:`lib.app_schedule.due`."""
-    return app_schedule.due(app_command, latest_run, now)
+    return app_schedule.due(app_command, latest_run, now, other_nodes_run=other_nodes_run)
 
 
-def app_command_is_due(app_command: AppCommand, latest_run: Any | None, now: datetime | None = None) -> bool:
+def app_command_is_due(app_command: AppCommand, latest_run: Any | None, now: datetime | None = None, *,
+                       other_nodes_run: bool = False) -> bool:
     """The boolean face of :func:`app_command_due`, for the scan that only branches on it."""
-    return app_command_due(app_command, latest_run, now).due
+    return app_command_due(app_command, latest_run, now, other_nodes_run=other_nodes_run).due
 
 
 def app_command_in_schedule_window(app_command: AppCommand, now_local: datetime | None = None) -> bool:
@@ -1397,6 +1564,7 @@ def close_running_on_shutdown(
                 error_text=None,
                 metadata=app_command_metadata(
                     running.app_command, shutdown=True, reason=reason,
+                    **getattr(running, "lease_metadata", {}),
                 ),
             )
             closed += 1

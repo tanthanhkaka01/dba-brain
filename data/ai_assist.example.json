@@ -44,7 +44,6 @@
     "tool_result_max_chars": 30000,
     "tool_kept_output_chars": 200000,
     "mcp_read_tools_enabled": true,
-    "store_admin_level": 100,
     "web_min_level": 90,
     "web_answer_wait_seconds": 300,
     "web_user_budget_usd_month": 5.0,
@@ -86,11 +85,18 @@
             "telegram_user_id": "100000001",
             "name": "example user - switched off",
             "active": false,
+            "mcp_user_id": null,
             "budget_usd_month": 5.0,
             "budget_usd_day": null,
             "tokens_month": null,
             "tokens_day": null,
             "requests_day": null
+        }
+    ],
+    "web_users": [
+        {
+            "username": "example-reader",
+            "mcp_user_id": null
         }
     ]
 }

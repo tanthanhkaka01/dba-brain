@@ -1,0 +1,39 @@
+{
+ "operation": "check-config references",
+ "samples": [
+  {
+   "called_on": "2026-12-21",
+   "call": {
+    "tool": "check-config",
+    "request": {
+     "check": "references"
+    }
+   },
+   "answer": {
+    "success": true,
+    "operation": "check-references",
+    "message": "499 pointer(s): none dangling, 5 on inactive record(s)",
+    "error": null,
+    "error_kind": null,
+    "data": {
+     "data_dir": "/app/tools/dbabrain/data",
+     "pointers_checked": 499,
+     "dangling": [],
+     "inactive": [
+      {
+       "rule": "restore target -> instance",
+       "where": "restore_config.json:backup_restore.restores[8].target_server_id",
+       "value": "ACME-198-51-100-40-MSSQL",
+       "detail": "'ACME-198-51-100-40-MSSQL' is in none of: db_instances.json db_instances[].server_id",
+       "why": "The instance a restore writes into is the one most worth knowing by name. ..."
+      }
+     ],
+     "not_configured": [],
+     "unreadable": [],
+     "ok": true
+    },
+    "metrics": {}
+   }
+  }
+ ]
+}

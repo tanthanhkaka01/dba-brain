@@ -70,3 +70,18 @@ def test_what_init_prints_next_is_one_numbered_list_in_the_same_order(tmp_path: 
     assert places == sorted(places), dict(zip(order, places))
     assert "can wait" not in steps
     assert steps.index("2. A dbabrain key") < steps.index("3. The AI assistant") < steps.index("4. The clock")
+
+
+def test_what_init_prints_registers_the_node_in_an_order_that_works(tmp_path: Path) -> None:
+    """2.7.0.83: `init` gave `mcp register` without the `critical` chat it is refused without, never the second
+    `mcp connect` the calls come through, and the assistant through dbabrain.dev to everybody - it is offered to the
+    accounts dbabrain.dev names; anybody else needs `ai-key` first."""
+    from dbabrain.common import scaffold
+
+    steps = scaffold.next_steps(tmp_path)
+    order = [steps.index("dbabrain key-request"), steps.index('chat for the "critical" level'),
+             steps.index("dbabrain mcp connect"), steps.index("dbabrain mcp register"),
+             steps.rindex("dbabrain mcp connect"), steps.index("dbabrain ai-key"), steps.index("dbabrain telegram ai-ask")]
+
+    assert order == sorted(set(order))
+    assert "no Anthropic key of yours" not in steps

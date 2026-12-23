@@ -130,7 +130,7 @@ jobs:
           # 1.5.0 (1.461): stated in ASCII - read from the repository's description, the em dash in it came out
           # of the label as "DBA Brain â€”".
           labels: |
-            org.opencontainers.image.description=DBA Brain - open-source DBA toolkit for SQL Server, Oracle, PostgreSQL and MySQL
+            org.opencontainers.image.description=DBA Brain - open-source multi-engine DBA ops & MCP control plane for SQL Server, Oracle, PostgreSQL and MySQL
 
       # A buildx builder of its own (docker-container driver): the default `docker` driver cannot write
       # attestations, and asked to, the build fails.

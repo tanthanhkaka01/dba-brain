@@ -23,7 +23,7 @@
       "rto_objective_seconds": 7200,
       "restore_drill_max_age_hours": 168,
       "burn_rate_alerts": "page",
-      "note": "A production database a business process stops without. 99.9 % of a calendar month is 43 minutes down (Aurora single-AZ, Azure SQL Hyperscale with no replica); 99.95 % only with an AG / Data Guard / standby and a tested failover. RTO 2 h is the 7,200 s set on 2026-12-11; weekly drills are today's 168 h. Proposal of audits/20261211_audit_sla_standards_gap.md section (c), to be confirmed by the operator."
+      "note": "A production database a business process stops without. 99.9 % of a calendar month is 43 minutes down (Aurora single-AZ, Azure SQL Hyperscale with no replica); 99.95 % only with an AG / Data Guard / standby and a tested failover. RTO 2 h is the 7,200 s set on 2026-12-11; weekly drills are today's 168 h. A proposal: confirm it for your own estate."
     },
     "T2": {
       "display_name": "Tier 2 - production standard",
@@ -32,7 +32,7 @@
       "rto_objective_seconds": 28800,
       "restore_drill_max_age_hours": 720,
       "burn_rate_alerts": "ticket",
-      "note": "Every other production database. 99.5 % is 3 h 36 min down a month (RDS single instance). RPO 2 h is backup_policy.json's LOG critical limit; RTO 8 h; a drill a month; a burn raises a ticket, never a page. Proposal of the 2026-12-11 audit, to be confirmed by the operator."
+      "note": "Every other production database. 99.5 % is 3 h 36 min down a month (RDS single instance). RPO 2 h is backup_policy.json's LOG critical limit; RTO 8 h; a drill a month; a burn raises a ticket, never a page. A proposal: confirm it for your own estate."
     },
     "T3": {
       "display_name": "Tier 3 - non-production",
@@ -41,7 +41,7 @@
       "rto_objective_seconds": 86400,
       "restore_drill_max_age_hours": 2160,
       "burn_rate_alerts": "none",
-      "note": "dev, test and lab. Availability is measured and shown, never judged (null objective): lab noise on the page teaches its reader to ignore red. RPO 48 h is backup_policy.json's no-log critical limit; RTO 24 h; a drill a quarter. Proposal of the 2026-12-11 audit, to be confirmed by the operator."
+      "note": "dev, test and lab. Availability is measured and shown, never judged (null objective): lab noise on the page teaches its reader to ignore red. RPO 48 h is backup_policy.json's no-log critical limit; RTO 24 h; a drill a quarter. A proposal: confirm it for your own estate."
     }
   },
   "tier_assignments": [

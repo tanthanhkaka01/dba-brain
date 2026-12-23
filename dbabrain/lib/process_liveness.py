@@ -216,6 +216,32 @@ def stop_process_and_children(pid: int, *, started: str | None, grace_seconds: f
     return False
 
 
+def stop_own_children() -> list[int]:
+    """End every process this one started, and theirs - at once, with no grace. The PIDs it ended.
+
+    For a process that learns its owner is gone in the middle of its work (a standing
+    ``metric-batch`` whose pass was killed alone, 2.7.0.34): what it started - a collector script,
+    a helper process - would otherwise finish for nobody. The tree is found by who started whom, as
+    :func:`stop_process_and_children` finds one; this process itself is not in it. No grace,
+    because nobody is left to read what a child would say on its way out. Never raises.
+    """
+    own = os.getpid()
+    members = [pid for pid in (_windows_tree(own) if sys.platform == "win32" else _posix_tree(own))
+               if pid != own]
+    if sys.platform == "win32":
+        for member in members:
+            _windows_terminate(member)
+        return members
+    import signal
+
+    for member in members:
+        try:
+            os.kill(member, signal.SIGKILL)
+        except OSError:
+            pass
+    return members
+
+
 def _lingers(pids: list[int], grace_seconds: float) -> bool:
     """Is any of ``pids`` still running once the grace is spent?"""
     import time

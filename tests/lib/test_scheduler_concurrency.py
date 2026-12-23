@@ -109,35 +109,10 @@ def app_command(app_command_id, *, log_scope=None, working_dir="."):
         "node_role": "all",
         "run_mode": "sync",
         "max_parallel": 1,
+        "on_standby": False,
+        "beside_another_node": False,
         "note": f"{app_command_id} as a test schedules it.",
     }
-
-
-@pytest.mark.xfail(strict=True, reason="Design gap: app daemon has no durable cross-process app_command claim/lease.")
-def test_two_daemons_cannot_claim_same_app_command(tmp_path, monkeypatch):
-    data_dir = tmp_path / "data"
-    write_app_commands(data_dir, [app_command("APP-METRICS")])
-    store = RaceStore()
-    monkeypatch.setattr(daemon.subprocess, "Popen", lambda *args, **kwargs: FakeProcess(returncode=None))
-
-    daemon.run_scheduler_scan(
-        config=FakeConfig(tmp_path / "logs"),
-        store=store,
-        data_dir=data_dir,
-        logger=None,
-        running_commands={},
-    )
-    daemon.run_scheduler_scan(
-        config=FakeConfig(tmp_path / "logs"),
-        store=store,
-        data_dir=data_dir,
-        logger=None,
-        running_commands={},
-    )
-
-    assert len(store.inserted) == 1
-    assert store.inserted[0]["claimed_by"]
-    assert store.inserted[0]["status"] == "running"
 
 
 def test_different_task_same_process_runs_when_scopes_do_not_overlap(tmp_path, monkeypatch):
@@ -220,38 +195,6 @@ def test_retry_after_fail_uses_retry_interval_without_replacing_repeat_interval(
         latest,
         now=datetime(2026, 1, 1, 0, 1, 0, tzinfo=timezone.utc),
     ) is True
-
-
-@pytest.mark.xfail(strict=True, reason="Design gap: app daemon startup does not reconcile stale persisted RUNNING job_runs.")
-def test_daemon_restart_marks_stale_running_app_before_new_run(tmp_path, monkeypatch):
-    stale_started = (datetime.now(timezone.utc) - timedelta(seconds=600)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    data_dir = tmp_path / "data"
-    write_app_commands(data_dir, [app_command("APP-METRICS")])
-    store = RaceStore(
-        stale_latest={
-            "APP-METRICS": {
-                "log_id": 99,
-                "started_at": stale_started,
-                "finished_at": None,
-                "created_at": stale_started,
-                "status": "running",
-            }
-        }
-    )
-    store.force_empty_latest = False
-    monkeypatch.setattr(daemon.subprocess, "Popen", lambda *args, **kwargs: FakeProcess(returncode=None))
-
-    daemon.run_scheduler_scan(
-        config=FakeConfig(tmp_path / "logs"),
-        store=store,
-        data_dir=data_dir,
-        logger=None,
-        running_commands={},
-    )
-
-    assert store.updated
-    assert store.updated[0]["status"] in {"timeout", "stale"}
-    assert len(store.inserted) == 1
 
 
 # ---------------------------------------------------------------------------------------------

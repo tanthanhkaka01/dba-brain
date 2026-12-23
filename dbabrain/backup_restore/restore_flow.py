@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import posixpath
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from dbabrain.backup_restore import restore_by_id as R
@@ -168,14 +168,15 @@ def chain_ahead(prep: Any, catalog: Any) -> list[dict[str, Any]] | None:
         if planned.get("would_refuse"):
             raise RestoreFlowError(f"restore {prep.restore_id}: the copy would be refused - "
                                    + "; ".join(str(why) for why in planned["would_refuse"]))
-        paths = [str(item["path"]) for item in planned["files"]]
+        # In the order the one choice applies them (2.7.0.11), not the order the copy lists them.
+        paths = R.in_line_order(job, catalog, prep.point_in_time, [str(item["path"]) for item in planned["files"]])
         plain = [path[: -len(SUFFIX)] if path.endswith(SUFFIX) else path for path in paths]
         known = catalog.backup_file_facts(server_id=str(job.server_id), file_names=sorted(
             {restore_integrity.catalog_name(path) for path in plain}))
         return S.chain_of_files(paths, engine=prep.engine, known=known)
     planned_steps = prep.planner(prep.job, prep.secrets, point_in_time=prep.point_in_time, host=prep.host,
                                  data_dir=prep.data_dir, dry_run=True,
-                                 **({"catalog": catalog} if prep.engine in ("oracle", "postgresql", "postgres")
+                                 **({"catalog": catalog} if prep.engine in ("oracle", "postgresql", "postgres", "sqlserver")
                                     else {}))
     return S.chain_of_planner(planned_steps, engine=prep.engine)
 
@@ -378,12 +379,40 @@ def plan(prep: Any, *, catalog: Any, job_run_id: int | None, say: Any,
 # --------------------------------------------------------------------------- #
 # The rows, run in order
 # --------------------------------------------------------------------------- #
+class OneReading:
+    """The backup catalog as one restore run reads it: the positions its chain is chosen from are read once, and
+    every step of the run chooses from that reading.
+
+    One procedure chooses the chain (2.7.0.11), and one run calls it several times: step 0 to name its steps, the copy
+    for the files it takes, the planner for the line it applies. To the newest, each call read the catalog again - and
+    a log backed up while the files were being copied was in the planner's chain and not in the copy's. Restore run
+    26349 (2026-12-23) copied 174 files in 8 minutes and was refused for the log taken in the fifth: no restore whose
+    copy outlasts the source's log interval could reach the newest. What the newest is, is settled when the run
+    starts; a later backup is the next run's. Everything else is the catalog itself."""
+
+    def __init__(self, catalog: Any) -> None:
+        self._catalog = catalog
+        self._positions: dict[tuple[str, str], Any] = {}
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._catalog, name)
+
+    def position_rows(self, *, server_id: str, engine: str) -> Any:
+        key = (server_id, engine)
+        if key not in self._positions:
+            self._positions[key] = self._catalog.position_rows(server_id=server_id, engine=engine)
+        return self._positions[key]
+
+
 def run_restore(prep: Any, *, catalog: Any, job_run_id: int | None, say: Any,
                 runs: list[tuple[int, bool]]) -> dict[str, Any]:
     """Step 0, then every row in its order; the restore's answer (``output_restore_by_id``'s fields)."""
     from dbabrain.backup_restore import steps as S
     from dbabrain.backup_restore.restore_script import CopyNotProvenError
 
+    # One reading of the positions for the whole run: the copy and the planner choose the same chain (OneReading).
+    catalog = OneReading(catalog)
+    prep = replace(prep, catalog=catalog)
     run = plan(prep, catalog=catalog, job_run_id=job_run_id, say=say, runs=runs)
     for row in run.rows:
         if row["number"] == FS.PLAN_NUMBER:
@@ -565,7 +594,7 @@ def _chain(run: RestoreRun) -> list[dict[str, Any]]:
     run.summary = R._plan_summary(steps)
     record_run(run.catalog, run.restore_run_id, phase="restoring")
     run.chain_of_step, warning = R._record_chain(run.catalog, run.restore_run_id, prep.job, steps,
-                                                 clock=prep.source_clock_offset_minutes, asked=prep.point_in_time,
+                                                 clock=prep.source_clock_offset_minutes,
                                                  types=run.file_types)
     run.warnings += [w for w in [warning] if w] + [str(s["warning"]) for s in steps if s.get("warning")]
     run.expects = [s["expect"] for s in steps if s.get("op") == "expect"]

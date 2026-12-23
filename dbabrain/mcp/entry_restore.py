@@ -29,12 +29,12 @@ from typing import Any, Callable
 
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib.mcp_calls import McpToolError
+from dbabrain.lib.restore.moment import MomentError, utc_moment_text
 
 TAKES = {M.RESTORE_ENTRY: ("restore_id", "point_in_time", "dry_run"),
          M.RESTORE_ENTRY_PLAN: ("restore_id", "point_in_time")}
 #: A restore_id as restore_config.json writes them; never one that a command line would read as an option.
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
-_MOMENT = re.compile(r"[0-9][0-9 :+.TZ-]{9,40}")
 #: Where a started restore's output goes, under the tool root (beside the daemon's logs).
 LOG_FOLDER = Path("logs") / "mcp_restores"
 #: The command line it starts - configuration, as the bot's restore command is: the MCP code builds no other app's
@@ -60,11 +60,12 @@ def _filled(argv: list[str], values: dict[str, str]) -> list[str]:
 def argv_for(command: str, request: dict[str, Any], *, config_path: Path) -> list[str]:
     """The ``restore-workflow`` command line this request runs - or :class:`McpToolError` saying why nothing runs."""
     allowed = TAKES[command]
-    other = sorted(set(request) - set(allowed) - {"server_id", "target"})
-    if other or request.get("server_id") or request.get("target"):
-        named = other or ["server_id"]
+    # Its own request model refused any other field before this ran (lib.mcp_calls.hold, 2.7.0.27); a caller that
+    # reaches this module another way is refused the same.
+    other = sorted(set(request) - set(allowed))
+    if other:
         raise McpToolError(
-            f"{', '.join(named)}: a restore over MCP runs its entry, as the schedule and the CLI run it - it takes "
+            f"{', '.join(other)}: a restore over MCP runs its entry, as the schedule and the CLI run it - it takes "
             f"{', '.join(allowed)}. What is restored, from where, onto which host and under which names (host, "
             "oracle_home, oracle_sid, the backup path, the databases) is the entry's in restore_config.json; an incident "
             "restore is an entry of its own - register it inactive and run it by its restore_id. Nothing ran.")
@@ -74,8 +75,11 @@ def argv_for(command: str, request: dict[str, Any], *, config_path: Path) -> lis
     if not _ID.fullmatch(restore_id):
         raise McpToolError(f"restore_id {restore_id!r} is not an entry's name. Nothing ran.")
     moment = str(request.get("point_in_time") or "").strip()
-    if moment and not _MOMENT.fullmatch(moment):
-        raise McpToolError(f"point_in_time {moment!r}: write it 'YYYY-MM-DD HH:MM:SS +HH:MM'. Nothing ran.")
+    if moment:
+        try:
+            moment = utc_moment_text(moment)
+        except MomentError as exc:
+            raise McpToolError(f"{exc} Nothing ran.") from exc
     if command == M.RESTORE_ENTRY:
         dry_run = request.get("dry_run")
         if not isinstance(dry_run, bool):
@@ -106,12 +110,15 @@ def run(command: str, request: dict[str, Any], *, tool_root: Path, config_path: 
             done = wait(argv, cwd=str(tool_root), env=env, capture_output=True, text=True, encoding="utf-8",
                         errors="replace", timeout=timeout_seconds)
         except subprocess.TimeoutExpired:
-            return ({"success": False, "operation": command, "restore_id": restore_id,
-                     "error": f"the plan did not finish in {timeout_seconds} s (the node's MCP limit) and was stopped; "
-                              "nothing was copied or restored."}, False)
+            return M.marked_untrusted(M.RESTORE_ENTRY_PLAN, {
+                "success": False, "operation": command, "restore_id": restore_id,
+                "error": f"the plan did not finish in {timeout_seconds} s (the node's MCP limit) and was stopped; "
+                         "nothing was copied or restored."}), False
         ok = done.returncode == 0
-        return ({"success": ok, "operation": command, "restore_id": restore_id, "dry_run": True,
-                 "output": (done.stdout or "")[-20000:], **({} if ok else {"error": (done.stderr or "")[-4000:]})}, ok)
+        # The plan names what the hosts and the engine answered: files, databases, a driver's error.
+        return M.marked_untrusted(M.RESTORE_ENTRY_PLAN, {
+            "success": ok, "operation": command, "restore_id": restore_id, "dry_run": True,
+            "output": (done.stdout or "")[-20000:], **({} if ok else {"error": (done.stderr or "")[-4000:]})}), ok
     moment = (now or (lambda: datetime.now(timezone.utc)))()
     log = tool_root / LOG_FOLDER / f"{moment:%Y%m%dT%H%M%SZ}_{restore_id}.log"
     log.parent.mkdir(parents=True, exist_ok=True)

@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from dbabrain.db.backup_catalog import BackupCatalogStore
+from dbabrain.db import DbaBrainStore
 from dbabrain.reports import backup_catalog_sections as sections
 from dbabrain.reports import backup_restore_report as page
 
@@ -33,6 +34,7 @@ TEMPLATES = Path(page.__file__).resolve().parent / "templates"
 def catalog(tmp_path):
     store = BackupCatalogStore(tmp_path / "catalog.sqlite")
     store.initialize()
+    DbaBrainStore(tmp_path / "catalog.sqlite").initialize()  # The metric rows are read beside it, in the one store.
     return store
 
 
@@ -79,7 +81,7 @@ def test_a_full_older_than_a_servers_newest_500_logs_is_on_the_page(tmp_path, ca
     _a_full_and_more_logs_than_the_page_held(catalog)
 
     page.build_page(sqlite_path=catalog.sqlite_path, output_dir=tmp_path, stamp="20261117T0100Z",
-                    snapshot_date="2026-11-17")
+                    snapshot_date="2026-11-17", days=7)
     files = _files_of((tmp_path / "backup.html").read_text(encoding="utf-8"))
 
     assert [f["type"] for f in files["files"]] == ["FULL"], "the full is there, and no log is embedded"
@@ -92,7 +94,7 @@ def test_each_servers_logs_are_a_file_of_their_own_beside_the_page_and_its_day(t
     _backup(catalog, "SRV-B", "APPDB_FULL_1.bak", file_type="FULL", ended="2026-11-01T00:00:00Z")
 
     page.build_page(sqlite_path=catalog.sqlite_path, output_dir=tmp_path, stamp="20261117T0100Z",
-                    snapshot_date="2026-11-17")
+                    snapshot_date="2026-11-17", days=7)
     logs = json.loads((tmp_path / "backup-restore-logs_srv-a.json").read_text(encoding="utf-8"))
 
     assert [f["type"] for f in logs["files"]] == ["LOG"] * 4 and logs["servers"] == ["SRV-A"]
@@ -103,7 +105,7 @@ def test_each_servers_logs_are_a_file_of_their_own_beside_the_page_and_its_day(t
 def test_a_servers_log_file_holds_its_newest_thousand(tmp_path, catalog):
     _a_full_and_more_logs_than_the_page_held(catalog, logs=sections.log_rows() + 5)
 
-    page.build_page(sqlite_path=catalog.sqlite_path, output_dir=tmp_path, stamp="s", snapshot_date="d")
+    page.build_page(sqlite_path=catalog.sqlite_path, output_dir=tmp_path, stamp="s", snapshot_date="d", days=7)
     logs = json.loads((tmp_path / "backup-restore-logs_srv-a.json").read_text(encoding="utf-8"))
 
     assert logs["shown"] == sections.log_rows() == 1000
@@ -135,6 +137,10 @@ def test_a_copy_read_from_the_repository_is_its_backups_and_not_a_row_of_its_own
                          file_name="APPDB_FULL_1.bak", file_type="FULL", source_path="s", target_path="t",
                          checksum_after_backup=SHA, checksum_source_before_copy=SHA, size_source_bytes=10,
                          checksum_target_after_copy=SHA, copy_max_retry=3, verdict="copied")
+    # Applied, so it is a restore of the backup and moves its mark (2.7.0.12).
+    catalog.plan_chain(run, [{"source_server_id": "REPO", "target_server_id": "LAB", "step": "restore-full",
+                              "file_id": full, "file_name": "APPDB_FULL_1.bak", "file_path": "t"}])
+    catalog.set_chain_step(run, [1], result="applied")
     catalog.set_restore_run(run, phase="done")
     per_server = {s: (catalog.server_backup_files(s), catalog.server_restore_files(s))
                   for s in catalog.catalogued_servers()}

@@ -20,6 +20,10 @@ AI Q&A to the report pages*): the console queues a signed-in reader's question i
 run takes it (one claim, as a Telegram message's), answers it as any question - its limits, conversation,
 tools and every row kept - and writes the answer back on that row, where the console is waiting for it.
 
+**Its tools run as the person who asks** (2.7.0.75, ORD 572 N-05): the MCP user their entry of ``ai_assist.json`` names,
+or the node's ``local_user_id`` at its command line (``telegram.ai_asker``). Whoever is named as nobody is answered
+without tools, and told why.
+
 **Nothing comes in from the internet.** The model is reached with ``POST /v1/messages`` from here;
 the tools it asks for run here and their results go up in the next request.
 
@@ -29,7 +33,6 @@ and a question can take a minute.
 
 from __future__ import annotations
 
-from dbabrain.lib.json_io import load_json_file
 import base64
 import json
 import re
@@ -42,6 +45,8 @@ from typing import Any
 
 from dbabrain.db.ai_assist_store import AiAssistStore
 from dbabrain.db.backend import StoreTarget
+from dbabrain.db.mcp_requests import close_stale
+from dbabrain.db.node_users import UsersOfNode
 from dbabrain.db.store import DbaBrainStore
 from dbabrain.db.telegram_queue import queue_telegram_message
 from dbabrain.lib import ai_assist as A
@@ -49,7 +54,7 @@ from dbabrain.lib import errors
 from dbabrain.lib import node_environment
 from dbabrain.lib import timezone as timezone_lib
 from dbabrain.lib.version import __version__
-from dbabrain.telegram import ai_agent, ai_tools
+from dbabrain.telegram import ai_agent, ai_asker, ai_tools
 
 GUIDE_PATH = Path(__file__).with_name("catalogue") / "ai_assist_guide.md"
 GROUP_WORDS = ("/new", "/usage", "/help")
@@ -77,8 +82,7 @@ def load_settings(data_dir: Path, *, need_chat: bool = True) -> tuple[A.AiAssist
     path = data_dir / A.FILE_NAME
     if not path.is_file():
         return None, f"no {path.as_posix()} - the assistant is not configured on this node."
-    raw = load_json_file(path)
-    settings = A.parse_ai_assist(raw)
+    settings = A.parse_ai_assist(A.load_document(path))
     if not settings.enabled:
         return None, f"{A.FILE_NAME}: enabled is false."
     if settings.provider == "anthropic" and not settings.api_key_ref:
@@ -277,7 +281,7 @@ def system_prompt(settings: A.AiAssistSettings, *, node: dict[str, str]) -> str:
 
 
 def _timezone_said(zone: str) -> str:
-    """The node's clock as the model reads it. ORD 535 P04 (the tanthanhkaka02 run): asked "what do I set up next?"
+    """The node's clock as the model reads it. ORD 535 P04 (a first-install run): asked "what do I set up next?"
     on a node still on init's UTC, the assistant went straight to instance-add and the daemon - "timezone UTC" read as
     a choice. UTC is what init writes, so it is said as possibly not chosen, with the step that sets it."""
     if str(zone).strip().upper() not in ("", "UTC", "Z", "+00:00"):
@@ -292,7 +296,8 @@ def _sender_name(person: dict[str, Any]) -> str:
 
 
 def context_block(*, raw: dict[str, Any], now: datetime, zone: Any, user_name: str, user_id: str,
-                  user_level: int, node: dict[str, str], attachments: list[str], reply_language: str = "auto") -> str:
+                  user_level: int, node: dict[str, str], attachments: list[str], reply_language: str = "auto",
+                  tools: str = "") -> str:
     local = now.astimezone(zone)
     lines = [
         f"time: {local.strftime('%Y-%m-%d %H:%M:%S')} {timezone_lib.format_offset(timezone_lib.offset_minutes(zone, at=now))}"
@@ -302,6 +307,8 @@ def context_block(*, raw: dict[str, Any], now: datetime, zone: Any, user_name: s
         f"store {node.get('backend', '')}",
         f"chat: {(raw.get('chat') or {}).get('title', '')} ({(raw.get('chat') or {}).get('id', '')})",
     ]
+    if tools:
+        lines.append(f"tools: {tools}")
     replied = raw.get("reply_to_message") or {}
     if replied:
         text = str(replied.get("text") or replied.get("caption") or "").strip()
@@ -439,22 +446,55 @@ class Runner:
         #: The last answer said to a reader of the report pages' box: written on its question's row, not queued.
         self._web_said = ""
         self._mcp_tools: Any = None
+        #: Why the MCP tools could not be read on this node ("" when they could, or are switched off).
+        self._mcp_why = ""
+        self._users: UsersOfNode | None = None
 
     def mcp_tools(self) -> "ai_tools.McpReadTools | None":
         """The MCP server's read-only tools on this node (2.1, 1.569), read when a question first needs them - a
         run with nothing to answer does not read the reference. None when switched off or not readable here - and
-        then said on stderr, naming why (2.3: a node with no ``mcp_tools.json`` of its own is not read as the shipped
-        one; the assistant answers with its own tools, and the log says which were left out)."""
+        then said, naming why, on stderr and in the answer (2.3: a node with no ``mcp_tools.json`` of its own is not
+        read as the shipped one). What one person is given of them is :meth:`tools_of`'s."""
         if self._mcp_tools is None:
             self._mcp_tools = False
             if self.settings.mcp_read_tools_enabled and self.settings.tools_mode != "off":
                 try:
                     self._mcp_tools = ai_tools.mcp_read_tools(self.data_dir)
-                except Exception as exc:  # noqa: BLE001 - said: the MCP tools are left out, the assistant's own stay
+                except Exception as exc:  # noqa: BLE001 - said: a question is answered without tools
                     self._mcp_tools = False
+                    self._mcp_why = (f"this node's MCP tools cannot be read ({type(exc).__name__}: {str(exc)[:300]})")
                     print(f"dbabrain assistant: the MCP tools that read are left out - {type(exc).__name__}: "
                           f"{str(exc)[:300]}", file=sys.stderr)
         return self._mcp_tools or None
+
+    def asker_of(self, user: A.AiUser, tools: "ai_tools.McpReadTools") -> ai_asker.Asker:
+        """Who asks, as an MCP user of this node: where they are named, by the door they came through."""
+        if self._users is None:
+            self._users = UsersOfNode(ai_asker.NodeFacts(self.data_dir, tools.reference, tools.operations),
+                                      store_=self.send_store)
+        asker_id, file = user.telegram_user_id, f"data/{A.FILE_NAME}"
+        named_in = (f"the web_users[] entry of {asker_id[len(A.WEB_PREFIX):]} in {file}" if asker_id.startswith(A.WEB_PREFIX)
+                    else f"the users[] entry of telegram_user_id {asker_id} in {file}")
+        return ai_asker.Asker(users=self._users, asker_id=asker_id, who=user.name or asker_id, named_in=named_in,
+                              mcp_user_id=user.mcp_user_id, local=asker_id == CLI_CHAT_ID)
+
+    def tools_of(self, user: A.AiUser) -> "tuple[ai_tools.McpReadTools | None, ai_asker.Asker | None, str]":
+        """``(the tools this person is offered, who they are, why they have none)`` - now. No tool because the node's own
+        switches say so is no reason to say: ``(None, None, "")``, as it always was."""
+        tools = self.mcp_tools()
+        if tools is None:
+            return None, None, f"{self._mcp_why}." if self._mcp_why else ""
+        if not tools.names:
+            return None, None, ""  # mcp_tools.json offers none that reads: the node's own switch too
+        asker = self.asker_of(user, tools)
+        try:
+            reached = tools.reached_by(asker)
+        except ai_asker.NoMcpUser as exc:
+            return None, None, str(exc)
+        if not reached.names:
+            return None, None, (f"the MCP user {asker.known_as} reaches none of the assistant's tools - an administrator "
+                                "gives them a role or a grant (`dbabrain mcp user-set`).")
+        return reached, asker, ""
 
     def _now(self) -> datetime:
         return self.now or datetime.now(timezone.utc)
@@ -484,6 +524,9 @@ class Runner:
         closed = self.store.close_stale(
             started_before=_utc_text(self._now() - timedelta(seconds=self.settings.stale_running_seconds)),
             reason="the run that held it ended before it finished")
+        # And the MCP call it was in: the server closes its own host's at its start, and a node may run none.
+        close_stale(self.send_store, client_name=A.MCP_APP,
+                    received_before=self._now() - timedelta(seconds=self.settings.stale_running_seconds))
         # The report pages' box first, and whatever Telegram's state: a node without a bot still has readers.
         web = self.run_web()
         telegram = self.config.telegram
@@ -567,8 +610,7 @@ class Runner:
         try:
             self.question(base=base, raw=raw, user=A.web_user(self.settings, username, who),
                           text=self.redact(str(row.get("question") or "").strip()),
-                          asker_level=f"web console level {row.get('web_user_level')}",
-                          store_level=int(row.get("web_user_level") or 0))
+                          asker_level=f"web console level {row.get('web_user_level')}")
         except Exception as exc:  # noqa: BLE001 - the reader is told, never left waiting for the console to give up.
             error = self.redact(f"{type(exc).__name__}: {exc}")[:1000]
             self.counts["errors"] += 1
@@ -762,7 +804,8 @@ class Runner:
         elif word == "/usage":
             answer = f"{self.name} (AI assistant) - usage\n" + "\n".join(self._usage_lines(user))
         else:
-            tools = [tool["name"] for tool in ai_tools.tool_definitions(self.settings, self.mcp_tools())]
+            offered, _asker, why_none = self.tools_of(user)
+            tools = [tool["name"] for tool in ai_tools.tool_definitions(self.settings, offered)]
             who = f"{self.name}, dbabrain's AI assistant"
             answer = "\n".join([
                 (f"{who} - write a question here; reply to an answer to continue it." if private
@@ -773,7 +816,7 @@ class Runner:
                 "/new - start a new conversation",
                 "/usage - what was used today and this month, against every limit",
                 "/help - this text",
-                f"Tools ({self.settings.tools_mode}): {', '.join(tools) or 'none'}.",
+                f"Tools ({self.settings.tools_mode}): {', '.join(tools) or 'none'}{f' - {why_none}' if why_none else '.'}",
                 "It only reads; it proposes commands, you run them.",
                 *self._usage_lines(user)])
         ids = self._queue(chat_id=base["chat_id"], text=answer, reply_to=base["message_id"], request_id=request_id)
@@ -783,9 +826,9 @@ class Runner:
 
     # ------------------------------------------------------------------ #
     def question(self, *, base: dict[str, Any], raw: dict[str, Any], user: A.AiUser, text: str,
-                 asker_level: Any = None, store_level: int | None = None) -> None:
-        """``asker_level`` is what the model is told of the asker; ``store_level`` the asker's level read-store is
-        judged by when it is not Telegram's (the report pages' box: the console's level, 2.6.0.2)."""
+                 asker_level: Any = None) -> None:
+        """``asker_level`` is what the model is told of the asker when it is not Telegram's. It opens no tool: what is
+        read for them is their MCP user's (:meth:`tools_of`, 2.7.0.75)."""
         s = self.settings
         now = self._now()
         fingerprint = A.question_fingerprint(user.telegram_user_id, text)
@@ -830,16 +873,17 @@ class Runner:
         from dbabrain.telegram.command_permissions import telegram_user_type
 
         operator = user.telegram_user_id == CLI_CHAT_ID
-        telegram_level = (None if operator or store_level is not None
-                          else telegram_user_type(self.data_dir / "telegram_users.json", user_id=user.telegram_user_id))
-        level: Any = (asker_level if asker_level is not None else telegram_level if not operator
-                      else "the node's operator, at its command line")
-        # read-store as an admin's (2.6.0.2): the operator at the command line, or an asker from store_admin_level up.
-        store_admin = operator or int(store_level if store_level is not None else telegram_level or 0) >= s.store_admin_level
+        level: Any = (asker_level if asker_level is not None else "the node's operator, at its command line" if operator
+                      else telegram_user_type(self.data_dir / "telegram_users.json", user_id=user.telegram_user_id))
+        offered, asker, why_none = self.tools_of(user)
+        tools_said = (f"run as the MCP user {asker.known_as}, whose rights decide what each reads - a refusal is an "
+                      "answer: say what was refused, and do not look for another way to it" if asker is not None
+                      else f"none for this asker - {why_none} When the question needs data of this node, say that it "
+                           "cannot be read for them" if why_none else "")
         blocks, notes = read_attachments(raw, s, download=self._download)
         context = self.redact(context_block(raw=raw, now=now, zone=self.zone, user_name=base["user_name"],
                                             user_id=user.telegram_user_id, user_level=level, node=self.node,
-                                            attachments=notes, reply_language=s.reply_language))
+                                            attachments=notes, reply_language=s.reply_language, tools=tools_said))
         blocks = [{**block, "text": self.redact(block["text"])} if block.get("type") == "text" else block
                   for block in blocks]
         question = {"role": "user", "content": [*blocks, {"type": "text", "text": f"{text}\n\n{context}"}]}
@@ -851,11 +895,10 @@ class Runner:
                                   reply_to=base["message_id"], request_id=request_id, message_type="running",
                                   note="started")
         tool_context = ai_tools.ToolContext(
-            settings=s, store_target=self.target, tool_root=self.tool_root,
-            commands_path=self.data_dir / "telegram_support_commands.json",
-            users_path=self.data_dir / "telegram_users.json", asker_user_id=user.telegram_user_id,
-            redact=self.redact, data_dir=self.data_dir, asker_is_operator=operator, store_admin=store_admin,
-            mcp=self.mcp_tools(), secrets=self.secrets)
+            settings=s, store_target=self.target, data_dir=self.data_dir, redact=self.redact, secrets=self.secrets,
+            # Every read-only tool of the node, not the offered ones alone: one named by the model that this person does
+            # not reach is refused by the decision and kept, as over MCP.
+            mcp=self.mcp_tools() if asker is not None else None, asker=asker)
 
         def record_call(turn: int, meta: dict[str, Any], response: dict[str, Any] | None, usage: A.Usage,
                         cost: float, known: bool, duration: int, error: str) -> int | None:
@@ -882,7 +925,7 @@ class Runner:
             return sent, output.is_error
 
         system = system_prompt(s, node=self.node)
-        tools = ai_tools.tool_definitions(s, self.mcp_tools())
+        tools = ai_tools.tool_definitions(s, offered)
         limits = ai_agent.Limits(
             max_tokens=decision.tokens, max_cost=decision.cost_cap, max_tool_calls=int(s.max_tool_calls_question),
             max_turns=s.turns_for_a_question, max_output_tokens_turn=int(s.max_output_tokens_turn),
@@ -899,8 +942,13 @@ class Runner:
                                     messages=result.added)
         self.store.touch_conversation(conversation_id)
 
-        answer = self.redact(self._answer_text(result))
         status = "error" if result.stopped == "error" else "done"
+        answer = self._answer_text(result)
+        why_none = asker.stopped if asker is not None else why_none
+        if why_none and status == "done":
+            # Said by the job and not left to the model: the person reads why, and what an administrator sets.
+            answer += f"\n\nNo {'more tools' if tool_context.ran else 'tool'} ran for this question: {why_none}"
+        answer = self.redact(answer)
         # Closed before the footer reads the month: a running row counts what it HOLDS, and the
         # footer must show what the question cost, not its held cap on top of it.
         self.store.set_request(
@@ -920,7 +968,8 @@ class Runner:
     def ask(self, text: str, *, asker: str, new_conversation: bool = False) -> dict[str, Any]:
         """One question typed at this node's command line (``telegram ai-ask``), answered through
         ``deliver``. The asker is whoever runs the node's CLI - they hold its passphrase already - so
-        no users[] row is needed; the system's limits and the question's own still hold. The same
+        no users[] row is needed; the system's limits and the question's own still hold. Its tools run as
+        ``local_user_id`` of ``mcp_tools.json``, as every MCP call made on the node (2.7.0.75). The same
         conversation continues within ``conversation_idle_seconds``, as a chat does."""
         text = self.redact(str(text or "").strip())
         if not text:
@@ -931,7 +980,7 @@ class Runner:
                 "telegram_message_id": None, "reply_to_message_id": None, "user_id": CLI_CHAT_ID,
                 "user_name": asker or CLI_CHAT_ID, "node_host": self.node["host"], "app_version": __version__,
                 "model": self.settings.model, "effort": self.settings.effort, "tools_mode": self.settings.tools_mode}
-        user = A.AiUser(telegram_user_id=CLI_CHAT_ID, name=asker or CLI_CHAT_ID, active=True,
+        user = A.AiUser(telegram_user_id=CLI_CHAT_ID, name=asker or CLI_CHAT_ID, active=True, mcp_user_id=None,
                         budget_usd_month=None, budget_usd_day=None, tokens_month=None, tokens_day=None,
                         requests_day=None)
         raw = {"chat": {"title": "the command line of this node (dbabrain telegram ai-ask) - not Telegram",
@@ -952,7 +1001,10 @@ class Runner:
         chosen: int | None = None
         replied = (raw.get("reply_to_message") or {}).get("message_id")
         if replied:
-            chosen = self.store.conversation_of_reply(chat_id=base["chat_id"], message_id=int(replied))
+            # The asker's own only (2.7.0.75): another's conversation holds what the tools read for them, and a reply to
+            # their answer would hand it to whoever replies. The answer replied to goes along as text - the chat saw it.
+            chosen = self.store.conversation_of_reply(chat_id=base["chat_id"], message_id=int(replied),
+                                                      user_id=user.telegram_user_id)
         if chosen is None:
             latest = self.store.latest_open_conversation(
                 chat_id=base["chat_id"], user_id=user.telegram_user_id,

@@ -106,10 +106,7 @@ def test_an_empty_result_clears_the_item_it_was_about(tmp_path):
                 message="SQL returned no rows.", collected_at="2026-08-01T07:00:00Z"),
     ])
 
-    severity = store.fetch_severity_by_server(days=7, as_of=AS_OF)
-
-    assert severity[SERVER]["worst"] == "OK"
-    assert severity[SERVER]["critical_codes"] == []
+    assert store.fetch_current_problems(days=7, judged_codes=[], as_of=AS_OF) == {}
 
 
 def test_a_still_blocked_database_stays_critical(tmp_path):
@@ -119,11 +116,8 @@ def test_a_still_blocked_database_stays_critical(tmp_path):
         _result(collected_at="2026-08-01T07:00:00Z"),
     ])
 
-    severity = store.fetch_severity_by_server(days=7, as_of=AS_OF)
-
-    assert severity[SERVER]["worst"] == "CRITICAL"
-    assert severity[SERVER]["critical_codes"] == ["LOCK_BLOCKING_SESSIONS"]
-    assert severity[SERVER]["critical_rows"] == 1     # one condition, not one per cycle
+    [row] = store.fetch_current_problems(days=7, judged_codes=[], as_of=AS_OF)[SERVER]     # one condition, not one per cycle
+    assert (row["metric_code"], row["status"]) == ("LOCK_BLOCKING_SESSIONS", "CRITICAL")
 
 
 def test_the_overlay_drops_items_the_latest_collection_did_not_produce():
@@ -327,7 +321,7 @@ AS_OF = "2026-08-01T07:40:00Z"
 def _fresh_row(code, *, attempt, success=None, status="OK", message="", collector="sql"):
     return {"metric_code": code, "db_type": "sqlserver", "collector_type": collector,
             "last_attempt": attempt, "last_success": success if success is not None else attempt,
-            "rows_in_window": 5, "status": status, "message": message}
+            "status": status, "message": message}
 
 
 def test_a_late_metric_is_late_even_when_another_metric_is_three_minutes_old():
@@ -429,12 +423,14 @@ def test_a_collector_failure_card_says_what_failed():
                      "'dbabrain'. (18456) (SQLDriverConnect)"),
     ])
 
-    assert "Login failed" in problems[0]["headline"] or "connect to" in problems[0]["headline"]
+    # One line for every check of the server that was not read (2.7.0.74): what failed is under it, by its error.
+    assert problems[0]["headline"] == "1 check could not be read"
+    assert "Login failed" in problems[0]["items"][0]["detail"] and "Login failed" in problems[0]["checks"][0]["detail"]
     assert "__collector__ · —" not in problems[0]["headline"]
 
 
 def test_a_collector_error_row_reaches_the_server_page(tmp_path):
-    """``fetch_server_series`` dropped ``metric_item IS NULL`` outright, which is exactly the row
+    """The store read dropped ``metric_item IS NULL`` outright, which is exactly the row
     that says a metric is currently failing. The page went on charting the values from before it
     broke and presented them as the present."""
     store = _store(tmp_path, [
@@ -445,9 +441,9 @@ def test_a_collector_error_row_reaches_the_server_page(tmp_path):
                 collected_at="2026-08-01T07:00:00Z"),
     ])
 
-    rows = store.fetch_server_series(server_id=SERVER, days=7, as_of=AS_OF)
+    fleet = store.fetch_fleet_series(days=7, as_of=AS_OF, summary_only_codes=(), message_codes=())
 
-    items = {(row["metric_code"], row["metric_item"]) for row in rows}
+    items = {(series["metric_code"], series["metric_item"]) for series in fleet[SERVER]}
     assert ("QUERY_LONG_RUNNING", health_model.COLLECTOR_ITEM) in items
 
 
@@ -455,7 +451,7 @@ def test_a_collector_failure_survives_the_minimum_sample_rule(tmp_path):
     """A failure row is not a series and never will be, so the "needs 3 samples to be charted"
     rule must not drop it. A daily metric that fails twice would otherwise vanish, and its health
     area go back to reading "not collected" instead of naming the credential that broke it."""
-    from dbabrain.reports.server_report import build_areas, load_server_series
+    from dbabrain.reports.server_report import build_areas, load_fleet_series, load_server_series
 
     store = _store(tmp_path, [
         _result(metric_code="SECURITY_FAILED_LOGINS", metric_item=None, metric_value=None,
@@ -463,7 +459,7 @@ def test_a_collector_failure_survives_the_minimum_sample_rule(tmp_path):
                 message="sqlserver connect to 192.0.2.115:1433 failed: Login failed.",
                 collected_at="2026-07-31T18:05:00Z"),
     ])
-    series, _omitted = load_server_series(store.sqlite_path, server_id=SERVER, days=7, as_of=AS_OF)
+    series, _omitted = load_server_series(load_fleet_series(store.sqlite_path, days=7, as_of=AS_OF).get(SERVER, []), days=7)
 
     assert [entry["item"] for entry in series] == [health_model.COLLECTOR_ITEM]
     security = {area["key"]: area for area in build_areas(series)}["security"]
@@ -474,14 +470,14 @@ def test_a_collector_failure_survives_the_minimum_sample_rule(tmp_path):
 def test_an_empty_result_ok_row_is_not_charted_as_a_collector_error(tmp_path):
     """"SQL returned no rows" is the condition clearing, not a failure. It clears its items
     through the snapshot rule and must not also appear as a series of its own."""
-    from dbabrain.reports.server_report import load_server_series
+    from dbabrain.reports.server_report import load_fleet_series, load_server_series
 
     store = _store(tmp_path, [
         _result(metric_item=None, metric_value=None, status="OK",
                 message="SQL returned no rows.", collected_at="2026-08-01T07:00:00Z"),
     ])
 
-    series, omitted = load_server_series(store.sqlite_path, server_id=SERVER, days=7, as_of=AS_OF)
+    series, omitted = load_server_series(load_fleet_series(store.sqlite_path, days=7, as_of=AS_OF).get(SERVER, []), days=7)
 
     assert series == []
     assert omitted == []
@@ -495,7 +491,7 @@ def test_a_collector_failure_that_has_since_recovered_is_not_current(tmp_path):
     cleared failure was the newest thing the metric had, so 192.0.2.250 reported four-hour-old
     auth failures as present long after the metric had recovered.
     """
-    from dbabrain.reports.server_report import load_server_series
+    from dbabrain.reports.server_report import load_fleet_series, load_server_series
 
     store = _store(tmp_path, [
         _result(metric_code="LOCK_TRANSACTION_HOLDERS", metric_item=None, metric_value=None,
@@ -507,7 +503,7 @@ def test_a_collector_failure_that_has_since_recovered_is_not_current(tmp_path):
                 collected_at="2026-08-01T07:09:00Z"),
     ])
 
-    series, _omitted = load_server_series(store.sqlite_path, server_id=SERVER, days=7, as_of=AS_OF)
+    series, _omitted = load_server_series(load_fleet_series(store.sqlite_path, days=7, as_of=AS_OF).get(SERVER, []), days=7)
 
     assert series == []
 
@@ -535,16 +531,15 @@ def test_a_current_critical_becomes_a_critical_card_not_an_info_paragraph():
     assert cards[0]["action"]
 
 
-def test_a_report_judged_latency_finding_reaches_the_fleet_page():
-    """PERFORMANCE_IO_LATENCY returns OK on every branch of its SQL, so the fleet page — which
-    trusted the collector's status — never saw the 95.46 ms condition its own server page showed."""
+def test_a_report_judged_finding_reaches_the_fleet_page():
+    """PAGE_LIFE_EXPECTANCY returns OK on every branch of its SQL, so a fleet page that trusted the
+    collector's status never saw the condition its own server page showed. (Disk latency was the case this
+    was found on; since 2.7.0.39 its interval metrics carry the grade themselves.)"""
     problems = build_metric_problems([
-        _row("PERFORMANCE_IO_LATENCY", r"E:\SALESDB.mdf", "95.46", status="OK", unit="ms"),
+        _row("PAGE_LIFE_EXPECTANCY", "page_life_expectancy", "95", status="OK", unit="seconds"),
     ])
 
     assert [group["severity"] for group in problems] == ["CRITICAL"]
-    assert _metric_problem_cards([{"role": "ACMESQL01", "ip": "192.0.2.115",
-                                   "problems": problems}])[0]["sev"] == "crit"
 
 
 def test_monitoring_gaps_get_their_own_cards():

@@ -58,10 +58,20 @@ def test_every_object_has_its_own_id():
 
 
 def test_no_two_objects_describe_exactly_the_same_fields():
-    """Two entries with one field set are one concept under two names - the thing this file ends."""
+    """Two entries with one field set are one concept under two names - the thing this file ends. A field is its name
+    and what it holds (its kind, the object it is, the values it allows, whether it must be stated): each MCP tool operation's own request and
+    answer (2.7.0.27) carry the same names - the operation chosen, its data - and differ in what they hold."""
+    def field(item):
+        constraint = item.get("constraint") or {}
+        return (item["field"], bool(item.get("required")), constraint.get("kind"), constraint.get("object"), constraint.get("item_object"),
+                tuple(constraint.get("enum") or ()))
+
     by_fields = collections.defaultdict(list)
     for entry in REFERENCE:
-        by_fields[frozenset(f["field"] for f in entry.get("fields") or [])].append(entry["object"])
+        # A key that only documents a request file is taken by one of two entries and not by the other (2.7.0.38):
+        # build-showcase's own file carries `notes`, an MCP call has nothing to document.
+        documented = {("document key", key) for key in entry.get("document_keys") or []}
+        by_fields[frozenset({field(f) for f in entry.get("fields") or []} | documented)].append(entry["object"])
     twins = [names for names in by_fields.values() if len(names) > 1]
     assert not twins, twins
 

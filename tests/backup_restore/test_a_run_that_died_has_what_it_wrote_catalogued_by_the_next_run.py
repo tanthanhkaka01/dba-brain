@@ -209,7 +209,12 @@ def test_a_file_still_settling_is_left_for_a_later_run(world):
     on_disk[LOG.backup_dir] = [_file(LOG.backup_dir, "SALES_BK/LOG/SALES_BK_LOG_20261215_055500Z.trn",
                                      "2026-12-15T05:58:00Z")]
     answer = _adopt(world, LOG, entry_jobs=[LOG], started_at="2026-12-15T06:00:00Z")
-    assert answer["adopted"][0]["files"] == 0
+    # Until 2.7.0.17 the dead run was recorded here as "nothing it wrote was found" - read once, never again: the
+    # file it said it left for a later run was lost to every later run.
+    assert answer["adopted"] == [] and "1 file(s) of its window written less than" in answer["waiting"][0]
+    later = _adopt(world, LOG, entry_jobs=[LOG], started_at="2026-12-15T06:15:00Z",
+                   now=datetime(2026, 12, 15, 6, 15, tzinfo=timezone.utc))
+    assert later["adopted"][0]["files"] == 1
 
 
 def test_a_run_that_reported_and_a_dead_run_past_the_retention_are_never_read(world):
@@ -334,6 +339,32 @@ def test_a_dead_archivelog_runs_pieces_are_catalogued_with_their_scns_and_thread
     rows = _rows(catalog, answer["adopted"][0]["backup_run_id"])
     assert sorted((r["file_type"], r["chain_base"], r["database_name"]) for r in rows) == [
         ("ARCHIVELOG", "1", "PRIDB"), ("ARCHIVELOG", "2", "PRIDB")]
+
+
+def test_rman_pieces_a_run_wrote_seconds_before_it_died_are_catalogued_by_a_later_run_not_lost(world):
+    """RAC01's archivelog run 26064, 2026-12-17 (ORD 531, 2.7.0.17): RMAN wrote thread 2 seq 122 and thread 1 seq 162
+    at 03:47:16Z, the container died at 03:48, and the next run began at 03:52 - inside the entry's 600 s settle. It
+    recorded "nothing it wrote was found"; RMAN counts the logs backed up, so ``NOT BACKED UP 1 TIMES`` never took
+    them again, and the catalog kept a hole from 03:33 to 03:47 for good."""
+    store, catalog, on_disk = world
+    dead = _run_row(store, ORA_ARCH, "TIMEOUT", "2026-12-17T03:47:05Z", "2026-12-17T03:48:07Z")
+    _run_row(store, ORA_ARCH, "DONE", "2026-12-17T03:52:09Z", "2026-12-17T04:05:48Z")
+    on_disk[ORA_FOLDER] = [_file(ORA_FOLDER, f"arch_PRIDB_20261217_{t}.bkp", moment, sep="/")
+                           for t, moment in (("t2", "2026-12-17T03:47:16Z"), ("t1", "2026-12-17T03:47:17Z"))]
+
+    first = _adopt(world, ORA_ARCH, entry_jobs=[ORA_ARCH], sharing=[ORA_DB], run_sql=_rman,
+                   started_at="2026-12-17T03:52:09Z", now=datetime(2026, 12, 17, 3, 52, 9, tzinfo=timezone.utc))
+    assert first["adopted"] == [] and f"job run {dead}: 2 file(s)" in first["waiting"][0]
+    assert dead not in catalog.job_runs_catalogued([dead]), "left uncatalogued, so a later run reads it"
+
+    later = _adopt(world, ORA_ARCH, entry_jobs=[ORA_ARCH], sharing=[ORA_DB], run_sql=_rman,
+                   started_at="2026-12-17T04:06:42Z", now=datetime(2026, 12, 17, 4, 6, 42, tzinfo=timezone.utc))
+    adopted = later["adopted"][0]
+    assert adopted["job_run_id"] == dead and adopted["files"] == 2
+    rows = _rows(catalog, adopted["backup_run_id"])
+    assert sorted((r["chain_base"], r["offload_state"]) for r in rows) == [("1", None), ("2", None)]
+    assert _adopt(world, ORA_ARCH, entry_jobs=[ORA_ARCH], run_sql=_rman, started_at="2026-12-17T04:21:25Z",
+                  now=datetime(2026, 12, 17, 4, 21, 25, tzinfo=timezone.utc))["dead"] == 0
 
 
 def test_two_entries_dead_in_one_window_give_neither_the_type_both_write(world):

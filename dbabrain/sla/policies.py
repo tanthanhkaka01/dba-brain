@@ -146,6 +146,7 @@ def parse_sla_policy(raw: dict[str, Any]) -> SlaPolicy:
     objective_from_tier = sla_tiers.parse_switch(
         raw, sla_tiers.TIERED_FIELD, policy_id=policy_id,
         required=sla_tiers.needs_tier_switch(policy_model, aggregation))
+    report_only = sla_tiers.parse_switch(raw, "report_only", policy_id=policy_id, required=False)
     unreachable_is_down = sla_tiers.parse_switch(
         raw, sla_tiers.UNREACHABLE_FIELD, policy_id=policy_id,
         required=sli_source == "metric_results" and sla_tiers.needs_down_rule(policy_model, aggregation))
@@ -187,6 +188,8 @@ def parse_sla_policy(raw: dict[str, Any]) -> SlaPolicy:
         calendar_month_report=calendar_month_report,
         database_scope=database_scope,
         objective_from_tier=objective_from_tier,
+        report_only=report_only,
+        not_applicable_values=_parse_string_tuple(raw.get("not_applicable_values")),
         unreachable_is_down=unreachable_is_down,
         sli_source=sli_source,
         sql_codes=sql_codes,

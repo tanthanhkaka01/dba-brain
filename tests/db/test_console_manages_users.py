@@ -68,6 +68,10 @@ def console(tmp_path: Path, _template) -> WebApp:
                   settings=WebSettings())
 
 
+#: The sign-in form's token as its page gives one, and the cookie that comes with it (2.7.0.79).
+LOGIN_TOKEN = "a-token-as-the-sign-in-page-gives-one-000"
+
+
 def _post(path: str, fields: dict[str, str], cookie: str) -> Request:
     return Request(method="POST", path=path, body=urlencode(fields).encode("utf-8"),
                    headers={"content-type": "application/x-www-form-urlencoded", "cookie": cookie},
@@ -81,8 +85,9 @@ def _get(path: str, cookie: str = "") -> Request:
 def sign_in(console: WebApp, username: str) -> str:
     response = console.handle(Request(
         method="POST", path="/dbabrain/login",
-        body=urlencode({"username": username, "password": PASSWORD}).encode("utf-8"),
-        headers={"content-type": "application/x-www-form-urlencoded"}, client_ip="10.0.0.5"))
+        body=urlencode({"csrf": LOGIN_TOKEN, "username": username, "password": PASSWORD}).encode("utf-8"),
+        headers={"content-type": "application/x-www-form-urlencoded", "cookie": f"dbabrain_session_login={LOGIN_TOKEN}"},
+        client_ip="10.0.0.5"))
     assert response.status == 303
     return next(v for n, v in response.headers if n == "Set-Cookie").split(";")[0]
 
@@ -208,9 +213,9 @@ def test_the_sign_in_page_follows_the_common_card_layout_and_says_one_thing_for_
     page = console.handle(_get("/dbabrain/login")).body.decode("utf-8")
     assert 'class="auth-card login"' in page and ">Show</button>" in page
     wrong_user = console.handle(Request(
-        method="POST", path="/dbabrain/login", body=urlencode({"username": "nobody", "password": "x"}).encode(),
-        headers={"content-type": "application/x-www-form-urlencoded"}, client_ip="10.0.0.9")).body.decode()
+        method="POST", path="/dbabrain/login", body=urlencode({"csrf": LOGIN_TOKEN, "username": "nobody", "password": "x"}).encode(),
+        headers={"content-type": "application/x-www-form-urlencoded", "cookie": f"dbabrain_session_login={LOGIN_TOKEN}"}, client_ip="10.0.0.9")).body.decode()
     wrong_password = console.handle(Request(
-        method="POST", path="/dbabrain/login", body=urlencode({"username": "viewer", "password": "x"}).encode(),
-        headers={"content-type": "application/x-www-form-urlencoded"}, client_ip="10.0.0.9")).body.decode()
+        method="POST", path="/dbabrain/login", body=urlencode({"csrf": LOGIN_TOKEN, "username": "viewer", "password": "x"}).encode(),
+        headers={"content-type": "application/x-www-form-urlencoded", "cookie": f"dbabrain_session_login={LOGIN_TOKEN}"}, client_ip="10.0.0.9")).body.decode()
     assert "Wrong username or password." in wrong_user and "Wrong username or password." in wrong_password

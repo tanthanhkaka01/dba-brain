@@ -519,15 +519,16 @@ class AiAssistStore:
                 (str(chat_id), str(user_id), updated_since)).fetchone()
         return dict(row) if row is not None else None
 
-    def conversation_of_reply(self, *, chat_id: str, message_id: int) -> int | None:
-        """The conversation whose answer this Telegram message is - a reply to it continues it."""
+    def conversation_of_reply(self, *, chat_id: str, message_id: int, user_id: str) -> int | None:
+        """The conversation of ``user_id``'s whose answer this Telegram message is - their reply to it continues it.
+        None for an answer given to somebody else: what the tools read for them is in it (2.7.0.75)."""
         self.initialize()
         with self.connect() as conn:
             row = conn.execute(
                 "SELECT r.ai_conversation_id FROM telegram_send_messages s JOIN ai_requests r "
                 "ON s.source_type = 'ai_requests' AND s.source_id = CAST(r.ai_request_id AS TEXT) "
-                "WHERE s.tlgchat_id = ? AND s.message_id = ? AND r.ai_conversation_id IS NOT NULL",
-                (str(chat_id), int(message_id))).fetchone()
+                "WHERE s.tlgchat_id = ? AND s.message_id = ? AND r.user_id = ? AND r.ai_conversation_id IS NOT NULL",
+                (str(chat_id), int(message_id), str(user_id))).fetchone()
         return int(row["ai_conversation_id"]) if row is not None else None
 
     def conversation(self, ai_conversation_id: int) -> dict[str, Any] | None:

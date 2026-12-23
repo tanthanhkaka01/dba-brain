@@ -30,15 +30,21 @@ from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["ACTION_KEYS", "LABEL_KEY", "PAGE_TEXTS", "pick", "state_metric_texts", "state_page_texts"]
+__all__ = ["ACTION_KEYS", "LABEL_KEY", "PAGE_TEXTS", "SUMMARY_KEY", "pick", "state_metric_texts", "state_page_texts"]
 
 #: The keys of a metric's ``report_policy`` that hold its *What to do* sentences - stated together:
 #: a metric that states any of them is the node's own wording, and gets none of the shipped ones.
 ACTION_KEYS = ("action", "action_by_platform", "action_by_db_type")
 #: The key of a metric's ``report_policy`` that holds what a page calls it.
 LABEL_KEY = "label"
+#: The key of a metric's ``report_policy`` that names its rows which only sum up the others (2.7.0.74): what a page needs
+#: to count a finding once. No text, but stated the same way: a node's file that says nothing of it gets the shipped names.
+SUMMARY_KEY = "summary_items"
 #: The key of ``reports_config.json`` that holds the pages' own texts.
 PAGE_TEXTS = "page_texts"
+#: Entries no page reads any more, taken out of a node's file. ``log_rpo_violated`` (2.7.0.46): raised on a late log and
+#: listing whatever else was wrong; ``backup_policy_violated`` is every server the policy calls CRITICAL.
+RETIRED_ENTRIES = {"fleet_cards": ("log_rpo_violated",)}
 
 
 def pick(entry: Any, field: str, *, db_type: str = "", platform: str = "") -> str:
@@ -62,10 +68,10 @@ def _metrics(document: Any) -> list[dict[str, Any]]:
 
 
 def state_metric_texts(document: dict[str, Any], shipped: dict[str, Any]) -> list[dict[str, str]]:
-    """Write the shipped sentences and label into every metric of ``document`` that states none.
+    """Write the shipped sentences, label and summary items into every metric of ``document`` that states none.
 
     The sentences go together (a metric stating any of :data:`ACTION_KEYS` keeps its own and gets
-    none); the label on its own. One change per metric and kind written. A metric the shipped
+    none); the label and the summary items each on its own - an empty list of them is an answer, and stays. One change per metric and kind written. A metric the shipped
     catalogue does not know, or has no text for, is left.
     """
     stated = {str(item.get("metric_code") or ""): item["report_policy"]
@@ -86,13 +92,27 @@ def state_metric_texts(document: dict[str, Any], shipped: dict[str, Any]) -> lis
             metric.setdefault("report_policy", {})[LABEL_KEY] = theirs[LABEL_KEY]
             changes.append({"where": f"metrics[{code}]", "field": "report_policy.label",
                             "value": f"the shipped label: {theirs[LABEL_KEY]}"})
+        if SUMMARY_KEY in theirs and SUMMARY_KEY not in (metric.get("report_policy") or {}):
+            metric.setdefault("report_policy", {})[SUMMARY_KEY] = list(theirs[SUMMARY_KEY])
+            changes.append({"where": f"metrics[{code}]", "field": "report_policy.summary_items",
+                            "value": "the shipped rows that sum up the others: " + ", ".join(theirs[SUMMARY_KEY])})
     return changes
+
+
+def state_quiet_restarts(document: dict[str, Any], shipped: dict[str, Any]) -> list[dict[str, str]]:
+    """``restart_notice_quiet_environments`` at the shipped value in a node's file that leads its pages with the restarts and
+    does not say whose are no news (2.7.0.53). An empty list is an answer, and stays."""
+    name = "restart_notice_quiet_environments"
+    if not isinstance(document, dict) or not document.get("restart_notice_hours") or name in document or not (shipped or {}).get(name):
+        return []
+    document[name] = list(shipped[name])
+    return [{"where": "reports_config.json", "field": name, "value": f"{shipped[name]} (the shipped value)"}]
 
 
 def state_page_texts(document: dict[str, Any], shipped: dict[str, Any]) -> list[dict[str, str]]:
     """Write into ``document``'s ``page_texts`` every entry of the shipped one it does not state -
     whole entries (one area, one card): an entry the node states, in whatever part, is the node's.
-    One change per entry written."""
+    One change per entry written, and per entry no page reads any more, taken out (:data:`RETIRED_ENTRIES`)."""
     theirs = shipped.get(PAGE_TEXTS) if isinstance(shipped, dict) else None
     if not isinstance(theirs, dict) or not isinstance(document, dict):
         return []
@@ -100,6 +120,11 @@ def state_page_texts(document: dict[str, Any], shipped: dict[str, Any]) -> list[
     if mine is not None and not isinstance(mine, dict):
         return []                                      # not a shape this step writes into
     changes: list[dict[str, str]] = []
+    for section, retired in RETIRED_ENTRIES.items():
+        for key in retired:
+            if isinstance((mine or {}).get(section), dict) and mine[section].pop(key, None) is not None:
+                changes.append({"where": f"{PAGE_TEXTS}.{section}[{key}]", "field": "(the entry)",
+                                "value": "removed - no page reads it"})
     for section, entries in theirs.items():
         if not isinstance(entries, dict):
             continue

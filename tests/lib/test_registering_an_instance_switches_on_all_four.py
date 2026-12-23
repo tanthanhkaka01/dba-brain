@@ -1,9 +1,10 @@
 """One registration turns on four mechanisms, and nothing asserted it.
 
-`instance-add` writes an inventory record with `active: true` and **no** `metrics` / `reports` /
-`alerts` block at all. Four things then read that record — server metrics, the inventory report,
+`instance-add` writes an inventory record with `active: true` and **no** `metrics` / `reports`
+block at all. Four things then read that record — server metrics, the inventory report,
 the index report and SLA — through a cascade where each flag defaults to the one before it:
-`active` → `metrics` → `reports` → `alerts`. So a plain registration is collected *and* reported,
+`active` → `metrics` → `reports` (an `alerts` flag ended it until 2026-12-21, ORD 552:
+`report_policy.disabled_metric_codes` is the one switch for a machine's alerts now). So a plain registration is collected *and* reported,
 which is what makes "add an instance and it appears" true without asking the operator to learn a
 second switch.
 
@@ -22,29 +23,29 @@ from conftest import machine
 from dbabrain.common import instance_admin
 from dbabrain.lib.data_sources.metric_targets import load_config_metric_targets
 from dbabrain.lib.inventory_render import adopt_new_servers, reportable_servers, seed_inventory
-from dbabrain.lib.target_flags import is_alerts_enabled, is_metrics_enabled, is_reports_enabled
+from dbabrain.lib.target_flags import is_metrics_enabled, is_reports_enabled
 
 
 def test_a_registration_writes_one_flag_and_not_four(tmp_path):
-    """The record carries `active: true` and says nothing about metrics, reports or alerts. Four
-    blocks written at registration time would be four places to keep in step, and the cascade
-    exists so there is one."""
+    """The record carries `active: true` and says nothing about metrics, reports or alerts. Blocks
+    written at registration time would be places to keep in step, and the cascade exists so there
+    is one; no `report_policy` either, so nothing of the machine is kept out of the alerts."""
     instance_admin.add_instance(machine({"server_id": "ACME-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "ACME", "environment": "prod"}),
                                 data_dir=tmp_path)
 
     record = _record(tmp_path)
     assert record["active"] is True and "enabled" not in record
     assert "metrics" not in record and "reports" not in record and "alerts" not in record
+    assert "report_policy" not in record
 
 
-def test_all_four_read_true_from_that_one_flag(tmp_path):
+def test_the_flags_read_true_from_that_one_flag(tmp_path):
     instance_admin.add_instance(machine({"server_id": "ACME-1", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "ACME", "environment": "prod"}),
                                 data_dir=tmp_path)
 
     record = _record(tmp_path)
     assert is_metrics_enabled(record) is True
     assert is_reports_enabled(record) is True
-    assert is_alerts_enabled(record) is True
 
 
 def test_a_new_registration_is_collected_from(tmp_path):
@@ -91,7 +92,6 @@ def test_reports_off_keeps_a_target_collected_and_off_the_page():
 
     assert is_metrics_enabled(record) is True
     assert is_reports_enabled(record) is False
-    assert is_alerts_enabled(record) is False      # the cascade carries it on, it does not stop
     assert reportable_servers([{"server_id": "ACME-1", "databases": [record]}]) == []
 
 
@@ -100,7 +100,6 @@ def test_the_instance_switched_off_stops_everything():
 
     assert is_metrics_enabled(record) is False
     assert is_reports_enabled(record) is False
-    assert is_alerts_enabled(record) is False
 
 
 # ---------------------------------------------------------------------------

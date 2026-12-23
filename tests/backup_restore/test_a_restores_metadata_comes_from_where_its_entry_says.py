@@ -209,6 +209,23 @@ def test_a_restore_from_a_server_reads_its_folder(tmp_path, monkeypatch):
     opened.close()
 
 
+@pytest.mark.parametrize("listed", ["/bundles/SRV-01/../../data/mcp_tools.json", "/bundles/SRV-01/server/../../../x.py",
+                                    "/bundles/SRV-012/server/logins.sql", "/etc/passwd", "/bundles/SRV-01\\..\\..\\x.py"])
+def test_a_host_that_lists_a_file_outside_its_folder_writes_nothing_here(tmp_path, monkeypatch, listed):
+    """The listing is the host's word, and where each file landed on the node was read off it: a host answering ``..``
+    wrote over the node's own code or configuration (the review of 2026-12-22, R-06)."""
+    asked = []
+
+    def run(command, request, **_k):
+        asked.append(command)
+        return {"files": [{"path": listed, "type": "file"}]} if command == "list-files" else pytest.fail("a file was fetched")
+
+    monkeypatch.setattr(B.common_cli, "run", run)
+    with pytest.raises(B.BundleError, match="outside that folder"):
+        B._pull_folder({"host": "x"}, "/bundles/SRV-01", into=tmp_path / "into", timeout=600)
+    assert asked == ["list-files"] and [p for p in tmp_path.rglob("*") if p.is_file()] == []
+
+
 def test_a_server_held_bundle_states_how_long_listing_its_folder_may_take(monkeypatch):
     """1.518 phase 4: the folder's listing takes the entry's server_metadata.listing_timeout_seconds - a plan
     without one is refused by name before the server is asked; 600 was written in the code."""

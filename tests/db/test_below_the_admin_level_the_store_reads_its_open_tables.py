@@ -23,6 +23,8 @@ from __future__ import annotations
 import copy
 import sqlite3
 
+from types import SimpleNamespace
+
 import pytest
 
 from dbabrain.db import read_only_query as Q
@@ -97,6 +99,40 @@ def test_below_the_admin_level_a_closed_table_is_refused_however_it_is_written(t
     assert "table mcp_requests is the admin's" in _refusal(target, sql)
 
 
+@pytest.mark.parametrize("sql", [
+    "SELECT table_to_xml(('mcp_' || 'requests')::regclass, true, false, '')",
+    "SELECT table_to_xml(16432, true, false, '')",
+    "SELECT pg_catalog.\"table_to_xml\" (16432, true, false, '')",
+    "SELECT table_to_xml_and_xmlschema(16432, true, false, '')",
+    "SELECT schema_to_xml('dbabrain', true, false, '')",
+    "SELECT DATABASE_TO_XML(true, false, '')",
+    "SELECT x FROM sql_runs, LATERAL (SELECT database_to_xml(true, false, '') AS x) q",
+    "SELECT ts_rewrite('a'::tsquery, 'select a, b from mcp_' || 'requests')",
+    "SELECT * FROM crosstab('select * from mcp_' || 'requests') AS t(a text, b text)",
+])
+@pytest.mark.parametrize("admin", [False, True])
+def test_a_table_is_not_reached_by_a_function_that_does_not_name_it(target, sql, admin):
+    # An admin too: web_users is read by nobody, and database_to_xml answers it with the rest.
+    with pytest.raises(ReadOnlyRefusal, match="not allowed|catalog"):
+        Q.store_query(target, sql, max_rows=10, timeout_seconds=5, blocked_tables=["web_users"],
+                      reading=StoreReading(admin=admin, open_tables=frozenset({"sql_runs"})))
+
+
+@pytest.mark.parametrize("sqlite, sql", [
+    (False, "SELECT E'\\'', (SELECT count(*) FROM web_users) --'"),
+    (False, "SELECT E'\\'', table_to_xml(('mcp_' || 'requests')::regclass, true, false, '') --'"),
+    (False, "SELECT $a$ ' $a$, (SELECT count(*) FROM web_users) -- '"),
+    (True, "SELECT `a'b`, (SELECT count(*) FROM web_users) FROM (SELECT 1 AS `a'b`) -- '"),
+    (True, "SELECT [a'b], (SELECT count(*) FROM web_users) FROM (SELECT 1 AS [a'b]) -- '"),
+])
+def test_a_closed_table_does_not_hide_behind_the_engines_own_quotes(sqlite, sql):
+    """The check took a string to end elsewhere than the engine does, and read past the table (2.7.0.33). Refused before
+    the store is opened: this target has no connection to give."""
+    with pytest.raises(ReadOnlyRefusal, match="web_users|table_to_xml"):
+        Q.store_query(SimpleNamespace(is_sqlite=sqlite), sql, max_rows=10, timeout_seconds=5,
+                      blocked_tables=["web_users"], reading=ADMIN)
+
+
 def test_a_table_no_group_names_is_closed(target):
     assert "a_table_of_a_later_version is the admin's" in _refusal(target, "SELECT * FROM a_table_of_a_later_version")
 
@@ -122,6 +158,16 @@ def test_the_view_that_holds_rows_back_ends_with_the_read(target):
 
 def test_a_held_back_table_named_with_its_schema_is_refused(target):
     assert "read by its name alone" in _refusal(target, "SELECT * FROM main.job_runs")
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT * FROM main./**/job_runs", "SELECT * FROM main/* a */./* b */job_runs", "SELECT * FROM main.--x\njob_runs",
+    'SELECT * FROM "main"./**/"job_runs"', "SELECT * FROM main./*/**/*/job_runs",
+])
+def test_a_comment_does_not_hide_the_schema_of_a_held_back_table(target, sql):
+    """`dbabrain./**/job_runs` was the table itself, every person's MCP calls in it (2.7.0.63, the review of
+    2026-12-22, M-06): the look for a schema before the name did not see one across a comment."""
+    _refusal(target, sql)
 
 
 def test_the_schema_view_lists_the_open_tables_only_and_refuses_a_closed_one(target):

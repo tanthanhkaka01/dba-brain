@@ -84,7 +84,7 @@
                     {
                         "job": "log",
                         "active": true,
-                        "script": "assets/backup/sqlserver/mssql_backup_log.sh",
+                        "script": "assets/backup/sqlserver/mssql_backup_database.sh",
                         "level": "log",
                         "_note": "A separate job because the log backup is what sets the recovery point objective. Every fifteen minutes, all day - if this schedule and backup_policy.json disagree, the report is right and one of them is wrong.",
                         "time_window": {

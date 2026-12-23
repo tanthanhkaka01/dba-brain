@@ -28,6 +28,8 @@ Installed from PyPI by pip; in the image, in `/opt/venv`. The extra that brings 
 | Library | License |
 | --- | --- |
 | cryptography | Apache-2.0 OR BSD-3-Clause |
+| PyNaCl (with libsodium, ISC) | Apache-2.0 |
+| base58 | MIT |
 | pyrage | MIT |
 | PyYAML | MIT |
 | tzdata | Apache-2.0 |
@@ -38,7 +40,7 @@ Installed from PyPI by pip; in the image, in `/opt/venv`. The extra that brings 
 | pg8000 [postgres], scramp, asn1crypto, python-dateutil, six | BSD-3-Clause, MIT-0, MIT, Apache-2.0 / BSD-3-Clause, MIT |
 | PyMySQL [mysql] | MIT |
 | paramiko [ssh] | **LGPL-2.1** - see below |
-| bcrypt, PyNaCl (with libsodium, ISC), invoke [ssh] | Apache-2.0, Apache-2.0, BSD-2-Clause |
+| bcrypt, invoke [ssh] | Apache-2.0, BSD-2-Clause |
 | pypsrp, pyspnego [winrm] | MIT |
 | requests, urllib3, idna, charset-normalizer [winrm] | Apache-2.0, MIT, BSD-3-Clause, MIT |
 | certifi [winrm] | **MPL-2.0** - unmodified; its source is the PyPI distribution |

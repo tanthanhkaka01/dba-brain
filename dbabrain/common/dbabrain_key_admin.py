@@ -53,7 +53,10 @@ from dbabrain.lib import secret_text as _secret_text
 LINK_SECONDS = 600
 #: What a node does with no dbabrain key (the daemon skips the rest, said once): key-status says it
 #: beside "none", so a reader who skips the key knows the monitoring still runs (1.5.0, 1.456).
-RUNS_WITHOUT_A_KEY = "metrics, SLA checks, SQL tasks and the MCP tools that only read"
+#: 2.7.0.30: the MCP tools that only read left the list - a local call runs as mcp_tools.json's local_user_id, null as
+#: shipped (every local call refused), and the key has nothing to do with it; the metric alerts are reports and wait for
+#: the certificate (jobs.key_gate).
+RUNS_WITHOUT_A_KEY = "metrics, SLA checks, SQL tasks and the web console"
 
 
 def _http(method: str, url: str, *, body: dict[str, Any] | None = None,

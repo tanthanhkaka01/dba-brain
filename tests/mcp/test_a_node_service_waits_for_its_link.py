@@ -50,9 +50,10 @@ def _token(value: str) -> dict[str, str]:
 
 @pytest.fixture(autouse=True)
 def _a_server_record_that_holds(monkeypatch):
-    """The address half is the connect test's; here every node holds a record that holds - and asking for it reads
+    """The address half - and whose service it is (2.7.0.67) - is another test's; here every node holds a record that holds - and asking for it reads
     nothing of the sequence above."""
     monkeypatch.setattr(relay, "server_why", lambda _node, **_k: "")
+    monkeypatch.setattr(relay, "service_why", lambda _node, **_k: "")
 
 
 def _connect(node, **kwargs):

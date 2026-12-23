@@ -169,7 +169,7 @@ def test_the_planner_refuses_the_newest_with_a_sequence_missing_naming_the_threa
 
 
 def _page_row(name, c, at, kind="ARCHIVELOG"):
-    return {"file_type": kind, "file_name": name, "ended_at": at, "verdict": "ok", "offload_state": "verified",
+    return {**dict.fromkeys(coords.COLUMNS), "file_type": kind, "file_name": name, "ended_at": at, "verdict": "ok", "offload_state": "verified",
             **{f"chain_{key}": str(value) for key, value in (("first", c.first), ("last", c.last),
                                                             ("checkpoint", c.checkpoint), ("base", c.base),
                                                             ("timeline", c.timeline), ("sequence_first", c.seq_first),

@@ -44,7 +44,6 @@
     "tool_result_max_chars": 30000,
     "tool_kept_output_chars": 200000,
     "mcp_read_tools_enabled": true,
-    "store_admin_level": 100,
     "web_min_level": 90,
     "web_answer_wait_seconds": 300,
     "web_user_budget_usd_month": 5.0,
@@ -81,5 +80,6 @@
             "long_output": 2.5
         }
     ],
-    "users": []
+    "users": [],
+    "web_users": []
 }

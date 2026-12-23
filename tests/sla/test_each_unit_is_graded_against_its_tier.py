@@ -12,12 +12,13 @@ turns tier grading on is written `false` into a node's own policies.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from dbabrain.common import config_upgrade
-from dbabrain.db.backup_restore_history import BackupRestoreHistory
+from dbabrain.db import DbaBrainStore, restore_drill
 from dbabrain.lib import sla_tiers
 from dbabrain.metrics.models import MetricResult
 from dbabrain.metrics.storage import MetricStore
@@ -150,24 +151,24 @@ def _restore_drill_policy() -> SlaPolicy:
 
 
 def _drill_rows(monkeypatch, rows: list[dict]) -> None:
-    """The two drill readers, answered from a list: the tier rule is under test, not the catalog's joins."""
-    from dbabrain.db import backup_restore_history
-
-    monkeypatch.setattr(backup_restore_history, "drill_rows", lambda conn: [r for r in rows if not r["server_id"]])
-    monkeypatch.setattr(backup_restore_history, "catalog_drill_rows", lambda conn: [r for r in rows if r["server_id"]])
+    """The catalog's two reads, answered from a list: the tier rule is under test, not the catalog's joins."""
+    monkeypatch.setattr(restore_drill, "drill_runs", lambda conn: rows)
+    monkeypatch.setattr(restore_drill, "held_databases", lambda conn: [(r["server_id"], r["database_name"]) for r in rows])
 
 
 def _drill(server: str, database: str, start: str, duration: float) -> dict:
-    return {"server_id": server, "database_name": database, "status": "SUCCESS", "restore_start": start,
-            "duration_seconds": duration}
+    started = datetime.fromisoformat(start.replace("Z", "+00:00"))
+    return {"run": 1, "restore_id": "D", "server_id": server, "database_name": database, "restored": True,
+            "started_at": started, "ended_at": started + timedelta(seconds=duration), "duration_seconds": duration,
+            "checked_ok": False, "why": ""}
 
 
 def _run_drills(tmp_path, monkeypatch, rows, tiers):
-    BackupRestoreHistory(tmp_path / "dbabrain.sqlite").initialize()
+    DbaBrainStore(tmp_path / "dbabrain.sqlite").initialize()
     _drill_rows(monkeypatch, rows)
-    data_dir = _data_dir(tmp_path, "CRIT", "STD")
-    (data_dir / "restore_drill_policy.json").write_text(
-        json.dumps({"restore_drill_policy": {"defaults": {"max_age_hours": 168}}}), encoding="utf-8")
+    data_dir = _data_dir(tmp_path, "CRIT", "STD", "NEW")
+    (data_dir / "restore_drill_policy.json").write_text(json.dumps({"restore_drill_policy": {
+        "defaults": {"max_age_hours": 168, "never_drilled_status": "WARNING"}}}), encoding="utf-8")
     return validate_sla_policies(sqlite_path=tmp_path / "dbabrain.sqlite", policies=[_restore_drill_policy()],
                                  window_end=WINDOW_END, data_dir=data_dir, tiers=tiers).results[0]
 
@@ -190,14 +191,6 @@ def test_a_three_hour_restore_misses_tier_1s_rto_and_meets_tier_2s(tmp_path, mon
 
     assert result.bad_count == 1
     assert "exceeds target 7200s (T1)" in result.reason
-
-
-def test_a_drill_whose_row_names_no_server_keeps_the_files_defaults_and_says_its_target(tmp_path, monkeypatch):
-    rows = [_drill("", "hist_db", "2026-12-06T06:00:00Z", 9000)]
-
-    result = _run_drills(tmp_path, monkeypatch, rows, _tiers())
-
-    assert result.bad_count == 1 and "exceeds target 7200s" in result.reason
 
 
 def test_a_drill_of_a_server_in_no_tier_is_named_and_not_judged(tmp_path, monkeypatch):
@@ -266,8 +259,9 @@ def test_the_page_shows_each_units_tier_and_keeps_a_report_only_unit_out_of_need
 
     assert "Service tiers" in page and "Tier 1" in page
     assert "report only · T3" in page
-    attention = page.split("<h2>Needs attention", 1)[1].split("<h2>", 1)[0]
-    assert "LAB" not in attention
+    # What did not pass is listed per system since 2026-12-21: every "Not passing" fold of the page.
+    attention = "".join(part.split("</details>", 1)[0] for part in page.split('<details class="fold attn">')[1:])
+    assert attention and "LAB" not in attention
 
 
 def test_the_shipped_example_and_estate_files_define_the_same_tiers():

@@ -27,7 +27,8 @@ What the node's commands and runtime call, each on a store with ``connect()`` an
 * reads for the admin's commands and the relay - :func:`open_invites`, :func:`invite_by_token`,
   :func:`invites_listed`, :func:`requests_of`.
 * :func:`unknown_account_frame` - a frame whose email is no user's, kept apart (no user, so no foreign key).
-* :func:`close_interrupted` - rows a crash left ``received`` / ``running`` on this host closed ``interrupted``.
+* :func:`close_interrupted` - rows a crash left ``received`` / ``running`` on this host closed ``interrupted``;
+  :func:`close_stale` - the AI assistant's, by their age.
 
 Nothing here deletes a row, and nothing in dbabrain may (``tests/db/test_the_mcp_users_table.py``). Moments are
 written as UTC text with microseconds - one shape, so SQLite's text compares as the moments do - and read back from
@@ -94,7 +95,8 @@ class McpRequestNotStored(errors.OperationFailed):
 class McpUsersRefused(errors.Refused):
     """A change of the users, roles or ties the store will not make - nothing of it is written. ``reason`` is one
     word: ``unknown``, ``invalid``, ``role_in_use``, ``user_deleted``, ``account_taken``, ``already_tied``,
-    ``not_tied``."""
+    ``not_tied`` - and of a signing key (``db.mcp_signing``) ``key_held``, or the
+    status it ended with: ``expired``, ``rotated``, ``revoked``."""
 
     def __init__(self, reason: str, message: str) -> None:
         super().__init__(message)
@@ -461,8 +463,11 @@ def user_upsert_tied(store: Any, user: dict[str, Any], account: str, *, by: str,
 
 
 def user_remove(store: Any, user_id: str, *, by: str, now: Any = None, notice: Notice | None = None) -> dict[str, Any]:
-    """Take a user away: soft-deleted, its live tie ended (its live keys ``revoked``) and its open invites revoked.
-    Its requests keep pointing at it. Answers ``{user_id, account_untied, keys_revoked, invites_revoked}``."""
+    """Take a user away: soft-deleted, its live tie ended (its live keys ``revoked``), its open invites and its
+    live signing keys revoked - for good, so a user brought back later signs with a new pair. Its requests keep pointing at
+    it. Answers ``{user_id, account_untied, keys_revoked, invites_revoked, signing_keys_revoked}``."""
+    from dbabrain.db.mcp_signing import revoke_keys_of_user
+
     who, at = _by(by), _text(now)
     store.initialize()
     with store.connect() as conn:
@@ -480,8 +485,10 @@ def user_remove(store: Any, user_id: str, *, by: str, now: Any = None, notice: N
             conn.execute("UPDATE mcp_user_invites SET revoked_at = ?, revoked_by = ? WHERE invite_id = ?",
                          (at, who, invite_id))
             _changed(conn, at=at, by=who, object="invite", object_id=invite_id, action="revoke")
+        signing_keys = revoke_keys_of_user(conn, str(user_id), at=at, by=who)
         removed = {"user_id": str(user_id), "account_untied": untied["account"] if untied else None,
-                   "keys_revoked": untied["keys_revoked"] if untied else 0, "invites_revoked": len(invites)}
+                   "keys_revoked": untied["keys_revoked"] if untied else 0, "invites_revoked": len(invites),
+                   "signing_keys_revoked": signing_keys}
         _notify(conn, notice, removed)
     return removed
 
@@ -730,10 +737,14 @@ def _token_hash(token_sha256: Any) -> str:
 
 
 def invite_created(store: Any, *, user_id: str, token_sha256: str, created_by: str, expires_at: Any,
-                   now: Any = None, notice: Notice | None = None) -> str:
+                   expected_account: str | None = None, now: Any = None, notice: Notice | None = None) -> str:
     """Record an invite for ``user_id`` (a user not removed); answers its ``invite_id``. Only the token's SHA-256 is
-    kept: whoever reads the store cannot redeem an invite. The user's live tie is not touched."""
+    kept: whoever reads the store cannot redeem an invite. The user's live tie is not touched. ``expected_account``
+    (2.7.0.36): the one email that may redeem it; ``None`` - the first person who opens it."""
     token, who = _token_hash(token_sha256), _by(created_by)
+    expected = None if expected_account is None else _normal_account(expected_account)
+    if expected == "":
+        raise ValueError("an invite made for one email states that email")
     created, ends = _utc(now), _utc(expires_at)
     if ends <= created:
         raise ValueError("an invite ends after it is made")
@@ -746,9 +757,10 @@ def invite_created(store: Any, *, user_id: str, token_sha256: str, created_by: s
             raise McpInviteRefused("user_deleted" if user is not None else "unknown",
                                    f"no invite for user {user_id}: it is not a user of this node.")
         conn.execute("INSERT INTO mcp_user_invites (invite_id, user_id, token_sha256, created_by, created_at, "
-                     "expires_at) VALUES (?, ?, ?, ?, ?, ?)", (invite_id, str(user_id), token, who, at, _text(ends)))
+                     "expires_at, expected_account) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                     (invite_id, str(user_id), token, who, at, _text(ends), expected))
         _changed(conn, at=at, by=who, object="invite", object_id=invite_id, action="create",
-                 after={"user_id": str(user_id), "expires_at": _text(ends)})
+                 after={"user_id": str(user_id), "expires_at": _text(ends), "expected_account": expected})
         _notify(conn, notice, {"invite_id": invite_id, "user_id": str(user_id), "expires_at": _text(ends)})
     return invite_id
 
@@ -767,7 +779,8 @@ def invite_redeem(store: Any, *, token_sha256: str, account: str, now: Any = Non
     """Tie the email a person signed in with to the user of the invite whose token they hold - once.
 
     Refused (:class:`McpInviteRefused`, nothing written, the live tie as it was) when no invite has that token, it
-    has ended, it was redeemed or revoked, its user is removed, or the email is tied to another user. Otherwise the
+    has ended, it was redeemed or revoked, it was made for another email (``other_email``: it stays open for that
+    one), its user is removed, or the email is tied to another user. Otherwise the
     user's tie before it (and its live keys, ``revoked``) ends and the new one is made, both by ``invite <id>``.
     ``keep_tie`` (an admin's invite): refused unless the email is the one the user is tied to already, and that tie
     and its keys stay as they are - the invite is marked redeemed and nothing else changes.
@@ -789,6 +802,10 @@ def invite_redeem(store: Any, *, token_sha256: str, account: str, now: Any = Non
                 raise McpInviteRefused("revoked", f"invite {invite_id} was revoked.")
             if moment >= _utc(invite["expires_at"]):
                 raise McpInviteRefused("expired", f"invite {invite_id} ended at {invite['expires_at']}.")
+            if invite["expected_account"] is not None and invite["expected_account"] != email:
+                # Never which email: whoever holds the link is not told whom it was made for.
+                raise McpInviteRefused("other_email", "this invite was made for another email than the one you signed "
+                                                      "in with - it is still open for that one.")
             try:
                 tied = (_tie_as_it_is(conn, user_id, email) if keep_tie
                         else _tie(conn, user_id, email, at=at, by=f"invite {invite_id}", replace=True))
@@ -862,7 +879,7 @@ def invites_listed(store: Any, *, limit: int = 200, now: Any = None) -> list[dic
     store.initialize()
     with store.connect() as conn:
         rows = [dict(row) for row in conn.execute(
-            "SELECT invite_id, user_id, created_by, created_at, expires_at, redeemed_at, redeemed_account, revoked_at, "
+            "SELECT invite_id, user_id, expected_account, created_by, created_at, expires_at, redeemed_at, redeemed_account, revoked_at, "
             "revoked_by FROM mcp_user_invites ORDER BY created_at DESC LIMIT ?", (max(1, int(limit)),)).fetchall()]
     for row in rows:
         row["state"] = ("redeemed" if row["redeemed_at"] is not None else "revoked" if row["revoked_at"] is not None
@@ -1011,7 +1028,9 @@ def request_received(store: Any, *, user_id: str, account: str, via: str, securi
     A relayed request (``via = 'relay'``) names the account its pass named - it must be the tie's, after
     normalisation - and its tunnel key (``key_id``, recorded by :func:`key_seen` first). ``frame_id`` and
     ``relay_request_id`` are the frame's id and dbabrain.dev's request id (``DBB_REQUESTS.request_id``) as the verified
-    pass names them - both ids of the call, kept on both sides (oracle/0005); a local call has neither (NULL). ``request_json`` is the
+    pass names them - both ids of the call, kept on both sides (oracle/0005); a local call has neither (NULL). A call of the
+    AI assistant's is ``local`` with ``oauth_client_name`` its app and ``oauth_client_id`` who asked (2.7.0.75); one over
+    stdio has neither. ``request_json`` is the
     request as received after the node's redactor; a value of a secret-shaped field is stored :data:`REDACTED`.
     ``tool`` / ``operation`` / ``command`` are as resolved, ``None`` when the name sent resolves to nothing.
 
@@ -1048,6 +1067,14 @@ def request_received(store: Any, *, user_id: str, account: str, via: str, securi
     except Exception as exc:  # noqa: BLE001 - whatever stops the write, the call does not run
         raise McpRequestNotStored(f"the MCP request could not be stored ({type(exc).__name__}: {exc}) - it is "
                                   "refused: every MCP request is stored before it runs.") from exc
+
+
+def frame_recorded(store: Any, frame_id: str) -> bool:
+    """Whether a call that came in frame ``frame_id`` has its row: the frame was answered once already - by this process, the
+    one before it, or the other node on this store. Raises when the store cannot be read."""
+    store.initialize()
+    with store.connect() as conn:
+        return conn.execute("SELECT 1 FROM mcp_requests WHERE frame_id = ? LIMIT 1", (str(frame_id),)).fetchone() is not None
 
 
 def _update_one(store: Any, request_id: str, sql: str, params: tuple[Any, ...], *, what: str) -> None:
@@ -1181,10 +1208,23 @@ def close_interrupted(store: Any, *, host_name: str | None = None, now: Any = No
         return max(int(cursor.rowcount or 0), 0)
 
 
+def close_stale(store: Any, *, client_name: str, received_before: Any, now: Any = None) -> int:
+    """Close the calls one app of the node itself (``via = 'local'``, ``oauth_client_name``) left ``received`` or
+    ``running`` since before ``received_before`` - the run that made them ended in between - as ``interrupted``; answers
+    how many (2.7.0.75). By age and not by host: the AI assistant's job runs beside a live server, and in another
+    container after a deploy."""
+    store.initialize()
+    with store.connect() as conn:
+        cursor = conn.execute("UPDATE mcp_requests SET status = 'interrupted', finished_at = ? WHERE via = 'local' "
+                              "AND oauth_client_name = ? AND received_at < ? AND status IN ('received', 'running')",
+                              (_text(now), str(client_name), _text(received_before)))
+        return max(int(cursor.rowcount or 0), 0)
+
+
 __all__ = ["ALLOWED", "KEY_BEFORE_TIE", "KEY_ENDED", "KEY_EXPIRED", "KEY_OK", "KEY_TOO_LONG", "KEY_UNKNOWN", "PENDING", "REDACTED",
            "STATUSES", "McpInviteRefused", "McpRequestNotStored", "McpUsersRefused", "account_untie",
-           "close_interrupted", "invite_by_token", "invite_created", "invite_redeem", "invite_revoke", "invites_listed",
-           "key_seen", "live_binding",
+           "close_interrupted", "close_stale", "invite_by_token", "invite_created", "invite_redeem", "invite_revoke", "invites_listed",
+           "frame_recorded", "key_seen", "live_binding",
            "live_tie_of_account", "live_ties", "open_invites", "request_finished", "request_received", "request_running",
            "request_verdict", "requests_of", "role_remove", "role_upsert", "tie_account", "unknown_account_frame", "user_changes",
            "user_remove", "user_upsert", "user_upsert_tied", "users_and_roles", "users_version"]

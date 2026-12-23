@@ -68,7 +68,7 @@ from dbabrain.lib import data_sources, instance_bundle, restore_space
 from dbabrain.lib import integrity as restore_integrity
 from dbabrain.lib import offload as offload_rules
 from dbabrain.lib.shell import docker_cli
-from dbabrain.lib.notify import NotifyConfig
+from dbabrain.lib.notify import NotifyConfig, levels_read_once
 from dbabrain.lib.restore import landing as restore_landing
 from dbabrain.lib.restore import stated as restore_stated
 from dbabrain.lib.restore import windows as windows_target
@@ -256,6 +256,7 @@ def _read_entries(path: Path | None) -> tuple[list[tuple[int, Any]], list[tuple[
     return config_check.items_of(path, "backup_restore.restores")
 
 
+@levels_read_once()
 def load_script_restores(config_path: str | Path | None = None, *, strict: bool = False) -> ScriptRestores:
     """The script-driven subset of ``backup_restore.restores[]``.
 
@@ -2026,12 +2027,14 @@ def replay_metadata_phase(
     phase: str,
     data_dir: str | Path | None = None,
     on_phase: Callable[..., None] | None = None,
+    restored: list[tuple[str, str]] | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     """Adapter onto the shared :func:`server_metadata.replay_phase`.
 
     The decision is shared with the engine path and lives there; this only says how a
     ``ScriptRestore`` answers its questions - a container-to-container restore names a container,
-    where the engine path names an ip.
+    where the engine path names an ip. ``restored``: the databases the restore landed, ``(source, target)`` each -
+    what the post-database phase takes its Agent jobs through (2.7.0.9).
     """
     return replay_phase(
         job.server_metadata,
@@ -2042,6 +2045,7 @@ def replay_metadata_phase(
         target_container=job.target_container,
         data_dir=data_dir,
         announce=on_phase,
+        restored=restored,
     )
 
 
@@ -2138,8 +2142,12 @@ def run_script_restore(
     # there - and would do it while the operator is reading a failure message about something
     # else entirely.
     if status == "done":
+        # The databases it landed are the entry's named ones (2.7.0.9); with restore_all_databases the script alone
+        # knows which it found, so none is named and the phase's Agent jobs are skipped, said - never guessed.
+        landing = getattr(job, "landing", None)
         post_line, _post = replay_metadata_phase(
             job, phase=instance_bundle.POST_DATABASE, data_dir=data_dir, on_phase=on_phase,
+            restored=(list(landing.names) if landing is not None and not landing.all_databases else None),
         )
         out += post_line
     return status, exit_code, out, err

@@ -187,19 +187,14 @@ def host_access(target: str, *, data_dir: str | Path | None = None,
 
 
 def probe_address(target: str, *, data_dir: str | Path | None = None) -> dict[str, Any]:
-    """Where ``probe-host`` knocks: the host's address, its port and the facts that pick the probe.
+    """Where ``probe-host`` knocks: the host's address, and ``server_id`` as the label of its answer.
 
-    ``server_id`` rides along as the label of the answer; nothing here is a login.
+    Nothing else: until 2.7.0.23 the port, the engine and the host's profile rode along - fields ``probe-host``
+    neither declares nor reads - so its request check refused every ``read-host ports`` called by ``server_id``.
+    The ports it knocks on are the request's own, or its defaults.
     """
     instance = _host_instance(str(target), data_dir=data_dir)
-    address: dict[str, Any] = {"host": str(instance.get("ip") or ""),
-                               "server_id": str(instance.get("server_id") or target)}
-    if instance.get("port"):
-        address["port"] = int(instance["port"])
-    if instance.get("db_type"):
-        address["db_type"] = str(instance["db_type"])
-    address.update({key: instance[key] for key in _PROFILE_KEYS if instance.get(key) not in (None, "")})
-    return address
+    return {"host": str(instance.get("ip") or ""), "server_id": str(instance.get("server_id") or target)}
 
 
 def maintenance_policy(server_id: str, *, data_dir: str | Path | None = None) -> dict[str, Any]:
@@ -424,6 +419,9 @@ def _metric_batch(filled: dict[str, Any], *, data_dir: str | Path | None, secret
     if not isinstance(name, str) or not name.strip():
         return filled
     name = name.strip()
+    # The server is the inventory's, whatever the items: until 2.7.0.23 a batch of local items under a server_id the
+    # inventory does not hold ran, its results filed under a name no target has.
+    _host_instance(name, data_dir=data_dir)
     items = [dict(item) if isinstance(item, Mapping) else item for item in filled.get("items") or []]
     kinds = {str(item.get("kind") or "") for item in items if isinstance(item, Mapping)}
     target: dict[str, Any] = {"target_id": name}
@@ -440,7 +438,10 @@ def _metric_batch(filled: dict[str, Any], *, data_dir: str | Path | None, secret
     for item in items:
         if isinstance(item, dict) and item.get("kind") == "script" and "access" not in item:
             item["access"] = host_access(name, data_dir=data_dir, secrets=secrets)
-    filled["target"], filled["items"] = target, items
+    filled["target"] = target
+    # Left out stays left out: an empty list in its place made a request without its required items pass the check.
+    if "items" in filled:
+        filled["items"] = items
     return filled
 
 

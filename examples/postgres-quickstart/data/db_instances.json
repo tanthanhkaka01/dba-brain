@@ -36,7 +36,6 @@
         "metric_overrides": {}
       },
       "reports": {"enabled": true},
-      "alerts": {"enabled": false},
       "note": "Throwaway container. 'database' is a real database name here - PostgreSQL connects to one, unlike SQL Server, where the connection database is always master and the metric SQL selects its own."
     }
   ]

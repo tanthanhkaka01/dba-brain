@@ -70,11 +70,11 @@ def test_set_latest_keeps_the_moment_the_run_was_asked_and_a_moment_clears_lates
     assert _run_row(catalog, run_id)["latest"] == 0
 
 
-def test_a_moment_in_the_sources_clock_waits_for_the_chain_that_shows_the_clock():
+def test_the_moment_asked_is_stored_when_the_run_starts_and_nothing_asked_is_no_moment():
     # Null, not the word LATEST (2.2, 1.617): the store records the newest as latest, at the moment it was asked.
     assert restore_by_id.storable_moment("") == {"point_in_time": None}
-    assert restore_by_id.storable_moment("2026-11-13 13:10:00 +07:00") == {"point_in_time": "2026-11-13 13:10:00 +07:00"}
-    assert restore_by_id.storable_moment("2026-11-13 13:10:00") == {}, "SQL Server's STOPAT clock: recorded later"
+    asked = restore_by_id.moment_asked("2026-11-13 13:10:00 +07:00", restore_id="DRILL")
+    assert restore_by_id.storable_moment(asked) == {"point_in_time": "2026-11-13 06:10:00 +00:00"}
 
 
 # --------------------------------------------------------------------------- #

@@ -132,6 +132,10 @@ def check_held_are_open(groups: Iterable[tuple[str, tuple[str, ...]]], held: Ite
             raise StoreReadingError(f"{where}: rows of {entry.table} are held back, but no group opens {entry.table}.")
 
 
+#: PostgreSQL's comments, its nested ones by the innermost first - :func:`refusal` takes them out until none is left.
+_COMMENT = re.compile(r"--[^\n]*|/\*(?:(?!/\*|\*/).)*\*/", re.DOTALL)
+
+
 def _named(table: str, text: str) -> bool:
     return re.search(rf"(?<![\w$]){re.escape(table)}(?![\w$])", text, re.IGNORECASE) is not None
 
@@ -151,8 +155,14 @@ def refusal(sql: str, store_tables: Iterable[str], reading: StoreReading) -> str
         if table.lower() not in reading.open_tables and _named(table, text):
             return (f"table {table} is the admin's - below the admin level only the tables this node's configuration opens "
                     "are read.")
+    # A comment stands anywhere a space does: `dbabrain./**/job_runs` was the table itself, every row of it (2.7.0.63,
+    # ORD 572 M-06). Taken out only here, where the words around the dot are what is asked - the names above are looked
+    # for in the whole text, a comment's included.
+    qualified = text
+    while _COMMENT.search(qualified):
+        qualified = _COMMENT.sub(" ", qualified)
     for entry in reading.held_back:
-        if re.search(rf"(?:[\w$]|\")\s*\.\s*\"?{re.escape(entry.table)}(?![\w$])", text, re.IGNORECASE):
+        if re.search(rf"(?:[\w$]|\")\s*\.\s*\"?{re.escape(entry.table)}(?![\w$])", qualified, re.IGNORECASE):
             return (f"{entry.table} is read by its name alone below the admin level - not qualified by a schema "
                     "(some of its rows are the admin's).")
     return ""

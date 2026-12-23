@@ -9,15 +9,16 @@ Rendered from ``shared_config_objects.json`` by ``dbabrain.lib.request_types.ren
 name, and the readings they deliberately leave out - is ``dbabrain.lib.model_rules``.
 
 ``MODELS`` maps each object's name in the reference to its class, built the first time it is asked for;
-``COMMAND_REQUESTS`` / ``COMMAND_ANSWERS`` name each ``common.cli`` command's request and answer objects.
+``COMMAND_REQUESTS`` / ``COMMAND_ANSWERS`` name each ``common.cli`` command's request and answer objects, and
+``MCP_REQUESTS`` / ``MCP_ANSWERS`` each MCP tool's own, where the reference declares one (``mcp_tools``).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
-from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr
+from pydantic import Field, JsonValue, StrictBool, StrictFloat, StrictInt, StrictStr
 
 from dbabrain.lib.model_rules import NOT_BLANK, UNIQUE, Declared, Models, checked_by, map_of
 
@@ -28,20 +29,20 @@ def _TimeWindow() -> type[Declared]:
         'When something may run, how often, and how long it may take.'
 
         object_name = 'time_window'
-        from_year: Annotated[StrictInt, Field(ge=1970, le=9999)] | None = None
-        to_year: Annotated[StrictInt, Field(ge=1970, le=9999)] | None = None
-        from_month: Annotated[StrictInt, Field(ge=1, le=12)] | None = None
-        to_month: Annotated[StrictInt, Field(ge=1, le=12)] | None = None
-        from_day: Annotated[StrictInt, Field(ge=1, le=31)] | None = None
-        to_day: Annotated[StrictInt, Field(ge=1, le=31)] | None = None
-        from_hour: Annotated[StrictInt, Field(ge=0, le=23)] | None = None
-        to_hour: Annotated[StrictInt, Field(ge=0, le=23)] | None = None
-        from_minute: Annotated[StrictInt, Field(ge=0, le=59)] | None = None
-        to_minute: Annotated[StrictInt, Field(ge=0, le=59)] | None = None
-        repeat_interval: Annotated[StrictInt, Field(ge=-1)] | None = None
-        retry_interval: Annotated[StrictInt, Field(ge=0)] | None = None
-        timeout: Annotated[StrictInt, Field(ge=0)] | None = None
-        weekdays: Annotated[list[Literal[1, 2, 3, 4, 5, 6, 7]], UNIQUE] | None = None
+        from_year: Annotated[StrictInt, Field(ge=1970, le=9999)] | None = Field(default=None, description='First calendar year the schedule is allowed in.')
+        to_year: Annotated[StrictInt, Field(ge=1970, le=9999)] | None = Field(default=None, description='Last calendar year. Retires a one-off without deleting the record that explains it.')
+        from_month: Annotated[StrictInt, Field(ge=1, le=12)] | None = Field(default=None, description='First month of the year the schedule is allowed in.')
+        to_month: Annotated[StrictInt, Field(ge=1, le=12)] | None = Field(default=None, description='Last month. from 11 to 2 is the winter.')
+        from_day: Annotated[StrictInt, Field(ge=1, le=31)] | None = Field(default=None, description="First day OF THE MONTH. There is no weekday dimension: 'weekends only' cannot be said here.")
+        to_day: Annotated[StrictInt, Field(ge=1, le=31)] | None = Field(default=None, description='Last day of the month.')
+        from_hour: Annotated[StrictInt, Field(ge=0, le=23)] | None = Field(default=None, description="First hour of the day. The field the estate actually schedules by, and the one whose meaning moves with the node's timezone.")
+        to_hour: Annotated[StrictInt, Field(ge=0, le=23)] | None = Field(default=None, description="Last hour. 23 is the idiom for 'all day'; 0 means midnight alone, which is how a schedule fires once a day by accident.")
+        from_minute: Annotated[StrictInt, Field(ge=0, le=59)] | None = Field(default=None, description='First minute of the hour. Narrows an hour window; it does not pin a run to a minute, because due-ness is still repeat_interval elapsed and the scheduler only looks on its own sweep.')
+        to_minute: Annotated[StrictInt, Field(ge=0, le=59)] | None = Field(default=None, description='Last minute of the hour.')
+        repeat_interval: Annotated[StrictInt, Field(ge=-1)] | None = Field(default=None, description='Seconds between STARTS after a run that did not fail. 300 with a task that takes 240 means the next start is about 60 seconds after it finishes - 45 in fact, because of the grace in the rule above.')
+        retry_interval: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='Seconds between starts after a run that ended in error/timeout/fail/failed/failure. Set it BELOW repeat_interval to retry a failure sooner than the normal schedule.')
+        timeout: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='Seconds a run may take before it is killed. Set it above the SLOWEST thing inside the command and below repeat_interval.')
+        weekdays: Annotated[list[Literal[1, 2, 3, 4, 5, 6, 7]], UNIQUE] | None = Field(default=None, description="Which days of the week the record may run on. The one field that is a SET rather than a from_/to_ pair, because a pair cannot say 'Monday and Thursday'.")
     return TimeWindow
 
 
@@ -61,9 +62,9 @@ def _NotifyRule() -> type[Declared]:
         'One notification switch: notify or not, at which level, optionally to which chat.'
 
         object_name = 'notify_rule'
-        enabled: StrictBool = None
-        telegram_chat: StrictStr | None = None
-        chat_id: StrictStr | None = None
+        enabled: StrictBool = Field(default=None, description='Whether this stream notifies.')
+        telegram_chat: StrictStr | None = Field(default=None, description='The routing LEVEL this stream sends at - not a chat id. The level is looked up in the level -> chat map; a level with no chat does not send, which is how a stream is muted.')
+        chat_id: StrictStr | None = Field(default=None, description='One specific chat, for the rare case that needs one. Prefer telegram_chat.')
     return NotifyRule
 
 
@@ -72,10 +73,10 @@ def _Output() -> type[Declared]:
         'What a scheduled SQL task does with its result set: nothing, rows in the chat, or a file.'
 
         object_name = 'output'
-        f_format: Literal['none', 'plain', 'xlsx', 'csv', 'txt', 'xml', 'json', ''] | None = Field(default=None, alias='format')
-        telegram_chat: StrictStr | None = None
-        chat_id: StrictStr | None = None
-        max_rows: Annotated[StrictInt, Field(ge=1, le=5000)] | None = None
+        f_format: Literal['none', 'plain', 'xlsx', 'csv', 'txt', 'xml', 'json', ''] | None = Field(default=None, alias='format', description='none = status only. plain = the rows pasted into messages (~30 rows each). The rest = ONE file sent as one Telegram document - the quiet choice for a result longer than a few dozen rows.')
+        telegram_chat: StrictStr | None = Field(default=None, description='Which chat receives the rows or the file. Separate from notify: the run log and the deliverable may go to different chats.')
+        chat_id: StrictStr | None = Field(default=None, description='One specific chat, for the rare case that needs one. Prefer telegram_chat.')
+        max_rows: Annotated[StrictInt, Field(ge=1, le=5000)] | None = Field(default=None, description='How many rows plain output fetches and pastes. A file format is not limited by it.')
     return Output
 
 
@@ -150,6 +151,8 @@ def _AppCommand() -> type[Declared]:
         node_role: Literal['master', 'worker', 'all']
         run_mode: Literal['sync', 'async']
         max_parallel: Annotated[StrictInt, Field(ge=1, le=32)]
+        on_standby: StrictBool
+        beside_another_node: StrictBool
         time_window: TimeWindow
         note: StrictStr
     return AppCommand
@@ -320,7 +323,7 @@ def _SqlTarget() -> type[Declared]:
         service_name: StrictStr | None = None
         instance_name: StrictStr | None = None
         database_name: StrictStr | None = None
-        credential_name: StrictStr | None = None
+        credential_name: Annotated[StrictStr, NOT_BLANK]
         time_window: TimeWindow | None = None
         active: StrictBool | None = None
         notify: Notify
@@ -338,6 +341,7 @@ def _DbInstance() -> type[Declared]:
         server_id: Annotated[StrictStr, NOT_BLANK]
         site: Annotated[StrictStr, NOT_BLANK]
         environment: Annotated[StrictStr, NOT_BLANK]
+        system: Annotated[StrictStr, NOT_BLANK] | None = None
         ip: Annotated[StrictStr, NOT_BLANK]
         port: Annotated[StrictInt, Field(ge=1, le=65535)] | None = None
         db_type: Literal['sqlserver', 'oracle', 'postgresql', 'mysql', 'postgres', 'host', ''] | None
@@ -357,9 +361,8 @@ def _DbInstance() -> type[Declared]:
         status_db: StrictStr | None = None
         status_connect: StrictStr | None = None
         metrics: dict[str, Any] | None = None
-        report_policy: dict[str, Any] | None = None
+        report_policy: Annotated[dict[str, Any], checked_by('dbabrain.lib.report_policy.problems')] | None = None
         reports: dict[str, Any] | StrictBool | None = None
-        alerts: dict[str, Any] | StrictBool | None = None
         cmd_access: CmdAccess | None = None
         sql_access: SqlAccess | None = None
         container_name: StrictStr | None = None
@@ -582,6 +585,7 @@ def _ReportEntry() -> type[Declared]:
         report_code: Annotated[StrictStr, NOT_BLANK]
         display_name: Annotated[StrictStr, NOT_BLANK] | None = None
         metric_max_age_seconds: Annotated[StrictInt, Field(ge=1)]
+        repeat_after_seconds: Annotated[StrictInt, Field(ge=0)] | None = None
         active: StrictBool = None
         time_window: TimeWindow | None = None
         note: StrictStr | None = None
@@ -607,10 +611,10 @@ def _RestoreSpaceCheck() -> type[Declared]:
         "Whether a restore's staged copy must fit the target's free space before anything is copied (restore_config.json -> backup_restore.restores[].space_check)."
 
         object_name = 'restore_space_check'
-        enabled: StrictBool
-        factor: Annotated[StrictFloat, Field(ge=1)] = None
-        on_unknown: Literal['refuse', 'proceed'] = None
-        measure_restore: StrictBool = None
+        enabled: StrictBool = Field(description='Measure before copying.')
+        factor: Annotated[StrictFloat, Field(ge=1)] = Field(default=None, description='Free space needed = bytes to copy x factor.')
+        on_unknown: Literal['refuse', 'proceed'] = Field(default=None, description='What to do when a number could not be read.')
+        measure_restore: StrictBool = Field(default=None, description='Also measure the database each restore builds, before its first RESTORE: the files the backup says it holds, less the files it overwrites, against the free space of the data volume - free >= added x factor, a measurement that cannot be made held to on_unknown.')
     return RestoreSpaceCheck
 
 
@@ -642,6 +646,7 @@ def _StoreConfig() -> type[Declared]:
         postgresql: StorePostgresql | None = None
         certificate_vault: StoreCertificateVault | None = None
         job_runs_archive_after_seconds: Annotated[StrictInt, Field(ge=1)] = None
+        scheduler_lease: StoreSchedulerLease = None
         schema_version: Any = Field(default=None)
         notes: Any = Field(default=None)
     return StoreConfig
@@ -687,6 +692,17 @@ def _StoreCertificateVault() -> type[Declared]:
         identity_ref: Annotated[StrictStr, NOT_BLANK]
         recovery_recipients: list[StrictStr]
     return StoreCertificateVault
+
+
+def _StoreSchedulerLease() -> type[Declared]:
+    class StoreSchedulerLease(Declared):
+        'The scheduler lease: one node schedules at a time, and the other takes over when it stops (2.7).'
+
+        object_name = 'store_scheduler_lease'
+        lease_seconds: Annotated[StrictInt, Field(ge=1)]
+        renew_seconds: Annotated[StrictInt, Field(ge=1)]
+        handover_wait_seconds: Annotated[StrictInt, Field(ge=0)]
+    return StoreSchedulerLease
 
 
 def _TelegramSettings() -> type[Declared]:
@@ -737,6 +753,12 @@ def _BackupPolicy() -> type[Declared]:
         defaults: dict[str, Any]
         overrides: list[dict[str, Any]] | None = None
         exclude_databases: list[StrictStr] | None = None
+        evidence_late_after_intervals: Annotated[StrictFloat, Field(ge=1)]
+        evidence_late_status: Literal['WARNING', 'CRITICAL']
+        catalog_unread_status: Literal['WARNING', 'CRITICAL']
+        copy_failed_status: Literal['WARNING', 'CRITICAL']
+        system_databases: list[StrictStr]
+        system_databases_at_most: Literal['OK', 'WARNING', 'CRITICAL']
     return BackupPolicy
 
 
@@ -792,10 +814,11 @@ def _CapacityOverride() -> type[Declared]:
 
 def _RestoreDrillDefaults() -> type[Declared]:
     class RestoreDrillDefaults(Declared):
-        'How old a successful restore drill may be and still count as proof.'
+        'How old a successful restore drill may be and still count as proof, and what a database never restored is worth.'
 
         object_name = 'restore_drill_defaults'
         max_age_hours: Annotated[StrictFloat, Field(ge=1)]
+        never_drilled_status: Literal['WARNING', 'CRITICAL']
     return RestoreDrillDefaults
 
 
@@ -917,6 +940,7 @@ def _SlaPolicy() -> type[Declared]:
         objective_percent: Annotated[StrictFloat, Field(ge=0, le=100)] = None
         window_hours: Annotated[StrictInt, Field(ge=1)] = None
         at_risk_budget_percent: Annotated[StrictFloat, Field(ge=0, le=100)] = None
+        not_applicable_values: list[StrictStr] | None = None
         good_statuses: list[StrictStr] | None = None
         aggregation: Literal['success_ratio', 'average', 'minimum', 'maximum', 'sum', 'count', 'latest', 'percentile', 'minutes'] | None = None
         aggregate: StrictBool = None
@@ -934,6 +958,7 @@ def _SlaPolicy() -> type[Declared]:
         rto_target_seconds: Annotated[StrictInt, Field(ge=1)] | None = None
         burn_rate_alerts: list[dict[str, Any]] = None
         calendar_month_report: StrictBool = None
+        report_only: StrictBool | None = None
         objective_from_tier: StrictBool | None = None
         unreachable_is_down: StrictBool | None = None
         sli_source: Literal['metric_results', 'sql_runs'] | None = None
@@ -1370,7 +1395,7 @@ def _ListFilesRequest() -> type[Declared]:
         'Every entry under a folder - kind, bytes, time - without hashing (0.37.0).'
 
         object_name = 'input_list_files'
-        host: dict[str, Any] | None = None
+        host: HostBlockRequest | None = None
         folder: Annotated[StrictStr, NOT_BLANK]
         max_files: Annotated[StrictInt, Field(ge=1, le=2000000)] | None = None
         timeout_seconds: Annotated[StrictInt, Field(ge=10, le=86400)]
@@ -1589,6 +1614,9 @@ def _DbActivityAnswer() -> type[Declared]:
         view: StrictStr | None = None
         rows: list[Any] | None = None
         count: Annotated[StrictInt, Field(ge=0)] | None = None
+        log_number: Annotated[StrictInt, Field(ge=0, le=99)] | None = None
+        search: StrictStr | None = None
+        note: StrictStr | None = None
     return DbActivityAnswer
 
 
@@ -2550,6 +2578,12 @@ def _RestoreLandedAnswer() -> type[Declared]:
         last_backup_type: StrictStr | None
         restored_at: StrictStr | None
         verdict: StrictStr
+        last_kind: StrictStr = None
+        last_file: StrictStr = None
+        still_until: StrictStr = None
+        still_logs: Annotated[StrictInt, Field(ge=0)] = None
+        planned: StrictBool = None
+        engine: StrictStr = None
     return RestoreLandedAnswer
 
 
@@ -2903,6 +2937,7 @@ def _ServerMetadataSummaryAnswer() -> type[Declared]:
         warnings: list[StrictStr] = None
         failures: list[StrictStr] = None
         replayed: list[StrictStr] = None
+        left_out: list[StrictStr] = None
     return ServerMetadataSummaryAnswer
 
 
@@ -3143,7 +3178,7 @@ def _MetricBatchRequest() -> type[Declared]:
         object_name = 'input_metric_batch'
         target: dict[str, Any] | None
         secrets: dict[str, Any] | None = None
-        items: list[dict[str, Any]] | None
+        items: list[MetricItemRequest] | None
     return MetricBatchRequest
 
 
@@ -3236,9 +3271,9 @@ def _PrepareStagingRequest() -> type[Declared]:
         "A restore's staging folder to make ready for a backup directory's files, and the question of which still have to travel."
 
         object_name = 'input_prepare_staging'
-        source: dict[str, Any] | None = None
+        source: FileLoginRequest | None = None
         source_dir: StrictStr | None = None
-        target: dict[str, Any] | None = None
+        target: FileLoginRequest | None = None
         target_dir: StrictStr | None = None
         chain: StagingChainRequest | None = None
         include: list[StrictStr] | None = None
@@ -3248,7 +3283,7 @@ def _PrepareStagingRequest() -> type[Declared]:
         staging_marker: StrictStr | None = None
         replace: list[StrictStr] | None = None
         plan_only: StrictBool | None = None
-        incoming: list[dict[str, Any]] | None = None
+        incoming: list[IncomingFileRequest] | None = None
         dry_run: StrictBool | None = None
     return PrepareStagingRequest
 
@@ -3258,14 +3293,625 @@ def _StagingChainRequest() -> type[Declared]:
         "prepare-staging's chain: which source catalog to ask for the backup chain a restore needs (common.cli_backup_copy._chain)."
 
         object_name = 'input_staging_chain'
-        db_type: Annotated[StrictStr, NOT_BLANK]
-        backup_dir: StrictStr | None = None
-        container: StrictStr | None = None
-        oracle_home: StrictStr | None = None
-        oracle_sid: StrictStr | None = None
-        point_in_time: StrictStr | None = None
-        databases: list[StrictStr] | None = None
+        db_type: Annotated[StrictStr, NOT_BLANK] = Field(description='The engine whose catalog is asked for the chain: oracle (RMAN); postgresql and sqlserver are refused - their chain is read from the backup catalog by LSN.')
+        backup_dir: StrictStr | None = Field(default=None, description="The backup entry's folder as the source sees it.")
+        container: StrictStr | None = Field(default=None, description="The source's container, when its database runs in one.")
+        oracle_home: StrictStr | None = Field(default=None, description='ORACLE_HOME on the source host, for an Oracle installed on the host itself (2.2, 1.608).')
+        oracle_sid: StrictStr | None = Field(default=None, description='The instance RMAN connects to.')
+        point_in_time: StrictStr | None = Field(default=None, description='The moment the chain must reach; empty for the newest.')
+        databases: list[StrictStr] | None = Field(default=None, description='The databases (PDBs) the chain is narrowed to; absent for the whole instance.')
     return StagingChainRequest
+
+
+def _HostBlockRequest() -> type[Declared]:
+    class HostBlockRequest(Declared):
+        'Where a command runs on a host: how it is reached, its login, and the container or pod inside it.'
+
+        object_name = 'input_host_block'
+        runtime: Literal['linux', 'windows', 'docker', 'k8s', ''] | None = None
+        access: Literal['ssh', 'winrm', 'wmi', 'local', ''] | None = None
+        method: Literal['ssh', 'winrm', 'wmi', 'local', ''] | None = None
+        host: StrictStr | None = None
+        port: Annotated[StrictInt, Field(ge=1, le=65535)] | None = None
+        username: StrictStr | None = None
+        password: StrictStr | None = None
+        key_file: StrictStr | None = None
+        key_passphrase: StrictStr | None = None
+        container: StrictStr | None = None
+        pod: StrictStr | None = None
+        namespace: StrictStr | None = None
+        pod_container: StrictStr | None = None
+        sudo: StrictBool | None = None
+        ssl: StrictBool | None = None
+        auth: StrictStr | None = None
+        winrm_auth: StrictStr | None = None
+        smb_min_protocol: StrictStr | None = None
+    return HostBlockRequest
+
+
+def _McpHostBlockRequest() -> type[Declared]:
+    class McpHostBlockRequest(Declared):
+        "Where an MCP tool's command runs on a host: the host block without the secrets, which never enter through MCP."
+
+        object_name = 'input_mcp_host_block'
+        access: Literal['ssh', 'winrm', 'wmi', ''] | None = Field(default=None, description='How the host is reached. winrm and wmi reach a Windows host only.')
+        runtime: Literal['linux', 'windows', 'docker', 'k8s', ''] | None = Field(default=None, description='What the command runs in: the host itself (linux, windows), a container on it (docker) or a pod (k8s).')
+        host: StrictStr | None = Field(default=None, description="The host's address. Left out, the command runs on this machine.")
+        port: Annotated[StrictInt, Field(ge=1, le=65535)] | None = Field(default=None, description='The port of that access.')
+        username: StrictStr | None = Field(default=None, description='The operating-system login.')
+        key_file: StrictStr | None = Field(default=None, description="The private key's file, an absolute path on the machine that runs the command.")
+        container: StrictStr | None = Field(default=None, description='runtime docker: the container the command runs in - required there.')
+        pod: StrictStr | None = Field(default=None, description='runtime k8s: the pod the command runs in - required there.')
+        namespace: StrictStr | None = Field(default=None, description="runtime k8s: the pod's namespace.")
+        pod_container: StrictStr | None = Field(default=None, description='runtime k8s: which container of the pod, when it has several.')
+        sudo: StrictBool | None = Field(default=None, description='Run docker or kubectl through sudo on the host.')
+        ssl: StrictBool | None = Field(default=None, description='winrm: over HTTPS.')
+        auth: StrictStr | None = Field(default=None, description='winrm: the authentication, such as negotiate, ntlm or kerberos.')
+        smb_min_protocol: StrictStr | None = Field(default=None, description='wmi: the oldest SMB dialect allowed, for a host that speaks no newer one.')
+    return McpHostBlockRequest
+
+
+def _FileLoginRequest() -> type[Declared]:
+    class FileLoginRequest(Declared):
+        'The login of a host files are copied to or staged on, over SSH or WinRM.'
+
+        object_name = 'input_file_login'
+        host: Annotated[StrictStr, NOT_BLANK]
+        port: Annotated[StrictInt, Field(ge=1, le=65535)] | None = None
+        username: StrictStr | None = None
+        password: StrictStr | None = None
+        key_file: StrictStr | None = None
+        key_passphrase: StrictStr | None = None
+        platform: Literal['linux', 'windows', ''] | None = None
+        method: Literal['ssh', 'winrm', ''] | None = None
+        open_timeout_seconds: Annotated[StrictInt, Field(ge=1)] | None = None
+        container: StrictStr | None = None
+        ssl: StrictBool | None = None
+        auth: StrictStr | None = None
+        winrm_auth: StrictStr | None = None
+        cert_validation: StrictBool | None = None
+    return FileLoginRequest
+
+
+def _McpCopySourceRequest() -> type[Declared]:
+    class McpCopySourceRequest(Declared):
+        'The SSH host an MCP copy reads its files from. No secret enters through MCP.'
+
+        object_name = 'input_mcp_copy_source'
+        host: Annotated[StrictStr, NOT_BLANK] = Field(description="The host's address.")
+        port: Annotated[StrictInt, Field(ge=1, le=65535)] | None = Field(default=None, description='The port.')
+        username: StrictStr | None = Field(default=None, description='The operating-system login.')
+        key_file: StrictStr | None = Field(default=None, description="The private key's file, an absolute path on the machine that runs the command.")
+        platform: Literal['linux', 'windows', ''] | None = Field(default=None, description='What the host runs. A windows host takes drive paths and PowerShell.')
+        open_timeout_seconds: Annotated[StrictInt, Field(ge=1)] | None = Field(default=None, description='How long opening the connection may take.')
+        container: StrictStr | None = Field(default=None, description='copy-files direct source: the container the files are in, by their paths there.')
+    return McpCopySourceRequest
+
+
+def _McpSshHostRequest() -> type[Declared]:
+    class McpSshHostRequest(Declared):
+        'The SSH host an MCP copy writes its files to, or a staging reads the backup from. No secret enters through MCP.'
+
+        object_name = 'input_mcp_ssh_host'
+        host: Annotated[StrictStr, NOT_BLANK] = Field(description="The host's address.")
+        port: Annotated[StrictInt, Field(ge=1, le=65535)] | None = Field(default=None, description='The port.')
+        username: StrictStr | None = Field(default=None, description='The operating-system login.')
+        key_file: StrictStr | None = Field(default=None, description="The private key's file, an absolute path on the machine that runs the command.")
+        platform: Literal['linux', 'windows', ''] | None = Field(default=None, description='What the host runs. A windows host takes drive paths and PowerShell.')
+        open_timeout_seconds: Annotated[StrictInt, Field(ge=1)] | None = Field(default=None, description='How long opening the connection may take.')
+    return McpSshHostRequest
+
+
+def _McpStagingTargetRequest() -> type[Declared]:
+    class McpStagingTargetRequest(Declared):
+        'The host an MCP staging prepares or finishes the folder on. No secret enters through MCP.'
+
+        object_name = 'input_mcp_staging_target'
+        host: Annotated[StrictStr, NOT_BLANK] = Field(description="The host's address.")
+        port: Annotated[StrictInt, Field(ge=1, le=65535)] | None = Field(default=None, description='The port.')
+        username: StrictStr | None = Field(default=None, description='The operating-system login.')
+        key_file: StrictStr | None = Field(default=None, description="The private key's file, an absolute path on the machine that runs the command.")
+        platform: Literal['linux', 'windows', ''] | None = Field(default=None, description='What the host runs. A windows host takes drive paths and PowerShell.')
+        method: Literal['ssh', 'winrm', ''] | None = Field(default=None, description='How it is reached. winrm: a Windows host with no SSH, as the target of a staging only.')
+        open_timeout_seconds: Annotated[StrictInt, Field(ge=1)] | None = Field(default=None, description='How long opening the connection may take.')
+        ssl: StrictBool | None = Field(default=None, description='winrm: over HTTPS.')
+        auth: StrictStr | None = Field(default=None, description='winrm: the authentication, such as negotiate, ntlm or kerberos.')
+        cert_validation: StrictBool | None = Field(default=None, description="winrm with ssl: check the host's certificate.")
+    return McpStagingTargetRequest
+
+
+def _SqlcmdHostRequest() -> type[Declared]:
+    class SqlcmdHostRequest(Declared):
+        'The host a sqlcmd runs on.'
+
+        object_name = 'input_sqlcmd_host'
+        host: StrictStr | None = None
+        port: Annotated[StrictInt, Field(ge=1, le=65535)] | None = None
+        username: StrictStr | None = None
+        password: StrictStr | None = None
+        key_file: StrictStr | None = None
+        key_passphrase: StrictStr | None = None
+        open_timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = None
+    return SqlcmdHostRequest
+
+
+def _McpSqlcmdHostRequest() -> type[Declared]:
+    class McpSqlcmdHostRequest(Declared):
+        "The host an MCP script's sqlcmd runs on. No secret enters through MCP."
+
+        object_name = 'input_mcp_sqlcmd_host'
+        host: StrictStr | None = Field(default=None, description="The host's address.")
+        port: Annotated[StrictInt, Field(ge=1, le=65535)] | None = Field(default=None, description='The port.')
+        username: StrictStr | None = Field(default=None, description='The operating-system login.')
+        key_file: StrictStr | None = Field(default=None, description="The private key's file, an absolute path on the machine that runs the command.")
+        open_timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long opening the connection may take.')
+    return McpSqlcmdHostRequest
+
+
+def _DockerHostRequest() -> type[Declared]:
+    class DockerHostRequest(Declared):
+        "The Ubuntu host a lab database's containers run on, over SSH."
+
+        object_name = 'input_docker_host'
+        host: Annotated[StrictStr, NOT_BLANK]
+        username: Annotated[StrictStr, NOT_BLANK]
+        port: Annotated[StrictInt, Field(ge=1, le=65535)] | None = None
+        password: StrictStr | None = None
+        key_file: StrictStr | None = None
+        key_passphrase: StrictStr | None = None
+        label: StrictStr | None = None
+    return DockerHostRequest
+
+
+def _McpDockerHostRequest() -> type[Declared]:
+    class McpDockerHostRequest(Declared):
+        "The Ubuntu host a lab database's containers run on. No secret enters through MCP."
+
+        object_name = 'input_mcp_docker_host'
+        host: Annotated[StrictStr, NOT_BLANK] = Field(description="The host's address.")
+        username: Annotated[StrictStr, NOT_BLANK] = Field(description='The operating-system login.')
+        port: Annotated[StrictInt, Field(ge=1, le=65535)] | None = Field(default=None, description='The SSH port.')
+        key_file: StrictStr | None = Field(default=None, description="The private key's file, an absolute path on the machine that runs the command.")
+        label: StrictStr | None = Field(default=None, description='What messages call this host, instead of its address.')
+    return McpDockerHostRequest
+
+
+def _ShareLoginRequest() -> type[Declared]:
+    class ShareLoginRequest(Declared):
+        'A Windows share, and the login that opens it.'
+
+        object_name = 'input_share_login'
+        host: Annotated[StrictStr, NOT_BLANK]
+        share: Annotated[StrictStr, NOT_BLANK]
+        username: StrictStr | None = None
+        password: StrictStr | None = None
+        domain: StrictStr | None = None
+        min_protocol: StrictStr | None = None
+        io_timeout_seconds: Annotated[StrictInt, Field(ge=5, le=3600)] | None = None
+    return ShareLoginRequest
+
+
+def _McpShareLoginRequest() -> type[Declared]:
+    class McpShareLoginRequest(Declared):
+        'A Windows share an MCP copy reads from. No secret enters through MCP.'
+
+        object_name = 'input_mcp_share_login'
+        host: Annotated[StrictStr, NOT_BLANK] = Field(description='The machine that shares it.')
+        share: Annotated[StrictStr, NOT_BLANK] = Field(description="The share's name.")
+        username: StrictStr | None = Field(default=None, description='The login.')
+        domain: StrictStr | None = Field(default=None, description="The login's domain.")
+        min_protocol: StrictStr | None = Field(default=None, description='The oldest SMB dialect allowed: NT1, SMB2, SMB2_02, SMB2_10, SMB3, SMB3_00, SMB3_02 or SMB3_11.')
+        io_timeout_seconds: Annotated[StrictInt, Field(ge=5, le=3600)] | None = Field(default=None, description='How long one read may wait for the share.')
+    return McpShareLoginRequest
+
+
+def _CopyFileRequest() -> type[Declared]:
+    class CopyFileRequest(Declared):
+        'One file to copy, and the facts it must arrive with.'
+
+        object_name = 'input_copy_file'
+        source: Annotated[StrictStr, NOT_BLANK] = Field(description='The file as the source names it: an absolute path on the host, or its path under the share.')
+        target: Annotated[StrictStr, NOT_BLANK] = Field(description='Where it goes: an absolute path on the target.')
+        file_name: Annotated[StrictStr, NOT_BLANK] = Field(description='The last part of both paths.')
+        size_bytes: Annotated[StrictInt, Field(ge=0)] = Field(description="The file's exact bytes.")
+        sha256: Annotated[StrictStr, NOT_BLANK] = Field(description="The file's SHA-256, in hexadecimal.")
+    return CopyFileRequest
+
+
+def _CopyEncryptionRequest() -> type[Declared]:
+    class CopyEncryptionRequest(Declared):
+        'The public key files are encrypted for while they are copied.'
+
+        object_name = 'input_copy_encryption'
+        recipients: list[StrictStr] = Field(description="The key's public half, each age1...")
+        key_id: Annotated[StrictInt, Field(ge=1)] = Field(description="The key's number in the runtime store.")
+        key_expires_at: Annotated[StrictStr, NOT_BLANK] = Field(description='When the key stops encrypting, in UTC: refused at and after it.')
+    return CopyEncryptionRequest
+
+
+def _VerifiedFileRequest() -> type[Declared]:
+    class VerifiedFileRequest(Declared):
+        'One file to delete, and the facts it is held to first.'
+
+        object_name = 'input_verified_file'
+        path: Annotated[StrictStr, NOT_BLANK] = Field(description='The file, by its absolute path.')
+        file_name: Annotated[StrictStr, NOT_BLANK] = Field(description='The last part of path.')
+        size_bytes: Annotated[StrictInt, Field(ge=0)] = Field(description="The file's exact bytes.")
+        sha256: Annotated[StrictStr, NOT_BLANK] = Field(description="The file's SHA-256, in hexadecimal.")
+        must_be_under: Annotated[StrictStr, NOT_BLANK] = Field(description='The folder the file must be strictly inside; the folder itself is never deleted.')
+    return VerifiedFileRequest
+
+
+def _EmptyFolderRequest() -> type[Declared]:
+    class EmptyFolderRequest(Declared):
+        'One empty folder to delete.'
+
+        object_name = 'input_empty_folder'
+        path: Annotated[StrictStr, NOT_BLANK] = Field(description='The folder, by its absolute path. One that is not empty stops the list.')
+        must_be_under: Annotated[StrictStr, NOT_BLANK] = Field(description='The folder it must be strictly inside; that one is never deleted.')
+    return EmptyFolderRequest
+
+
+def _StagedFileRequest() -> type[Declared]:
+    class StagedFileRequest(Declared):
+        'One file a copy landed, to be finished in its staging folder.'
+
+        object_name = 'input_staged_file'
+        path: Annotated[StrictStr, NOT_BLANK] = Field(description='The file, relative to target_dir.')
+        mtime: Annotated[StrictFloat, Field(ge=-2147483648)] | None = Field(default=None, description="The source's modification time, in epoch seconds. Null leaves the file's own time.")
+        size_bytes: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description="The file's exact bytes.")
+    return StagedFileRequest
+
+
+def _IncomingFileRequest() -> type[Declared]:
+    class IncomingFileRequest(Declared):
+        'One file the caller is about to write into a staging folder.'
+
+        object_name = 'input_incoming_file'
+        path: Annotated[StrictStr, NOT_BLANK] = Field(description='The file, relative to target_dir.')
+        size_bytes: Annotated[StrictInt, Field(ge=0)] = Field(description="The file's exact bytes.")
+    return IncomingFileRequest
+
+
+def _BackupInstanceRequest() -> type[Declared]:
+    class BackupInstanceRequest(Declared):
+        'The SQL Server instance that lists its own backup folder.'
+
+        object_name = 'input_backup_instance'
+        host: Annotated[StrictStr, NOT_BLANK]
+        port: Annotated[StrictInt, Field(ge=1, le=65535)] | None = None
+        username: StrictStr | None = None
+        password: StrictStr | None = None
+        os_login: HostBlockRequest | None = None
+    return BackupInstanceRequest
+
+
+def _McpBackupInstanceRequest() -> type[Declared]:
+    class McpBackupInstanceRequest(Declared):
+        'The SQL Server instance that lists its own backup folder. No secret enters through MCP.'
+
+        object_name = 'input_mcp_backup_instance'
+        host: Annotated[StrictStr, NOT_BLANK] = Field(description="The instance's address.")
+        port: Annotated[StrictInt, Field(ge=1, le=65535)] | None = Field(default=None, description='Its port.')
+        username: StrictStr | None = Field(default=None, description='The SQL login.')
+    return McpBackupInstanceRequest
+
+
+def _AuthorizedByRequest() -> type[Declared]:
+    class AuthorizedByRequest(Declared):
+        'Where the approval of a dangerous operation came from.'
+
+        object_name = 'input_authorized_by'
+        channel: StrictStr | None = Field(default=None, description='The channel a person approved it on, such as telegram. Written into the evidence.')
+    return AuthorizedByRequest
+
+
+def _MaintenanceWindowRequest() -> type[Declared]:
+    class MaintenanceWindowRequest(Declared):
+        'When a maintenance operation may run: one approved window (start, end), or the recurring fields of time_window.'
+
+        object_name = 'input_maintenance_window'
+        start: StrictStr | None = Field(default=None, description="One approved window: when it opens, YYYY-MM-DD HH:MM in the node's timezone.")
+        end: StrictStr | None = Field(default=None, description="One approved window: when it closes, YYYY-MM-DD HH:MM in the node's timezone.")
+        from_year: Annotated[StrictInt, Field(ge=1970, le=9999)] | None = Field(default=None, description='First calendar year the schedule is allowed in.')
+        to_year: Annotated[StrictInt, Field(ge=1970, le=9999)] | None = Field(default=None, description='Last calendar year. Retires a one-off without deleting the record that explains it.')
+        from_month: Annotated[StrictInt, Field(ge=1, le=12)] | None = Field(default=None, description='First month of the year the schedule is allowed in.')
+        to_month: Annotated[StrictInt, Field(ge=1, le=12)] | None = Field(default=None, description='Last month. from 11 to 2 is the winter.')
+        from_day: Annotated[StrictInt, Field(ge=1, le=31)] | None = Field(default=None, description="First day OF THE MONTH. There is no weekday dimension: 'weekends only' cannot be said here.")
+        to_day: Annotated[StrictInt, Field(ge=1, le=31)] | None = Field(default=None, description='Last day of the month.')
+        from_hour: Annotated[StrictInt, Field(ge=0, le=23)] | None = Field(default=None, description="First hour of the day. The field the estate actually schedules by, and the one whose meaning moves with the node's timezone.")
+        to_hour: Annotated[StrictInt, Field(ge=0, le=23)] | None = Field(default=None, description="Last hour. 23 is the idiom for 'all day'; 0 means midnight alone, which is how a schedule fires once a day by accident.")
+        from_minute: Annotated[StrictInt, Field(ge=0, le=59)] | None = Field(default=None, description='First minute of the hour. Narrows an hour window; it does not pin a run to a minute, because due-ness is still repeat_interval elapsed and the scheduler only looks on its own sweep.')
+        to_minute: Annotated[StrictInt, Field(ge=0, le=59)] | None = Field(default=None, description='Last minute of the hour.')
+        weekdays: Annotated[list[Literal[1, 2, 3, 4, 5, 6, 7]], UNIQUE] | None = Field(default=None, description="Which days of the week the record may run on. The one field that is a SET rather than a from_/to_ pair, because a pair cannot say 'Monday and Thursday'.")
+    return MaintenanceWindowRequest
+
+
+def _McpWaitFactsRequest() -> type[Declared]:
+    class McpWaitFactsRequest(Declared):
+        "The limits of reading a host's facts, for this run only."
+
+        object_name = 'input_mcp_wait_facts'
+        connect_timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How long one connection attempt may take.')
+        facts_timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How long gathering the pre-checks may take.')
+        max_uptime_days_warn: Annotated[StrictInt, Field(ge=0)] = Field(default=None, description='An uptime longer than this is reported before a restart.')
+        min_free_gb_system: Annotated[StrictFloat, Field(ge=0)] = Field(default=None, description='Free space the system drive must have.')
+    return McpWaitFactsRequest
+
+
+def _McpWaitServiceRequest() -> type[Declared]:
+    class McpWaitServiceRequest(Declared):
+        'The limits of a service operation, for this run only.'
+
+        object_name = 'input_mcp_wait_service'
+        connect_timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How long one connection attempt may take.')
+        facts_timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How long gathering the pre-checks may take.')
+        services_timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How long its services may take to start.')
+        poll_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How often it is asked while waiting.')
+    return McpWaitServiceRequest
+
+
+def _McpWaitRestartRequest() -> type[Declared]:
+    class McpWaitRestartRequest(Declared):
+        'The limits of a host restart, for this run only.'
+
+        object_name = 'input_mcp_wait_restart'
+        connect_timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How long one connection attempt may take.')
+        facts_timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How long gathering the pre-checks may take.')
+        down_timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How long a host may take to go down.')
+        up_timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How long it may take to come back.')
+        services_timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How long its services may take to start.')
+        poll_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How often it is asked while waiting.')
+    return McpWaitRestartRequest
+
+
+def _McpWaitUpdatesRequest() -> type[Declared]:
+    class McpWaitUpdatesRequest(Declared):
+        'The limits of an update of a host, for this run only.'
+
+        object_name = 'input_mcp_wait_updates'
+        connect_timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How long one connection attempt may take.')
+        facts_timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How long gathering the pre-checks may take.')
+        down_timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How long a host may take to go down.')
+        up_timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How long it may take to come back.')
+        services_timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How long its services may take to start.')
+        poll_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How often it is asked while waiting.')
+        patch_timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How long a patch install may run.')
+    return McpWaitUpdatesRequest
+
+
+def _TargetProfileRequest() -> type[Declared]:
+    class TargetProfileRequest(Declared):
+        'What a server is, where the inventory does not say it: it decides the script dialect and the tool.'
+
+        object_name = 'input_target_profile'
+        db_type: Literal['sqlserver', 'postgresql', 'oracle', 'mysql', 'mariadb', ''] | None = Field(default=None, description='The engine.')
+        major_version: Annotated[StrictInt, Field(ge=1)] | None = Field(default=None, description="The engine's major version, such as 2019 or 16.")
+        platform: Literal['windows', 'linux', ''] | None = Field(default=None, description='What the host runs.')
+        os: StrictStr | None = Field(default=None, description="The operating system's name, such as Windows Server 2019.")
+        os_text: StrictStr | None = Field(default=None, description='The same as os, by its longer name.')
+        os_major: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description="The operating system's major version.")
+        os_minor: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='Its minor version.')
+        runtime: Literal['host', 'docker', 'k8s', ''] | None = Field(default=None, description='What the engine runs in.')
+        container_name: StrictStr | None = Field(default=None, description='The container it runs in: runtime is then docker.')
+    return TargetProfileRequest
+
+
+def _LastRunRequest() -> type[Declared]:
+    class LastRunRequest(Declared):
+        'The newest run of one app command.'
+
+        object_name = 'input_last_run'
+        status: StrictStr | None = Field(default=None, description='How the run ended, such as done or error.')
+        started_at: StrictStr | None = Field(default=None, description='When it started, in UTC.')
+    return LastRunRequest
+
+
+def _SchemaSideRequest() -> type[Declared]:
+    class SchemaSideRequest(Declared):
+        'One end of a schema copy.'
+
+        object_name = 'input_schema_side'
+        target: StrictStr | None = None
+        credential_name: StrictStr | None = None
+        connection: dict[str, Any] | None = None
+        database_name: Annotated[StrictStr, NOT_BLANK]
+        f_schema: StrictStr | None = Field(default=None, alias='schema')
+    return SchemaSideRequest
+
+
+def _McpSchemaSideRequest() -> type[Declared]:
+    class McpSchemaSideRequest(Declared):
+        'One end of an MCP schema copy.'
+
+        object_name = 'input_mcp_schema_side'
+        target: Annotated[StrictStr, NOT_BLANK] = Field(description='The server, as list-targets names it: its login is completed by this node.')
+        database_name: Annotated[StrictStr, NOT_BLANK] = Field(description='The database.')
+        f_schema: StrictStr | None = Field(default=None, alias='schema', description='The schema.')
+    return McpSchemaSideRequest
+
+
+def _DatabaseSideRequest() -> type[Declared]:
+    class DatabaseSideRequest(Declared):
+        'One of two databases compared.'
+
+        object_name = 'input_database_side'
+        target: StrictStr | None = None
+        credential_name: StrictStr | None = None
+        connection: dict[str, Any] | None = None
+        database_name: Annotated[StrictStr, NOT_BLANK]
+    return DatabaseSideRequest
+
+
+def _McpDatabaseSideRequest() -> type[Declared]:
+    class McpDatabaseSideRequest(Declared):
+        'One of two databases an MCP tool compares.'
+
+        object_name = 'input_mcp_database_side'
+        target: StrictStr | None = Field(default=None, description="The server, as list-targets names it: its login is completed by this node. Left out of destination, it is the source's.")
+        database_name: Annotated[StrictStr, NOT_BLANK] = Field(description='The database.')
+    return McpDatabaseSideRequest
+
+
+def _RelaySideRequest() -> type[Declared]:
+    class RelaySideRequest(Declared):
+        'One end of a file relayed between two hosts.'
+
+        object_name = 'input_relay_side'
+        target: StrictStr | None = None
+        server_id: StrictStr | None = None
+        access: dict[str, Any] | None = None
+        path: Annotated[StrictStr, NOT_BLANK]
+    return RelaySideRequest
+
+
+def _McpRelaySideRequest() -> type[Declared]:
+    class McpRelaySideRequest(Declared):
+        'One end of a file an MCP tool relays between two hosts.'
+
+        object_name = 'input_mcp_relay_side'
+        target: Annotated[StrictStr, NOT_BLANK] = Field(description='The server the file is on or goes to, as list-targets names it: its login is completed by this node.')
+        path: Annotated[StrictStr, NOT_BLANK] = Field(description="The file's absolute path on that host.")
+    return McpRelaySideRequest
+
+
+def _TaskSourceRequest() -> type[Declared]:
+    class TaskSourceRequest(Declared):
+        "A second server a task's program reads from, by name."
+
+        object_name = 'input_task_source'
+        server_id: Annotated[StrictStr, NOT_BLANK] = Field(description='The server, as list-targets names it.')
+        db_type: Annotated[StrictStr, NOT_BLANK] = Field(description='Its engine.')
+        credential_name: Annotated[StrictStr, NOT_BLANK] = Field(description='Which of its logins the program uses.')
+        instance_name: StrictStr | None = Field(default=None, description='Its instance, when it has several.')
+        service_name: StrictStr | None = Field(default=None, description='Its database or service.')
+    return TaskSourceRequest
+
+
+def _TaskProgramRequest() -> type[Declared]:
+    class TaskProgramRequest(Declared):
+        "The program whose output becomes a SQL task's input."
+
+        object_name = 'input_task_program'
+        script: Annotated[StrictStr, NOT_BLANK] = Field(description='The program: a file under the tool root.')
+        args: list[StrictStr] = Field(default=None, description='Its arguments. {name} is a declared parameter or a target placeholder.')
+        rows_path: StrictStr | None = Field(default=None, description='Where the rows are in its JSON output.')
+        parameter: StrictStr | None = Field(default=None, description='The declared parameter each batch of rows is bound to.')
+        batch_rows: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='Rows per batch.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(default=None, description='How long the program may run.')
+        accept_exit_codes: list[StrictInt] = Field(default=None, description='The exit codes that are not a failure.')
+        target_connection: StrictBool | None = Field(default=None, description="The program reads its target's login from stdin: only for one that connects itself.")
+        host_connection: StrictBool | None = Field(default=None, description="The program reads the host's login from stdin: only for one that runs commands there.")
+        rows_as_result: StrictBool | None = Field(default=None, description="The program's rows are the run's result: no parameter is bound.")
+        source_connection: TaskSourceRequest | None = Field(default=None, description='A second server the program reads from.')
+        payload_format: Literal['json', 'xml', ''] | None = Field(default=None, description='How the rows are handed to the SQL. xml is for a SQL Server older than 2016.')
+    return TaskProgramRequest
+
+
+def _TaskParameterRequest() -> type[Declared]:
+    class TaskParameterRequest(Declared):
+        "One argument a SQL task's script reads."
+
+        object_name = 'input_task_parameter'
+        name: Annotated[StrictStr, NOT_BLANK] = Field(description='Its name, as the script says it without the @ or :.')
+        f_type: StrictStr | None = Field(default=None, alias='type', description='Its SQL type, such as int or nvarchar(50).')
+        default: StrictStr | StrictInt | StrictFloat | StrictBool | None = Field(default=None, description='Its value when a run states none.')
+        required: StrictBool | None = Field(default=None, description='A run must state it.')
+        description: StrictStr | None = Field(default=None, description='What it is for, as a person reads it.')
+    return TaskParameterRequest
+
+
+def _TaskNotifyRequest() -> type[Declared]:
+    class TaskNotifyRequest(Declared):
+        'Who hears that a SQL task ran, warned or failed, as a registration states it: a rule left out is written the way the target would have run.'
+
+        object_name = 'input_task_notify'
+        logging_on_run: NotifyRule | StrictBool | None = Field(default=None, description='Says that the task ran.')
+        alert_on_warning: NotifyRule | StrictBool | None = Field(default=None, description='Says that it warned. Left out, it goes as alert_on_error does.')
+        alert_on_error: NotifyRule | StrictBool | None = Field(default=None, description='Says that it failed.')
+    return TaskNotifyRequest
+
+
+def _MetricClockRequest() -> type[Declared]:
+    class MetricClockRequest(Declared):
+        "The reference clocks a metric's reading is compared with."
+
+        object_name = 'input_metric_clock'
+        reference: list[StrictStr] | None = None
+        timeout_seconds: Annotated[StrictFloat, Field(ge=0)] | None = None
+    return MetricClockRequest
+
+
+def _MetricItemRequest() -> type[Declared]:
+    class MetricItemRequest(Declared):
+        'One metric of a batch: a query (sql), a script run on the host (script), or a program run on this machine (local).'
+
+        object_name = 'input_metric_item'
+        f_id: StrictStr | StrictInt | None = Field(default=None, alias='id')
+        kind: Literal['sql', 'script', 'local']
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = None
+        sql: StrictStr | None = None
+        max_rows: Annotated[StrictInt, Field(ge=0)] | None = None
+        per_database: StrictBool | None = None
+        max_databases: Annotated[StrictInt, Field(ge=0)] | None = None
+        script: StrictStr | None = None
+        shell: StrictStr | None = None
+        access: dict[str, Any] | None = None
+        credential: dict[str, Any] | None = None
+        path: StrictStr | None = None
+        argv: list[StrictStr] | None = None
+        env: dict[str, StrictStr | StrictInt | StrictFloat | StrictBool | None] | None = None
+        clock: MetricClockRequest | None = None
+        require_local_host: StrictBool | None = None
+        host: StrictStr | None = None
+    return MetricItemRequest
+
+
+def _SeverityRemapRequest() -> type[Declared]:
+    class SeverityRemapRequest(Declared):
+        'One severity remap.'
+
+        object_name = 'input_severity_remap'
+        server_id: Annotated[StrictStr, NOT_BLANK] = Field(description='The instance.')
+        metric_code: Annotated[StrictStr, NOT_BLANK] = Field(description='The metric.')
+        metric_item: StrictStr | None = Field(default=None, description='One item of it. Left out, every item.')
+        severity_map: dict[str, Annotated[StrictStr, NOT_BLANK]] | None = Field(default=None, description='What to report instead: {status: status}, such as {CRITICAL: WARNING}. Null or {} takes the remap off. Any key: the keys are the statuses remapped.')
+        note: StrictStr | None = Field(default=None, description='Why.')
+    return SeverityRemapRequest
+
+
+def _McpEncryptFileRequest() -> type[Declared]:
+    class McpEncryptFileRequest(Declared):
+        "What encrypt-file takes over MCP: its command's request, the host without its secrets."
+
+        object_name = 'input_mcp_encrypt_file'
+        host: McpHostBlockRequest | None = Field(description='Where the file is: the host, how it is reached and its login.')
+        path: Annotated[StrictStr, NOT_BLANK] = Field(description='The one plain file, in full.')
+        file_name: Annotated[StrictStr, NOT_BLANK] = Field(description='The last part of path - stated, and held to it.')
+        size_bytes: Annotated[StrictInt, Field(ge=0)] = Field(description="The plain file's bytes, as the catalog proved them.")
+        sha256: Annotated[StrictStr, NOT_BLANK] = Field(description="The plain file's sha256, as the catalog proved it.")
+        must_be_under: Annotated[StrictStr, NOT_BLANK] = Field(description='The repository folder path must be strictly under.')
+        recipients: list[StrictStr] = Field(description="The key's public half (age1...).")
+        key_id: Annotated[StrictInt, Field(ge=1)] = Field(description="The key's number in the runtime store.")
+        key_expires_at: Annotated[StrictStr, NOT_BLANK] = Field(description='When the key stops encrypting (UTC) - refused at and after it.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=10)] = Field(description="Seconds the encryption may take on the host - required: the offload's hash_timeout_seconds.")
+    return McpEncryptFileRequest
+
+
+def _McpBuildShowcaseRequest() -> type[Declared]:
+    class McpBuildShowcaseRequest(Declared):
+        "What build-showcase takes over MCP: its command's request, without the notes a request file is documented with."
+
+        object_name = 'input_mcp_build_showcase'
+        source: StrictStr | None = Field(default=None, description='The folder of the pages to copy.')
+        output: StrictStr | None = Field(default=None, description='The showcase folder.')
+        pattern: StrictStr | None = Field(default=None, description='Which files of it, as a glob.')
+        stamp: StrictBool | None = Field(default=None, description='Name each page after the moment it states, in UTC (showcase.py reads it as a flag, true when absent).')
+        allow: list[StrictStr] | None = Field(default=None, description='Texts whose line the scan of the output does not count as a finding.')
+        extra_terms: dict[str, Annotated[StrictStr, NOT_BLANK]] | None = Field(default=None, description='More names to replace, each with its kind, such as {"SITECODE": "database"}. Any key: the keys are the estate\'s own names.')
+        force: StrictBool | None = Field(default=None, description='Replace an existing output.')
+        verify: StrictBool | None = Field(default=None, description="Scan the output for the estate's names after. False only to debug, never to publish.")
+    return McpBuildShowcaseRequest
 
 
 def _FinishStagingRequest() -> type[Declared]:
@@ -3273,9 +3919,9 @@ def _FinishStagingRequest() -> type[Declared]:
         "The files that just travelled into a staging, to be given their source's times, and the folder to open for the engine."
 
         object_name = 'input_finish_staging'
-        target: dict[str, Any] | None
+        target: FileLoginRequest | None
         target_dir: StrictStr | None
-        files: list[dict[str, Any]] | None = None
+        files: list[StagedFileRequest] | None = None
         open_for_engine: StrictBool | None = None
     return FinishStagingRequest
 
@@ -3470,7 +4116,7 @@ def _EntryRemoveRequest() -> type[Declared]:
         object_name = 'input_entry_remove'
         data_dir: StrictStr | None = None
         file: StrictStr | None
-        match: dict[str, Any] | None
+        match: dict[str, StrictStr | StrictInt | StrictFloat | StrictBool | None] | None
         apply: StrictBool | None = None
     return EntryRemoveRequest
 
@@ -3643,6 +4289,2547 @@ def _RunSqlAnswer() -> type[Declared]:
         client: StrictStr | None = None
         db_version: StrictStr = None
     return RunSqlAnswer
+
+
+def _McpAnswerAnswer() -> type[Declared]:
+    class McpAnswerAnswer(Declared):
+        "What every MCP tool answers around its data: the envelope each tool's own answer extends."
+
+        object_name = 'output_mcp_answer'
+        untrusted: Annotated[StrictStr, NOT_BLANK] | None = None
+        success: StrictBool
+        message: StrictStr | None = None
+        error: StrictStr | None = None
+        error_kind: StrictStr | None = None
+        metrics: dict[str, Any] | None = None
+        warning: Annotated[StrictStr, NOT_BLANK] | None = None
+    return McpAnswerAnswer
+
+
+def _McpRunSelectRequest() -> type[Declared]:
+    class McpRunSelectRequest(Declared):
+        "What run-select takes over MCP: one SELECT on one server the node's inventory names, always rolled back - a change goes through run-sql-write - and how its rows come back."
+
+        object_name = 'input_mcp_run_select'
+        exactly_one_of: ClassVar[tuple[tuple[str, ...], ...]] = (('sql_text', 'sql_file'),)
+        server_id: Annotated[StrictStr, NOT_BLANK] = Field(description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        sql_text: Annotated[StrictStr, NOT_BLANK] | None = Field(default=None, description='The one SELECT to run: SELECT is its first word - no DECLARE before it and no WITH query, a subquery in FROM instead. It is checked before it runs and rolled back after it: a statement that would change something is refused. Give it here or as sql_file, not both.')
+        sql_file: Annotated[StrictStr, NOT_BLANK] | None = Field(default=None, description="An absolute path on the node to a file holding that one SELECT, in place of sql_text. Read only on a node that offers read-file content, and checked as sql_text is; a node's own secret files are refused. Over MCP, below the admin level: a relative path under runtime/output/ of the node.")
+        f_format: Literal['json', 'txt', 'csv', 'xml', 'xlsx', 'raw'] | None = Field(default=None, alias='format', description="How the rows come back. json (the default): rows and columns as data. txt, csv, xml or raw: the rows as that text - txt is an aligned table, a fraction of the JSON's length. xlsx: a workbook written to output_path, and its path answered.")
+        output_path: Annotated[StrictStr, NOT_BLANK] | None = Field(default=None, description="Where format xlsx writes its workbook: a relative path under runtime/output/ of the node's root - a tool that only reads writes nowhere else. Required with xlsx, and only with it.")
+        database_name: StrictStr | None = Field(default=None, description='One database.')
+        params: list[StrictStr | StrictInt | StrictFloat | StrictBool | list[StrictStr | StrictInt | StrictFloat | StrictBool | None] | None] | None = Field(default=None, description="Values bound to the statement's placeholders, in their order.")
+        named_params: dict[str, StrictStr | StrictInt | StrictFloat | StrictBool | None] | None = Field(default=None, description="Values by name, bound where an Oracle or PostgreSQL statement says :name. Any key: the names are the statement's own.")
+        capture: Literal['first', 'all'] | None = Field(default=None, description='Which result sets to keep: first (the default) or all.')
+        max_rows: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='At most this many rows.')
+        max_result_sets: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='At most this many result sets.')
+        connect_timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long connecting may take.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+    return McpRunSelectRequest
+
+
+def _McpRunSelectAnswer() -> type[Declared]:
+    class McpRunSelectAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        'What run-select answers when its statement ran and its format is json.'
+
+        object_name = 'output_mcp_run_select'
+        untrusted: Annotated[StrictStr, NOT_BLANK]
+        operation: Literal['run-select']
+        message: Annotated[StrictStr, NOT_BLANK]
+        data: McpRunSelectDataAnswer
+        metrics: McpRunSelectMetricsAnswer
+    return McpRunSelectAnswer
+
+
+def _McpRunSelectDataAnswer() -> type[Declared]:
+    class McpRunSelectDataAnswer(Declared):
+        'What a run-select statement returned, and where it ran.'
+
+        object_name = 'output_mcp_run_select_data'
+        server_id: Annotated[StrictStr, NOT_BLANK]
+        database_name: StrictStr
+        columns: list[StrictStr] | None = None
+        rows: list[list[JsonValue | None]] | None = None
+        truncated: StrictBool | None = None
+        result_sets: list[McpRunSelectResultSetAnswer] | None = None
+        result_sets_truncated: StrictBool | None = None
+        row_count: Annotated[StrictInt, Field(ge=0)]
+        affected_rows: Annotated[StrictInt, Field(ge=0)]
+        committed: StrictBool
+        warnings: list[StrictStr] | None = None
+        via: StrictStr | None = None
+        login: StrictStr | None = None
+        client: StrictStr | None = None
+    return McpRunSelectDataAnswer
+
+
+def _McpRunSelectResultSetAnswer() -> type[Declared]:
+    class McpRunSelectResultSetAnswer(Declared):
+        'One result set of a run-select answer.'
+
+        object_name = 'output_mcp_run_select_result_set'
+        columns: list[StrictStr]
+        rows: list[list[JsonValue | None]]
+        row_count: Annotated[StrictInt, Field(ge=0)] | None = None
+        truncated: StrictBool
+    return McpRunSelectResultSetAnswer
+
+
+def _McpRunSelectMetricsAnswer() -> type[Declared]:
+    class McpRunSelectMetricsAnswer(Declared):
+        'The counts of a run-select answer.'
+
+        object_name = 'output_mcp_run_select_metrics'
+        row_count: Annotated[StrictInt, Field(ge=0)]
+        affected_rows: Annotated[StrictInt, Field(ge=0)]
+        result_sets: Annotated[StrictInt, Field(ge=0)]
+    return McpRunSelectMetricsAnswer
+
+
+def _McpRunSelectRenderedAnswer() -> type[Declared]:
+    class McpRunSelectRenderedAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        'What run-select answers when its statement ran and its format is not json: the rows as text, or the workbook it wrote.'
+
+        object_name = 'output_mcp_run_select_rendered'
+        exactly_one_of: ClassVar[tuple[tuple[str, ...], ...]] = (('output', 'file'),)
+        untrusted: Annotated[StrictStr, NOT_BLANK]
+        operation: Literal['run-select']
+        output: StrictStr | None = None
+        file: McpRunSelectFileAnswer | None = None
+        stderr: StrictStr | None = None
+    return McpRunSelectRenderedAnswer
+
+
+def _McpRunSelectFileAnswer() -> type[Declared]:
+    class McpRunSelectFileAnswer(Declared):
+        'The workbook a run-select of format xlsx wrote.'
+
+        object_name = 'output_mcp_run_select_file'
+        output_path: Annotated[StrictStr, NOT_BLANK]
+        f_bytes: Annotated[StrictInt, Field(ge=0)] = Field(alias='bytes')
+        row_count: Annotated[StrictInt, Field(ge=0)]
+        truncated_cells: Annotated[StrictInt, Field(ge=0)]
+        note: Annotated[StrictStr, NOT_BLANK] | None = None
+    return McpRunSelectFileAnswer
+
+
+def _McpListTargetsAnswer() -> type[Declared]:
+    class McpListTargetsAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What list-targets answers when it succeeded: list-targets's answer, as the node sends it."
+
+        object_name = 'output_mcp_list_targets'
+        operation: Literal['list-targets', '']
+        data: TargetListAnswer
+    return McpListTargetsAnswer
+
+
+def _McpListObjectsDatabasesAnswer() -> type[Declared]:
+    class McpListObjectsDatabasesAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What list-objects databases answers when it succeeded: list-databases's answer, as the node sends it."
+
+        object_name = 'output_mcp_list_objects_databases'
+        operation: Literal['list-databases', '']
+        data: DatabaseListAnswer
+    return McpListObjectsDatabasesAnswer
+
+
+def _McpListObjectsSchemasAnswer() -> type[Declared]:
+    class McpListObjectsSchemasAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What list-objects schemas answers when it succeeded: list-schemas's answer, as the node sends it."
+
+        object_name = 'output_mcp_list_objects_schemas'
+        operation: Literal['list-schemas', '']
+        data: SchemaListAnswer
+    return McpListObjectsSchemasAnswer
+
+
+def _McpListObjectsJobsAnswer() -> type[Declared]:
+    class McpListObjectsJobsAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What list-objects jobs answers when it succeeded: list-jobs's answer, as the node sends it."
+
+        object_name = 'output_mcp_list_objects_jobs'
+        operation: Literal['list-jobs', '']
+        data: JobListAnswer
+    return McpListObjectsJobsAnswer
+
+
+def _McpListFilesFolderAnswer() -> type[Declared]:
+    class McpListFilesFolderAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What list-files folder answers when it succeeded: list-files's answer, as the node sends it."
+
+        object_name = 'output_mcp_list_files_folder'
+        operation: Literal['list-files', '']
+        data: ListFilesAnswer
+    return McpListFilesFolderAnswer
+
+
+def _McpListFilesShareFolderAnswer() -> type[Declared]:
+    class McpListFilesShareFolderAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What list-files share-folder answers when it succeeded: smb-list's answer, as the node sends it."
+
+        object_name = 'output_mcp_list_files_share_folder'
+        operation: Literal['smb-list', '']
+        data: SmbListAnswer
+    return McpListFilesShareFolderAnswer
+
+
+def _McpListFilesBackupSetsAnswer() -> type[Declared]:
+    class McpListFilesBackupSetsAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What list-files backup-sets answers when it succeeded: list-backup-files's answer, as the node sends it."
+
+        object_name = 'output_mcp_list_files_backup_sets'
+        operation: Literal['list-backup-files', '']
+        data: BackupFileListAnswer
+    return McpListFilesBackupSetsAnswer
+
+
+def _McpListFilesPrunePlanAnswer() -> type[Declared]:
+    class McpListFilesPrunePlanAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What list-files prune-plan answers when it succeeded: prune-backup-files's answer, as the node sends it."
+
+        object_name = 'output_mcp_list_files_prune_plan'
+        operation: Literal['prune-backup-files', '']
+        data: BackupPruneAnswer
+    return McpListFilesPrunePlanAnswer
+
+
+def _McpReadInstanceStatusAnswer() -> type[Declared]:
+    class McpReadInstanceStatusAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What read-instance status answers when it succeeded: db-status's answer, as the node sends it."
+
+        object_name = 'output_mcp_read_instance_status'
+        operation: Literal['db-status', '']
+        data: DbStatusAnswer
+    return McpReadInstanceStatusAnswer
+
+
+def _McpReadInstanceActivityAnswer() -> type[Declared]:
+    class McpReadInstanceActivityAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What read-instance requests / blocking / waits / top-queries / deadlocks / errorlog answer when they succeeded: db-activity's answer, as the node sends it."
+
+        object_name = 'output_mcp_read_instance_activity'
+        operation: Literal['db-activity', '']
+        data: DbActivityAnswer
+    return McpReadInstanceActivityAnswer
+
+
+def _McpReadInstanceTransactionsAnswer() -> type[Declared]:
+    class McpReadInstanceTransactionsAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What read-instance transactions answers when it succeeded: trace-session's answer, as the node sends it."
+
+        object_name = 'output_mcp_read_instance_transactions'
+        operation: Literal['trace-session', '']
+        data: TraceSessionAnswer
+    return McpReadInstanceTransactionsAnswer
+
+
+def _McpReadObjectTableAnswer() -> type[Declared]:
+    class McpReadObjectTableAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What read-object table answers when it succeeded: table-info's answer, as the node sends it."
+
+        object_name = 'output_mcp_read_object_table'
+        operation: Literal['table-info', '']
+        data: TableInfoAnswer
+    return McpReadObjectTableAnswer
+
+
+def _McpReadObjectSourceAnswer() -> type[Declared]:
+    class McpReadObjectSourceAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What read-object source answers when it succeeded: object-source's answer, as the node sends it."
+
+        object_name = 'output_mcp_read_object_source'
+        operation: Literal['object-source', '']
+        data: ObjectSourceAnswer
+    return McpReadObjectSourceAnswer
+
+
+def _McpReadQueryPlanAnswer() -> type[Declared]:
+    class McpReadQueryPlanAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What read-query-plan answers when it succeeded: query-plan's answer, as the node sends it."
+
+        object_name = 'output_mcp_read_query_plan'
+        operation: Literal['query-plan', '']
+        data: McpReadQueryPlanDataAnswer
+    return McpReadQueryPlanAnswer
+
+
+def _McpReadFileContentAnswer() -> type[Declared]:
+    class McpReadFileContentAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What read-file content answers when it succeeded: read-file's answer, as the node sends it."
+
+        object_name = 'output_mcp_read_file_content'
+        operation: Literal['read-file', '']
+        data: ReadFileAnswer
+    return McpReadFileContentAnswer
+
+
+def _McpReadFileSha256Answer() -> type[Declared]:
+    class McpReadFileSha256Answer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What read-file sha256 answers when it succeeded: file-checksum's answer, as the node sends it."
+
+        object_name = 'output_mcp_read_file_sha256'
+        operation: Literal['file-checksum', '']
+        data: FileChecksumAnswer
+    return McpReadFileSha256Answer
+
+
+def _McpReadHostFactsAnswer() -> type[Declared]:
+    class McpReadHostFactsAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What read-host facts answers when it succeeded: host-facts's answer, as the node sends it."
+
+        object_name = 'output_mcp_read_host_facts'
+        operation: Literal['host-facts', '']
+        data: GateReportAnswer
+    return McpReadHostFactsAnswer
+
+
+def _McpReadHostPortsAnswer() -> type[Declared]:
+    class McpReadHostPortsAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What read-host ports answers when it succeeded: probe-host's answer, as the node sends it."
+
+        object_name = 'output_mcp_read_host_ports'
+        operation: Literal['probe-host', '']
+        data: ProbeHostAnswer
+    return McpReadHostPortsAnswer
+
+
+def _McpReadNodeStatusAnswer() -> type[Declared]:
+    class McpReadNodeStatusAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What read-node status answers when it succeeded: self-status's answer, as the node sends it."
+
+        object_name = 'output_mcp_read_node_status'
+        operation: Literal['self-status', '']
+        data: SelfStatusAnswer
+    return McpReadNodeStatusAnswer
+
+
+def _McpReadNodeKeyAnswer() -> type[Declared]:
+    class McpReadNodeKeyAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What read-node key answers when it succeeded: key-status's answer, as the node sends it."
+
+        object_name = 'output_mcp_read_node_key'
+        operation: Literal['key-status', '']
+        data: KeyStatusAnswer
+    return McpReadNodeKeyAnswer
+
+
+def _McpReadConfigReferenceAnswer() -> type[Declared]:
+    class McpReadConfigReferenceAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What read-config-reference answers when it succeeded: describe-object's answer, as the node sends it."
+
+        object_name = 'output_mcp_read_config_reference'
+        operation: Literal['describe-object', '']
+        data: DescribeObjectAnswer
+    return McpReadConfigReferenceAnswer
+
+
+def _McpReadGuideAnswer() -> type[Declared]:
+    class McpReadGuideAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What read-guide answers when it succeeded: guide's answer, as the node sends it."
+
+        object_name = 'output_mcp_read_guide'
+        operation: Literal['guide', '']
+        data: GuideAnswer
+    return McpReadGuideAnswer
+
+
+def _McpCheckConfigObjectsAnswer() -> type[Declared]:
+    class McpCheckConfigObjectsAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What check-config objects answers when it succeeded: check-objects's answer, as the node sends it."
+
+        object_name = 'output_mcp_check_config_objects'
+        operation: Literal['check-objects', '']
+        data: CheckObjectsAnswer
+    return McpCheckConfigObjectsAnswer
+
+
+def _McpCheckConfigReferencesAnswer() -> type[Declared]:
+    class McpCheckConfigReferencesAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What check-config references answers when it succeeded: check-references's answer, as the node sends it."
+
+        object_name = 'output_mcp_check_config_references'
+        operation: Literal['check-references', '']
+        data: CheckReferencesAnswer
+    return McpCheckConfigReferencesAnswer
+
+
+def _McpCheckConfigCredentialsAnswer() -> type[Declared]:
+    class McpCheckConfigCredentialsAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What check-config credentials answers when it succeeded: check-credentials's answer, as the node sends it."
+
+        object_name = 'output_mcp_check_config_credentials'
+        operation: Literal['check-credentials', '']
+        data: CheckCredentialsAnswer
+    return McpCheckConfigCredentialsAnswer
+
+
+def _McpCheckConfigSecretsAnswer() -> type[Declared]:
+    class McpCheckConfigSecretsAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What check-config secrets answers when it succeeded: check-secret's answer, as the node sends it."
+
+        object_name = 'output_mcp_check_config_secrets'
+        operation: Literal['check-secret', '']
+        data: SecretCheckAnswer
+    return McpCheckConfigSecretsAnswer
+
+
+def _McpCheckConfigSecretLiteralsAnswer() -> type[Declared]:
+    class McpCheckConfigSecretLiteralsAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What check-config secret-literals answers when it succeeded: check-secret-literals's answer, as the node sends it."
+
+        object_name = 'output_mcp_check_config_secret_literals'
+        operation: Literal['check-secret-literals', '']
+        data: IdentifierScanAnswer
+    return McpCheckConfigSecretLiteralsAnswer
+
+
+def _McpCheckConfigIdentifiersAnswer() -> type[Declared]:
+    class McpCheckConfigIdentifiersAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What check-config identifiers answers when it succeeded: check-identifiers's answer, as the node sends it."
+
+        object_name = 'output_mcp_check_config_identifiers'
+        operation: Literal['check-identifiers', '']
+        data: IdentifierScanAnswer
+    return McpCheckConfigIdentifiersAnswer
+
+
+def _McpCheckInstanceMetadataAnswer() -> type[Declared]:
+    class McpCheckInstanceMetadataAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What check-instance metadata answers when it succeeded: sqlserver-verify-instance's answer, as the node sends it."
+
+        object_name = 'output_mcp_check_instance_metadata'
+        operation: Literal['sqlserver-verify-instance', '']
+        data: GateReportAnswer
+    return McpCheckInstanceMetadataAnswer
+
+
+def _McpCheckInstancePatchPrecheckAnswer() -> type[Declared]:
+    class McpCheckInstancePatchPrecheckAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What check-instance patch-precheck answers when it succeeded: sqlserver-precheck's answer, as the node sends it."
+
+        object_name = 'output_mcp_check_instance_patch_precheck'
+        operation: Literal['sqlserver-precheck', '']
+        data: GateReportAnswer
+    return McpCheckInstancePatchPrecheckAnswer
+
+
+def _McpCheckInstancePatchBuildAnswer() -> type[Declared]:
+    class McpCheckInstancePatchBuildAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What check-instance patch-build answers when it succeeded: sqlserver-verify-build's answer, as the node sends it."
+
+        object_name = 'output_mcp_check_instance_patch_build'
+        operation: Literal['sqlserver-verify-build', '']
+        data: GateReportAnswer
+    return McpCheckInstancePatchBuildAnswer
+
+
+def _McpCheckInstanceCompareDatabasesAnswer() -> type[Declared]:
+    class McpCheckInstanceCompareDatabasesAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What check-instance compare-databases answers when it succeeded: compare-databases's answer, as the node sends it."
+
+        object_name = 'output_mcp_check_instance_compare_databases'
+        operation: Literal['compare-databases', '']
+        data: CompareDatabasesAnswer
+    return McpCheckInstanceCompareDatabasesAnswer
+
+
+def _McpRunSqlScriptAnswer() -> type[Declared]:
+    class McpRunSqlScriptAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What run-sql-script answers when it succeeded: run-sqlcmd's answer, as the node sends it."
+
+        object_name = 'output_mcp_run_sql_script'
+        operation: Literal['run-sqlcmd', '']
+        data: RunSqlcmdAnswer
+    return McpRunSqlScriptAnswer
+
+
+def _McpRunCmdAnswer() -> type[Declared]:
+    class McpRunCmdAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What run-cmd answers when it succeeded: run-cmd's answer, as the node sends it."
+
+        object_name = 'output_mcp_run_cmd'
+        operation: Literal['run-cmd', '']
+        data: RunCmdAnswer
+    return McpRunCmdAnswer
+
+
+def _McpRunBackupStopAnswer() -> type[Declared]:
+    class McpRunBackupStopAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What run-backup stop answers when it succeeded: backup-stop's answer, as the node sends it."
+
+        object_name = 'output_mcp_run_backup_stop'
+        operation: Literal['backup-stop', '']
+        data: BackupStopAnswer
+    return McpRunBackupStopAnswer
+
+
+def _McpRunBackupStartAnswer() -> type[Declared]:
+    class McpRunBackupStartAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What run-backup start answers when it succeeded: backup-database's answer, as the node sends it."
+
+        object_name = 'output_mcp_run_backup_start'
+        operation: Literal['backup-database', '']
+        data: BackupDatabaseAnswer
+    return McpRunBackupStartAnswer
+
+
+def _McpManageStagingFinishAnswer() -> type[Declared]:
+    class McpManageStagingFinishAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-staging finish answers when it succeeded: finish-staging's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_staging_finish'
+        operation: Literal['finish-staging', '']
+        data: FinishStagingAnswer
+    return McpManageStagingFinishAnswer
+
+
+def _McpManageStagingPrepareAnswer() -> type[Declared]:
+    class McpManageStagingPrepareAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-staging prepare answers when it succeeded: prepare-staging's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_staging_prepare'
+        operation: Literal['prepare-staging', '']
+        data: PrepareStagingAnswer
+    return McpManageStagingPrepareAnswer
+
+
+def _McpManageInstanceRemoveAnswer() -> type[Declared]:
+    class McpManageInstanceRemoveAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-instance remove answers when it succeeded: instance-remove's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_instance_remove'
+        operation: Literal['instance-remove', '']
+        data: InstanceRemoveAnswer
+    return McpManageInstanceRemoveAnswer
+
+
+def _McpManageInstanceRemoveFromReportAnswer() -> type[Declared]:
+    class McpManageInstanceRemoveFromReportAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-instance remove-from-report answers when it succeeded: report-server-remove's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_instance_remove_from_report'
+        operation: Literal['report-server-remove', '']
+        data: ReportServerRemoveAnswer
+    return McpManageInstanceRemoveFromReportAnswer
+
+
+def _McpManageInstanceSetActiveAnswer() -> type[Declared]:
+    class McpManageInstanceSetActiveAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-instance set-active answers when it succeeded: instance-active's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_instance_set_active'
+        operation: Literal['instance-active', '']
+        data: ConfigEditAnswer
+    return McpManageInstanceSetActiveAnswer
+
+
+def _McpManageInstanceAddAnswer() -> type[Declared]:
+    class McpManageInstanceAddAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-instance add answers when it succeeded: instance-add's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_instance_add'
+        operation: Literal['instance-add', '']
+        data: RegistrationAnswer
+    return McpManageInstanceAddAnswer
+
+
+def _McpManageCredentialRotatePasswordAnswer() -> type[Declared]:
+    class McpManageCredentialRotatePasswordAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-credential rotate-password answers when it succeeded: rotate-password's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_credential_rotate_password'
+        operation: Literal['rotate-password', '']
+        data: SecretCheckAnswer
+    return McpManageCredentialRotatePasswordAnswer
+
+
+def _McpManageCredentialRemoveAnswer() -> type[Declared]:
+    class McpManageCredentialRemoveAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-credential remove answers when it succeeded: credential-remove's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_credential_remove'
+        operation: Literal['credential-remove', '']
+        data: CredentialRemoveAnswer
+    return McpManageCredentialRemoveAnswer
+
+
+def _McpManageCredentialAddHostLoginAnswer() -> type[Declared]:
+    class McpManageCredentialAddHostLoginAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-credential add-host-login answers when it succeeded: remote-credential-add's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_credential_add_host_login'
+        operation: Literal['remote-credential-add', '']
+        data: RegistrationAnswer
+    return McpManageCredentialAddHostLoginAnswer
+
+
+def _McpManageCredentialAddShareLoginAnswer() -> type[Declared]:
+    class McpManageCredentialAddShareLoginAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-credential add-share-login answers when it succeeded: smb-credential's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_credential_add_share_login'
+        operation: Literal['smb-credential', '']
+        data: SmbCredentialAnswer
+    return McpManageCredentialAddShareLoginAnswer
+
+
+def _McpManageCredentialSealSshKeyAnswer() -> type[Declared]:
+    class McpManageCredentialSealSshKeyAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-credential seal-ssh-key answers when it succeeded: seal-ssh-key's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_credential_seal_ssh_key'
+        operation: Literal['seal-ssh-key', '']
+        data: SealSshKeyAnswer
+    return McpManageCredentialSealSshKeyAnswer
+
+
+def _McpManageSqlTaskAddCommandAnswer() -> type[Declared]:
+    class McpManageSqlTaskAddCommandAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-sql-task add-command answers when it succeeded: sql-command-add's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_sql_task_add_command'
+        operation: Literal['sql-command-add', '']
+        data: RegistrationAnswer
+    return McpManageSqlTaskAddCommandAnswer
+
+
+def _McpManageSqlTaskAddTargetAnswer() -> type[Declared]:
+    class McpManageSqlTaskAddTargetAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-sql-task add-target answers when it succeeded: sql-target-add's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_sql_task_add_target'
+        operation: Literal['sql-target-add', '']
+        data: RegistrationAnswer
+    return McpManageSqlTaskAddTargetAnswer
+
+
+def _McpManageMetricSwitchAnswer() -> type[Declared]:
+    class McpManageMetricSwitchAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-metric switch answers when it succeeded: metric-toggle's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_metric_switch'
+        operation: Literal['metric-toggle', '']
+        data: ConfigEditAnswer
+    return McpManageMetricSwitchAnswer
+
+
+def _McpManageMetricSetSeverityAnswer() -> type[Declared]:
+    class McpManageMetricSetSeverityAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-metric set-severity answers when it succeeded: metric-severity's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_metric_set_severity'
+        operation: Literal['metric-severity', '']
+        data: ConfigEditAnswer
+    return McpManageMetricSetSeverityAnswer
+
+
+def _McpManageMetricSetEnvAnswer() -> type[Declared]:
+    class McpManageMetricSetEnvAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-metric set-env answers when it succeeded: metric-env's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_metric_set_env'
+        operation: Literal['metric-env', '']
+        data: ConfigEditAnswer
+    return McpManageMetricSetEnvAnswer
+
+
+def _McpManageAppCommandSetAnswer() -> type[Declared]:
+    class McpManageAppCommandSetAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-app-command set answers when it succeeded: app-command-set's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_app_command_set'
+        operation: Literal['app-command-set', '']
+        data: ConfigEditAnswer
+    return McpManageAppCommandSetAnswer
+
+
+def _McpManageConfigRemoveEntryAnswer() -> type[Declared]:
+    class McpManageConfigRemoveEntryAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-config remove-entry answers when it succeeded: entry-remove's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_config_remove_entry'
+        operation: Literal['entry-remove', '']
+        data: EntryRemoveAnswer
+    return McpManageConfigRemoveEntryAnswer
+
+
+def _McpManageConfigUpgradeAnswer() -> type[Declared]:
+    class McpManageConfigUpgradeAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-config upgrade answers when it succeeded: upgrade-config's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_config_upgrade'
+        operation: Literal['upgrade-config', '']
+        data: ConfigMigrationAnswer
+    return McpManageConfigUpgradeAnswer
+
+
+def _McpManageConfigStandardizeNamesAnswer() -> type[Declared]:
+    class McpManageConfigStandardizeNamesAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-config standardize-names answers when it succeeded: standardize-field-names's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_config_standardize_names'
+        operation: Literal['standardize-field-names', '']
+        data: ConfigMigrationAnswer
+    return McpManageConfigStandardizeNamesAnswer
+
+
+def _McpManageConfigLiftExampleAnswer() -> type[Declared]:
+    class McpManageConfigLiftExampleAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-config lift-example answers when it succeeded: lift-example's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_config_lift_example'
+        operation: Literal['lift-example', '']
+        data: ExampleLiftAnswer
+    return McpManageConfigLiftExampleAnswer
+
+
+def _McpManageConfigEncryptSecretsAnswer() -> type[Declared]:
+    class McpManageConfigEncryptSecretsAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-config encrypt-secrets answers when it succeeded: encrypt-secret's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_config_encrypt_secrets'
+        operation: Literal['encrypt-secret', '']
+        data: EncryptSecretAnswer
+    return McpManageConfigEncryptSecretsAnswer
+
+
+def _McpManageHostRestartHostAnswer() -> type[Declared]:
+    class McpManageHostRestartHostAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-host restart-host answers when it succeeded: host-restart's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_host_restart_host'
+        operation: Literal['host-restart', '']
+        data: GateReportAnswer
+    return McpManageHostRestartHostAnswer
+
+
+def _McpManageHostInstallUpdatesAnswer() -> type[Declared]:
+    class McpManageHostInstallUpdatesAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-host install-updates answers when it succeeded: host-updates's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_host_install_updates'
+        operation: Literal['host-updates', '']
+        data: GateReportAnswer
+    return McpManageHostInstallUpdatesAnswer
+
+
+def _McpManageHostServiceAnswer() -> type[Declared]:
+    class McpManageHostServiceAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-host start-service / stop-service / restart-service answer when they succeeded: service-action's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_host_service'
+        operation: Literal['host-service', '']
+        data: GateReportAnswer
+    return McpManageHostServiceAnswer
+
+
+def _McpManageJobDisableAnswer() -> type[Declared]:
+    class McpManageJobDisableAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-job disable answers when it succeeded: disable-job's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_job_disable'
+        operation: Literal['disable-job', '']
+        data: GateReportAnswer
+    return McpManageJobDisableAnswer
+
+
+def _McpManageJobStartAnswer() -> type[Declared]:
+    class McpManageJobStartAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-job start answers when it succeeded: start-job's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_job_start'
+        operation: Literal['start-job', '']
+        data: GateReportAnswer
+    return McpManageJobStartAnswer
+
+
+def _McpManageLabDatabaseMoveAnswer() -> type[Declared]:
+    class McpManageLabDatabaseMoveAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-lab-database move answers when it succeeded: move-db-docker's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_lab_database_move'
+        operation: Literal['move-db-docker', '']
+        data: MoveDbDockerAnswer
+    return McpManageLabDatabaseMoveAnswer
+
+
+def _McpManageLabDatabaseCreateAnswer() -> type[Declared]:
+    class McpManageLabDatabaseCreateAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What manage-lab-database create answers when it succeeded: create-db-docker's answer, as the node sends it."
+
+        object_name = 'output_mcp_manage_lab_database_create'
+        operation: Literal['create-db-docker', '']
+        data: CreateDbDockerAnswer
+    return McpManageLabDatabaseCreateAnswer
+
+
+def _McpKillSessionAnswer() -> type[Declared]:
+    class McpKillSessionAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What kill-session answers when it succeeded: kill-spid's answer, as the node sends it."
+
+        object_name = 'output_mcp_kill_session'
+        operation: Literal['kill-spid', '']
+        data: GateReportAnswer
+    return McpKillSessionAnswer
+
+
+def _McpShrinkLogAnswer() -> type[Declared]:
+    class McpShrinkLogAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What shrink-log answers when it succeeded: shrink-log's answer, as the node sends it."
+
+        object_name = 'output_mcp_shrink_log'
+        operation: Literal['shrink-log', '']
+        data: GateReportAnswer
+    return McpShrinkLogAnswer
+
+
+def _McpApplyPatchAnswer() -> type[Declared]:
+    class McpApplyPatchAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What apply-patch answers when it succeeded: sqlserver-apply-cu's answer, as the node sends it."
+
+        object_name = 'output_mcp_apply_patch'
+        operation: Literal['sqlserver-apply-cu', '']
+        data: GateReportAnswer
+    return McpApplyPatchAnswer
+
+
+def _McpCopySchemaAnswer() -> type[Declared]:
+    class McpCopySchemaAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What copy-schema answers when it succeeded: copy-schema's answer, as the node sends it."
+
+        object_name = 'output_mcp_copy_schema'
+        operation: Literal['copy-schema', '']
+        data: CopySchemaAnswer
+    return McpCopySchemaAnswer
+
+
+def _McpCopyInstanceMetadataReplayAnswer() -> type[Declared]:
+    class McpCopyInstanceMetadataReplayAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What copy-instance-metadata replay answers when it succeeded: sqlserver-replay-instance's answer, as the node sends it."
+
+        object_name = 'output_mcp_copy_instance_metadata_replay'
+        operation: Literal['sqlserver-replay-instance', '']
+        data: GateReportAnswer
+    return McpCopyInstanceMetadataReplayAnswer
+
+
+def _McpCopyInstanceMetadataExportAnswer() -> type[Declared]:
+    class McpCopyInstanceMetadataExportAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What copy-instance-metadata export answers when it succeeded: sqlserver-export-instance's answer, as the node sends it."
+
+        object_name = 'output_mcp_copy_instance_metadata_export'
+        operation: Literal['sqlserver-export-instance', '']
+        data: GateReportAnswer
+    return McpCopyInstanceMetadataExportAnswer
+
+
+def _McpCopyFilesDirectAnswer() -> type[Declared]:
+    class McpCopyFilesDirectAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What copy-files direct answers when it succeeded: copy-files's answer, as the node sends it."
+
+        object_name = 'output_mcp_copy_files_direct'
+        operation: Literal['copy-files', '']
+        data: CopyFilesAnswer
+    return McpCopyFilesDirectAnswer
+
+
+def _McpCopyFilesRelayAnswer() -> type[Declared]:
+    class McpCopyFilesRelayAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What copy-files relay answers when it succeeded: relay-file's answer, as the node sends it."
+
+        object_name = 'output_mcp_copy_files_relay'
+        operation: Literal['relay-file', '']
+        data: FileRelayAnswer
+    return McpCopyFilesRelayAnswer
+
+
+def _McpSendFileFileAnswer() -> type[Declared]:
+    class McpSendFileFileAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What send-file file answers when it succeeded: send-file's answer, as the node sends it."
+
+        object_name = 'output_mcp_send_file_file'
+        operation: Literal['send-file', '']
+        data: FileCopyAnswer
+    return McpSendFileFileAnswer
+
+
+def _McpSendFileArchiveAnswer() -> type[Declared]:
+    class McpSendFileArchiveAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What send-file archive answers when it succeeded: push-file's answer, as the node sends it."
+
+        object_name = 'output_mcp_send_file_archive'
+        operation: Literal['push-file', '']
+        data: FilePullPushAnswer
+    return McpSendFileArchiveAnswer
+
+
+def _McpDeleteFilesStrayFileAnswer() -> type[Declared]:
+    class McpDeleteFilesStrayFileAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What delete-files stray-file answers when it succeeded: delete-file's answer, as the node sends it."
+
+        object_name = 'output_mcp_delete_files_stray_file'
+        operation: Literal['delete-file', '']
+        data: FileDeleteAnswer
+    return McpDeleteFilesStrayFileAnswer
+
+
+def _McpDeleteFilesVerifiedAnswer() -> type[Declared]:
+    class McpDeleteFilesVerifiedAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What delete-files verified answers when it succeeded: delete-verified-files's answer, as the node sends it."
+
+        object_name = 'output_mcp_delete_files_verified'
+        operation: Literal['delete-verified-files', '']
+        data: FilesDeleteVerifiedAnswer
+    return McpDeleteFilesVerifiedAnswer
+
+
+def _McpDeleteFilesEmptyFoldersAnswer() -> type[Declared]:
+    class McpDeleteFilesEmptyFoldersAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What delete-files empty-folders answers when it succeeded: delete-empty-folders's answer, as the node sends it."
+
+        object_name = 'output_mcp_delete_files_empty_folders'
+        operation: Literal['delete-empty-folders', '']
+        data: FoldersDeleteEmptyAnswer
+    return McpDeleteFilesEmptyFoldersAnswer
+
+
+def _McpDeleteFilesShareFileAnswer() -> type[Declared]:
+    class McpDeleteFilesShareFileAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What delete-files share-file answers when it succeeded: smb-delete's answer, as the node sends it."
+
+        object_name = 'output_mcp_delete_files_share_file'
+        operation: Literal['smb-delete', '']
+        data: SmbDeleteAnswer
+    return McpDeleteFilesShareFileAnswer
+
+
+def _McpEncryptFileAnswer() -> type[Declared]:
+    class McpEncryptFileAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What encrypt-file answers when it succeeded: encrypt-file's answer, as the node sends it."
+
+        object_name = 'output_mcp_encrypt_file'
+        operation: Literal['encrypt-file', '']
+        data: FileEncryptAnswer
+    return McpEncryptFileAnswer
+
+
+def _McpRequestKeyAnswer() -> type[Declared]:
+    class McpRequestKeyAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What request-key answers when it succeeded: key-request's answer, as the node sends it."
+
+        object_name = 'output_mcp_request_key'
+        operation: Literal['key-request', '']
+        data: KeyRequestAnswer
+    return McpRequestKeyAnswer
+
+
+def _McpCreateToolRootAnswer() -> type[Declared]:
+    class McpCreateToolRootAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What create-tool-root answers when it succeeded: init's answer, as the node sends it."
+
+        object_name = 'output_mcp_create_tool_root'
+        operation: Literal['init', '']
+        data: InitAnswer
+    return McpCreateToolRootAnswer
+
+
+def _McpExportConfigAnswer() -> type[Declared]:
+    class McpExportConfigAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What export-config answers when it succeeded: export-data's answer, as the node sends it."
+
+        object_name = 'output_mcp_export_config'
+        operation: Literal['export-data', '']
+        data: ExportDataAnswer
+    return McpExportConfigAnswer
+
+
+def _McpImportConfigAnswer() -> type[Declared]:
+    class McpImportConfigAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What import-config answers when it succeeded: import-data's answer, as the node sends it."
+
+        object_name = 'output_mcp_import_config'
+        operation: Literal['import-data', '']
+        data: ImportDataAnswer
+    return McpImportConfigAnswer
+
+
+def _McpBuildShowcaseAnswer() -> type[Declared]:
+    class McpBuildShowcaseAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What build-showcase answers when it succeeded: build-showcase's answer, as the node sends it."
+
+        object_name = 'output_mcp_build_showcase'
+        operation: Literal['build-showcase', '']
+        data: ShowcaseAnswer
+    return McpBuildShowcaseAnswer
+
+
+def _McpBuildInventorySummaryAnswer() -> type[Declared]:
+    class McpBuildInventorySummaryAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        "What build-inventory-summary answers when it succeeded: inventory-summary's answer, as the node sends it."
+
+        object_name = 'output_mcp_build_inventory_summary'
+        operation: Literal['inventory-summary', '']
+        data: InventorySummaryAnswer
+    return McpBuildInventorySummaryAnswer
+
+
+def _McpReadQueryPlanDataAnswer() -> type[Declared]:
+    class McpReadQueryPlanDataAnswer(Declared):
+        "query-plan's answer as the node sends it: the summary, the plan document only with plan_xml."
+
+        object_name = 'output_mcp_read_query_plan_data'
+        plan_chars: Annotated[StrictInt, Field(ge=0)] | None = None
+        plan_note: StrictStr | None = None
+        server_id: StrictStr | None = None
+        db_type: StrictStr | None = None
+        database_name: StrictStr | None = None
+        f_format: StrictStr | None = Field(default=None, alias='format')
+        plan: StrictStr | None = None
+        plan_truncated: StrictBool | None = None
+        estimated_cost: Annotated[StrictFloat, Field(ge=0)] | None = None
+        estimated_rows: Annotated[StrictFloat, Field(ge=0)] | None = None
+        top_operators: list[Any] | None = None
+        missing_indexes: list[Any] | None = None
+    return McpReadQueryPlanDataAnswer
+
+
+def _McpRunSqlWriteAnswer() -> type[Declared]:
+    class McpRunSqlWriteAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        'What run-sql-write answers with format json: what the statement did, and where.'
+
+        object_name = 'output_mcp_run_sql_write'
+        operation: Literal['run-sql-write', '']
+        data: McpRunSelectDataAnswer
+    return McpRunSqlWriteAnswer
+
+
+def _McpRunSqlWriteRenderedAnswer() -> type[Declared]:
+    class McpRunSqlWriteRenderedAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        'What run-sql-write answers with a format other than json: the result as text, or the workbook it wrote.'
+
+        object_name = 'output_mcp_run_sql_write_rendered'
+        exactly_one_of: ClassVar[tuple[tuple[str, ...], ...]] = (('output', 'file'),)
+        operation: Literal['run-sql-write', '']
+        untrusted: Annotated[StrictStr, NOT_BLANK]
+        output: StrictStr | None = None
+        file: McpRunSelectFileAnswer | None = None
+        stderr: StrictStr | None = None
+    return McpRunSqlWriteRenderedAnswer
+
+
+def _McpCheckInstanceRestoreAnswer() -> type[Declared]:
+    class McpCheckInstanceRestoreAnswer(Declared):
+        "What check-instance restore answers: the restore entry's plan, nothing restored."
+
+        object_name = 'output_mcp_check_instance_restore'
+        untrusted: Annotated[StrictStr, NOT_BLANK] | None = None
+        success: StrictBool
+        operation: Literal['restore-entry-plan', '']
+        restore_id: Annotated[StrictStr, NOT_BLANK]
+        dry_run: StrictBool
+        output: StrictStr
+    return McpCheckInstanceRestoreAnswer
+
+
+def _McpRunRestoreEntryPlanAnswer() -> type[Declared]:
+    class McpRunRestoreEntryPlanAnswer(Declared):
+        "What run-restore entry answers with dry_run true: the entry's plan, nothing restored."
+
+        object_name = 'output_mcp_run_restore_entry_plan'
+        untrusted: Annotated[StrictStr, NOT_BLANK] | None = None
+        success: StrictBool
+        operation: Literal['restore-entry', '']
+        restore_id: Annotated[StrictStr, NOT_BLANK]
+        dry_run: StrictBool
+        output: StrictStr
+    return McpRunRestoreEntryPlanAnswer
+
+
+def _McpRunRestoreEntryStartedAnswer() -> type[Declared]:
+    class McpRunRestoreEntryStartedAnswer(Declared):
+        'What run-restore entry answers with dry_run false: the restore started on the node, and how to follow it.'
+
+        object_name = 'output_mcp_run_restore_entry_started'
+        success: StrictBool
+        operation: Literal['restore-entry', '']
+        restore_id: Annotated[StrictStr, NOT_BLANK]
+        started: StrictBool
+        pid: Annotated[StrictInt, Field(ge=0)] | None
+        log: Annotated[StrictStr, NOT_BLANK]
+        follow: StrictStr
+        message: StrictStr
+    return McpRunRestoreEntryStartedAnswer
+
+
+def _McpReadStoreSchemaAnswer() -> type[Declared]:
+    class McpReadStoreSchemaAnswer(Declared):
+        "What read-store schema answers: the tables the caller may read with their columns, or one table's columns with their types."
+
+        object_name = 'output_mcp_read_store_schema'
+        exactly_one_of: ClassVar[tuple[tuple[str, ...], ...]] = (('tables', 'table'),)
+        untrusted: Annotated[StrictStr, NOT_BLANK] | None = None
+        tables: dict[str, Any] | None = None
+        table: StrictStr | None = None
+        columns: list[dict[str, Any]] | None = None
+    return McpReadStoreSchemaAnswer
+
+
+def _McpReadStoreQueryAnswer() -> type[Declared]:
+    class McpReadStoreQueryAnswer(Declared):
+        'What read-store query answers: the rows of one read-only SELECT on the store.'
+
+        object_name = 'output_mcp_read_store_query'
+        untrusted: Annotated[StrictStr, NOT_BLANK] | None = None
+        columns: list[StrictStr]
+        rows: list[list[JsonValue | None]]
+        row_count: Annotated[StrictInt, Field(ge=0)]
+        truncated: StrictBool
+    return McpReadStoreQueryAnswer
+
+
+def _McpPrintedTextAnswer() -> type[Declared]:
+    class McpPrintedTextAnswer(MODELS['output_mcp_answer']):  # type: ignore[misc]
+        'What a command operation answers when its request asked for a format other than json and the command printed text: the text, as it printed it.'
+
+        object_name = 'output_mcp_printed_text'
+        operation: Literal['check-credentials', 'check-objects', 'check-references', 'encrypt-secret', 'export-data', 'guide', 'import-data', 'init', 'list-targets', 'pack-backup', 'pack-files', 'run-cmd', 'self-status', '']
+        output: StrictStr
+        stderr: StrictStr
+    return McpPrintedTextAnswer
+
+
+def _McpListObjectsDatabasesRequest() -> type[Declared]:
+    class McpListObjectsDatabasesRequest(Declared):
+        "What list-objects databases takes over MCP: the fields of list-databases's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_list_objects_databases'
+        view: Literal['databases'] = Field(description='Which operation: databases.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        include_system: StrictBool | None = Field(default=None, description='Include system objects.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+    return McpListObjectsDatabasesRequest
+
+
+def _McpListObjectsSchemasRequest() -> type[Declared]:
+    class McpListObjectsSchemasRequest(Declared):
+        "What list-objects schemas takes over MCP: the fields of list-schemas's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_list_objects_schemas'
+        view: Literal['schemas'] = Field(description='Which operation: schemas.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        database_name: StrictStr | None = Field(default=None, description='One database.')
+        include_system: StrictBool | None = Field(default=None, description='Include system objects.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+    return McpListObjectsSchemasRequest
+
+
+def _McpListObjectsJobsRequest() -> type[Declared]:
+    class McpListObjectsJobsRequest(Declared):
+        "What list-objects jobs takes over MCP: the fields of list-jobs's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_list_objects_jobs'
+        view: Literal['jobs'] = Field(description='Which operation: jobs.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        database_name: StrictStr | None = Field(default=None, description='One database.')
+        enabled_only: StrictBool | None = Field(default=None, description='Only enabled jobs.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+    return McpListObjectsJobsRequest
+
+
+def _McpListFilesFolderRequest() -> type[Declared]:
+    class McpListFilesFolderRequest(Declared):
+        "What list-files folder takes over MCP: the fields of list-files's request it reads."
+
+        object_name = 'input_mcp_list_files_folder'
+        view: Literal['folder'] = Field(description='Which operation: folder.')
+        host: McpHostBlockRequest | None = Field(default=None, description='Where it runs: the host, how it is reached and its login. Left out, this machine.')
+        folder: Annotated[StrictStr, NOT_BLANK] = Field(description='The absolute folder to list; not there is folder_found false.')
+        max_files: Annotated[StrictInt, Field(ge=1, le=2000000)] | None = Field(default=None, description='The most entries answered; more is truncated, never cut silently.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=10, le=86400)] = Field(description="Seconds the listing may take on the host - required: the caller's entry's (an offload's hash limit, a restore's staging_listing_timeout_seconds).")
+        with_folders: StrictBool | None = Field(default=None, description="True also answers every folder under the folder, as `folders` (0.38.0) - what a staging cleanup names an emptied backup set's folders from.")
+    return McpListFilesFolderRequest
+
+
+def _McpListFilesShareFolderRequest() -> type[Declared]:
+    class McpListFilesShareFolderRequest(Declared):
+        "What list-files share-folder takes over MCP: the fields of smb-list's request it reads."
+
+        object_name = 'input_mcp_list_files_share_folder'
+        view: Literal['share-folder'] = Field(description='Which operation: share-folder.')
+        host: StrictStr | None = Field(default=None, description='The machine sharing it: //host/share.')
+        share: StrictStr | None = Field(default=None, description="The share's name on that host.")
+        username: StrictStr | None = Field(default=None, description='The login. A domain before it (DOMAIN, then a backslash, then the user) is split off, as Windows writes it.')
+        domain: StrictStr | None = Field(default=None, description="The login's domain, when not part of username.")
+        backend: StrictStr | None = Field(default=None, description="smbclient | unc. Default: unc on Windows (the share's own path, after cmdkey), smbclient elsewhere.")
+        min_protocol: StrictStr | None = Field(default=None, description="The oldest SMB dialect smbclient may speak to this share: NT1, SMB2, SMB2_02, SMB2_10, SMB3, SMB3_00, SMB3_02 or SMB3_11. NT1 for a Windows Server 2003 host, which speaks SMB1 only (Samba 4.x starts at SMB2 and times out). Absent keeps smbclient's own minimum; the unc backend ignores it.")
+        io_timeout_seconds: Annotated[StrictInt, Field(ge=5, le=3600)] | None = Field(default=None, description="How long smbclient waits for each SMB request (its -t). Absent keeps smbclient's own 20 s; a slow link fails a large file with NT_STATUS_IO_TIMEOUT when one read outwaits it. The offload states it from the entry's offload_smb_timeout_seconds; the unc backend ignores it.")
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='The whole call. Default 600 for a listing or a delete, 3600 for one file.')
+        path: StrictStr | None = Field(default=None, description="The folder under the share to list; empty = the share's root.")
+        recurse: StrictBool | None = Field(default=None, description='Into subfolders (default true).')
+        suffixes: list[StrictStr] | None = Field(default=None, description='Only file names ending in one of these, case-insensitive (e.g. [".bak", ".trn"]).')
+    return McpListFilesShareFolderRequest
+
+
+def _McpListFilesBackupSetsRequest() -> type[Declared]:
+    class McpListFilesBackupSetsRequest(Declared):
+        "What list-files backup-sets takes over MCP: the fields of list-backup-files's request it reads."
+
+        object_name = 'input_mcp_list_files_backup_sets'
+        view: Literal['backup-sets'] = Field(description='Which operation: backup-sets.')
+        host: McpHostBlockRequest | None = Field(default=None, description='Where it runs: the host, how it is reached and its login. Left out, this machine.')
+        target: McpBackupInstanceRequest | None = Field(default=None, description='The instance that lists its own backup folder.')
+        db_type: StrictStr | None = Field(description='The engine the files belong to.')
+        path: StrictStr | None = Field(description='The folder the backups are in, as the host or the instance that holds it names it.')
+        database_name: StrictStr | None = Field(default=None, description='One database.')
+        kinds: list[Literal['full', 'diff', 'log', 'controlfile']] | None = Field(default=None, description='Which kinds of backup. Left out, full, diff and log.')
+        latest: StrictBool | None = Field(default=None, description='Only the newest per database and kind.')
+        after: StrictStr | None = Field(default=None, description="Only backups finished after this moment, YYYY-MM-DD HH:MM:SS on the server's own clock.")
+        before: StrictStr | None = Field(default=None, description="Only backups finished before this moment, YYYY-MM-DD HH:MM:SS on the server's own clock.")
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description="Oracle and PostgreSQL: how long RMAN's report or the directory walk may run - required, 10 and up: a configured entry's listing_timeout_seconds. SQL Server is listed through the instance.")
+        wal_segments: StrictBool | None = Field(default=None, description="PostgreSQL (0.35.0, 1.250): answer every segment name under wal/ on the log row - what a restore's WAL continuity is read from. Off by default: a cluster archives thousands.")
+    return McpListFilesBackupSetsRequest
+
+
+def _McpListFilesPrunePlanRequest() -> type[Declared]:
+    class McpListFilesPrunePlanRequest(Declared):
+        "What list-files prune-plan takes over MCP: the fields of prune-backup-files's request it reads."
+
+        object_name = 'input_mcp_list_files_prune_plan'
+        view: Literal['prune-plan'] = Field(description='Which operation: prune-plan.')
+        host: McpHostBlockRequest | None = Field(default=None, description='Where it runs: the host, how it is reached and its login. Left out, this machine.')
+        target: McpBackupInstanceRequest | None = Field(default=None, description='The instance that lists its own backup folder.')
+        db_type: StrictStr | None = Field(description='The engine the files belong to.')
+        path: StrictStr | None = Field(description='The folder the backups are in, as the host or the instance that holds it names it.')
+        database_name: StrictStr | None = Field(default=None, description='One database.')
+        kinds: list[Literal['full', 'diff', 'log', 'controlfile']] | None = Field(default=None, description='Which kinds of backup. Left out, full, diff and log.')
+        latest: StrictBool | None = Field(default=None, description='Only the newest per database and kind.')
+        after: StrictStr | None = Field(default=None, description="Only backups finished after this moment, YYYY-MM-DD HH:MM:SS on the server's own clock.")
+        before: StrictStr | None = Field(default=None, description="Only backups finished before this moment, YYYY-MM-DD HH:MM:SS on the server's own clock.")
+        mode: StrictStr | None = Field(default=None, description='How obsolescence is judged.')
+        cleanup_retention: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long files are kept.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description="Oracle and PostgreSQL: how long RMAN's report or the directory walk may run - required, 10 and up: a configured entry's listing_timeout_seconds. SQL Server is listed through the instance.")
+        wal_segments: StrictBool | None = Field(default=None, description="PostgreSQL (0.35.0, 1.250): answer every segment name under wal/ on the log row - what a restore's WAL continuity is read from. Off by default: a cluster archives thousands.")
+    return McpListFilesPrunePlanRequest
+
+
+def _McpReadInstanceStatusRequest() -> type[Declared]:
+    class McpReadInstanceStatusRequest(Declared):
+        "What read-instance status takes over MCP: the fields of db-status's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_read_instance_status'
+        view: Literal['status'] = Field(description='Which operation: status.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        depth: StrictStr | None = Field(default=None, description='instance | database | schema.')
+        database_name: StrictStr | None = Field(default=None, description='One database.')
+        database_names: list[StrictStr] | None = Field(default=None, description='Which databases, at depth database.')
+    return McpReadInstanceStatusRequest
+
+
+def _McpReadInstanceRequestsRequest() -> type[Declared]:
+    class McpReadInstanceRequestsRequest(Declared):
+        "What read-instance requests takes over MCP: the fields of db-activity's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_read_instance_requests'
+        view: Literal['requests'] = Field(description='Which operation: requests.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        database_name: StrictStr | None = Field(default=None, description='The database to read in; SQL Server: else master.')
+        max_rows: Annotated[StrictInt, Field(ge=1, le=1000)] | None = Field(default=None, description='Rows at most, 1 to 1000 (default 50).')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+    return McpReadInstanceRequestsRequest
+
+
+def _McpReadInstanceBlockingRequest() -> type[Declared]:
+    class McpReadInstanceBlockingRequest(Declared):
+        "What read-instance blocking takes over MCP: the fields of db-activity's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_read_instance_blocking'
+        view: Literal['blocking'] = Field(description='Which operation: blocking.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        database_name: StrictStr | None = Field(default=None, description='The database to read in; SQL Server: else master.')
+        max_rows: Annotated[StrictInt, Field(ge=1, le=1000)] | None = Field(default=None, description='Rows at most, 1 to 1000 (default 50).')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+    return McpReadInstanceBlockingRequest
+
+
+def _McpReadInstanceWaitsRequest() -> type[Declared]:
+    class McpReadInstanceWaitsRequest(Declared):
+        "What read-instance waits takes over MCP: the fields of db-activity's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_read_instance_waits'
+        view: Literal['waits'] = Field(description='Which operation: waits.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        database_name: StrictStr | None = Field(default=None, description='The database to read in; SQL Server: else master.')
+        max_rows: Annotated[StrictInt, Field(ge=1, le=1000)] | None = Field(default=None, description='Rows at most, 1 to 1000 (default 50).')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+    return McpReadInstanceWaitsRequest
+
+
+def _McpReadInstanceTopQueriesRequest() -> type[Declared]:
+    class McpReadInstanceTopQueriesRequest(Declared):
+        "What read-instance top-queries takes over MCP: the fields of db-activity's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_read_instance_top_queries'
+        view: Literal['top-queries'] = Field(description='Which operation: top-queries.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        database_name: StrictStr | None = Field(default=None, description='The database to read in; SQL Server: else master.')
+        max_rows: Annotated[StrictInt, Field(ge=1, le=1000)] | None = Field(default=None, description='Rows at most, 1 to 1000 (default 50).')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+    return McpReadInstanceTopQueriesRequest
+
+
+def _McpReadInstanceDeadlocksRequest() -> type[Declared]:
+    class McpReadInstanceDeadlocksRequest(Declared):
+        "What read-instance deadlocks takes over MCP: the fields of db-activity's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_read_instance_deadlocks'
+        view: Literal['deadlocks'] = Field(description='Which operation: deadlocks.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        database_name: StrictStr | None = Field(default=None, description='The database to read in; SQL Server: else master.')
+        max_rows: Annotated[StrictInt, Field(ge=1, le=1000)] | None = Field(default=None, description='Rows at most, 1 to 1000 (default 50).')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+    return McpReadInstanceDeadlocksRequest
+
+
+def _McpReadInstanceErrorlogRequest() -> type[Declared]:
+    class McpReadInstanceErrorlogRequest(Declared):
+        "What read-instance errorlog takes over MCP: the fields of db-activity's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_read_instance_errorlog'
+        view: Literal['errorlog'] = Field(description='Which operation: errorlog.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        database_name: StrictStr | None = Field(default=None, description='The database to read in; SQL Server: else master.')
+        max_rows: Annotated[StrictInt, Field(ge=1, le=1000)] | None = Field(default=None, description='Rows at most, 1 to 1000 (default 50).')
+        log_number: Annotated[StrictInt, Field(ge=0, le=99)] | None = Field(default=None, description='Which error log, 0 the current one (default), 1 the one before the last restart or cycle (PostgreSQL: the log files newest first). Oracle and MySQL keep one: 0 only.')
+        search: StrictStr | None = Field(default=None, description='Only the lines holding this text (case-insensitive), at most 200 characters.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+    return McpReadInstanceErrorlogRequest
+
+
+def _McpReadInstanceTransactionsRequest() -> type[Declared]:
+    class McpReadInstanceTransactionsRequest(Declared):
+        "What read-instance transactions takes over MCP: the fields of trace-session's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_read_instance_transactions'
+        view: Literal['transactions'] = Field(description='Which operation: transactions.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        session_id: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='Only this session.')
+        blocking_only: StrictBool | None = Field(default=None, description='Only the sessions that block another.')
+        min_tran_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='Only transactions open this long - a session that blocks another is listed whatever its age.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=1)] | None = Field(default=None, description='How long the statement may run.')
+        database_name: StrictStr | None = Field(default=None, description='The database the trace connects to.')
+    return McpReadInstanceTransactionsRequest
+
+
+def _McpReadObjectTableRequest() -> type[Declared]:
+    class McpReadObjectTableRequest(Declared):
+        "What read-object table takes over MCP: the fields of table-info's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_read_object_table'
+        view: Literal['table'] = Field(description='Which operation: table.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        database_name: StrictStr | None = Field(default=None, description='The database to read in; SQL Server: else master.')
+        f_object: StrictStr | None = Field(default=None, alias='object', description='The object, `name`, `schema.name` or `[schema].[name]`.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+    return McpReadObjectTableRequest
+
+
+def _McpReadObjectSourceRequest() -> type[Declared]:
+    class McpReadObjectSourceRequest(Declared):
+        "What read-object source takes over MCP: the fields of object-source's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_read_object_source'
+        view: Literal['source'] = Field(description='Which operation: source.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        database_name: StrictStr | None = Field(default=None, description='The database to read in; SQL Server: else master.')
+        f_object: StrictStr | None = Field(default=None, alias='object', description='The object, `name`, `schema.name` or `[schema].[name]`.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+    return McpReadObjectSourceRequest
+
+
+def _McpReadQueryPlanRequest() -> type[Declared]:
+    class McpReadQueryPlanRequest(Declared):
+        "What read-query-plan takes over MCP: the fields of query-plan's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_read_query_plan'
+        plan_xml: StrictBool | None = Field(default=None, description="The plan document itself beside its summary (cost, top operators, missing indexes). Absent or false: the summary and the document's length - a plan is tens of thousands of characters.")
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        database_name: StrictStr | None = Field(default=None, description='The database to read in; SQL Server: else master.')
+        sql_text: StrictStr | None = Field(default=None, description='The one statement to compile - never run.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+    return McpReadQueryPlanRequest
+
+
+def _McpReadFileContentRequest() -> type[Declared]:
+    class McpReadFileContentRequest(Declared):
+        "What read-file content takes over MCP: the fields of read-file's request it reads."
+
+        object_name = 'input_mcp_read_file_content'
+        view: Literal['content'] = Field(description='Which operation: content.')
+        host: McpHostBlockRequest | None = Field(default=None, description='Where it runs: the host, how it is reached and its login. Left out, this machine.')
+        path: Annotated[StrictStr, NOT_BLANK] = Field(description="The one file, in full - never a pattern, a link or a '..' segment.")
+        max_bytes: Annotated[StrictInt, Field(ge=1)] | None = Field(default=None, description='The largest file read; default 1048576, at most 16777216.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=10)] | None = Field(default=None, description='Seconds the host may take; default 120.')
+    return McpReadFileContentRequest
+
+
+def _McpReadFileSha256Request() -> type[Declared]:
+    class McpReadFileSha256Request(Declared):
+        "What read-file sha256 takes over MCP: the fields of file-checksum's request it reads."
+
+        object_name = 'input_mcp_read_file_sha256'
+        view: Literal['sha256'] = Field(description='Which operation: sha256.')
+        host: McpHostBlockRequest | None = Field(default=None, description='Where it runs: the host, how it is reached and its login. Left out, this machine.')
+        paths: list[StrictStr] | None = Field(default=None, description='The files to hash, full paths as that host sees them - or give folder instead.')
+        algorithm: StrictStr | None = Field(default=None, description='sha256 - the only one; stated so another is a choice, not a surprise.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(description="Seconds the hashing may take - a large FULL hashes at disk speed. Required: the caller's entry's hash_timeout_seconds.")
+        folder: StrictStr | None = Field(default=None, description='Instead of paths: every file under this folder, listed on the host (find, or Get-ChildItem -Recurse) and hashed there - a catalog backfill (0.34.0).')
+        include: list[StrictStr] | None = Field(default=None, description='With folder: file name patterns, case-insensitive ("*.bak"); default every file.')
+        container: StrictStr | None = Field(default=None, description="With folder: the folder is a path inside this container, translated to the host's through its mounts (docker inspect).")
+        max_files: Annotated[StrictInt, Field(ge=1)] | None = Field(default=None, description='With folder: at most this many files (default 5000); more is answered as truncated, never cut silently.')
+    return McpReadFileSha256Request
+
+
+def _McpReadHostFactsRequest() -> type[Declared]:
+    class McpReadHostFactsRequest(Declared):
+        "What read-host facts takes over MCP: the fields of host-facts's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_read_host_facts'
+        view: Literal['facts'] = Field(description='Which operation: facts.')
+        wait: McpWaitFactsRequest | None = Field(default=None, description="The limits of each step, for this run only: laid over the node's maintenance policy.")
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        platform: StrictStr | None = Field(default=None, description='What the host runs, windows or linux, when the inventory does not say.')
+        services: list[StrictStr] | None = Field(default=None, description='The services, by their names on the host.')
+        evidence: StrictStr | StrictBool | None = Field(default=None, description='Keep the evidence of the run in a file: true in the usual folder, or the folder to write it in.')
+    return McpReadHostFactsRequest
+
+
+def _McpReadHostPortsRequest() -> type[Declared]:
+    class McpReadHostPortsRequest(Declared):
+        "What read-host ports takes over MCP: the fields of probe-host's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_read_host_ports'
+        view: Literal['ports'] = Field(description='Which operation: ports.')
+        host: StrictStr | None = Field(default=None, description='The address to probe, where the server is not one of the inventory: give server_id or this.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        ports: list[Annotated[StrictInt, Field(ge=1, le=65535)]] | None = Field(default=None, description='Which ports. Left out, the management and database ones.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+    return McpReadHostPortsRequest
+
+
+def _McpReadNodeStatusRequest() -> type[Declared]:
+    class McpReadNodeStatusRequest(Declared):
+        "What read-node status takes over MCP: the fields of self-status's request it reads."
+
+        object_name = 'input_mcp_read_node_status'
+        view: Literal['status'] = Field(description='Which operation: status.')
+        f_format: StrictStr | None = Field(default=None, alias='format', description='json (default) | txt.')
+        last_runs: dict[str, LastRunRequest] | None = Field(default=None, description="The newest run of each app command, {app code: run}. Left out, the answer says they were not stated. Any key: each is an app command's code, of this node's configuration.")
+        store_error: StrictStr | None = Field(default=None, description='Why the caller could not read the last runs; shown in their place.')
+    return McpReadNodeStatusRequest
+
+
+def _McpReadNodeKeyRequest() -> type[Declared]:
+    class McpReadNodeKeyRequest(Declared):
+        "What read-node key takes over MCP: the fields of key-status's request it reads."
+
+        object_name = 'input_mcp_read_node_key'
+        view: Literal['key'] = Field(description='Which operation: key.')
+        online: StrictBool | None = Field(default=None, description="Ask dbabrain.dev about the key too (GET /key/status, at the key's own signed srv); false reads it offline only.")
+    return McpReadNodeKeyRequest
+
+
+def _McpCheckConfigObjectsRequest() -> type[Declared]:
+    class McpCheckConfigObjectsRequest(Declared):
+        "What check-config objects takes over MCP: the fields of check-objects's request it reads."
+
+        object_name = 'input_mcp_check_config_objects'
+        check: Literal['objects'] = Field(description='Which operation: objects.')
+        data_dir: StrictStr | None = Field(default=None, description='Another data/ folder to read.')
+        f_format: StrictStr | None = Field(default=None, alias='format', description='json (default) | txt.')
+    return McpCheckConfigObjectsRequest
+
+
+def _McpCheckConfigReferencesRequest() -> type[Declared]:
+    class McpCheckConfigReferencesRequest(Declared):
+        "What check-config references takes over MCP: the fields of check-references's request it reads."
+
+        object_name = 'input_mcp_check_config_references'
+        check: Literal['references'] = Field(description='Which operation: references.')
+        data_dir: StrictStr | None = Field(default=None, description='Another data/ folder to read.')
+        f_format: StrictStr | None = Field(default=None, alias='format', description='json (default) | txt.')
+    return McpCheckConfigReferencesRequest
+
+
+def _McpCheckConfigCredentialsRequest() -> type[Declared]:
+    class McpCheckConfigCredentialsRequest(Declared):
+        "What check-config credentials takes over MCP: the fields of check-credentials's request it reads."
+
+        object_name = 'input_mcp_check_config_credentials'
+        check: Literal['credentials'] = Field(description='Which operation: credentials.')
+        data_dir: StrictStr | None = Field(default=None, description='Another data/ folder to read.')
+        f_format: StrictStr | None = Field(default=None, alias='format', description='json (default) | txt.')
+    return McpCheckConfigCredentialsRequest
+
+
+def _McpCheckConfigSecretsRequest() -> type[Declared]:
+    class McpCheckConfigSecretsRequest(Declared):
+        "What check-config secrets takes over MCP: the fields of check-secret's request it reads."
+
+        object_name = 'input_mcp_check_config_secrets'
+        check: Literal['secrets'] = Field(description='Which operation: secrets.')
+        refs: list[StrictStr] | None = Field(default=None, description='The password references to try, by name. Left out with match, every one.')
+        match: StrictStr | None = Field(default=None, description='Only the references whose name matches this regular expression.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+    return McpCheckConfigSecretsRequest
+
+
+def _McpCheckConfigSecretLiteralsRequest() -> type[Declared]:
+    class McpCheckConfigSecretLiteralsRequest(Declared):
+        "What check-config secret-literals takes over MCP: the fields of check-secret-literals's request it reads."
+
+        object_name = 'input_mcp_check_config_secret_literals'
+        check: Literal['secret-literals'] = Field(description='Which operation: secret-literals.')
+        root: StrictStr | None = Field(default=None, description='The folder of the tree to scan.')
+        paths: list[StrictStr] | None = Field(default=None, description='The files and folders of the tree to scan. Left out, those that ship.')
+        store: StrictStr | None = Field(default=None, description='The secret store compared against.')
+    return McpCheckConfigSecretLiteralsRequest
+
+
+def _McpCheckConfigIdentifiersRequest() -> type[Declared]:
+    class McpCheckConfigIdentifiersRequest(Declared):
+        "What check-config identifiers takes over MCP: the fields of check-identifiers's request it reads."
+
+        object_name = 'input_mcp_check_config_identifiers'
+        check: Literal['identifiers'] = Field(description='Which operation: identifiers.')
+        root: StrictStr | None = Field(default=None, description='The folder of the tree to scan.')
+        paths: list[StrictStr] | None = Field(default=None, description='The files and folders of the tree to scan. Left out, those that ship.')
+        allow: list[StrictStr] | None = Field(default=None, description='Names the scan passes over.')
+        extensions: list[StrictStr] | None = Field(default=None, description='The file name endings to read, such as .md.')
+        extra_terms: list[StrictStr] | None = Field(default=None, description="More names to find, beside the inventory's.")
+        from_inventory: StrictBool | None = Field(default=None, description='Take terms from the inventory.')
+        max_examples: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How many places are shown for each name found; 3 when left out.')
+    return McpCheckConfigIdentifiersRequest
+
+
+def _McpCheckInstanceMetadataRequest() -> type[Declared]:
+    class McpCheckInstanceMetadataRequest(Declared):
+        "What check-instance metadata takes over MCP: the fields of sqlserver-verify-instance's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_check_instance_metadata'
+        check: Literal['metadata'] = Field(description='Which operation: metadata.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        bundle_dir: StrictStr | None = Field(default=None, description='The folder of the exported bundle on this machine.')
+    return McpCheckInstanceMetadataRequest
+
+
+def _McpCheckInstancePatchPrecheckRequest() -> type[Declared]:
+    class McpCheckInstancePatchPrecheckRequest(Declared):
+        "What check-instance patch-precheck takes over MCP: the fields of sqlserver-precheck's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_check_instance_patch_precheck'
+        check: Literal['patch-precheck'] = Field(description='Which operation: patch-precheck.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        instance_name: StrictStr | None = Field(default=None, description='The instance on the host.')
+        installer: StrictStr | None = Field(default=None, description="The installer's file, by its path on the host.")
+        installer_sha256: StrictStr | None = Field(default=None, description='The SHA-256 the installer must have.')
+        skip_hash: StrictBool | None = Field(default=None, description="Do not check the installer's SHA-256.")
+        expected_build: StrictStr | None = Field(default=None, description='The build it should end on.')
+        registry_key: StrictStr | None = Field(default=None, description="Where the instance's build is read.")
+        setup_account: StrictStr | None = Field(default=None, description='The Windows account setup runs as: it must be a sysadmin of the instance.')
+        window: MaintenanceWindowRequest | None = Field(default=None, description='The maintenance window it must fall in. Left out, any time.')
+        ignore_window: StrictBool | None = Field(default=None, description='Run even outside window. The evidence says so.')
+    return McpCheckInstancePatchPrecheckRequest
+
+
+def _McpCheckInstancePatchBuildRequest() -> type[Declared]:
+    class McpCheckInstancePatchBuildRequest(Declared):
+        "What check-instance patch-build takes over MCP: the fields of sqlserver-verify-build's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_check_instance_patch_build'
+        check: Literal['patch-build'] = Field(description='Which operation: patch-build.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        instance_name: StrictStr | None = Field(default=None, description='The instance on the host.')
+        expected_build: StrictStr | None = Field(default=None, description='The build it should end on.')
+        registry_key: StrictStr | None = Field(default=None, description="Where the instance's build is read.")
+    return McpCheckInstancePatchBuildRequest
+
+
+def _McpCheckInstanceCompareDatabasesRequest() -> type[Declared]:
+    class McpCheckInstanceCompareDatabasesRequest(Declared):
+        "What check-instance compare-databases takes over MCP: the fields of compare-databases's request it reads."
+
+        object_name = 'input_mcp_check_instance_compare_databases'
+        check: Literal['compare-databases'] = Field(description='Which operation: check-instance compare-databases.')
+        source: McpDatabaseSideRequest = Field(description='The live side.')
+        destination: McpDatabaseSideRequest = Field(description="The other side. With no target it is on the source's instance.")
+        tables: list[StrictStr] | None = Field(default=None, description='Globs on schema.table or table, case aside; default every table.')
+        exact: StrictBool | None = Field(default=None, description="true: COUNT(*) per table on both sides - true numbers, every table read. Default false: the engine's catalog (SQL Server current, the others' statistics).")
+        timeout_seconds: Annotated[StrictInt, Field(ge=1)] | None = Field(default=None, description="How long each side's connection and reads may take; default 300.")
+    return McpCheckInstanceCompareDatabasesRequest
+
+
+def _McpRunSqlWriteRequest() -> type[Declared]:
+    class McpRunSqlWriteRequest(Declared):
+        "What run-sql-write takes over MCP: the fields of run-sql's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_run_sql_write'
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        sql_text: StrictStr | None = Field(default=None, description='The SQL to run. Give it here or as sql_file.')
+        sql_file: StrictStr | None = Field(default=None, description='A file holding the SQL, instead of sql_text. Over MCP, below the admin level: a relative path under runtime/output/ of the node.')
+        database_name: StrictStr | None = Field(default=None, description='One database.')
+        profile: TargetProfileRequest | None = Field(default=None, description='What the server is, where the inventory does not say it.')
+        driver: StrictStr | None = Field(default=None, description='The database driver to use, by name, instead of the one chosen for the engine.')
+        oracle_client_mode: StrictStr | None = Field(default=None, description='thin | thick.')
+        params: list[StrictStr | StrictInt | StrictFloat | StrictBool | list[StrictStr | StrictInt | StrictFloat | StrictBool | None] | None] | None = Field(default=None, description="Values bound to the statement's placeholders, in their order.")
+        define: dict[str, StrictStr | StrictInt | StrictFloat | StrictBool] | None = Field(default=None, description="Oracle: the values of the script's &name substitutions, {name: value}. Any key: the names are the statement's own.")
+        defines: dict[str, StrictStr | StrictInt | StrictFloat | StrictBool] | None = Field(default=None, description="The same as define, by its plural name. Any key: the names are the statement's own.")
+        prelude: Annotated[StrictStr, NOT_BLANK] | None = Field(default=None, description='SQL text prepended to each batch.')
+        named_params: dict[str, StrictStr | StrictInt | StrictFloat | StrictBool | None] | None = Field(default=None, description="Values by name, bound where an Oracle or PostgreSQL statement says :name. Any key: the names are the statement's own.")
+        autocommit: StrictBool | None = Field(default=None, description='Commit each statement.')
+        commit: StrictBool | None = Field(default=None, description='Keep the changes: commit once at the end. Without it they are rolled back.')
+        capture: Literal['first', 'all'] | None = Field(default=None, description='Which result sets to keep: first (the default) or all.')
+        max_rows: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='At most this many rows.')
+        max_result_sets: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='At most this many result sets.')
+        connect_timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long connecting may take.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+        output_path: StrictStr | None = Field(default=None, description='Write the rows to a file. Over MCP, below the admin level: a relative path under runtime/output/ of the node.')
+        f_format: StrictStr | None = Field(default=None, alias='format', description='json (default) | txt.')
+    return McpRunSqlWriteRequest
+
+
+def _McpRunSqlScriptRequest() -> type[Declared]:
+    class McpRunSqlScriptRequest(Declared):
+        "What run-sql-script takes over MCP: the fields of run-sqlcmd's request it reads."
+
+        object_name = 'input_mcp_run_sql_script'
+        host: McpSqlcmdHostRequest | None = Field(default=None, description='ssh and winrm: the host sqlcmd runs on.')
+        sql: StrictStr | None = Field(description='The batch - for PostgreSQL, MySQL and Oracle the whole script, which the client reads on stdin.')
+        instance: StrictStr | None = Field(default=None, description="Where the client connects, as the host running it sees it. SQL Server: the -S (required). PostgreSQL and MySQL: host or host:port (empty = the local socket). Oracle: Easy Connect host:port/service (empty = this host's own database).")
+        sqlcmd_path: StrictStr | None = Field(default=None, description='The sqlcmd to run (default sqlcmd).')
+        container: StrictStr | None = Field(default=None, description='The container the database runs in: its own client runs the script (docker exec), for a host with none of its own. ssh or local only.')
+        username: StrictStr | None = Field(default=None, description='A database login. With password; give neither for -E (SQL Server) or / AS SYSDBA (Oracle).')
+        login_timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='Seconds sqlcmd may take to log in (its -l); 30 when left out.')
+        query_timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='Seconds one batch may run (sqlcmd -t); 0 is no limit.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='The whole run; 0 = none. Past it, the answer says timed_out.')
+        via: StrictStr | None = Field(default=None, description='local | ssh (a Linux host) | winrm (a Windows host, through a local Invoke-Command).')
+        db_type: StrictStr | None = Field(default=None, description="sqlserver (the default) | postgresql | mysql | oracle - which engine's client runs the script: sqlcmd, psql, mysql or sqlplus.")
+        database_name: StrictStr | None = Field(default=None, description="PostgreSQL and MySQL: the database the script runs in (PostgreSQL's default postgres). Not read for SQL Server or Oracle.")
+        client_path: StrictStr | None = Field(default=None, description='PostgreSQL, MySQL and Oracle: the client to run (default psql, mysql or sqlplus).')
+        role: StrictStr | None = Field(default=None, description='Oracle: the privilege the login connects with - SYSDBA, SYSOPER, SYSBACKUP, SYSDG or SYSKM. With no login at all, / AS SYSDBA.')
+    return McpRunSqlScriptRequest
+
+
+def _McpRunCmdRequest() -> type[Declared]:
+    class McpRunCmdRequest(Declared):
+        "What run-cmd takes over MCP: the fields of run-cmd's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_run_cmd'
+        confirm: Literal['yes'] | None = Field(default=None, description='The answer "yes", sent once the person has agreed to this operation on this target (with `reason`); without it nothing runs.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        platform: StrictStr | None = Field(default=None, description='windows | linux, when access does not say.')
+        profile: TargetProfileRequest | None = Field(default=None, description='What the server is, where the inventory does not say it.')
+        command: StrictStr | None = Field(default=None, description='The command line to run. Give it here or as script.')
+        script: StrictStr | None = Field(default=None, description="A script's text to run, instead of command.")
+        stdin: StrictStr | None = Field(default=None, description="What the command or script reads on its standard input. The way a secret reaches a script: the script is a file on the host while it runs, and nothing secret is written into it (2.0.0). Not with sudo, whose stdin is the login's password; not over WinRM.")
+        sudo: StrictBool | None = Field(default=None, description="Run it through sudo, with the login's own password.")
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+        f_format: StrictStr | None = Field(default=None, alias='format', description='json | txt | raw.')
+        assume_yes: StrictBool | None = Field(default=None, description='Unattended: take the typed yes as given.')
+        authorized_by: AuthorizedByRequest | None = Field(default=None, description='Where the approval came from, for the evidence.')
+        reason: StrictStr | None = Field(default=None, description='Why, for the evidence.')
+    return McpRunCmdRequest
+
+
+def _McpRunBackupStopRequest() -> type[Declared]:
+    class McpRunBackupStopRequest(Declared):
+        "What run-backup stop takes over MCP: the fields of backup-stop's request it reads."
+
+        object_name = 'input_mcp_run_backup_stop'
+        operation: Literal['stop'] = Field(description='Which operation: stop.')
+        host: McpHostBlockRequest | None = Field(default=None, description='Where it runs: the host, how it is reached and its login. Left out, this machine.')
+        run_tag: StrictStr | None = Field(description="The run's DBABRAIN_RUN_TAG, <backup_id>_<job_runs id>: its pid file <temp>/dbabrain_runs/<tag>.pid and its sessions' host_name dbabrain:<tag>. A-Z a-z 0-9 _ . -, at most 100.")
+        db_type: StrictStr | None = Field(description="The run's engine; sqlserver also ends every session the run opened.")
+        env: dict[str, StrictStr | StrictInt | StrictFloat | StrictBool] | None = Field(default=None, description="The run's own login. Four names are read, and any other is not sent: DOCKER_CONTAINER, MSSQL_SERVER, MSSQL_USER, MSSQL_PASSWORD. Any key: the run's whole environment, of which four names are read.")
+        timeout_seconds: Annotated[StrictInt, Field(ge=10, le=3600)] = Field(description="Seconds the stop may take - the backup entry's stop_timeout_seconds. `timeout`, its earlier spelling, is refused.")
+    return McpRunBackupStopRequest
+
+
+def _McpRunBackupStartRequest() -> type[Declared]:
+    class McpRunBackupStartRequest(Declared):
+        "What run-backup start takes over MCP: the fields of backup-database's request it reads."
+
+        object_name = 'input_mcp_run_backup_start'
+        operation: Literal['start'] = Field(description='Which operation: start.')
+        host: McpHostBlockRequest | None = Field(default=None, description='Where it runs: the host, how it is reached and its login. Left out, this machine.')
+        db_type: StrictStr | None = Field(description='The engine.')
+        label: StrictStr | None = Field(default=None, description='What messages call this run, such as SALES/full.')
+        level: StrictStr | None = Field(default=None, description='The kind of backup: full, diff or log.')
+        script: StrictStr | None = Field(default=None, description="The backup script's text, in the shell of the host. Give it here or as script_path.")
+        script_path: StrictStr | None = Field(default=None, description="The backup script's file on this machine, instead of script.")
+        env: dict[str, StrictStr | StrictInt | StrictFloat | StrictBool] | None = Field(default=None, description="The variables the backup script reads, {NAME: value}. Any key: the names are the backup script's own.")
+        timeout: Annotated[StrictInt, Field(ge=0)] = Field(description='Seconds the script may run; 0 is no limit.')
+        hash_timeout_seconds: Annotated[StrictInt, Field(ge=10, le=86400)] = Field(description="How long hashing the new files over the share may take once the script has ended - the entry's hash_timeout_seconds.")
+        dry_run: StrictBool | None = Field(default=None, description='Plan only: change nothing.')
+    return McpRunBackupStartRequest
+
+
+def _McpManageStagingFinishRequest() -> type[Declared]:
+    class McpManageStagingFinishRequest(Declared):
+        "What manage-staging finish takes over MCP: the fields of finish-staging's request it reads."
+
+        object_name = 'input_mcp_manage_staging_finish'
+        operation: Literal['finish'] = Field(description='Which operation: finish.')
+        target: McpStagingTargetRequest | None = Field(description='The host the staging folder is on.')
+        target_dir: StrictStr | None = Field(description='The staging directory on the target host - on a windows login a drive path (C:/dbabrain_restore/<restore_id>, either separator); a drive path on any other login is refused.')
+        files: list[StagedFileRequest] | None = Field(default=None, description='The files the copy landed.')
+        open_for_engine: StrictBool | None = Field(default=None, description="chmod -R a+rX on the target after, for the engine's own uid. Default true. On a windows target nothing is changed: SQL Server's service account reads the folder through its ACL, granted once by the operator.")
+    return McpManageStagingFinishRequest
+
+
+def _McpManageStagingPrepareRequest() -> type[Declared]:
+    class McpManageStagingPrepareRequest(Declared):
+        "What manage-staging prepare takes over MCP: the fields of prepare-staging's request it reads."
+
+        object_name = 'input_mcp_manage_staging_prepare'
+        operation: Literal['prepare'] = Field(description='Which operation: prepare.')
+        source: McpSshHostRequest | None = Field(default=None, description='The host the backup is on, over SSH.')
+        target: McpStagingTargetRequest | None = Field(default=None, description='The host the staging folder is on.')
+        source_dir: StrictStr | None = Field(default=None, description='The backup directory on the source host.')
+        target_dir: StrictStr | None = Field(default=None, description='The staging directory on the target host - on a windows login a drive path (C:/dbabrain_restore/<restore_id>, either separator); a drive path on any other login is refused.')
+        chain: StagingChainRequest | None = Field(default=None, description="Ask RMAN for the chain at the source: {db_type (oracle - postgresql and sqlserver are refused: their chain is read by LSN from the backup catalog and stated as `include`, 2.2.0), backup_dir (the path RMAN's catalog names), container (where RMAN runs), point_in_time (set: the whole directory - RMAN decides what the moment needs), databases (refused: an RMAN directory holds a whole instance)}.")
+        include: list[StrictStr] | None = Field(default=None, description='Path prefixes the restore needs; empty = everything. Stated, it is used as it is; absent, `chain` reads it from the source.')
+        window_hours: Annotated[StrictFloat, Field(ge=0)] | None = Field(default=None, description='Also copy every file the source wrote in the last N hours, beside the include - copy_selection window. Ignored when include is empty (everything is copied).')
+        make_readable: StrictBool | None = Field(default=None, description='When something under source_dir is not readable by the login: sudo -n chmod -R a+rX on it first (a live archivelog job writes 0640).')
+        space_check: RestoreSpaceCheck | None = Field(default=None, description="The room the files still to copy must find on the target before the first one moves: free >= bytes x factor. A restore entry's own space_check, handed on by the app; the same object, the same defaults.")
+        staging_marker: StrictStr | None = Field(default=None, description="The name of the file that marks target_dir as this tool's staging folder: only a marked folder is mirrored, and an unmarked one that shares no file with the source is refused. A restore entry's own staging_marker, handed on by the app.")
+        replace: list[StrictStr] | None = Field(default=None, description="Relative paths that travel even when the target holds them at the same size and not older: a copy the caller's checksum gate found different.")
+        plan_only: StrictBool | None = Field(default=None, description='true: answer only the files the request selects (and the chain, when asked), read from the source; the target is not opened and nothing is prepared.')
+        incoming: list[IncomingFileRequest] | None = Field(default=None, description='Instead of a source: the files the caller is about to write, so that the folder is made and its room checked. source, source_dir, chain, include, window_hours, replace and plan_only are then refused.')
+        dry_run: StrictBool | None = Field(default=None, description='With incoming (0.39.0): read only - whether target_dir is there and whose, which files are there already, and whether the rest fit, each a verdict; nothing is made or written. Refused without incoming.')
+    return McpManageStagingPrepareRequest
+
+
+def _McpManageInstanceRemoveRequest() -> type[Declared]:
+    class McpManageInstanceRemoveRequest(Declared):
+        "What manage-instance remove takes over MCP: the fields of instance-remove's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_manage_instance_remove'
+        operation: Literal['remove'] = Field(description='Which operation: remove.')
+        data_dir: StrictStr | None = Field(default=None, description='The data/ folder the record is removed from.')
+        server_id: StrictStr | None = Field(description='The server to remove.')
+        apply: StrictBool | None = Field(default=None, description='true removes the record; absent or false answers the plan and writes nothing.')
+    return McpManageInstanceRemoveRequest
+
+
+def _McpManageInstanceRemoveFromReportRequest() -> type[Declared]:
+    class McpManageInstanceRemoveFromReportRequest(Declared):
+        "What manage-instance remove-from-report takes over MCP: the fields of report-server-remove's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_manage_instance_remove_from_report'
+        operation: Literal['remove-from-report'] = Field(description='Which operation: remove-from-report.')
+        data_dir: StrictStr | None = Field(default=None, description='The data/ folder the record is removed from.')
+        server_id: StrictStr | None = Field(description='The server to take off.')
+        inventory: StrictStr | None = Field(default=None, description="The canonical inventory's path.")
+        apply: StrictBool | None = Field(default=None, description='true removes the record; absent or false answers the plan and writes nothing.')
+    return McpManageInstanceRemoveFromReportRequest
+
+
+def _McpManageInstanceSetActiveRequest() -> type[Declared]:
+    class McpManageInstanceSetActiveRequest(Declared):
+        "What manage-instance set-active takes over MCP: the fields of instance-active's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_manage_instance_set_active'
+        operation: Literal['set-active'] = Field(description='Which operation: set-active.')
+        server_id: Annotated[StrictStr, NOT_BLANK] = Field(description='The instance, as written in db_instances.json.')
+        active: StrictBool = Field(description="true switches the record on for every app, false off. metrics.enabled is manage-metric switch's.")
+        data_dir: StrictStr | None = Field(default=None, description='Another data/ folder to read.')
+    return McpManageInstanceSetActiveRequest
+
+
+def _McpManageInstanceAddRequest() -> type[Declared]:
+    class McpManageInstanceAddRequest(Declared):
+        "What manage-instance add takes over MCP: the fields of instance-add's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_manage_instance_add'
+        operation: Literal['add'] = Field(description='Which operation: add.')
+        server_id: StrictStr | None = Field(description='The name the server is known by everywhere; unique.')
+        db_type: StrictStr | None = Field(description='The engine.')
+        ip: StrictStr | None = Field(description="The server's address.")
+        site: Annotated[StrictStr, NOT_BLANK] = Field(description='Which site or company the machine belongs to. Required to register; a keep_default request writes no inventory field and carries none.')
+        environment: Annotated[StrictStr, NOT_BLANK] = Field(description='Whether the machine is production, and how a person groups it. Required to register - a restore onto a target whose record states no environment is refused, and only the owner knows it; a keep_default request carries none.')
+        port: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='Its port.')
+        service_name: StrictStr | None = Field(default=None, description='The service or database the server is known for: a label on SQL Server, the service connected to on Oracle.')
+        database_name: StrictStr | None = Field(default=None, description='One database.')
+        username: StrictStr | None = Field(default=None, description='The database login.')
+        password_ref: StrictStr | None = Field(default=None, description='The reference of a password already in the secret store.')
+        credential_name: StrictStr | None = Field(default=None, description="Which login in users.json; default: the instance's own.")
+        role: StrictStr | None = Field(default=None, description='What the login is for.')
+        replace: StrictBool | None = Field(default=None, description='Overwrite an existing server_id.')
+        active: StrictBool | None = Field(default=None, description='Registered switched on (default) or off.')
+        keep_default: StrictBool | None = Field(default=None, description="Add this login beside a registered server's default, which stays its default: no inventory field is written.")
+        instance_name: StrictStr | None = Field(default=None, description='The instance on the server (SQL Server) or the SID (Oracle).')
+        sid: StrictStr | None = Field(default=None, description='The Oracle SID, when it differs from instance_name.')
+        major_version: Annotated[StrictInt, Field(ge=1)] | None = Field(default=None, description='Which SQL variant of a metric runs here.')
+        server_name: StrictStr | None = Field(default=None, description="The machine's name as the server reports it.")
+        os: StrictStr | None = Field(default=None, description="The machine's operating system and its version, as the machine reports it.")
+        platform: Literal['windows', 'linux', ''] | None = Field(default=None, description='Which command dialect the host speaks.')
+        owner: StrictStr | None = Field(default=None, description='Who answers for this machine.')
+        oracle_home: StrictStr | None = Field(default=None, description='The Oracle home whose sqlplus, rman and imp run for this instance, when Oracle runs on the host itself.')
+        pg_bin_dir: StrictStr | None = Field(default=None, description="The folder holding this cluster's PostgreSQL binaries (pg_ctl, pg_combinebackup, psql), when PostgreSQL runs on the host itself.")
+        pg_data_dir: StrictStr | None = Field(default=None, description="The cluster's data directory (SHOW data_directory) - where a restore lays the cluster down.")
+        container_name: StrictStr | None = Field(default=None, description='The container the engine runs in, for backups and host commands.')
+        note: StrictStr | None = Field(default=None, description='What a person should know about this machine.')
+    return McpManageInstanceAddRequest
+
+
+def _McpManageCredentialRotatePasswordRequest() -> type[Declared]:
+    class McpManageCredentialRotatePasswordRequest(Declared):
+        "What manage-credential rotate-password takes over MCP: the fields of rotate-password's request it reads."
+
+        object_name = 'input_mcp_manage_credential_rotate_password'
+        operation: Literal['rotate-password'] = Field(description='Which operation: manage-credential rotate-password.')
+        refs: list[StrictStr] | None = Field(default=None, description='The password references to rotate.')
+        match: StrictStr | None = Field(default=None, description='The references whose name matches this regular expression, instead of refs.')
+        host_overrides: dict[str, Annotated[StrictStr, NOT_BLANK]] | None = Field(default=None, description="Which node of a cluster to reach, {password reference: address}. Any key: the keys are the estate's own password references.")
+        password_length: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long a new password is.')
+        plaintext_store: StrictStr | None = Field(default=None, description='Where a plaintext copy goes.')
+        dry_run: StrictBool | None = Field(default=None, description='Plan only: change nothing.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+    return McpManageCredentialRotatePasswordRequest
+
+
+def _McpManageCredentialRemoveRequest() -> type[Declared]:
+    class McpManageCredentialRemoveRequest(Declared):
+        "What manage-credential remove takes over MCP: the fields of credential-remove's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_manage_credential_remove'
+        operation: Literal['remove'] = Field(description='Which operation: remove.')
+        data_dir: StrictStr | None = Field(default=None, description='The data/ folder the record is removed from.')
+        credential_name: StrictStr | None = Field(description='The login to remove.')
+        server_id: StrictStr | None = Field(default=None, description="The server whose login it is, where several servers' groups share the name.")
+        apply: StrictBool | None = Field(default=None, description='true removes the record; absent or false answers the plan and writes nothing.')
+    return McpManageCredentialRemoveRequest
+
+
+def _McpManageCredentialAddHostLoginRequest() -> type[Declared]:
+    class McpManageCredentialAddHostLoginRequest(Declared):
+        "What manage-credential add-host-login takes over MCP: the fields of remote-credential-add's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_manage_credential_add_host_login'
+        operation: Literal['add-host-login'] = Field(description='Which operation: add-host-login.')
+        server_id: StrictStr | None = Field(description='The server whose host login this is, as list-targets names it.')
+        host: StrictStr | None = Field(default=None, description="The host's address.")
+        server_description: StrictStr | None = Field(default=None, description='What the host is, for whoever reads the credentials.')
+        username: StrictStr | None = Field(description='The operating-system account.')
+        password_ref: StrictStr | None = Field(default=None, description='The reference of a password already in the secret store.')
+        auth_type: StrictStr | None = Field(default=None, description='How the account signs in: password or key.')
+        key_file: StrictStr | None = Field(default=None, description="auth_type key: the private key's file.")
+        credential_name: StrictStr | None = Field(default=None, description="Which login in users.json; default: the instance's own.")
+        role: StrictStr | None = Field(default=None, description='A label of what the login is for.')
+        account_owner: StrictStr | None = Field(default=None, description='Who answers for the account.')
+        note: StrictStr | None = Field(default=None, description='Why the login exists.')
+        method: StrictStr | None = Field(default=None, description='ssh, winrm or wmi: also write how the host is reached, its cmd_access.')
+        platform: StrictStr | None = Field(default=None, description='What the host runs: windows or linux.')
+        port: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='The port.')
+        shell: StrictStr | None = Field(default=None, description='The shell scripts run in on the host, such as bash or powershell.')
+        ssl: StrictBool | None = Field(default=None, description='winrm: over HTTPS.')
+        enabled: StrictBool | None = Field(default=None, description='Whether that cmd_access is switched on.')
+        replace: StrictBool | None = Field(default=None, description='Overwrite the login of that name when there is one.')
+    return McpManageCredentialAddHostLoginRequest
+
+
+def _McpManageCredentialAddShareLoginRequest() -> type[Declared]:
+    class McpManageCredentialAddShareLoginRequest(Declared):
+        "What manage-credential add-share-login takes over MCP: the fields of smb-credential's request it reads."
+
+        object_name = 'input_mcp_manage_credential_add_share_login'
+        operation: Literal['add-share-login'] = Field(description='Which operation: add-share-login.')
+        username: StrictStr | None = Field(default=None, description='The login. A domain before it (DOMAIN, then a backslash, then the user) is split off, as Windows writes it.')
+        domain: StrictStr | None = Field(default=None, description="The login's domain, when not part of username.")
+        target: StrictStr | None = Field(default=None, description='The host whose UNC paths the stored login opens.')
+    return McpManageCredentialAddShareLoginRequest
+
+
+def _McpManageCredentialSealSshKeyRequest() -> type[Declared]:
+    class McpManageCredentialSealSshKeyRequest(Declared):
+        "What manage-credential seal-ssh-key takes over MCP: the fields of seal-ssh-key's request it reads."
+
+        object_name = 'input_mcp_manage_credential_seal_ssh_key'
+        operation: Literal['seal-ssh-key'] = Field(description='Which operation: manage-credential seal-ssh-key.')
+        key_file: StrictStr | None = Field(description="The key's FULL path - this command reads no configuration.")
+        passphrase_ref: StrictStr | None = Field(description='The secret ref its random passphrase is stored under; one already holding another value is refused.')
+        generate: StrictBool | None = Field(default=None, description='Make a new ed25519 pair at key_file (and its .pub) instead of sealing one; never over a file.')
+        comment: StrictStr | None = Field(default=None, description="The .pub's comment when generating (default: the file's name).")
+        also_plaintext: StrictBool | None = Field(default=None, description='Also write the ref into secrets/secret_text.json, which deploy regenerates the store from (a master).')
+    return McpManageCredentialSealSshKeyRequest
+
+
+def _McpManageSqlTaskAddCommandRequest() -> type[Declared]:
+    class McpManageSqlTaskAddCommandRequest(Declared):
+        "What manage-sql-task add-command takes over MCP: the fields of sql-command-add's request it reads."
+
+        object_name = 'input_mcp_manage_sql_task_add_command'
+        operation: Literal['add-command'] = Field(description='Which operation: add-command.')
+        display_name: StrictStr | None = Field(description="What a person reads as the task's name.")
+        db_type: StrictStr | None = Field(description='sqlserver | oracle | postgresql.')
+        sql_id: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='The id; the next free one when absent.')
+        sql_code: StrictStr | None = Field(default=None, description='The short name logs use for the task.')
+        script_type: StrictStr | None = Field(default=None, description='How the SQL is laid out: single (one file), array (a list of files in order) or folder (every *.sql of one).')
+        script_path: StrictStr | None = Field(default=None, description='The .sql file (single) or its folder (folder), under the tool root.')
+        script_paths: list[StrictStr] | None = Field(default=None, description='script_type array: the .sql files, in the order they run.')
+        final_script_paths: list[StrictStr] | None = Field(default=None, description='Files run once after all the others, such as a roll-up.')
+        sql_text: StrictStr | None = Field(default=None, description='The SQL itself: it is written to a file, at script_path when given.')
+        version_from: StrictStr | None = Field(default=None, description='The first / last SQL Server version the script is for, written into the sql_commands.json record as given - the record holds it as text ("2017").')
+        version_to: StrictStr | None = Field(default=None, description='The first / last SQL Server version the script is for, written into the sql_commands.json record as given - the record holds it as text ("2017").')
+        parameters: list[TaskParameterRequest] | None = Field(default=None, description='The arguments the script reads.')
+        autocommit: StrictBool | None = Field(default=None, description='Commit each statement.')
+        progress_per_file: StrictBool | None = Field(default=None, description='Send one message for each file finished.')
+        input_type: StrictStr | None = Field(default=None, description="Where the task's rows come from: none, or python (a program run first, stated in input).")
+        f_input: TaskProgramRequest | None = Field(default=None, alias='input', description='input_type python: the program run first, whose output the SQL reads.')
+        active: StrictBool | None = Field(default=None, description='The scheduler runs the task.')
+        note: StrictStr | None = Field(default=None, description='Why it exists.')
+        replace: StrictBool | None = Field(default=None, description='Overwrite the task of this sql_id when there is one.')
+    return McpManageSqlTaskAddCommandRequest
+
+
+def _McpManageSqlTaskAddTargetRequest() -> type[Declared]:
+    class McpManageSqlTaskAddTargetRequest(Declared):
+        "What manage-sql-task add-target takes over MCP: the fields of sql-target-add's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_manage_sql_task_add_target'
+        operation: Literal['add-target'] = Field(description='Which operation: add-target.')
+        sql_id: Annotated[StrictInt, Field(ge=0)] | None = Field(description='The task to run, by its sql_id.')
+        server_id: StrictStr | None = Field(description='The server the task runs on, as list-targets names it; its record in db_instances.json gives the task its engine and instance.')
+        target_no: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description="The target's number within the task; the next free one when left out.")
+        instance_name: StrictStr | None = Field(default=None, description="The server's instance, when it has several.")
+        service_name: StrictStr | None = Field(default=None, description='A label.')
+        database_name: StrictStr | None = Field(default=None, description='One database.')
+        credential_name: Annotated[StrictStr, NOT_BLANK] = Field(description="Which login in users.json the task connects with - required, never the instance's own by default.")
+        time_window: TimeWindow | None = Field(default=None, description='When it runs, and how often.')
+        manual_only: StrictBool | None = Field(default=None, description='Run only when asked for, never on a schedule.')
+        notify: TaskNotifyRequest | None = Field(default=None, description='Who hears that it ran, warned or failed.')
+        logging_on_run: StrictBool | None = Field(default=None, description='The flat form: send a message when each run starts, to logging_chat. A boolean - the parser reads it as one; the whole block goes under notify.')
+        alert_on_error: StrictBool | None = Field(default=None, description='The flat form: send a message when a run fails, to error_chat. A boolean - the parser reads it as one; the whole block goes under notify.')
+        logging_chat: StrictStr | None = Field(default=None, description='The chat that hears of runs, by its routing level such as logging.')
+        logging_chat_id: StrictStr | None = Field(default=None, description='That chat by its Telegram id, instead of logging_chat.')
+        error_chat: StrictStr | None = Field(default=None, description='The chat that hears of failures, by its routing level such as error.')
+        error_chat_id: StrictStr | None = Field(default=None, description='That chat by its Telegram id, instead of error_chat.')
+        output: Output | None = Field(default=None, description='What is done with its result set: nothing, rows in a chat, or a file.')
+        output_chat: StrictStr | None = Field(default=None, description='The chat the result goes to, by its routing level such as sql.')
+        output_chat_id: StrictStr | None = Field(default=None, description='That chat by its Telegram id, instead of output_chat.')
+        output_max_rows: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='At most this many rows are pasted into the chat.')
+        active: StrictBool | None = Field(default=None, description='Switched on.')
+        note: StrictStr | None = Field(default=None, description='Why it exists.')
+        replace: StrictBool | None = Field(default=None, description='Overwrite this target when there is one.')
+    return McpManageSqlTaskAddTargetRequest
+
+
+def _McpManageMetricSwitchRequest() -> type[Declared]:
+    class McpManageMetricSwitchRequest(Declared):
+        "What manage-metric switch takes over MCP: the fields of metric-toggle's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_manage_metric_switch'
+        operation: Literal['switch'] = Field(description='Which operation: switch.')
+        server_id: StrictStr | None = Field(description='The server, as list-targets names it.')
+        scope: StrictStr | None = Field(description='What to switch: all, one collector type, or one metric by its code.')
+        state: StrictStr | None = Field(description='on or off.')
+        reason: StrictStr | None = Field(default=None, description='With state off, at any scope: why it is off - metric_overrides.<CODE>.disabled_reason for one metric, metrics.off_notes.<all | collector:type>.reason otherwise; the date it went off is written beside it (disabled_at, off_notes.<scope>.at) with or without a reason.')
+        data_dir: StrictStr | None = Field(default=None, description='Another data/ folder to read.')
+    return McpManageMetricSwitchRequest
+
+
+def _McpManageMetricSetSeverityRequest() -> type[Declared]:
+    class McpManageMetricSetSeverityRequest(Declared):
+        "What manage-metric set-severity takes over MCP: the fields of metric-severity's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_manage_metric_set_severity'
+        operation: Literal['set-severity'] = Field(description='Which operation: set-severity.')
+        server_id: StrictStr | None = Field(default=None, description='The instance. Required in the one-remap form; absent beside items.')
+        metric_code: StrictStr | None = Field(default=None, description='The metric. Required in the one-remap form; absent beside items. "*" is every metric of the server - metrics.severity_map, under each metric\'s own map, which still wins; it takes no metric_item.')
+        metric_item: StrictStr | None = Field(default=None, description='One item of the metric, such as one database. Left out, every item.')
+        severity_map: dict[str, Annotated[StrictStr, NOT_BLANK]] | None = Field(default=None, description='What to report instead: {status: status}, such as {CRITICAL: WARNING}. Null or {} takes the remap off. Any key: the keys are the statuses remapped.')
+        note: StrictStr | None = Field(default=None, description='Why the status is remapped.')
+        items: list[SeverityRemapRequest] | None = Field(default=None, description='Several remaps written together, all or none. Give nothing else with it but data_dir.')
+        data_dir: StrictStr | None = Field(default=None, description='Another data/ folder to read.')
+    return McpManageMetricSetSeverityRequest
+
+
+def _McpManageMetricSetEnvRequest() -> type[Declared]:
+    class McpManageMetricSetEnvRequest(Declared):
+        "What manage-metric set-env takes over MCP: the fields of metric-env's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_manage_metric_set_env'
+        operation: Literal['set-env'] = Field(description='Which operation: set-env.')
+        server_id: Annotated[StrictStr, NOT_BLANK] = Field(description='The instance, as written in db_instances.json.')
+        env: dict[str, Annotated[StrictStr, NOT_BLANK] | None] = Field(description="{NAME: value}: the variables the server's metric scripts read. Null removes one. A name that says it is a secret is refused. Any key: the names are the metric scripts' own.")
+        metric_code: StrictStr | None = Field(default=None, description="The variables go to that metric's own block (metric_overrides.<CODE>.collector_env), which wins over the target's.")
+        data_dir: StrictStr | None = Field(default=None, description='Another data/ folder to read.')
+    return McpManageMetricSetEnvRequest
+
+
+def _McpManageAppCommandSetRequest() -> type[Declared]:
+    class McpManageAppCommandSetRequest(Declared):
+        "What manage-app-command set takes over MCP: the fields of app-command-set's request it reads."
+
+        object_name = 'input_mcp_manage_app_command_set'
+        operation: Literal['set'] = Field(description='Which operation: set.')
+        app_code: StrictStr | None = Field(description='The app command to change, by its code.')
+        active: StrictBool | None = Field(default=None, description='Switched on.')
+        node_role: StrictStr | None = Field(default=None, description='Which nodes run it, by their role.')
+        run_mode: StrictStr | None = Field(default=None, description='sync (one at a time: not started while an earlier run is open) or async.')
+        max_parallel: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='run_mode async: at most this many run at once.')
+        time_window: TimeWindow | None = Field(default=None, description='Its schedule: only the fields stated change.')
+        sort_order: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='Its place in the list.')
+        display_name: StrictStr | None = Field(default=None, description='What a person reads as its name.')
+        note: StrictStr | None = Field(default=None, description='Why.')
+        data_dir: StrictStr | None = Field(default=None, description='Another data/ folder to read.')
+    return McpManageAppCommandSetRequest
+
+
+def _McpManageConfigRemoveEntryRequest() -> type[Declared]:
+    class McpManageConfigRemoveEntryRequest(Declared):
+        "What manage-config remove-entry takes over MCP: the fields of entry-remove's request it reads."
+
+        object_name = 'input_mcp_manage_config_remove_entry'
+        operation: Literal['remove-entry'] = Field(description='Which operation: remove-entry.')
+        data_dir: StrictStr | None = Field(default=None, description='The data/ folder the record is removed from.')
+        file: StrictStr | None = Field(description='The data/*.json file name.')
+        match: dict[str, StrictStr | StrictInt | StrictFloat | StrictBool | None] | None = Field(description="The record's fields, {field: value}. Exactly one record must match, and its own key (backup_id, sql_id, id, name ...) must be among them. Any key: the keys are the fields of whichever file's record.")
+        apply: StrictBool | None = Field(default=None, description='true removes the record; absent or false answers the plan and writes nothing.')
+    return McpManageConfigRemoveEntryRequest
+
+
+def _McpManageConfigUpgradeRequest() -> type[Declared]:
+    class McpManageConfigUpgradeRequest(Declared):
+        "What manage-config upgrade takes over MCP: the fields of upgrade-config's request it reads."
+
+        object_name = 'input_mcp_manage_config_upgrade'
+        operation: Literal['upgrade'] = Field(description='Which operation: upgrade.')
+        data_dir: StrictStr | None = Field(default=None, description='Another data/ folder to read.')
+        dry_run: StrictBool | None = Field(default=None, description='Plan only: change nothing.')
+        steps: list[StrictStr] | None = Field(default=None, description='Only these steps, by name. An unknown one is refused with the list of them.')
+    return McpManageConfigUpgradeRequest
+
+
+def _McpManageConfigStandardizeNamesRequest() -> type[Declared]:
+    class McpManageConfigStandardizeNamesRequest(Declared):
+        "What manage-config standardize-names takes over MCP: the fields of standardize-field-names's request it reads."
+
+        object_name = 'input_mcp_manage_config_standardize_names'
+        operation: Literal['standardize-names'] = Field(description='Which operation: standardize-names.')
+        data_dir: StrictStr | None = Field(default=None, description='Another data/ folder to read.')
+        dry_run: StrictBool | None = Field(default=None, description='Plan only: change nothing.')
+        file: StrictStr | None = Field(default=None, description='Only this file of data/.')
+    return McpManageConfigStandardizeNamesRequest
+
+
+def _McpManageConfigLiftExampleRequest() -> type[Declared]:
+    class McpManageConfigLiftExampleRequest(Declared):
+        "What manage-config lift-example takes over MCP: the fields of lift-example's request it reads."
+
+        object_name = 'input_mcp_manage_config_lift_example'
+        operation: Literal['lift-example'] = Field(description='Which operation: manage-config lift-example.')
+        source: StrictStr | None = Field(description='The config file to copy.')
+        destination: StrictStr | None = Field(default=None, description='The example file to write.')
+        blank_keys: list[StrictStr] | None = Field(default=None, description='The keys whose values are emptied in the example.')
+        write: StrictBool | None = Field(default=None, description='Write it (default) or only report.')
+    return McpManageConfigLiftExampleRequest
+
+
+def _McpManageConfigEncryptSecretsRequest() -> type[Declared]:
+    class McpManageConfigEncryptSecretsRequest(Declared):
+        "What manage-config encrypt-secrets takes over MCP: the fields of encrypt-secret's request it reads."
+
+        object_name = 'input_mcp_manage_config_encrypt_secrets'
+        operation: Literal['encrypt-secrets'] = Field(description='Which operation: encrypt-secrets.')
+        source: StrictStr | None = Field(default=None, description='The plaintext file; default secrets/secret_text.json.')
+        dest: StrictStr | None = Field(default=None, description='The encrypted store; default data/encrypted_secret_text.json.')
+        force: StrictBool | None = Field(default=None, description='true replaces the store even when it holds secrets the plaintext file does not, or does not open with this passphrase.')
+        f_format: StrictStr | None = Field(default=None, alias='format', description='json (the envelope, default) or txt (the lines a person reads).')
+    return McpManageConfigEncryptSecretsRequest
+
+
+def _McpManageHostRestartHostRequest() -> type[Declared]:
+    class McpManageHostRestartHostRequest(Declared):
+        "What manage-host restart-host takes over MCP: the fields of host-restart's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_manage_host_restart_host'
+        operation: Literal['restart-host'] = Field(description='Which operation: restart-host.')
+        wait: McpWaitRestartRequest | None = Field(default=None, description="The limits of each step, for this run only: laid over the node's maintenance policy.")
+        overrides: list[Literal['ignore-window']] | None = Field(default=None, description='Blocking gates accepted on purpose. ignore-window: run outside the maintenance window.')
+        confirm: Literal['yes'] | None = Field(default=None, description='The answer "yes", sent once the person has agreed to this operation on this target (with `reason`); without it nothing runs.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        platform: StrictStr | None = Field(default=None, description='What the host runs, windows or linux, when the inventory does not say.')
+        services: list[StrictStr] | None = Field(default=None, description='The services, by their names on the host.')
+        window: MaintenanceWindowRequest | None = Field(default=None, description='The maintenance window it must fall in. Left out, any time.')
+        ignore_window: StrictBool | None = Field(default=None, description='Run even outside window. The evidence says so.')
+        evidence: StrictStr | StrictBool | None = Field(default=None, description='Keep the evidence of the run in a file: true in the usual folder, or the folder to write it in.')
+        dry_run: StrictBool | None = Field(default=None, description='Plan only: change nothing.')
+        assume_yes: StrictBool | None = Field(default=None, description='Unattended: take the typed yes as given.')
+        authorized_by: AuthorizedByRequest | None = Field(default=None, description='Where the approval came from, for the evidence.')
+        reason: StrictStr | None = Field(default=None, description='Why, for the evidence.')
+        confirm_target: StrictStr | None = Field(default=None, description="The target's own id, typed as the second answer where an operation takes a machine down.")
+    return McpManageHostRestartHostRequest
+
+
+def _McpManageHostInstallUpdatesRequest() -> type[Declared]:
+    class McpManageHostInstallUpdatesRequest(Declared):
+        "What manage-host install-updates takes over MCP: the fields of host-updates's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_manage_host_install_updates'
+        operation: Literal['install-updates'] = Field(description='Which operation: install-updates.')
+        wait: McpWaitUpdatesRequest | None = Field(default=None, description="The limits of each step, for this run only: laid over the node's maintenance policy.")
+        overrides: list[Literal['ignore-window']] | None = Field(default=None, description='Blocking gates accepted on purpose. ignore-window: run outside the maintenance window.')
+        confirm: Literal['yes'] | None = Field(default=None, description='The answer "yes", sent once the person has agreed to this operation on this target (with `reason`); without it nothing runs.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        platform: StrictStr | None = Field(default=None, description='What the host runs, windows or linux, when the inventory does not say.')
+        services: list[StrictStr] | None = Field(default=None, description='The services, by their names on the host.')
+        window: MaintenanceWindowRequest | None = Field(default=None, description='The maintenance window it must fall in. Left out, any time.')
+        ignore_window: StrictBool | None = Field(default=None, description='Run even outside window. The evidence says so.')
+        evidence: StrictStr | StrictBool | None = Field(default=None, description='Keep the evidence of the run in a file: true in the usual folder, or the folder to write it in.')
+        dry_run: StrictBool | None = Field(default=None, description='Plan only: change nothing.')
+        assume_yes: StrictBool | None = Field(default=None, description='Unattended: take the typed yes as given.')
+        authorized_by: AuthorizedByRequest | None = Field(default=None, description='Where the approval came from, for the evidence.')
+        reason: StrictStr | None = Field(default=None, description='Why, for the evidence.')
+        restart: StrictBool | None = Field(default=None, description='When the installed updates need a reboot, run manage-host restart-host.')
+        confirm_target: StrictStr | None = Field(default=None, description="The target's own id, typed as the second answer where an operation takes a machine down.")
+    return McpManageHostInstallUpdatesRequest
+
+
+def _McpManageHostStopServiceRequest() -> type[Declared]:
+    class McpManageHostStopServiceRequest(Declared):
+        "What manage-host stop-service takes over MCP: the fields of host-service's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_manage_host_stop_service'
+        operation: Literal['stop-service'] = Field(description='Which operation: stop-service.')
+        wait: McpWaitServiceRequest | None = Field(default=None, description="The limits of each step, for this run only: laid over the node's maintenance policy.")
+        confirm: Literal['yes'] | None = Field(default=None, description='The answer "yes", sent once the person has agreed to this operation on this target (with `reason`); without it nothing runs.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        platform: StrictStr | None = Field(default=None, description='What the host runs, windows or linux, when the inventory does not say.')
+        services: list[StrictStr] | None = Field(default=None, description='The services, by their names on the host.')
+        evidence: StrictStr | StrictBool | None = Field(default=None, description='Keep the evidence of the run in a file: true in the usual folder, or the folder to write it in.')
+        dry_run: StrictBool | None = Field(default=None, description='Plan only: change nothing.')
+        assume_yes: StrictBool | None = Field(default=None, description='Unattended: take the typed yes as given.')
+        authorized_by: AuthorizedByRequest | None = Field(default=None, description='Where the approval came from, for the evidence.')
+        reason: StrictStr | None = Field(default=None, description='Why, for the evidence.')
+        confirm_target: StrictStr | None = Field(default=None, description="The target's own id, typed as the second answer where an operation takes a machine down.")
+    return McpManageHostStopServiceRequest
+
+
+def _McpManageHostRestartServiceRequest() -> type[Declared]:
+    class McpManageHostRestartServiceRequest(Declared):
+        "What manage-host restart-service takes over MCP: the fields of host-service's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_manage_host_restart_service'
+        operation: Literal['restart-service'] = Field(description='Which operation: restart-service.')
+        wait: McpWaitServiceRequest | None = Field(default=None, description="The limits of each step, for this run only: laid over the node's maintenance policy.")
+        confirm: Literal['yes'] | None = Field(default=None, description='The answer "yes", sent once the person has agreed to this operation on this target (with `reason`); without it nothing runs.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        platform: StrictStr | None = Field(default=None, description='What the host runs, windows or linux, when the inventory does not say.')
+        services: list[StrictStr] | None = Field(default=None, description='The services, by their names on the host.')
+        evidence: StrictStr | StrictBool | None = Field(default=None, description='Keep the evidence of the run in a file: true in the usual folder, or the folder to write it in.')
+        dry_run: StrictBool | None = Field(default=None, description='Plan only: change nothing.')
+        assume_yes: StrictBool | None = Field(default=None, description='Unattended: take the typed yes as given.')
+        authorized_by: AuthorizedByRequest | None = Field(default=None, description='Where the approval came from, for the evidence.')
+        reason: StrictStr | None = Field(default=None, description='Why, for the evidence.')
+        confirm_target: StrictStr | None = Field(default=None, description="The target's own id, typed as the second answer where an operation takes a machine down.")
+    return McpManageHostRestartServiceRequest
+
+
+def _McpManageHostStartServiceRequest() -> type[Declared]:
+    class McpManageHostStartServiceRequest(Declared):
+        "What manage-host start-service takes over MCP: the fields of host-service's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_manage_host_start_service'
+        operation: Literal['start-service'] = Field(description='Which operation: start-service.')
+        wait: McpWaitServiceRequest | None = Field(default=None, description="The limits of each step, for this run only: laid over the node's maintenance policy.")
+        confirm: Literal['yes'] | None = Field(default=None, description='The answer "yes", sent once the person has agreed to this operation on this target (with `reason`); without it nothing runs.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        platform: StrictStr | None = Field(default=None, description='What the host runs, windows or linux, when the inventory does not say.')
+        services: list[StrictStr] | None = Field(default=None, description='The services, by their names on the host.')
+        evidence: StrictStr | StrictBool | None = Field(default=None, description='Keep the evidence of the run in a file: true in the usual folder, or the folder to write it in.')
+        dry_run: StrictBool | None = Field(default=None, description='Plan only: change nothing.')
+        assume_yes: StrictBool | None = Field(default=None, description='Unattended: take the typed yes as given.')
+        authorized_by: AuthorizedByRequest | None = Field(default=None, description='Where the approval came from, for the evidence.')
+        reason: StrictStr | None = Field(default=None, description='Why, for the evidence.')
+        confirm_target: StrictStr | None = Field(default=None, description="The target's own id, typed as the second answer where an operation takes a machine down.")
+    return McpManageHostStartServiceRequest
+
+
+def _McpManageJobDisableRequest() -> type[Declared]:
+    class McpManageJobDisableRequest(Declared):
+        "What manage-job disable takes over MCP: the fields of disable-job's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_manage_job_disable'
+        operation: Literal['disable'] = Field(description='Which operation: disable.')
+        confirm: Literal['yes'] | None = Field(default=None, description='The answer "yes", sent once the person has agreed to this operation on this target (with `reason`); without it nothing runs.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        database_name: StrictStr | None = Field(default=None, description='One database.')
+        job_name: StrictStr | None = Field(default=None, description='The Agent job.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+        dry_run: StrictBool | None = Field(default=None, description='Plan only: change nothing.')
+        assume_yes: StrictBool | None = Field(default=None, description='Unattended: take the typed yes as given.')
+        authorized_by: AuthorizedByRequest | None = Field(default=None, description='Where the approval came from, for the evidence.')
+        reason: StrictStr | None = Field(default=None, description='Why, for the evidence.')
+        confirm_target: StrictStr | None = Field(default=None, description="The target's own id, typed as the second answer where an operation takes a machine down.")
+    return McpManageJobDisableRequest
+
+
+def _McpManageJobStartRequest() -> type[Declared]:
+    class McpManageJobStartRequest(Declared):
+        "What manage-job start takes over MCP: the fields of start-job's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_manage_job_start'
+        operation: Literal['start'] = Field(description='Which operation: start.')
+        confirm: Literal['yes'] | None = Field(default=None, description='The answer "yes", sent once the person has agreed to this operation on this target (with `reason`); without it nothing runs.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        database_name: StrictStr | None = Field(default=None, description='One database.')
+        job_name: StrictStr | None = Field(default=None, description='The Agent job.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+        dry_run: StrictBool | None = Field(default=None, description='Plan only: change nothing.')
+        assume_yes: StrictBool | None = Field(default=None, description='Unattended: take the typed yes as given.')
+        authorized_by: AuthorizedByRequest | None = Field(default=None, description='Where the approval came from, for the evidence.')
+        reason: StrictStr | None = Field(default=None, description='Why, for the evidence.')
+        confirm_target: StrictStr | None = Field(default=None, description="The target's own id, typed as the second answer where an operation takes a machine down.")
+    return McpManageJobStartRequest
+
+
+def _McpManageLabDatabaseMoveRequest() -> type[Declared]:
+    class McpManageLabDatabaseMoveRequest(Declared):
+        "What manage-lab-database move takes over MCP: the fields of move-db-docker's request it reads."
+
+        object_name = 'input_mcp_manage_lab_database_move'
+        operation: Literal['move'] = Field(description='Which operation: move.')
+        source: McpDockerHostRequest | None = Field(description='Where it runs now.')
+        destination: McpDockerHostRequest | None = Field(description='Where it goes.')
+        name: StrictStr | None = Field(description='The instance: its folder name and compose project.')
+        engine: StrictStr | None = Field(description='Its engine, for the health probe. The caller reads it from the registry.')
+        containers_dir: StrictStr | None = Field(description="Instance folders on the source: the lab is found under this folder and its name. Stated by the caller - the node's own is sre.docker_db.containers_dir; a request without it is refused by name.")
+        dest_containers_dir: StrictStr | None = Field(default=None, description="Instance folders on the destination. Omitted = the source's.")
+        stage_dir: StrictStr | None = Field(default=None, description='Where the bundle is written on both hosts.')
+        include_volumes: StrictBool | None = Field(default=None, description="Ship the volumes' contents (default true). false = an EMPTY database there.")
+        commit_container: StrictBool | None = Field(default=None, description="Ship the container's own filesystem too - for an engine writing outside its volumes.")
+        stop_source: StrictBool | None = Field(default=None, description='Stop the source once the destination is healthy (kept, not removed).')
+        keep_stage: StrictBool | None = Field(default=None, description='Leave the bundle on both hosts.')
+        force: StrictBool | None = Field(default=None, description='Replace an instance of the same name on the destination - destroys it.')
+        health_timeout: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description="How long to wait for health. Omitted = the engine's own ceiling.")
+        dry_run: StrictBool | None = Field(default=None, description='Read the source and say what would move; change nothing.')
+    return McpManageLabDatabaseMoveRequest
+
+
+def _McpManageLabDatabaseCreateRequest() -> type[Declared]:
+    class McpManageLabDatabaseCreateRequest(Declared):
+        "What manage-lab-database create takes over MCP: the fields of create-db-docker's request it reads."
+
+        object_name = 'input_mcp_manage_lab_database_create'
+        operation: Literal['create'] = Field(description='Which operation: create.')
+        remote: McpDockerHostRequest | None = Field(default=None, description='Build on this Ubuntu host over SSH. Left out, on this machine.')
+        name: StrictStr | None = Field(description="The instance's name: folder, compose project and container.")
+        engine: StrictStr | None = Field(description='postgres | mysql | mssql | oracle | oracle-xe.')
+        version: StrictStr | None = Field(description='The image tag, checked against the registry first.')
+        mode: StrictStr | None = Field(default=None, description='single (default) | ha-lab.')
+        replicas: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description="ha-lab only: standbys. Omitted = the engine's default.")
+        host_port: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description="The host port of the primary. Omitted = the engine's own.")
+        password_ref: StrictStr | None = Field(default=None, description='The secret REF the connection record names.')
+        backup_mount: StrictStr | None = Field(default=None, description="Host folder bind-mounted at the same path; empty = none. Omitted means nothing stated: no mount for an engine that needs none, and refused by name for one that mounts its backup folder (SQL Server) - the node's own is sre.docker_db.backup_mount.")
+        network_subnet: StrictStr | None = Field(default=None, description="The compose network's /24. Omitted = derived from the name.")
+        data_host_dir: Annotated[StrictStr, NOT_BLANK] | None = Field(default=None, description='PostgreSQL single only (0.37.0): keep the data in this host folder, bound at /var/lib/postgresql, instead of a Docker named volume - e.g. on a share. Absent: the named volume.')
+        run_as: Annotated[StrictStr, NOT_BLANK] | None = Field(default=None, description="The uid:gid the container runs as (0.37.0) - for a host folder whose files only one uid can own, such as an NFS share that maps every user to one uid. Absent: the image's own user.")
+        timezone: Annotated[StrictStr, NOT_BLANK] | None = Field(default=None, description="A single instance (0.40.0): the container's TZ - the clock its database reads its own time in. Absent: the image's own, UTC.")
+        containers_dir: StrictStr | None = Field(description="Where the instance folder is written on its host. Stated by the caller - the node's own is sre.docker_db.containers_dir - because the command reads no configuration and assumes no folder; a request without it is refused by name.")
+        worker_host: StrictStr | None = Field(default=None, description='The address recorded for an instance built on this machine.')
+        install_docker: StrictBool | None = Field(default=None, description='With remote: install Docker and prepare the folders first. Never on a dry run.')
+        health_timeout: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description="How long to wait for health. Omitted = the engine's own ceiling.")
+        force: StrictBool | None = Field(default=None, description='Rebuild an existing instance - destroys its containers and volumes.')
+        dry_run: StrictBool | None = Field(default=None, description='Render the plan; connect to nothing, change nothing.')
+    return McpManageLabDatabaseCreateRequest
+
+
+def _McpKillSessionRequest() -> type[Declared]:
+    class McpKillSessionRequest(Declared):
+        "What kill-session takes over MCP: the fields of kill-spid's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_kill_session'
+        confirm: Literal['yes'] | None = Field(default=None, description='The answer "yes", sent once the person has agreed to this operation on this target (with `reason`); without it nothing runs.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        session_id: Annotated[StrictInt, Field(ge=1)] | None = Field(default=None, description="The session - SQL Server's spid (51 and up), PostgreSQL's pid, Oracle's SID, MySQL's connection id.")
+        report_rollback: StrictBool | None = Field(default=None, description="Report the rollback's progress.")
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+        dry_run: StrictBool | None = Field(default=None, description='Plan only: change nothing.')
+        assume_yes: StrictBool | None = Field(default=None, description='Unattended: take the typed yes as given.')
+        authorized_by: AuthorizedByRequest | None = Field(default=None, description='Where the approval came from, for the evidence.')
+        reason: StrictStr | None = Field(default=None, description='Why, for the evidence.')
+        confirm_target: StrictStr | None = Field(default=None, description="The target's own id, typed as the second answer where an operation takes a machine down.")
+    return McpKillSessionRequest
+
+
+def _McpShrinkLogRequest() -> type[Declared]:
+    class McpShrinkLogRequest(Declared):
+        "What shrink-log takes over MCP: the fields of shrink-log's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_shrink_log'
+        confirm: Literal['yes'] | None = Field(default=None, description='The answer "yes", sent once the person has agreed to this operation on this target (with `reason`); without it nothing runs.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        database_name: StrictStr | None = Field(default=None, description='One database.')
+        size_mb: Annotated[StrictFloat, Field(ge=0)] | None = Field(default=None, description='The size to shrink to.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+        dry_run: StrictBool | None = Field(default=None, description='Plan only: change nothing.')
+        assume_yes: StrictBool | None = Field(default=None, description='Unattended: take the typed yes as given.')
+        authorized_by: AuthorizedByRequest | None = Field(default=None, description='Where the approval came from, for the evidence.')
+        reason: StrictStr | None = Field(default=None, description='Why, for the evidence.')
+        confirm_target: StrictStr | None = Field(default=None, description="The target's own id, typed as the second answer where an operation takes a machine down.")
+    return McpShrinkLogRequest
+
+
+def _McpApplyPatchRequest() -> type[Declared]:
+    class McpApplyPatchRequest(Declared):
+        "What apply-patch takes over MCP: the fields of sqlserver-apply-cu's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_apply_patch'
+        confirm: Literal['yes'] | None = Field(default=None, description='The answer "yes", sent once the person has agreed to this operation on this target (with `reason`); without it nothing runs.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        instance_name: StrictStr | None = Field(default=None, description='The instance on the host.')
+        kb: StrictStr | None = Field(default=None, description="The update's KB.")
+        installer: StrictStr | None = Field(default=None, description="The installer's file, by its path on the host.")
+        installer_sha256: StrictStr | None = Field(default=None, description='The SHA-256 the installer must have.')
+        skip_hash: StrictBool | None = Field(default=None, description="Do not check the installer's SHA-256.")
+        expected_build: StrictStr | None = Field(default=None, description='The build it should end on.')
+        registry_key: StrictStr | None = Field(default=None, description="Where the instance's build is read.")
+        setup_account: StrictStr | None = Field(default=None, description='The Windows account setup runs as: it must be a sysadmin of the instance.')
+        window: MaintenanceWindowRequest | None = Field(default=None, description='The maintenance window it must fall in. Left out, any time.')
+        ignore_window: StrictBool | None = Field(default=None, description='Run even outside window. The evidence says so.')
+        dry_run: StrictBool | None = Field(default=None, description='Plan only: change nothing.')
+        assume_yes: StrictBool | None = Field(default=None, description='Unattended: take the typed yes as given.')
+        authorized_by: AuthorizedByRequest | None = Field(default=None, description='Where the approval came from, for the evidence.')
+        reason: StrictStr | None = Field(default=None, description='Why, for the evidence.')
+        confirm_target: StrictStr | None = Field(default=None, description="The target's own id, typed as the second answer where an operation takes a machine down.")
+    return McpApplyPatchRequest
+
+
+def _McpCopySchemaRequest() -> type[Declared]:
+    class McpCopySchemaRequest(Declared):
+        "What copy-schema takes over MCP: the fields of copy-schema's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_copy_schema'
+        source: McpSchemaSideRequest = Field(description='Where the schema is read from.')
+        destination: McpSchemaSideRequest = Field(description='Where it is written.')
+        mode: StrictStr | None = Field(default=None, description='plan | apply.')
+        tables: list[StrictStr] | None = Field(default=None, description='The same as include_tables, by its short name.')
+        include_tables: list[StrictStr] | None = Field(default=None, description='Only these tables. Names or globs, such as SALES_*.')
+        exclude_tables: list[StrictStr] | None = Field(default=None, description='Not these tables. Names or globs, such as SALES_*.')
+        modules: list[StrictStr] | None = Field(default=None, description='The same as include_modules, by its short name.')
+        include_modules: list[StrictStr] | None = Field(default=None, description='Only these views, procedures, functions and triggers. Names or globs, such as SALES_*.')
+        exclude_modules: list[StrictStr] | None = Field(default=None, description='Not these modules. Names or globs, such as SALES_*.')
+        with_data: list[StrictStr] | None = Field(default=None, description='The tables whose rows are copied too. Left out, none. Names or globs, such as SALES_*.')
+        batch_size: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='Rows per batch.')
+        create_schema: StrictBool | None = Field(default=None, description='Create the schema at the destination when it is not there; true when left out.')
+        skip_nonempty_tables: StrictBool | None = Field(default=None, description='Leave a table with rows alone.')
+        map_filegroups: dict[str, Annotated[StrictStr, NOT_BLANK]] | None = Field(default=None, description='A filegroup the destination does not have, and the one used instead, such as {"FG_ARCHIVE": "PRIMARY"}. Any key: the keys are the source\'s own filegroups.')
+        partition_boundaries: Literal['all', 'none'] | list[StrictStr | StrictInt | StrictFloat | StrictBool] | None = Field(default=None, description="A partition function's boundary values: all of the source's, none, or this list.")
+        module_passes: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How many passes over the views, procedures and functions: one that needs another is tried again in the next.')
+        phases: list[Literal['partitions', 'change_tracking_database', 'tables', 'change_tracking_tables', 'indexes', 'checks', 'data', 'modules', 'foreign_keys']] | None = Field(default=None, description='Only these phases, always run in this order. Left out, all.')
+        plan: StrictBool | None = Field(default=None, description='true (as when left out) answers what would be done; false does it. mode, when given, decides instead.')
+        verify: StrictBool | None = Field(default=None, description='Compare the two sides after the copy; true when left out.')
+        report_unsupported: StrictBool | None = Field(default=None, description='List what cannot be copied.')
+        assert_dest_instance: StrictStr | None = Field(default=None, description='The instance it must be.')
+        lock_name: StrictStr | None = Field(default=None, description='The application lock that keeps two copies apart. Left out, it is named after the destination.')
+        lock_timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait for that lock.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='How long to wait.')
+    return McpCopySchemaRequest
+
+
+def _McpCopyInstanceMetadataReplayRequest() -> type[Declared]:
+    class McpCopyInstanceMetadataReplayRequest(Declared):
+        "What copy-instance-metadata replay takes over MCP: the fields of sqlserver-replay-instance's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_copy_instance_metadata_replay'
+        operation: Literal['replay'] = Field(description='Which operation: replay.')
+        confirm: Literal['yes'] | None = Field(default=None, description='The answer "yes", sent once the person has agreed to this operation on this target (with `reason`); without it nothing runs.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        bundle_dir: StrictStr | None = Field(default=None, description='The folder of the exported bundle on this machine.')
+        include: list[StrictStr] | None = Field(default=None, description='Only these artifacts, by name. An unknown one is refused with the list of them. Left out, every one.')
+        phase: StrictStr | None = Field(default=None, description='pre-database | post-database | all.')
+        on_missing_secret: StrictStr | None = Field(default=None, description='fail | skip.')
+        on_unsupported: StrictStr | None = Field(default=None, description='fail | skip.')
+        dry_run: StrictBool | None = Field(default=None, description='Plan only: change nothing.')
+        assume_yes: StrictBool | None = Field(default=None, description='Unattended: take the typed yes as given.')
+        authorized_by: AuthorizedByRequest | None = Field(default=None, description='Where the approval came from, for the evidence.')
+        reason: StrictStr | None = Field(default=None, description='Why, for the evidence.')
+    return McpCopyInstanceMetadataReplayRequest
+
+
+def _McpCopyInstanceMetadataExportRequest() -> type[Declared]:
+    class McpCopyInstanceMetadataExportRequest(Declared):
+        "What copy-instance-metadata export takes over MCP: the fields of sqlserver-export-instance's request it reads, and the server it runs on."
+
+        object_name = 'input_mcp_copy_instance_metadata_export'
+        operation: Literal['export'] = Field(description='Which operation: export.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        output_dir: StrictStr | None = Field(default=None, description='Where the bundle goes.')
+        include: list[StrictStr] | None = Field(default=None, description='Only these artifacts, by name. An unknown one is refused with the list of them. Left out, every one.')
+        secret_prefix: StrictStr | None = Field(default=None, description='The ref prefix for secrets.')
+    return McpCopyInstanceMetadataExportRequest
+
+
+def _McpCopyFilesDirectRequest() -> type[Declared]:
+    class McpCopyFilesDirectRequest(Declared):
+        "What copy-files direct takes over MCP: the fields of copy-files's request it reads."
+
+        object_name = 'input_mcp_copy_files_direct'
+        operation: Literal['direct'] = Field(description='Which operation: direct.')
+        source: McpCopySourceRequest | None = Field(default=None, description='The SSH host the files are on. Or give source_share.')
+        target: McpSshHostRequest = Field(description="The SSH host the files go to. Nothing there is ever removed but this copy's own partial file.")
+        source_share: McpShareLoginRequest | None = Field(default=None, description='Instead of source: a Windows share the files are on.')
+        files: list[CopyFileRequest] = Field(description='The files, at least one. Each is put in place only when it arrives with its size_bytes and sha256.')
+        overwrite: StrictBool = Field(description='false: a target name that already holds a file is left exactly as it is (the source is not read, the line fails saying so), and a copy lands only by a rename that refuses an existing name. true: the target name is replaced in one step. Required on every request (0.37.0).')
+        timeout_seconds: Annotated[StrictInt, Field(ge=1)] = Field(description="Seconds the whole copy may take - required: the offload's copy_timeout_seconds, a restore's staging_copy_timeout_seconds.")
+        stall_seconds: Annotated[StrictInt, Field(ge=10)] = Field(description="Seconds one read or write may stop moving before its file fails - required: the offload's offload_stall_seconds, a restore's staging_stall_seconds.")
+        transfer: Literal['cat', 'sftp'] = Field(description='How the bytes travel over SSH: cat (a plain cat channel with a large window, the source read ahead in a thread) or sftp (paramiko SFTP, read ahead and pipelined). Required - never assumed (0.37.0).')
+        encrypt: CopyEncryptionRequest | None = Field(default=None, description='Encrypt each file on the way: it lands as <target>.age and its plain bytes never reach the target.')
+    return McpCopyFilesDirectRequest
+
+
+def _McpCopyFilesRelayRequest() -> type[Declared]:
+    class McpCopyFilesRelayRequest(Declared):
+        "What copy-files relay takes over MCP: the fields of relay-file's request it reads."
+
+        object_name = 'input_mcp_copy_files_relay'
+        operation: Literal['relay'] = Field(description='Which operation: relay.')
+        source: McpRelaySideRequest = Field(description='Where the file is.')
+        destination: McpRelaySideRequest = Field(description='Where it goes.')
+        overwrite: StrictBool | None = Field(default=None, description='Replace an existing file.')
+        make_dirs: StrictBool | None = Field(default=None, description='Create missing folders.')
+    return McpCopyFilesRelayRequest
+
+
+def _McpCopyOneFileRequest() -> type[Declared]:
+    class McpCopyOneFileRequest(Declared):
+        "What fetch-file file and send-file file take over MCP: one file, copied from or to a server's host."
+
+        object_name = 'input_mcp_copy_one_file'
+        operation: Literal['file'] = Field(description='Which operation: file.')
+        server_id: StrictStr | None = Field(default=None, description="The server, as list-targets names it; its login is completed from this node's inventory and encrypted secret store.")
+        remote_path: StrictStr | None = Field(default=None, description='The file on the host.')
+        local_path: StrictStr | None = Field(default=None, description='The file here. Over MCP, below the admin level: a relative path under runtime/output/ of the node.')
+        overwrite: StrictBool | None = Field(default=None, description='Replace an existing file.')
+        make_dirs: StrictBool | None = Field(default=None, description='Create missing folders.')
+    return McpCopyOneFileRequest
+
+
+def _McpCopyArchiveRequest() -> type[Declared]:
+    class McpCopyArchiveRequest(Declared):
+        'What fetch-file archive and send-file archive take over MCP: files packed into one archive on the way.'
+
+        object_name = 'input_mcp_copy_archive'
+        operation: Literal['archive'] = Field(description='Which operation: archive.')
+        host: McpHostBlockRequest | None = Field(default=None, description='Where it runs: the host, how it is reached and its login. Left out, this machine.')
+        remote_path: StrictStr | None = Field(default=None, description='The file there.')
+        local_path: StrictStr | None = Field(default=None, description='The file here.')
+    return McpCopyArchiveRequest
+
+
+def _McpDeleteFilesStrayFileRequest() -> type[Declared]:
+    class McpDeleteFilesStrayFileRequest(Declared):
+        "What delete-files stray-file takes over MCP: the fields of delete-file's request it reads."
+
+        object_name = 'input_mcp_delete_files_stray_file'
+        operation: Literal['stray-file'] = Field(description='Which operation: stray-file.')
+        host: McpHostBlockRequest | None = Field(default=None, description='Where it runs: the host, how it is reached and its login. Left out, this machine.')
+        path: StrictStr | None = Field(default=None, description='The ONE file, by its absolute path - never a pattern, never a folder.')
+        must_be_under: StrictStr | None = Field(description='The folder the file must be strictly inside; the fence itself is never deleted.')
+        force: StrictBool | None = Field(default=None, description='Must be true - this file has no stored facts to be held to. Without it the command refuses and names delete-files verified.')
+        dry_run: StrictBool = Field(description='Measure the file and answer what would be deleted; delete nothing.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=10)] = Field(description="Seconds one delete may take on the host, its hashing included - required: the caller's entry's hash_timeout_seconds.")
+    return McpDeleteFilesStrayFileRequest
+
+
+def _McpDeleteFilesVerifiedRequest() -> type[Declared]:
+    class McpDeleteFilesVerifiedRequest(Declared):
+        "What delete-files verified takes over MCP: the fields of delete-verified-files's request it reads."
+
+        object_name = 'input_mcp_delete_files_verified'
+        operation: Literal['verified'] = Field(description='Which operation: verified.')
+        host: McpHostBlockRequest | None = Field(default=None, description='Where it runs: the host, how it is reached and its login. Left out, this machine.')
+        files: list[VerifiedFileRequest] = Field(description='The files, at most 20000. One bad or repeated item refuses the whole list before the host is reached.')
+        dry_run: StrictBool = Field(description='Check every fact, delete nothing.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=10)] = Field(description="Seconds one delete may take on the host, its hashing included - required: the caller's entry's hash_timeout_seconds.")
+    return McpDeleteFilesVerifiedRequest
+
+
+def _McpDeleteFilesEmptyFoldersRequest() -> type[Declared]:
+    class McpDeleteFilesEmptyFoldersRequest(Declared):
+        "What delete-files empty-folders takes over MCP: the fields of delete-empty-folders's request it reads."
+
+        object_name = 'input_mcp_delete_files_empty_folders'
+        operation: Literal['empty-folders'] = Field(description='Which operation: empty-folders.')
+        host: McpHostBlockRequest | None = Field(default=None, description='Where it runs: the host, how it is reached and its login. Left out, this machine.')
+        folders: list[EmptyFolderRequest] = Field(description='The folders, at most 20000, deepest first: a parent before its child is refused as not empty and stops the list.')
+        dry_run: StrictBool = Field(description='Check every fact, delete nothing.')
+        timeout_seconds: Annotated[StrictInt, Field(ge=10)] = Field(description="Seconds one delete may take on the host, its hashing included - required: the caller's entry's hash_timeout_seconds.")
+    return McpDeleteFilesEmptyFoldersRequest
+
+
+def _McpDeleteFilesShareFileRequest() -> type[Declared]:
+    class McpDeleteFilesShareFileRequest(Declared):
+        "What delete-files share-file takes over MCP: the fields of smb-delete's request it reads."
+
+        object_name = 'input_mcp_delete_files_share_file'
+        operation: Literal['share-file'] = Field(description='Which operation: share-file.')
+        host: StrictStr | None = Field(default=None, description='The machine sharing it: //host/share.')
+        share: StrictStr | None = Field(default=None, description="The share's name on that host.")
+        username: StrictStr | None = Field(default=None, description='The login. A domain before it (DOMAIN, then a backslash, then the user) is split off, as Windows writes it.')
+        domain: StrictStr | None = Field(default=None, description="The login's domain, when not part of username.")
+        backend: StrictStr | None = Field(default=None, description="smbclient | unc. Default: unc on Windows (the share's own path, after cmdkey), smbclient elsewhere.")
+        min_protocol: StrictStr | None = Field(default=None, description="The oldest SMB dialect smbclient may speak to this share: NT1, SMB2, SMB2_02, SMB2_10, SMB3, SMB3_00, SMB3_02 or SMB3_11. NT1 for a Windows Server 2003 host, which speaks SMB1 only (Samba 4.x starts at SMB2 and times out). Absent keeps smbclient's own minimum; the unc backend ignores it.")
+        io_timeout_seconds: Annotated[StrictInt, Field(ge=5, le=3600)] | None = Field(default=None, description="How long smbclient waits for each SMB request (its -t). Absent keeps smbclient's own 20 s; a slow link fails a large file with NT_STATUS_IO_TIMEOUT when one read outwaits it. The offload states it from the entry's offload_smb_timeout_seconds; the unc backend ignores it.")
+        timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description='The whole call. Default 600 for a listing or a delete, 3600 for one file.')
+        paths: list[StrictStr] | None = Field(default=None, description='The ONE file to delete, under the share - a list of exactly one path, never a pattern or a folder; two or more are refused.')
+        force: StrictBool | None = Field(default=None, description='Must be true - a share has no host to hash a file on, so this is the forced delete of one stray file.')
+    return McpDeleteFilesShareFileRequest
+
+
+def _McpCheckInstanceRestoreRequest() -> type[Declared]:
+    class McpCheckInstanceRestoreRequest(Declared):
+        "What check-instance restore takes over MCP: the restore entry whose plan is read, and the moment - nothing is restored. What is restored, from where, onto which host and under which names is the entry's in restore_config.json - it takes no server_id; an incident restore is an entry of its own: register it inactive and run it by its restore_id."
+
+        object_name = 'input_mcp_check_instance_restore'
+        check: Literal['restore'] = Field(description='Which operation: restore.')
+        restore_id: Annotated[StrictStr, NOT_BLANK] = Field(description="The restore entry of the node's restore_config.json - what is restored, from where, onto which target, under which names; the node's admin lists them (`dbabrain backup-restore list-restores`). An incident restore is an entry of its own.")
+        point_in_time: Annotated[StrictStr, NOT_BLANK] | None = Field(default=None, description="Restore to this moment, 'YYYY-MM-DD HH:MM:SS +HH:MM'. Absent: the latest the chain reaches.")
+    return McpCheckInstanceRestoreRequest
+
+
+def _McpRunRestoreEntryRequest() -> type[Declared]:
+    class McpRunRestoreEntryRequest(Declared):
+        "What run-restore entry takes over MCP: the restore entry to run, the moment, and whether only its plan is read. What is restored, from where, onto which host and under which names is the entry's in restore_config.json - it takes no server_id; an incident restore is an entry of its own: register it inactive and run it by its restore_id."
+
+        object_name = 'input_mcp_run_restore_entry'
+        operation: Literal['entry'] = Field(description='Which operation: entry.')
+        restore_id: Annotated[StrictStr, NOT_BLANK] = Field(description="The restore entry of the node's restore_config.json - what is restored, from where, onto which target, under which names; the node's admin lists them (`dbabrain backup-restore list-restores`). An incident restore is an entry of its own.")
+        point_in_time: Annotated[StrictStr, NOT_BLANK] | None = Field(default=None, description="Restore to this moment, 'YYYY-MM-DD HH:MM:SS +HH:MM'. Absent: the latest the chain reaches.")
+        dry_run: StrictBool = Field(description='true: the plan only - nothing copied or restored; false: start the restore on the node, as the schedule starts it, and answer at once with how to follow it.')
+    return McpRunRestoreEntryRequest
+
+
+def _McpReadStoreSchemaRequest() -> type[Declared]:
+    class McpReadStoreSchemaRequest(Declared):
+        "What read-store schema takes over MCP: the tables, or one table's columns."
+
+        object_name = 'input_mcp_read_store_schema'
+        view: Literal['schema'] = Field(description='Which operation: schema.')
+        table: StrictStr | None = Field(default=None, description='One table: its columns. Absent or empty: the tables the caller may read.')
+    return McpReadStoreSchemaRequest
+
+
+def _McpReadStoreQueryRequest() -> type[Declared]:
+    class McpReadStoreQueryRequest(Declared):
+        "What read-store query takes over MCP: one read-only SELECT on the node's store."
+
+        object_name = 'input_mcp_read_store_query'
+        view: Literal['query'] = Field(description='Which operation: query.')
+        sql: Annotated[StrictStr, NOT_BLANK] = Field(description='One read-only SELECT on the store; every stored moment is UTC text.')
+        max_rows: Annotated[StrictInt, Field(ge=0)] | None = Field(default=None, description="The most rows answered - at most the node's store_query_max_rows, which is also the default (0 or absent).")
+    return McpReadStoreQueryRequest
 
 
 def _RunCmdAnswer() -> type[Declared]:
@@ -3927,17 +7114,17 @@ def _HostOperationRequest() -> type[Declared]:
         access: dict[str, Any] | None = None
         platform: StrictStr | None = None
         action: StrictStr | None = None
-        services: list[Any] | None = None
-        wait: StrictBool | None = None
-        window: dict[str, Any] | None = None
+        services: list[StrictStr] | None = None
+        wait: MaintenanceSettings | None = None
+        window: MaintenanceWindowRequest | None = None
         ignore_window: StrictBool | None = None
-        overrides: list[Any] | None = None
-        evidence: StrictStr | None = None
+        overrides: list[StrictStr] | None = None
+        evidence: StrictStr | StrictBool | None = None
         sudo: StrictBool | None = None
         dry_run: StrictBool | None = None
         confirm: StrictBool | Literal['yes'] | None = None
         assume_yes: StrictBool | None = None
-        authorized_by: dict[str, Any] | None = None
+        authorized_by: AuthorizedByRequest | None = None
         reason: StrictStr | None = None
         policy: dict[str, Any] | None = None
         rules: dict[str, Any] | None = None
@@ -3966,7 +7153,7 @@ def _SqlserverEmergencyRequest() -> type[Declared]:
         dry_run: StrictBool | None = None
         confirm: StrictBool | Literal['yes'] | None = None
         assume_yes: StrictBool | None = None
-        authorized_by: dict[str, Any] | None = None
+        authorized_by: AuthorizedByRequest | None = None
         reason: StrictStr | None = None
         connection: dict[str, Any] | None = None
         rules: dict[str, Any] | None = None
@@ -3990,12 +7177,12 @@ def _SqlserverPatchRequest() -> type[Declared]:
         expected_build: StrictStr | None = None
         registry_key: StrictStr | None = None
         setup_account: StrictStr | None = None
-        window: dict[str, Any] | None = None
+        window: MaintenanceWindowRequest | None = None
         ignore_window: StrictBool | None = None
         dry_run: StrictBool | None = None
         confirm: StrictBool | Literal['yes'] | None = None
         assume_yes: StrictBool | None = None
-        authorized_by: dict[str, Any] | None = None
+        authorized_by: AuthorizedByRequest | None = None
         reason: StrictStr | None = None
         connection: dict[str, Any] | None = None
         access: dict[str, Any] | None = None
@@ -4015,22 +7202,24 @@ def _SqlserverInstanceRequest() -> type[Declared]:
         credential_name: StrictStr | None = None
         output_dir: StrictStr | None = None
         bundle_dir: StrictStr | None = None
-        include: list[Any] | None = None
+        include: list[StrictStr] | None = None
         phase: StrictStr | None = None
-        overrides: dict[str, Any] | None = None
+        overrides: list[StrictStr] | None = None
         secret_prefix: StrictStr | None = None
         on_missing_secret: StrictStr | None = None
         on_unsupported: StrictStr | None = None
         dry_run: StrictBool | None = None
         confirm: StrictBool | Literal['yes'] | None = None
         assume_yes: StrictBool | None = None
-        authorized_by: dict[str, Any] | None = None
+        authorized_by: AuthorizedByRequest | None = None
         reason: StrictStr | None = None
         connection: dict[str, Any] | None = None
         policy: dict[str, Any] | None = None
         secrets: dict[str, Any] | None = None
         rules: dict[str, Any] | None = None
         confirm_target: StrictStr | None = None
+        database_mappings: list[Any] | None = None
+        agent_jobs_enabled: StrictBool | None = None
     return SqlserverInstanceRequest
 
 
@@ -4046,14 +7235,14 @@ def _FileTransferRequest() -> type[Declared]:
         local_path: StrictStr | None = None
         overwrite: StrictBool | None = None
         make_dirs: StrictBool | None = None
-        files: list[Any] | None = None
+        files: list[StrictStr] | None = None
         folder: StrictStr | None = None
-        include: list[Any] | None = None
+        include: StrictStr | None = None
         f_format: StrictStr | None = Field(default=None, alias='format')
         archive_path: StrictStr | None = None
         checksum_files: StrictBool | None = None
-        source: dict[str, Any] | None = None
-        destination: dict[str, Any] | None = None
+        source: RelaySideRequest | None = None
+        destination: RelaySideRequest | None = None
     return FileTransferRequest
 
 
@@ -4062,9 +7251,9 @@ def _BackupPackRequest() -> type[Declared]:
         'A backup folder packed, or one file pulled or pushed, with checksums.'
 
         object_name = 'input_backup_pack'
-        host: dict[str, Any] | None = None
+        host: HostBlockRequest | None = None
         folder: StrictStr | None = None
-        files: list[Any] | None = None
+        files: list[StrictStr] | None = None
         archive_path: StrictStr | None = None
         f_format: StrictStr | None = Field(default=None, alias='format')
         remote_path: StrictStr | None = None
@@ -4091,7 +7280,7 @@ def _FileChecksumRequest() -> type[Declared]:
         object_name = 'input_file_checksum'
         paths: list[StrictStr] | None = None
         algorithm: StrictStr | None = None
-        host: dict[str, Any] | None = None
+        host: HostBlockRequest | None = None
         timeout_seconds: Annotated[StrictInt, Field(ge=1)]
         folder: StrictStr | None = None
         include: list[StrictStr] | None = None
@@ -4105,15 +7294,15 @@ def _CopyFilesRequest() -> type[Declared]:
         'Named files copied from one host to another, removing nothing - a repository copy.'
 
         object_name = 'input_copy_files'
-        files: list[dict[str, Any]] | None = None
+        files: list[CopyFileRequest] | None = None
         overwrite: StrictBool
-        source: dict[str, Any] | None = None
-        source_share: dict[str, Any] | None = None
-        target: dict[str, Any] | None = None
+        source: FileLoginRequest | None = None
+        source_share: ShareLoginRequest | None = None
+        target: FileLoginRequest | None = None
         timeout_seconds: Annotated[StrictInt, Field(ge=1)]
         stall_seconds: Annotated[StrictInt, Field(ge=10)]
         transfer: Literal['cat', 'sftp']
-        encrypt: dict[str, Any] | None = None
+        encrypt: CopyEncryptionRequest | None = None
     return CopyFilesRequest
 
 
@@ -4124,8 +7313,8 @@ def _BackupStopRequest() -> type[Declared]:
         object_name = 'input_backup_stop'
         run_tag: StrictStr | None
         db_type: StrictStr | None
-        host: dict[str, Any] | None = None
-        env: dict[str, Any] | None = None
+        host: HostBlockRequest | None = None
+        env: dict[str, StrictStr | StrictInt | StrictFloat | StrictBool] | None = None
         timeout_seconds: Annotated[StrictInt, Field(ge=10, le=3600)]
     return BackupStopRequest
 
@@ -4136,11 +7325,11 @@ def _BackupFilesRequest() -> type[Declared]:
 
         object_name = 'input_backup_files'
         db_type: StrictStr | None
-        host: dict[str, Any] | None = None
-        target: dict[str, Any] | None = None
+        host: HostBlockRequest | None = None
+        target: BackupInstanceRequest | None = None
         path: StrictStr | None
         database_name: StrictStr | None = None
-        kinds: list[Any] | None = None
+        kinds: list[Literal['full', 'diff', 'log', 'controlfile']] | None = None
         latest: StrictBool | None = None
         after: StrictStr | None = None
         before: StrictStr | None = None
@@ -4157,7 +7346,7 @@ def _FileDeleteRequest() -> type[Declared]:
         'ONE stray file to delete by force, inside a named folder (delete-files is refused).'
 
         object_name = 'input_file_delete'
-        host: dict[str, Any] | None = None
+        host: HostBlockRequest | None = None
         path: StrictStr | None = None
         paths: list[Any] | None = None
         must_be_under: StrictStr | None
@@ -4185,8 +7374,8 @@ def _FoldersDeleteEmptyRequest() -> type[Declared]:
         'A list of empty folders, each deleted as delete-empty-folder deletes one, in the order given (deepest first); the first not deleted stops the list (0.37.0).'
 
         object_name = 'input_folders_delete_empty'
-        host: dict[str, Any] | None = None
-        folders: list[Any]
+        host: HostBlockRequest | None = None
+        folders: list[EmptyFolderRequest]
         dry_run: StrictBool | None = None
         timeout_seconds: Annotated[StrictInt, Field(ge=10)]
     return FoldersDeleteEmptyRequest
@@ -4197,7 +7386,7 @@ def _ReadFileRequest() -> type[Declared]:
         'ONE small file read on its host, its bytes proven by size and sha256 (0.37.0).'
 
         object_name = 'input_read_file'
-        host: dict[str, Any] | None = None
+        host: HostBlockRequest | None = None
         path: Annotated[StrictStr, NOT_BLANK]
         max_bytes: Annotated[StrictInt, Field(ge=1)] | None = None
         timeout_seconds: Annotated[StrictInt, Field(ge=10)] | None = None
@@ -4209,7 +7398,7 @@ def _FileEncryptRequest() -> type[Declared]:
         "ONE file encrypted with age where it lies on the repository, for a key's public half only (0.37.0)."
 
         object_name = 'input_file_encrypt'
-        host: dict[str, Any] | None
+        host: HostBlockRequest | None
         path: Annotated[StrictStr, NOT_BLANK]
         file_name: Annotated[StrictStr, NOT_BLANK]
         size_bytes: Annotated[StrictInt, Field(ge=0)]
@@ -4302,8 +7491,8 @@ def _FilesDeleteVerifiedRequest() -> type[Declared]:
         'A list of files, each deleted as delete-verified-file deletes one - its own facts, its own script, over one connection; the first not deleted stops the list (0.37.0).'
 
         object_name = 'input_files_delete_verified'
-        host: dict[str, Any] | None = None
-        files: list[Any]
+        host: HostBlockRequest | None = None
+        files: list[VerifiedFileRequest]
         dry_run: StrictBool | None = None
         timeout_seconds: Annotated[StrictInt, Field(ge=10)]
     return FilesDeleteVerifiedRequest
@@ -4358,8 +7547,8 @@ def _DescribeObjectRequest() -> type[Declared]:
         'Which object, or which field of it, to describe.'
 
         object_name = 'input_describe_object'
-        f_object: StrictStr | None = Field(default=None, alias='object')
-        field: StrictStr | None = None
+        f_object: StrictStr | None = Field(default=None, alias='object', description='The object to describe, such as time_window. Left out, all are listed.')
+        field: StrictStr | None = Field(default=None, description='One field of that object, instead of all.')
     return DescribeObjectRequest
 
 
@@ -4382,12 +7571,23 @@ def _DueCheckRequest() -> type[Declared]:
 
 def _ConfigCheckRequest() -> type[Declared]:
     class ConfigCheckRequest(Declared):
-        'Which data/ folder to check - against the reference, or for logins that resolve.'
+        'Which data/ folder to check against the reference.'
 
         object_name = 'input_config_check'
         data_dir: StrictStr | None = None
         f_format: StrictStr | None = Field(default=None, alias='format')
     return ConfigCheckRequest
+
+
+def _CredentialsCheckRequest() -> type[Declared]:
+    class CredentialsCheckRequest(Declared):
+        "Which data/ folder's targets to check for logins that resolve, and of which servers."
+
+        object_name = 'input_credentials_check'
+        data_dir: StrictStr | None = None
+        f_format: StrictStr | None = Field(default=None, alias='format')
+        server_ids: list[StrictStr] | None = None
+    return CredentialsCheckRequest
 
 
 def _ConfigMigrationRequest() -> type[Declared]:
@@ -4398,7 +7598,7 @@ def _ConfigMigrationRequest() -> type[Declared]:
         data_dir: StrictStr | None = None
         dry_run: StrictBool | None = None
         file: StrictStr | None = None
-        steps: list[Any] | None = None
+        steps: list[StrictStr] | None = None
     return ConfigMigrationRequest
 
 
@@ -4525,14 +7725,14 @@ def _BackupDatabaseRequest() -> type[Declared]:
 
         object_name = 'input_backup_database'
         db_type: StrictStr | None
-        host: dict[str, Any] | None = None
+        host: HostBlockRequest | None = None
         label: StrictStr | None = None
         level: StrictStr | None = None
         script: StrictStr | None = None
         script_path: StrictStr | None = None
-        env: dict[str, Any] | None = None
+        env: dict[str, StrictStr | StrictInt | StrictFloat | StrictBool] | None = None
         server_metadata: dict[str, Any] | None = None
-        timeout: Annotated[StrictInt, Field(ge=0)] | None = None
+        timeout: Annotated[StrictInt, Field(ge=0)]
         hash_timeout_seconds: Annotated[StrictInt, Field(ge=10, le=86400)]
         dry_run: StrictBool | None = None
     return BackupDatabaseRequest
@@ -4558,7 +7758,7 @@ def _CreateDbDockerRequest() -> type[Declared]:
         timezone: Annotated[StrictStr, NOT_BLANK] | None = None
         containers_dir: StrictStr | None
         worker_host: StrictStr | None = None
-        remote: dict[str, Any] | None = None
+        remote: DockerHostRequest | None = None
         install_docker: StrictBool | None = None
         sudo_password: StrictStr | None = None
         health_timeout: Annotated[StrictInt, Field(ge=0)] | None = None
@@ -4574,8 +7774,8 @@ def _MoveDbDockerRequest() -> type[Declared]:
         object_name = 'input_move_db_docker'
         name: StrictStr | None
         engine: StrictStr | None
-        source: dict[str, Any] | None
-        destination: dict[str, Any] | None
+        source: DockerHostRequest | None
+        destination: DockerHostRequest | None
         containers_dir: StrictStr | None
         dest_containers_dir: StrictStr | None = None
         stage_dir: StrictStr | None = None
@@ -4604,7 +7804,7 @@ def _RunSqlcmdRequest() -> type[Declared]:
         query_timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = None
         timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = None
         via: StrictStr | None = None
-        host: dict[str, Any] | None = None
+        host: SqlcmdHostRequest | None = None
         db_type: StrictStr | None = None
         database_name: StrictStr | None = None
         client_path: StrictStr | None = None
@@ -4628,10 +7828,10 @@ def _SmbRequest() -> type[Declared]:
         timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = None
         path: StrictStr | None = None
         recurse: StrictBool | None = None
-        suffixes: list[Any] | None = None
+        suffixes: list[StrictStr] | None = None
         remote_path: StrictStr | None = None
         local_path: StrictStr | None = None
-        paths: list[Any] | None = None
+        paths: list[StrictStr] | None = None
         force: StrictBool | None = None
         target: StrictStr | None = None
     return SmbRequest
@@ -4764,16 +7964,16 @@ def _SqlCommandAddRequest() -> type[Declared]:
         sql_code: StrictStr | None = None
         script_type: StrictStr | None = None
         script_path: StrictStr | None = None
-        script_paths: list[Any] | None = None
-        final_script_paths: list[Any] | None = None
+        script_paths: list[StrictStr] | None = None
+        final_script_paths: list[StrictStr] | None = None
         sql_text: StrictStr | None = None
         version_from: StrictStr | None = None
         version_to: StrictStr | None = None
-        parameters: list[Any] | None = None
+        parameters: list[TaskParameterRequest] | None = None
         autocommit: StrictBool | None = None
         progress_per_file: StrictBool | None = None
         input_type: StrictStr | None = None
-        f_input: dict[str, Any] | None = Field(default=None, alias='input')
+        f_input: TaskProgramRequest | None = Field(default=None, alias='input')
         active: StrictBool | None = None
         note: StrictStr | None = None
         replace: StrictBool | None = None
@@ -4791,18 +7991,18 @@ def _SqlTargetAddRequest() -> type[Declared]:
         instance_name: StrictStr | None = None
         service_name: StrictStr | None = None
         database_name: StrictStr | None = None
-        credential_name: StrictStr | None = None
+        credential_name: Annotated[StrictStr, NOT_BLANK]
         sql_access: dict[str, Any] | None = None
-        time_window: dict[str, Any] | None = None
+        time_window: TimeWindow | None = None
         manual_only: StrictBool | None = None
-        notify: dict[str, Any] | None = None
+        notify: TaskNotifyRequest | None = None
         logging_on_run: StrictBool | None = None
         alert_on_error: StrictBool | None = None
         logging_chat: StrictStr | None = None
         logging_chat_id: StrictStr | None = None
         error_chat: StrictStr | None = None
         error_chat_id: StrictStr | None = None
-        output: dict[str, Any] | None = None
+        output: Output | None = None
         output_chat: StrictStr | None = None
         output_chat_id: StrictStr | None = None
         output_max_rows: Annotated[StrictInt, Field(ge=0)] | None = None
@@ -4825,7 +8025,7 @@ def _AddSqlRequest() -> type[Declared]:
         instance_name: StrictStr | None = None
         service_name: StrictStr | None = None
         database_name: StrictStr | None = None
-        credential_name: StrictStr | None = None
+        credential_name: Annotated[StrictStr, NOT_BLANK]
         from_day: Annotated[StrictInt, Field(ge=0)] | None = None
         to_day: Annotated[StrictInt, Field(ge=0)] | None = None
         from_hour: Annotated[StrictInt, Field(ge=0)] | None = None
@@ -4868,9 +8068,9 @@ def _MetricSeverityRequest() -> type[Declared]:
         server_id: StrictStr | None = None
         metric_code: StrictStr | None = None
         metric_item: StrictStr | None = None
-        severity_map: dict[str, Any] | None = None
+        severity_map: dict[str, Annotated[StrictStr, NOT_BLANK]] | None = None
         note: StrictStr | None = None
-        items: list[dict[str, Any]] | None = None
+        items: list[SeverityRemapRequest] | None = None
         data_dir: StrictStr | None = None
     return MetricSeverityRequest
 
@@ -4892,7 +8092,7 @@ def _MetricEnvRequest() -> type[Declared]:
 
         object_name = 'input_metric_env'
         server_id: Annotated[StrictStr, NOT_BLANK]
-        env: dict[str, Any]
+        env: dict[str, Annotated[StrictStr, NOT_BLANK] | None]
         metric_code: StrictStr | None = None
         data_dir: StrictStr | None = None
     return MetricEnvRequest
@@ -4908,7 +8108,9 @@ def _AppCommandSetRequest() -> type[Declared]:
         node_role: StrictStr | None = None
         run_mode: StrictStr | None = None
         max_parallel: Annotated[StrictInt, Field(ge=0)] | None = None
-        time_window: dict[str, Any] | None = None
+        on_standby: StrictBool | None = None
+        beside_another_node: StrictBool | None = None
+        time_window: TimeWindow | None = None
         sort_order: Annotated[StrictInt, Field(ge=0)] | None = None
         display_name: StrictStr | None = None
         note: StrictStr | None = None
@@ -4983,9 +8185,9 @@ def _KeyRequestRequest() -> type[Declared]:
         'Get this node a dbabrain key from dbabrain.dev: an email sign-in, the key into the encrypted store.'
 
         object_name = 'input_key_request'
-        node: StrictStr | None = None
-        server: Annotated[StrictStr, NOT_BLANK]
-        wait: StrictBool | None = None
+        node: StrictStr | None = Field(default=None, description='How the key names this machine - shown on dbabrain.dev and in read-node key, never trusted.')
+        server: Annotated[StrictStr, NOT_BLANK] = Field(description="dbabrain.dev's address, an https origin (https://host) - stated, never a default (2.3). The key it gives must name this very origin as its signed srv, or nothing is stored.")
+        wait: StrictBool | None = Field(default=None, description="Wait for the approval with no terminal - when a person reads this command's output (worker-run). Without it and without a terminal the command is refused.")
     return KeyRequestRequest
 
 
@@ -5011,14 +8213,14 @@ def _RunSqlRequest() -> type[Declared]:
         sql_access: dict[str, Any] | None = None
         secrets: dict[str, Any] | None = None
         connection: dict[str, Any] | None = None
-        profile: dict[str, Any] | None = None
+        profile: TargetProfileRequest | None = None
         driver: StrictStr | None = None
         oracle_client_mode: StrictStr | None = None
-        params: list[Any] | None = None
-        define: dict[str, Any] | None = None
-        defines: dict[str, Any] | None = None
+        params: list[StrictStr | StrictInt | StrictFloat | StrictBool | list[StrictStr | StrictInt | StrictFloat | StrictBool | None] | None] | None = None
+        define: dict[str, StrictStr | StrictInt | StrictFloat | StrictBool] | None = None
+        defines: dict[str, StrictStr | StrictInt | StrictFloat | StrictBool] | None = None
         prelude: Annotated[StrictStr, NOT_BLANK] | None = None
-        named_params: dict[str, Any] | None = None
+        named_params: dict[str, StrictStr | StrictInt | StrictFloat | StrictBool | None] | None = None
         autocommit: StrictBool | None = None
         commit: StrictBool | None = None
         capture: Literal['first', 'all'] | None = None
@@ -5041,7 +8243,7 @@ def _RunCmdRequest() -> type[Declared]:
         server_id: StrictStr | None = None
         access: dict[str, Any] | None = None
         platform: StrictStr | None = None
-        profile: dict[str, Any] | None = None
+        profile: TargetProfileRequest | None = None
         command: StrictStr | None = None
         script: StrictStr | None = None
         stdin: StrictStr | None = None
@@ -5050,7 +8252,7 @@ def _RunCmdRequest() -> type[Declared]:
         f_format: StrictStr | None = Field(default=None, alias='format')
         confirm: StrictBool | Literal['yes'] | None = None
         assume_yes: StrictBool | None = None
-        authorized_by: dict[str, Any] | None = None
+        authorized_by: AuthorizedByRequest | None = None
         reason: StrictStr | None = None
         confirm_target: StrictStr | None = None
     return RunCmdRequest
@@ -5083,7 +8285,7 @@ def _DbStatusRequest() -> type[Declared]:
         server_id: StrictStr | None = None
         depth: StrictStr | None = None
         database_name: StrictStr | None = None
-        database_names: list[Any] | None = None
+        database_names: list[StrictStr] | None = None
         connection: dict[str, Any] | None = None
     return DbStatusRequest
 
@@ -5096,7 +8298,7 @@ def _ProbeHostRequest() -> type[Declared]:
         target: StrictStr | None = None
         server_id: StrictStr | None = None
         host: StrictStr | None = None
-        ports: list[Any] | None = None
+        ports: list[Annotated[StrictInt, Field(ge=1, le=65535)]] | None = None
         timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = None
     return ProbeHostRequest
 
@@ -5106,7 +8308,7 @@ def _ListingRequest() -> type[Declared]:
         'A listing that takes nothing but its format.'
 
         object_name = 'input_listing'
-        f_format: StrictStr | None = Field(default=None, alias='format')
+        f_format: StrictStr | None = Field(default=None, alias='format', description='json (default) | txt.')
     return ListingRequest
 
 
@@ -5116,7 +8318,7 @@ def _SelfStatusRequest() -> type[Declared]:
 
         object_name = 'input_self_status'
         f_format: StrictStr | None = Field(default=None, alias='format')
-        last_runs: dict[str, Any] | None = None
+        last_runs: dict[str, LastRunRequest] | None = None
         store_error: StrictStr | None = None
     return SelfStatusRequest
 
@@ -5126,11 +8328,11 @@ def _InventorySummaryRequest() -> type[Declared]:
         'The inventory to summarise.'
 
         object_name = 'input_inventory_summary'
-        inventory: StrictStr | None = None
-        overlay: StrictStr | None = None
-        app_commands: StrictStr | None = None
-        date: StrictStr | None = None
-        output_dir: StrictStr | None = None
+        inventory: StrictStr | None = Field(default=None, description='The inventory file.')
+        overlay: StrictStr | None = Field(default=None, description='An overlay on it.')
+        app_commands: StrictStr | None = Field(default=None, description='The app commands file.')
+        date: StrictStr | None = Field(default=None, description='The day to summarise.')
+        output_dir: StrictStr | None = Field(default=None, description='Where the page goes.')
     return InventorySummaryRequest
 
 
@@ -5139,8 +8341,9 @@ def _CheckSecretRequest() -> type[Declared]:
         'Which secret refs to prove by using them.'
 
         object_name = 'input_check_secret'
-        refs: list[Any] | None = None
+        refs: list[StrictStr] | None = None
         match: StrictStr | None = None
+        server_ids: list[StrictStr] | None = None
         allow_name_host: StrictBool | None = None
         timeout_seconds: Annotated[StrictInt, Field(ge=0)] | None = None
     return CheckSecretRequest
@@ -5151,10 +8354,10 @@ def _RotatePasswordRequest() -> type[Declared]:
         'Which secret refs to rotate, and how.'
 
         object_name = 'input_rotate_password'
-        refs: list[Any] | None = None
+        refs: list[StrictStr] | None = None
         match: StrictStr | None = None
         allow_name_host: StrictBool | None = None
-        host_overrides: dict[str, Any] | None = None
+        host_overrides: dict[str, Annotated[StrictStr, NOT_BLANK]] | None = None
         password_length: Annotated[StrictInt, Field(ge=0)] | None = None
         passwords: dict[str, Any] | None = None
         plaintext_store: StrictStr | None = None
@@ -5169,10 +8372,10 @@ def _IdentifierScanRequest() -> type[Declared]:
 
         object_name = 'input_identifier_scan'
         root: StrictStr | None = None
-        paths: list[Any] | None = None
-        allow: list[Any] | None = None
-        extensions: list[Any] | None = None
-        extra_terms: list[Any] | None = None
+        paths: list[StrictStr] | None = None
+        allow: list[StrictStr] | None = None
+        extensions: list[StrictStr] | None = None
+        extra_terms: list[StrictStr] | None = None
         from_inventory: StrictBool | None = None
         max_examples: Annotated[StrictInt, Field(ge=0)] | None = None
     return IdentifierScanRequest
@@ -5184,7 +8387,7 @@ def _SecretLiteralsRequest() -> type[Declared]:
 
         object_name = 'input_secret_literals'
         root: StrictStr | None = None
-        paths: list[Any] | None = None
+        paths: list[StrictStr] | None = None
         store: StrictStr | None = None
     return SecretLiteralsRequest
 
@@ -5196,7 +8399,7 @@ def _ExampleLiftRequest() -> type[Declared]:
         object_name = 'input_example_lift'
         source: StrictStr | None
         destination: StrictStr | None = None
-        blank_keys: list[Any] | None = None
+        blank_keys: list[StrictStr] | None = None
         write: StrictBool | None = None
     return ExampleLiftRequest
 
@@ -5210,8 +8413,8 @@ def _ShowcaseRequest() -> type[Declared]:
         output: StrictStr | None = None
         pattern: StrictStr | None = None
         stamp: StrictBool | None = None
-        allow: list[Any] | None = None
-        extra_terms: dict[str, Any] | None = None
+        allow: list[StrictStr] | None = None
+        extra_terms: dict[str, Annotated[StrictStr, NOT_BLANK]] | None = None
         force: StrictBool | None = None
         verify: StrictBool | None = None
         notes: Any = Field(default=None)
@@ -5223,9 +8426,9 @@ def _CompareDatabasesRequest() -> type[Declared]:
         'Two databases to compare side by side, read only.'
 
         object_name = 'input_compare_databases'
-        source: dict[str, Any] | None = None
-        destination: dict[str, Any] | None = None
-        tables: list[Any] | None = None
+        source: DatabaseSideRequest | None = None
+        destination: DatabaseSideRequest | None = None
+        tables: list[StrictStr] | None = None
         exact: StrictBool | None = None
         timeout_seconds: Annotated[StrictInt, Field(ge=1)] | None = None
     return CompareDatabasesRequest
@@ -5236,24 +8439,24 @@ def _CopySchemaRequest() -> type[Declared]:
         'A schema to copy from one database into another.'
 
         object_name = 'input_copy_schema'
-        source: dict[str, Any] | None = None
-        destination: dict[str, Any] | None = None
+        source: SchemaSideRequest | None = None
+        destination: SchemaSideRequest | None = None
         mode: StrictStr | None = None
-        tables: list[Any] | None = None
-        include_tables: list[Any] | None = None
-        exclude_tables: list[Any] | None = None
-        modules: list[Any] | None = None
-        include_modules: list[Any] | None = None
-        exclude_modules: list[Any] | None = None
-        with_data: StrictBool | None = None
+        tables: list[StrictStr] | None = None
+        include_tables: list[StrictStr] | None = None
+        exclude_tables: list[StrictStr] | None = None
+        modules: list[StrictStr] | None = None
+        include_modules: list[StrictStr] | None = None
+        exclude_modules: list[StrictStr] | None = None
+        with_data: list[StrictStr] | None = None
         batch_size: Annotated[StrictInt, Field(ge=0)] | None = None
         create_schema: StrictBool | None = None
         skip_nonempty_tables: StrictBool | None = None
-        map_filegroups: dict[str, Any] | None = None
-        partition_boundaries: StrictBool | None = None
+        map_filegroups: dict[str, Annotated[StrictStr, NOT_BLANK]] | None = None
+        partition_boundaries: Literal['all', 'none'] | list[StrictStr | StrictInt | StrictFloat | StrictBool] | None = None
         module_passes: Annotated[StrictInt, Field(ge=0)] | None = None
-        phases: list[Any] | None = None
-        plan: dict[str, Any] | None = None
+        phases: list[Literal['partitions', 'change_tracking_database', 'tables', 'change_tracking_tables', 'indexes', 'checks', 'data', 'modules', 'foreign_keys']] | None = None
+        plan: StrictBool | None = None
         verify: StrictBool | None = None
         report_unsupported: StrictBool | None = None
         assert_dest_instance: StrictStr | None = None
@@ -5282,6 +8485,7 @@ def _WebhostSettings() -> type[Declared]:
         max_failed_logins: Annotated[StrictInt, Field(ge=1)] = None
         lockout_minutes: Annotated[StrictInt, Field(ge=0)] = None
         max_failed_logins_per_ip: Annotated[StrictInt, Field(ge=0)] = None
+        proxy_address: StrictStr | None = None
         min_level_view: Annotated[StrictInt, Field(ge=0, le=100)] = None
         min_level_edit: Annotated[StrictInt, Field(ge=0, le=100)] = None
         min_level_run: Annotated[StrictInt, Field(ge=0, le=100)] = None
@@ -5338,6 +8542,9 @@ def _MetricCollection() -> type[Declared]:
 
         object_name = 'metric_collection'
         max_parallel_servers: Annotated[StrictInt, Field(ge=1)] = None
+        batch_workers: Annotated[StrictInt, Field(ge=1)] = None
+        batch_worker_max_batches: Annotated[StrictInt, Field(ge=1)] = None
+        batch_worker_leave_seconds: Annotated[StrictInt, Field(ge=1)] = None
         store_reads_max_reads: Annotated[StrictInt, Field(ge=1)] | None = None
         note: StrictStr | None = None
     return MetricCollection
@@ -5351,7 +8558,7 @@ def _ReportsConfig() -> type[Declared]:
         report_base_url: StrictStr | None = None
         inventory_exclude_ip_prefixes: list[StrictStr] | None = None
         restart_notice_hours: Annotated[StrictFloat, Field(ge=0, le=720)] | None = None
-        backup_exempt_databases: dict[str, Any] | None = None
+        restart_notice_quiet_environments: list[StrictStr] | None = None
         repository_capacity: dict[str, Any] | None = None
         reports: list[dict[str, Any]]
         health_areas: list[dict[str, Any]] | None = None
@@ -5418,6 +8625,11 @@ def _ReferenceEntry() -> type[Declared]:
         required_by_note: StrictStr | None = None
         extends: Annotated[StrictStr, NOT_BLANK] | None = None
         extends_note: StrictStr | None = None
+        mcp_tools: list[StrictStr] | None = None
+        one_of: list[list[StrictStr]] | None = None
+        narrows: Annotated[StrictStr, NOT_BLANK] | None = None
+        takes: list[StrictStr] | None = None
+        requires: list[StrictStr] | None = None
     return ReferenceEntry
 
 
@@ -5437,6 +8649,8 @@ def _ReferenceField() -> type[Declared]:
         purpose: Annotated[StrictStr, NOT_BLANK]
         required_by: dict[str, Any] | None = None
         names_server: Literal['server_id', 'endpoint', 'machine'] | None = None
+        on_node: Literal['file', 'program', 'secret_store'] | None = None
+        retired: Annotated[StrictStr, NOT_BLANK] | None = None
         upgrade_writes: Annotated[StrictInt, Field(ge=0)] = None
     return ReferenceField
 
@@ -5459,7 +8673,7 @@ def _ReferenceConstraint() -> type[Declared]:
         "What check_value enforces on one field's value."
 
         object_name = 'reference_constraint'
-        kind: Literal['string', 'integer', 'number', 'boolean', 'array', 'object']
+        kind: Literal['string', 'integer', 'number', 'boolean', 'array', 'object', 'json']
         nullable: StrictBool | None = None
         f_min: Annotated[StrictInt, Field(ge=-2147483648, le=2147483647)] | None = Field(default=None, alias='min')
         f_max: Annotated[StrictInt, Field(ge=-2147483648, le=2147483647)] | None = Field(default=None, alias='max')
@@ -5488,6 +8702,9 @@ def _ReferenceConstraint() -> type[Declared]:
         min_length: Annotated[StrictInt, Field(ge=0)] | None = None
         f_map_of: StrictBool | None = Field(default=None, alias='map_of')
         map_document_keys: list[StrictStr] | None = None
+        item_constraint: ReferenceConstraint | None = None
+        value_constraint: ReferenceConstraint | None = None
+        free_form_reason: StrictStr | None = None
     return ReferenceConstraint
 
 
@@ -5541,13 +8758,13 @@ def _AiAssistSettings() -> type[Declared]:
         tool_result_max_chars: Annotated[StrictInt, Field(ge=1000)]
         tool_kept_output_chars: Annotated[StrictInt, Field(ge=1000)]
         mcp_read_tools_enabled: StrictBool
-        store_admin_level: Annotated[StrictInt, Field(ge=1)]
         web_min_level: Annotated[StrictInt, Field(ge=1, le=100)] | None
         web_answer_wait_seconds: Annotated[StrictInt, Field(ge=10, le=3600)]
         web_user_budget_usd_month: Annotated[StrictFloat, Field(ge=0)] | None
         web_feedback_per_hour: Annotated[StrictInt, Field(ge=1)]
         prices: list[Any]
         users: list[Any]
+        web_users: list[Any]
     return AiAssistSettings
 
 
@@ -5575,12 +8792,23 @@ def _AiAssistUser() -> type[Declared]:
         telegram_user_id: Annotated[StrictStr, NOT_BLANK]
         name: StrictStr
         active: StrictBool
+        mcp_user_id: Annotated[StrictStr, NOT_BLANK] | None
         budget_usd_month: Annotated[StrictFloat, Field(ge=0)] | None
         budget_usd_day: Annotated[StrictFloat, Field(ge=0)] | None
         tokens_month: Annotated[StrictInt, Field(ge=0)] | None
         tokens_day: Annotated[StrictInt, Field(ge=0)] | None
         requests_day: Annotated[StrictInt, Field(ge=0)] | None
     return AiAssistUser
+
+
+def _AiAssistWebUser() -> type[Declared]:
+    class AiAssistWebUser(Declared):
+        "Which MCP user of the node one console account is, when it asks the assistant in the report pages' box (2.7.0.75)."
+
+        object_name = 'ai_assist_web_user'
+        username: Annotated[StrictStr, NOT_BLANK]
+        mcp_user_id: Annotated[StrictStr, NOT_BLANK] | None
+    return AiAssistWebUser
 
 
 def _McpToolsSettings() -> type[Declared]:
@@ -5598,7 +8826,6 @@ def _McpToolsSettings() -> type[Declared]:
         store_open_tables: list[StoreTableGroup]
         store_rows_held_back: list[StoreHeldRows]
         disabled_tools: list[StrictStr]
-        tool_set: Literal['by-object', 'grouped']
         security_level: Literal['account', 'signed']
         tunnel_key_seconds: Annotated[StrictInt, Field(ge=1)]
         invite_seconds: Annotated[StrictInt, Field(ge=1)]
@@ -5606,6 +8833,12 @@ def _McpToolsSettings() -> type[Declared]:
         pass_clock_slack_seconds: Annotated[StrictInt, Field(ge=0)]
         redirect_hosts: list[StrictStr]
         redirect_host_required: StrictBool
+        unsigned_tools: list[StrictStr]
+        signed_call_seconds: Annotated[StrictInt, Field(ge=1, le=3600)]
+        accepted_accounts: list[StrictStr] | None
+        service_skid: Annotated[StrictStr, NOT_BLANK] | None
+        tools_listed: Literal['callable', 'all']
+        notice_level: Annotated[StrictStr, NOT_BLANK]
         local_user_id: Annotated[StrictStr, NOT_BLANK] | None
     return McpToolsSettings
 
@@ -5718,10 +8951,10 @@ def _InitRequest() -> type[Declared]:
         'Create a tool root: the directory, the app name, and whether to overwrite.'
 
         object_name = 'input_init'
-        root: StrictStr | None = None
-        app_name: StrictStr | None = None
-        force: StrictBool | None = None
-        f_format: StrictStr | None = Field(default=None, alias='format')
+        root: StrictStr | None = Field(default=None, description='The directory to initialise; default the current one.')
+        app_name: StrictStr | None = Field(default=None, description='The app name config.json carries; default dbabrain.')
+        force: StrictBool | None = Field(default=None, description='Overwrite files that already exist.')
+        f_format: StrictStr | None = Field(default=None, alias='format', description='json (the envelope, default) or txt (the lines a person reads).')
     return InitRequest
 
 
@@ -5790,12 +9023,12 @@ def _ExportDataRequest() -> type[Declared]:
         'Which tool root to carry, into which bundle file, with or without secrets and assets.'
 
         object_name = 'input_export_data'
-        bundle: StrictStr | None = None
-        root: StrictStr | None = None
-        include_secrets: StrictBool | None = None
-        include_assets: StrictBool | None = None
-        force: StrictBool | None = None
-        f_format: StrictStr | None = Field(default=None, alias='format')
+        bundle: StrictStr | None = Field(default=None, description='The bundle file to write. Required.')
+        root: StrictStr | None = Field(default=None, description='The tool root to export; default the one resolved.')
+        include_secrets: StrictBool | None = Field(default=None, description='Carry the encrypted secret store; default true.')
+        include_assets: StrictBool | None = Field(default=None, description='Carry assets/ and data/ssh_keys/; default true.')
+        force: StrictBool | None = Field(default=None, description='Overwrite an existing bundle file.')
+        f_format: StrictStr | None = Field(default=None, alias='format', description='json (the envelope, default) or txt (the lines a person reads).')
     return ExportDataRequest
 
 
@@ -5817,13 +9050,13 @@ def _ImportDataRequest() -> type[Declared]:
         'Which bundle to apply to which tool root, as a plan or for real.'
 
         object_name = 'input_import_data'
-        bundle: StrictStr | None = None
-        root: StrictStr | None = None
-        plan_only: StrictBool | None = None
-        force: StrictBool | None = None
-        include_secrets: StrictBool | None = None
-        include_assets: StrictBool | None = None
-        f_format: StrictStr | None = Field(default=None, alias='format')
+        bundle: StrictStr | None = Field(default=None, description='The bundle file to read. Required.')
+        root: StrictStr | None = Field(default=None, description='The tool root to write into; default the one resolved.')
+        plan_only: StrictBool | None = Field(default=None, description='Report what would be written and change nothing.')
+        force: StrictBool | None = Field(default=None, description='Replace files that exist with different content.')
+        include_secrets: StrictBool | None = Field(default=None, description='Write the secret store if the bundle carries one; default true.')
+        include_assets: StrictBool | None = Field(default=None, description='Write assets/ and data/ssh_keys/; default true.')
+        f_format: StrictStr | None = Field(default=None, alias='format', description='json (the envelope, default) or txt (the lines a person reads).')
     return ImportDataRequest
 
 
@@ -6045,10 +9278,11 @@ _FACTORIES: dict[str, tuple[str, Callable[[], type[Declared]], tuple[str, ...]]]
     'webhost_app': ('WebhostApp', _WebhostApp, ()),
     'restore_space_check': ('RestoreSpaceCheck', _RestoreSpaceCheck, ()),
     'docker_db_connection': ('DockerDbConnection', _DockerDbConnection, ()),
-    'store_config': ('StoreConfig', _StoreConfig, ('store_sqlite', 'store_postgresql', 'store_certificate_vault')),
+    'store_config': ('StoreConfig', _StoreConfig, ('store_sqlite', 'store_postgresql', 'store_certificate_vault', 'store_scheduler_lease')),
     'store_sqlite': ('StoreSqlite', _StoreSqlite, ()),
     'store_postgresql': ('StorePostgresql', _StorePostgresql, ()),
     'store_certificate_vault': ('StoreCertificateVault', _StoreCertificateVault, ()),
+    'store_scheduler_lease': ('StoreSchedulerLease', _StoreSchedulerLease, ()),
     'telegram_settings': ('TelegramSettings', _TelegramSettings, ()),
     'telegram_bot': ('TelegramBot', _TelegramBot, ()),
     'backup_policy': ('BackupPolicy', _BackupPolicy, ()),
@@ -6093,7 +9327,7 @@ _FACTORIES: dict[str, tuple[str, Callable[[], type[Declared]], tuple[str, ...]]]
     'output_folder_delete_empty': ('FolderDeleteEmptyAnswer', _FolderDeleteEmptyAnswer, ()),
     'output_folders_delete_empty': ('FoldersDeleteEmptyAnswer', _FoldersDeleteEmptyAnswer, ()),
     'output_read_file': ('ReadFileAnswer', _ReadFileAnswer, ()),
-    'input_list_files': ('ListFilesRequest', _ListFilesRequest, ()),
+    'input_list_files': ('ListFilesRequest', _ListFilesRequest, ('input_host_block',)),
     'output_list_files': ('ListFilesAnswer', _ListFilesAnswer, ('output_listed_file',)),
     'output_file_encrypt': ('FileEncryptAnswer', _FileEncryptAnswer, ()),
     'output_file_verify_encrypted': ('FileVerifyEncryptedAnswer', _FileVerifyEncryptedAnswer, ()),
@@ -6206,16 +9440,59 @@ _FACTORIES: dict[str, tuple[str, Callable[[], type[Declared]], tuple[str, ...]]]
     'output_backup_database': ('BackupDatabaseAnswer', _BackupDatabaseAnswer, ('output_backup_file',)),
     'output_create_db_docker': ('CreateDbDockerAnswer', _CreateDbDockerAnswer, ()),
     'output_move_db_docker': ('MoveDbDockerAnswer', _MoveDbDockerAnswer, ()),
-    'input_metric_batch': ('MetricBatchRequest', _MetricBatchRequest, ()),
+    'input_metric_batch': ('MetricBatchRequest', _MetricBatchRequest, ('input_metric_item',)),
     'output_metric_batch': ('MetricBatchAnswer', _MetricBatchAnswer, ()),
     'output_check_credentials': ('CheckCredentialsAnswer', _CheckCredentialsAnswer, ()),
     'output_run_sqlcmd': ('RunSqlcmdAnswer', _RunSqlcmdAnswer, ()),
     'input_backup_chain': ('BackupChainRequest', _BackupChainRequest, ()),
     'input_copy_backup_dir': ('CopyBackupDirRequest', _CopyBackupDirRequest, ('restore_space_check',)),
     'input_catalog_correct': ('CatalogCorrectRequest', _CatalogCorrectRequest, ()),
-    'input_prepare_staging': ('PrepareStagingRequest', _PrepareStagingRequest, ('input_staging_chain', 'restore_space_check')),
+    'input_prepare_staging': ('PrepareStagingRequest', _PrepareStagingRequest, ('input_file_login', 'input_staging_chain', 'restore_space_check', 'input_incoming_file')),
     'input_staging_chain': ('StagingChainRequest', _StagingChainRequest, ()),
-    'input_finish_staging': ('FinishStagingRequest', _FinishStagingRequest, ()),
+    'input_host_block': ('HostBlockRequest', _HostBlockRequest, ()),
+    'input_mcp_host_block': ('McpHostBlockRequest', _McpHostBlockRequest, ()),
+    'input_file_login': ('FileLoginRequest', _FileLoginRequest, ()),
+    'input_mcp_copy_source': ('McpCopySourceRequest', _McpCopySourceRequest, ()),
+    'input_mcp_ssh_host': ('McpSshHostRequest', _McpSshHostRequest, ()),
+    'input_mcp_staging_target': ('McpStagingTargetRequest', _McpStagingTargetRequest, ()),
+    'input_sqlcmd_host': ('SqlcmdHostRequest', _SqlcmdHostRequest, ()),
+    'input_mcp_sqlcmd_host': ('McpSqlcmdHostRequest', _McpSqlcmdHostRequest, ()),
+    'input_docker_host': ('DockerHostRequest', _DockerHostRequest, ()),
+    'input_mcp_docker_host': ('McpDockerHostRequest', _McpDockerHostRequest, ()),
+    'input_share_login': ('ShareLoginRequest', _ShareLoginRequest, ()),
+    'input_mcp_share_login': ('McpShareLoginRequest', _McpShareLoginRequest, ()),
+    'input_copy_file': ('CopyFileRequest', _CopyFileRequest, ()),
+    'input_copy_encryption': ('CopyEncryptionRequest', _CopyEncryptionRequest, ()),
+    'input_verified_file': ('VerifiedFileRequest', _VerifiedFileRequest, ()),
+    'input_empty_folder': ('EmptyFolderRequest', _EmptyFolderRequest, ()),
+    'input_staged_file': ('StagedFileRequest', _StagedFileRequest, ()),
+    'input_incoming_file': ('IncomingFileRequest', _IncomingFileRequest, ()),
+    'input_backup_instance': ('BackupInstanceRequest', _BackupInstanceRequest, ('input_host_block',)),
+    'input_mcp_backup_instance': ('McpBackupInstanceRequest', _McpBackupInstanceRequest, ()),
+    'input_authorized_by': ('AuthorizedByRequest', _AuthorizedByRequest, ()),
+    'input_maintenance_window': ('MaintenanceWindowRequest', _MaintenanceWindowRequest, ()),
+    'input_mcp_wait_facts': ('McpWaitFactsRequest', _McpWaitFactsRequest, ()),
+    'input_mcp_wait_service': ('McpWaitServiceRequest', _McpWaitServiceRequest, ()),
+    'input_mcp_wait_restart': ('McpWaitRestartRequest', _McpWaitRestartRequest, ()),
+    'input_mcp_wait_updates': ('McpWaitUpdatesRequest', _McpWaitUpdatesRequest, ()),
+    'input_target_profile': ('TargetProfileRequest', _TargetProfileRequest, ()),
+    'input_last_run': ('LastRunRequest', _LastRunRequest, ()),
+    'input_schema_side': ('SchemaSideRequest', _SchemaSideRequest, ()),
+    'input_mcp_schema_side': ('McpSchemaSideRequest', _McpSchemaSideRequest, ()),
+    'input_database_side': ('DatabaseSideRequest', _DatabaseSideRequest, ()),
+    'input_mcp_database_side': ('McpDatabaseSideRequest', _McpDatabaseSideRequest, ()),
+    'input_relay_side': ('RelaySideRequest', _RelaySideRequest, ()),
+    'input_mcp_relay_side': ('McpRelaySideRequest', _McpRelaySideRequest, ()),
+    'input_task_source': ('TaskSourceRequest', _TaskSourceRequest, ()),
+    'input_task_program': ('TaskProgramRequest', _TaskProgramRequest, ('input_task_source',)),
+    'input_task_parameter': ('TaskParameterRequest', _TaskParameterRequest, ()),
+    'input_task_notify': ('TaskNotifyRequest', _TaskNotifyRequest, ('notify_rule',)),
+    'input_metric_clock': ('MetricClockRequest', _MetricClockRequest, ()),
+    'input_metric_item': ('MetricItemRequest', _MetricItemRequest, ('input_metric_clock',)),
+    'input_severity_remap': ('SeverityRemapRequest', _SeverityRemapRequest, ()),
+    'input_mcp_encrypt_file': ('McpEncryptFileRequest', _McpEncryptFileRequest, ('input_mcp_host_block',)),
+    'input_mcp_build_showcase': ('McpBuildShowcaseRequest', _McpBuildShowcaseRequest, ()),
+    'input_finish_staging': ('FinishStagingRequest', _FinishStagingRequest, ('input_file_login', 'input_staged_file')),
     'output_prepare_staging': ('PrepareStagingAnswer', _PrepareStagingAnswer, ()),
     'output_finish_staging': ('FinishStagingAnswer', _FinishStagingAnswer, ()),
     'input_prune_staged_backups': ('PruneStagedBackupsRequest', _PruneStagedBackupsRequest, ()),
@@ -6238,6 +9515,197 @@ _FACTORIES: dict[str, tuple[str, Callable[[], type[Declared]], tuple[str, ...]]]
     'output_key_request': ('KeyRequestAnswer', _KeyRequestAnswer, ()),
     'output_key_status': ('KeyStatusAnswer', _KeyStatusAnswer, ()),
     'output_run_sql': ('RunSqlAnswer', _RunSqlAnswer, ()),
+    'output_mcp_answer': ('McpAnswerAnswer', _McpAnswerAnswer, ()),
+    'input_mcp_run_select': ('McpRunSelectRequest', _McpRunSelectRequest, ()),
+    'output_mcp_run_select': ('McpRunSelectAnswer', _McpRunSelectAnswer, ('output_mcp_run_select_data', 'output_mcp_run_select_metrics')),
+    'output_mcp_run_select_data': ('McpRunSelectDataAnswer', _McpRunSelectDataAnswer, ('output_mcp_run_select_result_set',)),
+    'output_mcp_run_select_result_set': ('McpRunSelectResultSetAnswer', _McpRunSelectResultSetAnswer, ()),
+    'output_mcp_run_select_metrics': ('McpRunSelectMetricsAnswer', _McpRunSelectMetricsAnswer, ()),
+    'output_mcp_run_select_rendered': ('McpRunSelectRenderedAnswer', _McpRunSelectRenderedAnswer, ('output_mcp_run_select_file',)),
+    'output_mcp_run_select_file': ('McpRunSelectFileAnswer', _McpRunSelectFileAnswer, ()),
+    'output_mcp_list_targets': ('McpListTargetsAnswer', _McpListTargetsAnswer, ('output_target_list',)),
+    'output_mcp_list_objects_databases': ('McpListObjectsDatabasesAnswer', _McpListObjectsDatabasesAnswer, ('output_database_list',)),
+    'output_mcp_list_objects_schemas': ('McpListObjectsSchemasAnswer', _McpListObjectsSchemasAnswer, ('output_schema_list',)),
+    'output_mcp_list_objects_jobs': ('McpListObjectsJobsAnswer', _McpListObjectsJobsAnswer, ('output_job_list',)),
+    'output_mcp_list_files_folder': ('McpListFilesFolderAnswer', _McpListFilesFolderAnswer, ('output_list_files',)),
+    'output_mcp_list_files_share_folder': ('McpListFilesShareFolderAnswer', _McpListFilesShareFolderAnswer, ('output_smb_list',)),
+    'output_mcp_list_files_backup_sets': ('McpListFilesBackupSetsAnswer', _McpListFilesBackupSetsAnswer, ('output_backup_file_list',)),
+    'output_mcp_list_files_prune_plan': ('McpListFilesPrunePlanAnswer', _McpListFilesPrunePlanAnswer, ('output_backup_prune',)),
+    'output_mcp_read_instance_status': ('McpReadInstanceStatusAnswer', _McpReadInstanceStatusAnswer, ('output_db_status',)),
+    'output_mcp_read_instance_activity': ('McpReadInstanceActivityAnswer', _McpReadInstanceActivityAnswer, ('output_db_activity',)),
+    'output_mcp_read_instance_transactions': ('McpReadInstanceTransactionsAnswer', _McpReadInstanceTransactionsAnswer, ('output_trace_session',)),
+    'output_mcp_read_object_table': ('McpReadObjectTableAnswer', _McpReadObjectTableAnswer, ('output_table_info',)),
+    'output_mcp_read_object_source': ('McpReadObjectSourceAnswer', _McpReadObjectSourceAnswer, ('output_object_source',)),
+    'output_mcp_read_query_plan': ('McpReadQueryPlanAnswer', _McpReadQueryPlanAnswer, ('output_mcp_read_query_plan_data',)),
+    'output_mcp_read_file_content': ('McpReadFileContentAnswer', _McpReadFileContentAnswer, ('output_read_file',)),
+    'output_mcp_read_file_sha256': ('McpReadFileSha256Answer', _McpReadFileSha256Answer, ('output_file_checksum',)),
+    'output_mcp_read_host_facts': ('McpReadHostFactsAnswer', _McpReadHostFactsAnswer, ('output_gate_report',)),
+    'output_mcp_read_host_ports': ('McpReadHostPortsAnswer', _McpReadHostPortsAnswer, ('output_probe_host',)),
+    'output_mcp_read_node_status': ('McpReadNodeStatusAnswer', _McpReadNodeStatusAnswer, ('output_self_status',)),
+    'output_mcp_read_node_key': ('McpReadNodeKeyAnswer', _McpReadNodeKeyAnswer, ('output_key_status',)),
+    'output_mcp_read_config_reference': ('McpReadConfigReferenceAnswer', _McpReadConfigReferenceAnswer, ('output_describe_object',)),
+    'output_mcp_read_guide': ('McpReadGuideAnswer', _McpReadGuideAnswer, ('output_guide',)),
+    'output_mcp_check_config_objects': ('McpCheckConfigObjectsAnswer', _McpCheckConfigObjectsAnswer, ('output_check_objects',)),
+    'output_mcp_check_config_references': ('McpCheckConfigReferencesAnswer', _McpCheckConfigReferencesAnswer, ('output_check_references',)),
+    'output_mcp_check_config_credentials': ('McpCheckConfigCredentialsAnswer', _McpCheckConfigCredentialsAnswer, ('output_check_credentials',)),
+    'output_mcp_check_config_secrets': ('McpCheckConfigSecretsAnswer', _McpCheckConfigSecretsAnswer, ('output_secret_check',)),
+    'output_mcp_check_config_secret_literals': ('McpCheckConfigSecretLiteralsAnswer', _McpCheckConfigSecretLiteralsAnswer, ('output_identifier_scan',)),
+    'output_mcp_check_config_identifiers': ('McpCheckConfigIdentifiersAnswer', _McpCheckConfigIdentifiersAnswer, ('output_identifier_scan',)),
+    'output_mcp_check_instance_metadata': ('McpCheckInstanceMetadataAnswer', _McpCheckInstanceMetadataAnswer, ('output_gate_report',)),
+    'output_mcp_check_instance_patch_precheck': ('McpCheckInstancePatchPrecheckAnswer', _McpCheckInstancePatchPrecheckAnswer, ('output_gate_report',)),
+    'output_mcp_check_instance_patch_build': ('McpCheckInstancePatchBuildAnswer', _McpCheckInstancePatchBuildAnswer, ('output_gate_report',)),
+    'output_mcp_check_instance_compare_databases': ('McpCheckInstanceCompareDatabasesAnswer', _McpCheckInstanceCompareDatabasesAnswer, ('output_compare_databases',)),
+    'output_mcp_run_sql_script': ('McpRunSqlScriptAnswer', _McpRunSqlScriptAnswer, ('output_run_sqlcmd',)),
+    'output_mcp_run_cmd': ('McpRunCmdAnswer', _McpRunCmdAnswer, ('output_run_cmd',)),
+    'output_mcp_run_backup_stop': ('McpRunBackupStopAnswer', _McpRunBackupStopAnswer, ('output_backup_stop',)),
+    'output_mcp_run_backup_start': ('McpRunBackupStartAnswer', _McpRunBackupStartAnswer, ('output_backup_database',)),
+    'output_mcp_manage_staging_finish': ('McpManageStagingFinishAnswer', _McpManageStagingFinishAnswer, ('output_finish_staging',)),
+    'output_mcp_manage_staging_prepare': ('McpManageStagingPrepareAnswer', _McpManageStagingPrepareAnswer, ('output_prepare_staging',)),
+    'output_mcp_manage_instance_remove': ('McpManageInstanceRemoveAnswer', _McpManageInstanceRemoveAnswer, ('output_instance_remove',)),
+    'output_mcp_manage_instance_remove_from_report': ('McpManageInstanceRemoveFromReportAnswer', _McpManageInstanceRemoveFromReportAnswer, ('output_report_server_remove',)),
+    'output_mcp_manage_instance_set_active': ('McpManageInstanceSetActiveAnswer', _McpManageInstanceSetActiveAnswer, ('output_config_edit',)),
+    'output_mcp_manage_instance_add': ('McpManageInstanceAddAnswer', _McpManageInstanceAddAnswer, ('output_registration',)),
+    'output_mcp_manage_credential_rotate_password': ('McpManageCredentialRotatePasswordAnswer', _McpManageCredentialRotatePasswordAnswer, ('output_secret_check',)),
+    'output_mcp_manage_credential_remove': ('McpManageCredentialRemoveAnswer', _McpManageCredentialRemoveAnswer, ('output_credential_remove',)),
+    'output_mcp_manage_credential_add_host_login': ('McpManageCredentialAddHostLoginAnswer', _McpManageCredentialAddHostLoginAnswer, ('output_registration',)),
+    'output_mcp_manage_credential_add_share_login': ('McpManageCredentialAddShareLoginAnswer', _McpManageCredentialAddShareLoginAnswer, ('output_smb_credential',)),
+    'output_mcp_manage_credential_seal_ssh_key': ('McpManageCredentialSealSshKeyAnswer', _McpManageCredentialSealSshKeyAnswer, ('output_seal_ssh_key',)),
+    'output_mcp_manage_sql_task_add_command': ('McpManageSqlTaskAddCommandAnswer', _McpManageSqlTaskAddCommandAnswer, ('output_registration',)),
+    'output_mcp_manage_sql_task_add_target': ('McpManageSqlTaskAddTargetAnswer', _McpManageSqlTaskAddTargetAnswer, ('output_registration',)),
+    'output_mcp_manage_metric_switch': ('McpManageMetricSwitchAnswer', _McpManageMetricSwitchAnswer, ('output_config_edit',)),
+    'output_mcp_manage_metric_set_severity': ('McpManageMetricSetSeverityAnswer', _McpManageMetricSetSeverityAnswer, ('output_config_edit',)),
+    'output_mcp_manage_metric_set_env': ('McpManageMetricSetEnvAnswer', _McpManageMetricSetEnvAnswer, ('output_config_edit',)),
+    'output_mcp_manage_app_command_set': ('McpManageAppCommandSetAnswer', _McpManageAppCommandSetAnswer, ('output_config_edit',)),
+    'output_mcp_manage_config_remove_entry': ('McpManageConfigRemoveEntryAnswer', _McpManageConfigRemoveEntryAnswer, ('output_entry_remove',)),
+    'output_mcp_manage_config_upgrade': ('McpManageConfigUpgradeAnswer', _McpManageConfigUpgradeAnswer, ('output_config_migration',)),
+    'output_mcp_manage_config_standardize_names': ('McpManageConfigStandardizeNamesAnswer', _McpManageConfigStandardizeNamesAnswer, ('output_config_migration',)),
+    'output_mcp_manage_config_lift_example': ('McpManageConfigLiftExampleAnswer', _McpManageConfigLiftExampleAnswer, ('output_example_lift',)),
+    'output_mcp_manage_config_encrypt_secrets': ('McpManageConfigEncryptSecretsAnswer', _McpManageConfigEncryptSecretsAnswer, ('output_encrypt_secret',)),
+    'output_mcp_manage_host_restart_host': ('McpManageHostRestartHostAnswer', _McpManageHostRestartHostAnswer, ('output_gate_report',)),
+    'output_mcp_manage_host_install_updates': ('McpManageHostInstallUpdatesAnswer', _McpManageHostInstallUpdatesAnswer, ('output_gate_report',)),
+    'output_mcp_manage_host_service': ('McpManageHostServiceAnswer', _McpManageHostServiceAnswer, ('output_gate_report',)),
+    'output_mcp_manage_job_disable': ('McpManageJobDisableAnswer', _McpManageJobDisableAnswer, ('output_gate_report',)),
+    'output_mcp_manage_job_start': ('McpManageJobStartAnswer', _McpManageJobStartAnswer, ('output_gate_report',)),
+    'output_mcp_manage_lab_database_move': ('McpManageLabDatabaseMoveAnswer', _McpManageLabDatabaseMoveAnswer, ('output_move_db_docker',)),
+    'output_mcp_manage_lab_database_create': ('McpManageLabDatabaseCreateAnswer', _McpManageLabDatabaseCreateAnswer, ('output_create_db_docker',)),
+    'output_mcp_kill_session': ('McpKillSessionAnswer', _McpKillSessionAnswer, ('output_gate_report',)),
+    'output_mcp_shrink_log': ('McpShrinkLogAnswer', _McpShrinkLogAnswer, ('output_gate_report',)),
+    'output_mcp_apply_patch': ('McpApplyPatchAnswer', _McpApplyPatchAnswer, ('output_gate_report',)),
+    'output_mcp_copy_schema': ('McpCopySchemaAnswer', _McpCopySchemaAnswer, ('output_copy_schema',)),
+    'output_mcp_copy_instance_metadata_replay': ('McpCopyInstanceMetadataReplayAnswer', _McpCopyInstanceMetadataReplayAnswer, ('output_gate_report',)),
+    'output_mcp_copy_instance_metadata_export': ('McpCopyInstanceMetadataExportAnswer', _McpCopyInstanceMetadataExportAnswer, ('output_gate_report',)),
+    'output_mcp_copy_files_direct': ('McpCopyFilesDirectAnswer', _McpCopyFilesDirectAnswer, ('output_copy_files',)),
+    'output_mcp_copy_files_relay': ('McpCopyFilesRelayAnswer', _McpCopyFilesRelayAnswer, ('output_file_relay',)),
+    'output_mcp_send_file_file': ('McpSendFileFileAnswer', _McpSendFileFileAnswer, ('output_file_copy',)),
+    'output_mcp_send_file_archive': ('McpSendFileArchiveAnswer', _McpSendFileArchiveAnswer, ('output_file_pull_push',)),
+    'output_mcp_delete_files_stray_file': ('McpDeleteFilesStrayFileAnswer', _McpDeleteFilesStrayFileAnswer, ('output_file_delete',)),
+    'output_mcp_delete_files_verified': ('McpDeleteFilesVerifiedAnswer', _McpDeleteFilesVerifiedAnswer, ('output_files_delete_verified',)),
+    'output_mcp_delete_files_empty_folders': ('McpDeleteFilesEmptyFoldersAnswer', _McpDeleteFilesEmptyFoldersAnswer, ('output_folders_delete_empty',)),
+    'output_mcp_delete_files_share_file': ('McpDeleteFilesShareFileAnswer', _McpDeleteFilesShareFileAnswer, ('output_smb_delete',)),
+    'output_mcp_encrypt_file': ('McpEncryptFileAnswer', _McpEncryptFileAnswer, ('output_file_encrypt',)),
+    'output_mcp_request_key': ('McpRequestKeyAnswer', _McpRequestKeyAnswer, ('output_key_request',)),
+    'output_mcp_create_tool_root': ('McpCreateToolRootAnswer', _McpCreateToolRootAnswer, ('output_init',)),
+    'output_mcp_export_config': ('McpExportConfigAnswer', _McpExportConfigAnswer, ('output_export_data',)),
+    'output_mcp_import_config': ('McpImportConfigAnswer', _McpImportConfigAnswer, ('output_import_data',)),
+    'output_mcp_build_showcase': ('McpBuildShowcaseAnswer', _McpBuildShowcaseAnswer, ('output_showcase',)),
+    'output_mcp_build_inventory_summary': ('McpBuildInventorySummaryAnswer', _McpBuildInventorySummaryAnswer, ('output_inventory_summary',)),
+    'output_mcp_read_query_plan_data': ('McpReadQueryPlanDataAnswer', _McpReadQueryPlanDataAnswer, ()),
+    'output_mcp_run_sql_write': ('McpRunSqlWriteAnswer', _McpRunSqlWriteAnswer, ('output_mcp_run_select_data',)),
+    'output_mcp_run_sql_write_rendered': ('McpRunSqlWriteRenderedAnswer', _McpRunSqlWriteRenderedAnswer, ('output_mcp_run_select_file',)),
+    'output_mcp_check_instance_restore': ('McpCheckInstanceRestoreAnswer', _McpCheckInstanceRestoreAnswer, ()),
+    'output_mcp_run_restore_entry_plan': ('McpRunRestoreEntryPlanAnswer', _McpRunRestoreEntryPlanAnswer, ()),
+    'output_mcp_run_restore_entry_started': ('McpRunRestoreEntryStartedAnswer', _McpRunRestoreEntryStartedAnswer, ()),
+    'output_mcp_read_store_schema': ('McpReadStoreSchemaAnswer', _McpReadStoreSchemaAnswer, ()),
+    'output_mcp_read_store_query': ('McpReadStoreQueryAnswer', _McpReadStoreQueryAnswer, ()),
+    'output_mcp_printed_text': ('McpPrintedTextAnswer', _McpPrintedTextAnswer, ()),
+    'input_mcp_list_objects_databases': ('McpListObjectsDatabasesRequest', _McpListObjectsDatabasesRequest, ()),
+    'input_mcp_list_objects_schemas': ('McpListObjectsSchemasRequest', _McpListObjectsSchemasRequest, ()),
+    'input_mcp_list_objects_jobs': ('McpListObjectsJobsRequest', _McpListObjectsJobsRequest, ()),
+    'input_mcp_list_files_folder': ('McpListFilesFolderRequest', _McpListFilesFolderRequest, ('input_mcp_host_block',)),
+    'input_mcp_list_files_share_folder': ('McpListFilesShareFolderRequest', _McpListFilesShareFolderRequest, ()),
+    'input_mcp_list_files_backup_sets': ('McpListFilesBackupSetsRequest', _McpListFilesBackupSetsRequest, ('input_mcp_host_block', 'input_mcp_backup_instance')),
+    'input_mcp_list_files_prune_plan': ('McpListFilesPrunePlanRequest', _McpListFilesPrunePlanRequest, ('input_mcp_host_block', 'input_mcp_backup_instance')),
+    'input_mcp_read_instance_status': ('McpReadInstanceStatusRequest', _McpReadInstanceStatusRequest, ()),
+    'input_mcp_read_instance_requests': ('McpReadInstanceRequestsRequest', _McpReadInstanceRequestsRequest, ()),
+    'input_mcp_read_instance_blocking': ('McpReadInstanceBlockingRequest', _McpReadInstanceBlockingRequest, ()),
+    'input_mcp_read_instance_waits': ('McpReadInstanceWaitsRequest', _McpReadInstanceWaitsRequest, ()),
+    'input_mcp_read_instance_top_queries': ('McpReadInstanceTopQueriesRequest', _McpReadInstanceTopQueriesRequest, ()),
+    'input_mcp_read_instance_deadlocks': ('McpReadInstanceDeadlocksRequest', _McpReadInstanceDeadlocksRequest, ()),
+    'input_mcp_read_instance_errorlog': ('McpReadInstanceErrorlogRequest', _McpReadInstanceErrorlogRequest, ()),
+    'input_mcp_read_instance_transactions': ('McpReadInstanceTransactionsRequest', _McpReadInstanceTransactionsRequest, ()),
+    'input_mcp_read_object_table': ('McpReadObjectTableRequest', _McpReadObjectTableRequest, ()),
+    'input_mcp_read_object_source': ('McpReadObjectSourceRequest', _McpReadObjectSourceRequest, ()),
+    'input_mcp_read_query_plan': ('McpReadQueryPlanRequest', _McpReadQueryPlanRequest, ()),
+    'input_mcp_read_file_content': ('McpReadFileContentRequest', _McpReadFileContentRequest, ('input_mcp_host_block',)),
+    'input_mcp_read_file_sha256': ('McpReadFileSha256Request', _McpReadFileSha256Request, ('input_mcp_host_block',)),
+    'input_mcp_read_host_facts': ('McpReadHostFactsRequest', _McpReadHostFactsRequest, ('input_mcp_wait_facts',)),
+    'input_mcp_read_host_ports': ('McpReadHostPortsRequest', _McpReadHostPortsRequest, ()),
+    'input_mcp_read_node_status': ('McpReadNodeStatusRequest', _McpReadNodeStatusRequest, ('input_last_run',)),
+    'input_mcp_read_node_key': ('McpReadNodeKeyRequest', _McpReadNodeKeyRequest, ()),
+    'input_mcp_check_config_objects': ('McpCheckConfigObjectsRequest', _McpCheckConfigObjectsRequest, ()),
+    'input_mcp_check_config_references': ('McpCheckConfigReferencesRequest', _McpCheckConfigReferencesRequest, ()),
+    'input_mcp_check_config_credentials': ('McpCheckConfigCredentialsRequest', _McpCheckConfigCredentialsRequest, ()),
+    'input_mcp_check_config_secrets': ('McpCheckConfigSecretsRequest', _McpCheckConfigSecretsRequest, ()),
+    'input_mcp_check_config_secret_literals': ('McpCheckConfigSecretLiteralsRequest', _McpCheckConfigSecretLiteralsRequest, ()),
+    'input_mcp_check_config_identifiers': ('McpCheckConfigIdentifiersRequest', _McpCheckConfigIdentifiersRequest, ()),
+    'input_mcp_check_instance_metadata': ('McpCheckInstanceMetadataRequest', _McpCheckInstanceMetadataRequest, ()),
+    'input_mcp_check_instance_patch_precheck': ('McpCheckInstancePatchPrecheckRequest', _McpCheckInstancePatchPrecheckRequest, ('input_maintenance_window',)),
+    'input_mcp_check_instance_patch_build': ('McpCheckInstancePatchBuildRequest', _McpCheckInstancePatchBuildRequest, ()),
+    'input_mcp_check_instance_compare_databases': ('McpCheckInstanceCompareDatabasesRequest', _McpCheckInstanceCompareDatabasesRequest, ('input_mcp_database_side',)),
+    'input_mcp_run_sql_write': ('McpRunSqlWriteRequest', _McpRunSqlWriteRequest, ('input_target_profile',)),
+    'input_mcp_run_sql_script': ('McpRunSqlScriptRequest', _McpRunSqlScriptRequest, ('input_mcp_sqlcmd_host',)),
+    'input_mcp_run_cmd': ('McpRunCmdRequest', _McpRunCmdRequest, ('input_target_profile', 'input_authorized_by')),
+    'input_mcp_run_backup_stop': ('McpRunBackupStopRequest', _McpRunBackupStopRequest, ('input_mcp_host_block',)),
+    'input_mcp_run_backup_start': ('McpRunBackupStartRequest', _McpRunBackupStartRequest, ('input_mcp_host_block',)),
+    'input_mcp_manage_staging_finish': ('McpManageStagingFinishRequest', _McpManageStagingFinishRequest, ('input_mcp_staging_target', 'input_staged_file')),
+    'input_mcp_manage_staging_prepare': ('McpManageStagingPrepareRequest', _McpManageStagingPrepareRequest, ('input_mcp_ssh_host', 'input_mcp_staging_target', 'input_staging_chain', 'restore_space_check', 'input_incoming_file')),
+    'input_mcp_manage_instance_remove': ('McpManageInstanceRemoveRequest', _McpManageInstanceRemoveRequest, ()),
+    'input_mcp_manage_instance_remove_from_report': ('McpManageInstanceRemoveFromReportRequest', _McpManageInstanceRemoveFromReportRequest, ()),
+    'input_mcp_manage_instance_set_active': ('McpManageInstanceSetActiveRequest', _McpManageInstanceSetActiveRequest, ()),
+    'input_mcp_manage_instance_add': ('McpManageInstanceAddRequest', _McpManageInstanceAddRequest, ()),
+    'input_mcp_manage_credential_rotate_password': ('McpManageCredentialRotatePasswordRequest', _McpManageCredentialRotatePasswordRequest, ()),
+    'input_mcp_manage_credential_remove': ('McpManageCredentialRemoveRequest', _McpManageCredentialRemoveRequest, ()),
+    'input_mcp_manage_credential_add_host_login': ('McpManageCredentialAddHostLoginRequest', _McpManageCredentialAddHostLoginRequest, ()),
+    'input_mcp_manage_credential_add_share_login': ('McpManageCredentialAddShareLoginRequest', _McpManageCredentialAddShareLoginRequest, ()),
+    'input_mcp_manage_credential_seal_ssh_key': ('McpManageCredentialSealSshKeyRequest', _McpManageCredentialSealSshKeyRequest, ()),
+    'input_mcp_manage_sql_task_add_command': ('McpManageSqlTaskAddCommandRequest', _McpManageSqlTaskAddCommandRequest, ('input_task_parameter', 'input_task_program')),
+    'input_mcp_manage_sql_task_add_target': ('McpManageSqlTaskAddTargetRequest', _McpManageSqlTaskAddTargetRequest, ('time_window', 'input_task_notify', 'output')),
+    'input_mcp_manage_metric_switch': ('McpManageMetricSwitchRequest', _McpManageMetricSwitchRequest, ()),
+    'input_mcp_manage_metric_set_severity': ('McpManageMetricSetSeverityRequest', _McpManageMetricSetSeverityRequest, ('input_severity_remap',)),
+    'input_mcp_manage_metric_set_env': ('McpManageMetricSetEnvRequest', _McpManageMetricSetEnvRequest, ()),
+    'input_mcp_manage_app_command_set': ('McpManageAppCommandSetRequest', _McpManageAppCommandSetRequest, ('time_window',)),
+    'input_mcp_manage_config_remove_entry': ('McpManageConfigRemoveEntryRequest', _McpManageConfigRemoveEntryRequest, ()),
+    'input_mcp_manage_config_upgrade': ('McpManageConfigUpgradeRequest', _McpManageConfigUpgradeRequest, ()),
+    'input_mcp_manage_config_standardize_names': ('McpManageConfigStandardizeNamesRequest', _McpManageConfigStandardizeNamesRequest, ()),
+    'input_mcp_manage_config_lift_example': ('McpManageConfigLiftExampleRequest', _McpManageConfigLiftExampleRequest, ()),
+    'input_mcp_manage_config_encrypt_secrets': ('McpManageConfigEncryptSecretsRequest', _McpManageConfigEncryptSecretsRequest, ()),
+    'input_mcp_manage_host_restart_host': ('McpManageHostRestartHostRequest', _McpManageHostRestartHostRequest, ('input_mcp_wait_restart', 'input_maintenance_window', 'input_authorized_by')),
+    'input_mcp_manage_host_install_updates': ('McpManageHostInstallUpdatesRequest', _McpManageHostInstallUpdatesRequest, ('input_mcp_wait_updates', 'input_maintenance_window', 'input_authorized_by')),
+    'input_mcp_manage_host_stop_service': ('McpManageHostStopServiceRequest', _McpManageHostStopServiceRequest, ('input_mcp_wait_service', 'input_authorized_by')),
+    'input_mcp_manage_host_restart_service': ('McpManageHostRestartServiceRequest', _McpManageHostRestartServiceRequest, ('input_mcp_wait_service', 'input_authorized_by')),
+    'input_mcp_manage_host_start_service': ('McpManageHostStartServiceRequest', _McpManageHostStartServiceRequest, ('input_mcp_wait_service', 'input_authorized_by')),
+    'input_mcp_manage_job_disable': ('McpManageJobDisableRequest', _McpManageJobDisableRequest, ('input_authorized_by',)),
+    'input_mcp_manage_job_start': ('McpManageJobStartRequest', _McpManageJobStartRequest, ('input_authorized_by',)),
+    'input_mcp_manage_lab_database_move': ('McpManageLabDatabaseMoveRequest', _McpManageLabDatabaseMoveRequest, ('input_mcp_docker_host',)),
+    'input_mcp_manage_lab_database_create': ('McpManageLabDatabaseCreateRequest', _McpManageLabDatabaseCreateRequest, ('input_mcp_docker_host',)),
+    'input_mcp_kill_session': ('McpKillSessionRequest', _McpKillSessionRequest, ('input_authorized_by',)),
+    'input_mcp_shrink_log': ('McpShrinkLogRequest', _McpShrinkLogRequest, ('input_authorized_by',)),
+    'input_mcp_apply_patch': ('McpApplyPatchRequest', _McpApplyPatchRequest, ('input_maintenance_window', 'input_authorized_by')),
+    'input_mcp_copy_schema': ('McpCopySchemaRequest', _McpCopySchemaRequest, ('input_mcp_schema_side',)),
+    'input_mcp_copy_instance_metadata_replay': ('McpCopyInstanceMetadataReplayRequest', _McpCopyInstanceMetadataReplayRequest, ('input_authorized_by',)),
+    'input_mcp_copy_instance_metadata_export': ('McpCopyInstanceMetadataExportRequest', _McpCopyInstanceMetadataExportRequest, ()),
+    'input_mcp_copy_files_direct': ('McpCopyFilesDirectRequest', _McpCopyFilesDirectRequest, ('input_mcp_copy_source', 'input_mcp_ssh_host', 'input_mcp_share_login', 'input_copy_file', 'input_copy_encryption')),
+    'input_mcp_copy_files_relay': ('McpCopyFilesRelayRequest', _McpCopyFilesRelayRequest, ('input_mcp_relay_side',)),
+    'input_mcp_copy_one_file': ('McpCopyOneFileRequest', _McpCopyOneFileRequest, ()),
+    'input_mcp_copy_archive': ('McpCopyArchiveRequest', _McpCopyArchiveRequest, ('input_mcp_host_block',)),
+    'input_mcp_delete_files_stray_file': ('McpDeleteFilesStrayFileRequest', _McpDeleteFilesStrayFileRequest, ('input_mcp_host_block',)),
+    'input_mcp_delete_files_verified': ('McpDeleteFilesVerifiedRequest', _McpDeleteFilesVerifiedRequest, ('input_mcp_host_block', 'input_verified_file')),
+    'input_mcp_delete_files_empty_folders': ('McpDeleteFilesEmptyFoldersRequest', _McpDeleteFilesEmptyFoldersRequest, ('input_mcp_host_block', 'input_empty_folder')),
+    'input_mcp_delete_files_share_file': ('McpDeleteFilesShareFileRequest', _McpDeleteFilesShareFileRequest, ()),
+    'input_mcp_check_instance_restore': ('McpCheckInstanceRestoreRequest', _McpCheckInstanceRestoreRequest, ()),
+    'input_mcp_run_restore_entry': ('McpRunRestoreEntryRequest', _McpRunRestoreEntryRequest, ()),
+    'input_mcp_read_store_schema': ('McpReadStoreSchemaRequest', _McpReadStoreSchemaRequest, ()),
+    'input_mcp_read_store_query': ('McpReadStoreQueryRequest', _McpReadStoreQueryRequest, ()),
     'output_run_cmd': ('RunCmdAnswer', _RunCmdAnswer, ('output_tool_choice',)),
     'output_trace_session': ('TraceSessionAnswer', _TraceSessionAnswer, ()),
     'output_db_status': ('DbStatusAnswer', _DbStatusAnswer, ()),
@@ -6254,42 +9722,43 @@ _FACTORIES: dict[str, tuple[str, Callable[[], type[Declared]], tuple[str, ...]]]
     'output_copy_schema': ('CopySchemaAnswer', _CopySchemaAnswer, ()),
     'input_authorize': ('AuthorizeRequest', _AuthorizeRequest, ()),
     'input_ask': ('AskRequest', _AskRequest, ()),
-    'input_host_operation': ('HostOperationRequest', _HostOperationRequest, ()),
-    'input_sqlserver_emergency': ('SqlserverEmergencyRequest', _SqlserverEmergencyRequest, ()),
-    'input_sqlserver_patch': ('SqlserverPatchRequest', _SqlserverPatchRequest, ()),
-    'input_sqlserver_instance': ('SqlserverInstanceRequest', _SqlserverInstanceRequest, ()),
-    'input_file_transfer': ('FileTransferRequest', _FileTransferRequest, ()),
-    'input_backup_pack': ('BackupPackRequest', _BackupPackRequest, ()),
+    'input_host_operation': ('HostOperationRequest', _HostOperationRequest, ('maintenance_settings', 'input_maintenance_window', 'input_authorized_by')),
+    'input_sqlserver_emergency': ('SqlserverEmergencyRequest', _SqlserverEmergencyRequest, ('input_authorized_by',)),
+    'input_sqlserver_patch': ('SqlserverPatchRequest', _SqlserverPatchRequest, ('input_maintenance_window', 'input_authorized_by')),
+    'input_sqlserver_instance': ('SqlserverInstanceRequest', _SqlserverInstanceRequest, ('input_authorized_by',)),
+    'input_file_transfer': ('FileTransferRequest', _FileTransferRequest, ('input_relay_side',)),
+    'input_backup_pack': ('BackupPackRequest', _BackupPackRequest, ('input_host_block',)),
     'input_build_digest': ('BuildDigestRequest', _BuildDigestRequest, ()),
-    'input_file_checksum': ('FileChecksumRequest', _FileChecksumRequest, ()),
-    'input_copy_files': ('CopyFilesRequest', _CopyFilesRequest, ()),
-    'input_backup_stop': ('BackupStopRequest', _BackupStopRequest, ()),
-    'input_backup_files': ('BackupFilesRequest', _BackupFilesRequest, ()),
-    'input_file_delete': ('FileDeleteRequest', _FileDeleteRequest, ()),
+    'input_file_checksum': ('FileChecksumRequest', _FileChecksumRequest, ('input_host_block',)),
+    'input_copy_files': ('CopyFilesRequest', _CopyFilesRequest, ('input_copy_file', 'input_file_login', 'input_share_login', 'input_copy_encryption')),
+    'input_backup_stop': ('BackupStopRequest', _BackupStopRequest, ('input_host_block',)),
+    'input_backup_files': ('BackupFilesRequest', _BackupFilesRequest, ('input_host_block', 'input_backup_instance')),
+    'input_file_delete': ('FileDeleteRequest', _FileDeleteRequest, ('input_host_block',)),
     'input_folder_delete_empty': ('FolderDeleteEmptyRequest', _FolderDeleteEmptyRequest, ()),
-    'input_folders_delete_empty': ('FoldersDeleteEmptyRequest', _FoldersDeleteEmptyRequest, ()),
-    'input_read_file': ('ReadFileRequest', _ReadFileRequest, ()),
-    'input_file_encrypt': ('FileEncryptRequest', _FileEncryptRequest, ()),
+    'input_folders_delete_empty': ('FoldersDeleteEmptyRequest', _FoldersDeleteEmptyRequest, ('input_host_block', 'input_empty_folder')),
+    'input_read_file': ('ReadFileRequest', _ReadFileRequest, ('input_host_block',)),
+    'input_file_encrypt': ('FileEncryptRequest', _FileEncryptRequest, ('input_host_block',)),
     'input_file_verify_encrypted': ('FileVerifyEncryptedRequest', _FileVerifyEncryptedRequest, ()),
     'input_file_fetch_decrypted': ('FileFetchDecryptedRequest', _FileFetchDecryptedRequest, ()),
     'input_file_decrypt_on_host': ('FileDecryptOnHostRequest', _FileDecryptOnHostRequest, ()),
     'input_file_delete_verified': ('FileDeleteVerifiedRequest', _FileDeleteVerifiedRequest, ()),
-    'input_files_delete_verified': ('FilesDeleteVerifiedRequest', _FilesDeleteVerifiedRequest, ()),
+    'input_files_delete_verified': ('FilesDeleteVerifiedRequest', _FilesDeleteVerifiedRequest, ('input_host_block', 'input_verified_file')),
     'input_catalog': ('CatalogRequest', _CatalogRequest, ()),
     'input_table_load': ('TableLoadRequest', _TableLoadRequest, ()),
     'input_describe_object': ('DescribeObjectRequest', _DescribeObjectRequest, ()),
     'input_due_check': ('DueCheckRequest', _DueCheckRequest, ()),
     'input_config_check': ('ConfigCheckRequest', _ConfigCheckRequest, ()),
+    'input_credentials_check': ('CredentialsCheckRequest', _CredentialsCheckRequest, ()),
     'input_config_migration': ('ConfigMigrationRequest', _ConfigMigrationRequest, ()),
     'input_restore_step': ('RestoreStepRequest', _RestoreStepRequest, ()),
     'input_remote_target': ('RemoteTargetRequest', _RemoteTargetRequest, ()),
     'input_restore_key': ('RestoreKeyRequest', _RestoreKeyRequest, ()),
     'input_restore_metadata': ('RestoreMetadataRequest', _RestoreMetadataRequest, ()),
     'input_verify_restore': ('VerifyRestoreRequest', _VerifyRestoreRequest, ()),
-    'input_backup_database': ('BackupDatabaseRequest', _BackupDatabaseRequest, ()),
-    'input_create_db_docker': ('CreateDbDockerRequest', _CreateDbDockerRequest, ()),
-    'input_move_db_docker': ('MoveDbDockerRequest', _MoveDbDockerRequest, ()),
-    'input_run_sqlcmd': ('RunSqlcmdRequest', _RunSqlcmdRequest, ()),
+    'input_backup_database': ('BackupDatabaseRequest', _BackupDatabaseRequest, ('input_host_block',)),
+    'input_create_db_docker': ('CreateDbDockerRequest', _CreateDbDockerRequest, ('input_docker_host',)),
+    'input_move_db_docker': ('MoveDbDockerRequest', _MoveDbDockerRequest, ('input_docker_host',)),
+    'input_run_sqlcmd': ('RunSqlcmdRequest', _RunSqlcmdRequest, ('input_sqlcmd_host',)),
     'input_smb': ('SmbRequest', _SmbRequest, ()),
     'output_smb_list': ('SmbListAnswer', _SmbListAnswer, ()),
     'output_smb_get': ('SmbGetAnswer', _SmbGetAnswer, ()),
@@ -6297,14 +9766,14 @@ _FACTORIES: dict[str, tuple[str, Callable[[], type[Declared]], tuple[str, ...]]]
     'output_smb_credential': ('SmbCredentialAnswer', _SmbCredentialAnswer, ()),
     'input_instance_add': ('InstanceAddRequest', _InstanceAddRequest, ()),
     'input_remote_credential_add': ('RemoteCredentialAddRequest', _RemoteCredentialAddRequest, ()),
-    'input_sql_command_add': ('SqlCommandAddRequest', _SqlCommandAddRequest, ()),
-    'input_sql_target_add': ('SqlTargetAddRequest', _SqlTargetAddRequest, ()),
+    'input_sql_command_add': ('SqlCommandAddRequest', _SqlCommandAddRequest, ('input_task_parameter', 'input_task_program')),
+    'input_sql_target_add': ('SqlTargetAddRequest', _SqlTargetAddRequest, ('time_window', 'input_task_notify', 'output')),
     'input_add_sql': ('AddSqlRequest', _AddSqlRequest, ()),
     'input_metric_toggle': ('MetricToggleRequest', _MetricToggleRequest, ()),
-    'input_metric_severity': ('MetricSeverityRequest', _MetricSeverityRequest, ()),
+    'input_metric_severity': ('MetricSeverityRequest', _MetricSeverityRequest, ('input_severity_remap',)),
     'input_instance_active': ('InstanceActiveRequest', _InstanceActiveRequest, ()),
     'input_metric_env': ('MetricEnvRequest', _MetricEnvRequest, ()),
-    'input_app_command_set': ('AppCommandSetRequest', _AppCommandSetRequest, ()),
+    'input_app_command_set': ('AppCommandSetRequest', _AppCommandSetRequest, ('time_window',)),
     'input_secret_set': ('SecretSetRequest', _SecretSetRequest, ()),
     'input_secret_remove': ('SecretRemoveRequest', _SecretRemoveRequest, ()),
     'input_seal_ssh_key': ('SealSshKeyRequest', _SealSshKeyRequest, ()),
@@ -6312,13 +9781,13 @@ _FACTORIES: dict[str, tuple[str, Callable[[], type[Declared]], tuple[str, ...]]]
     'input_ai_key': ('AiKeyRequest', _AiKeyRequest, ()),
     'input_key_request': ('KeyRequestRequest', _KeyRequestRequest, ()),
     'input_key_status': ('KeyStatusRequest', _KeyStatusRequest, ()),
-    'input_run_sql': ('RunSqlRequest', _RunSqlRequest, ()),
-    'input_run_cmd': ('RunCmdRequest', _RunCmdRequest, ()),
+    'input_run_sql': ('RunSqlRequest', _RunSqlRequest, ('input_target_profile',)),
+    'input_run_cmd': ('RunCmdRequest', _RunCmdRequest, ('input_target_profile', 'input_authorized_by')),
     'input_trace_session': ('TraceSessionRequest', _TraceSessionRequest, ()),
     'input_db_status': ('DbStatusRequest', _DbStatusRequest, ()),
     'input_probe_host': ('ProbeHostRequest', _ProbeHostRequest, ()),
     'input_listing': ('ListingRequest', _ListingRequest, ()),
-    'input_self_status': ('SelfStatusRequest', _SelfStatusRequest, ()),
+    'input_self_status': ('SelfStatusRequest', _SelfStatusRequest, ('input_last_run',)),
     'input_inventory_summary': ('InventorySummaryRequest', _InventorySummaryRequest, ()),
     'input_check_secret': ('CheckSecretRequest', _CheckSecretRequest, ()),
     'input_rotate_password': ('RotatePasswordRequest', _RotatePasswordRequest, ()),
@@ -6326,8 +9795,8 @@ _FACTORIES: dict[str, tuple[str, Callable[[], type[Declared]], tuple[str, ...]]]
     'input_secret_literals': ('SecretLiteralsRequest', _SecretLiteralsRequest, ()),
     'input_example_lift': ('ExampleLiftRequest', _ExampleLiftRequest, ()),
     'input_showcase': ('ShowcaseRequest', _ShowcaseRequest, ()),
-    'input_compare_databases': ('CompareDatabasesRequest', _CompareDatabasesRequest, ()),
-    'input_copy_schema': ('CopySchemaRequest', _CopySchemaRequest, ()),
+    'input_compare_databases': ('CompareDatabasesRequest', _CompareDatabasesRequest, ('input_database_side',)),
+    'input_copy_schema': ('CopySchemaRequest', _CopySchemaRequest, ('input_schema_side',)),
     'webhost_settings': ('WebhostSettings', _WebhostSettings, ()),
     'monitor_user': ('MonitorUser', _MonitorUser, ()),
     'metric_store_reads': ('MetricStoreReads', _MetricStoreReads, ()),
@@ -6339,10 +9808,11 @@ _FACTORIES: dict[str, tuple[str, Callable[[], type[Declared]], tuple[str, ...]]]
     'reference_entry': ('ReferenceEntry', _ReferenceEntry, ()),
     'reference_field': ('ReferenceField', _ReferenceField, ('reference_constraint',)),
     'reference_site': ('ReferenceSite', _ReferenceSite, ()),
-    'reference_constraint': ('ReferenceConstraint', _ReferenceConstraint, ()),
+    'reference_constraint': ('ReferenceConstraint', _ReferenceConstraint, ('reference_constraint',)),
     'ai_assist_settings': ('AiAssistSettings', _AiAssistSettings, ()),
     'ai_assist_price': ('AiAssistPrice', _AiAssistPrice, ()),
     'ai_assist_user': ('AiAssistUser', _AiAssistUser, ()),
+    'ai_assist_web_user': ('AiAssistWebUser', _AiAssistWebUser, ()),
     'mcp_tools_settings': ('McpToolsSettings', _McpToolsSettings, ('store_table_group', 'store_held_rows')),
     'store_table_group': ('StoreTableGroup', _StoreTableGroup, ()),
     'store_held_rows': ('StoreHeldRows', _StoreHeldRows, ()),
@@ -6388,7 +9858,7 @@ COMMAND_REQUESTS: dict[str, str] = {
     'backup-stop': 'input_backup_stop',
     'build-digest': 'input_build_digest',
     'build-showcase': 'input_showcase',
-    'check-credentials': 'input_config_check',
+    'check-credentials': 'input_credentials_check',
     'check-identifiers': 'input_identifier_scan',
     'check-objects': 'input_config_check',
     'check-references': 'input_config_check',
@@ -6618,6 +10088,209 @@ COMMAND_ANSWERS: dict[str, str] = {
     'upgrade-config': 'output_config_migration',
     'verify-encrypted-file': 'output_file_verify_encrypted',
     'verify-restore': 'output_verify_restore',
+}
+#: An MCP tool's own request and answer, where the reference declares one (``mcp_tools``).
+MCP_REQUESTS: dict[str, str] = {
+    'apply-patch': 'input_mcp_apply_patch',
+    'build-inventory-summary': 'input_inventory_summary',
+    'build-showcase': 'input_mcp_build_showcase',
+    'check-config credentials': 'input_mcp_check_config_credentials',
+    'check-config identifiers': 'input_mcp_check_config_identifiers',
+    'check-config objects': 'input_mcp_check_config_objects',
+    'check-config references': 'input_mcp_check_config_references',
+    'check-config secret-literals': 'input_mcp_check_config_secret_literals',
+    'check-config secrets': 'input_mcp_check_config_secrets',
+    'check-instance compare-databases': 'input_mcp_check_instance_compare_databases',
+    'check-instance metadata': 'input_mcp_check_instance_metadata',
+    'check-instance patch-build': 'input_mcp_check_instance_patch_build',
+    'check-instance patch-precheck': 'input_mcp_check_instance_patch_precheck',
+    'check-instance restore': 'input_mcp_check_instance_restore',
+    'copy-files direct': 'input_mcp_copy_files_direct',
+    'copy-files relay': 'input_mcp_copy_files_relay',
+    'copy-instance-metadata export': 'input_mcp_copy_instance_metadata_export',
+    'copy-instance-metadata replay': 'input_mcp_copy_instance_metadata_replay',
+    'copy-schema': 'input_mcp_copy_schema',
+    'create-tool-root': 'input_init',
+    'delete-files empty-folders': 'input_mcp_delete_files_empty_folders',
+    'delete-files share-file': 'input_mcp_delete_files_share_file',
+    'delete-files stray-file': 'input_mcp_delete_files_stray_file',
+    'delete-files verified': 'input_mcp_delete_files_verified',
+    'encrypt-file': 'input_mcp_encrypt_file',
+    'export-config': 'input_export_data',
+    'import-config': 'input_import_data',
+    'kill-session': 'input_mcp_kill_session',
+    'list-files backup-sets': 'input_mcp_list_files_backup_sets',
+    'list-files folder': 'input_mcp_list_files_folder',
+    'list-files prune-plan': 'input_mcp_list_files_prune_plan',
+    'list-files share-folder': 'input_mcp_list_files_share_folder',
+    'list-objects databases': 'input_mcp_list_objects_databases',
+    'list-objects jobs': 'input_mcp_list_objects_jobs',
+    'list-objects schemas': 'input_mcp_list_objects_schemas',
+    'list-targets': 'input_listing',
+    'manage-app-command set': 'input_mcp_manage_app_command_set',
+    'manage-config encrypt-secrets': 'input_mcp_manage_config_encrypt_secrets',
+    'manage-config lift-example': 'input_mcp_manage_config_lift_example',
+    'manage-config remove-entry': 'input_mcp_manage_config_remove_entry',
+    'manage-config standardize-names': 'input_mcp_manage_config_standardize_names',
+    'manage-config upgrade': 'input_mcp_manage_config_upgrade',
+    'manage-credential add-host-login': 'input_mcp_manage_credential_add_host_login',
+    'manage-credential add-share-login': 'input_mcp_manage_credential_add_share_login',
+    'manage-credential remove': 'input_mcp_manage_credential_remove',
+    'manage-credential rotate-password': 'input_mcp_manage_credential_rotate_password',
+    'manage-credential seal-ssh-key': 'input_mcp_manage_credential_seal_ssh_key',
+    'manage-host install-updates': 'input_mcp_manage_host_install_updates',
+    'manage-host restart-host': 'input_mcp_manage_host_restart_host',
+    'manage-host restart-service': 'input_mcp_manage_host_restart_service',
+    'manage-host start-service': 'input_mcp_manage_host_start_service',
+    'manage-host stop-service': 'input_mcp_manage_host_stop_service',
+    'manage-instance add': 'input_mcp_manage_instance_add',
+    'manage-instance remove': 'input_mcp_manage_instance_remove',
+    'manage-instance remove-from-report': 'input_mcp_manage_instance_remove_from_report',
+    'manage-instance set-active': 'input_mcp_manage_instance_set_active',
+    'manage-job disable': 'input_mcp_manage_job_disable',
+    'manage-job start': 'input_mcp_manage_job_start',
+    'manage-lab-database create': 'input_mcp_manage_lab_database_create',
+    'manage-lab-database move': 'input_mcp_manage_lab_database_move',
+    'manage-metric set-env': 'input_mcp_manage_metric_set_env',
+    'manage-metric set-severity': 'input_mcp_manage_metric_set_severity',
+    'manage-metric switch': 'input_mcp_manage_metric_switch',
+    'manage-sql-task add-command': 'input_mcp_manage_sql_task_add_command',
+    'manage-sql-task add-target': 'input_mcp_manage_sql_task_add_target',
+    'manage-staging finish': 'input_mcp_manage_staging_finish',
+    'manage-staging prepare': 'input_mcp_manage_staging_prepare',
+    'read-config-reference': 'input_describe_object',
+    'read-file content': 'input_mcp_read_file_content',
+    'read-file sha256': 'input_mcp_read_file_sha256',
+    'read-guide': 'input_listing',
+    'read-host facts': 'input_mcp_read_host_facts',
+    'read-host ports': 'input_mcp_read_host_ports',
+    'read-instance blocking': 'input_mcp_read_instance_blocking',
+    'read-instance deadlocks': 'input_mcp_read_instance_deadlocks',
+    'read-instance errorlog': 'input_mcp_read_instance_errorlog',
+    'read-instance requests': 'input_mcp_read_instance_requests',
+    'read-instance status': 'input_mcp_read_instance_status',
+    'read-instance top-queries': 'input_mcp_read_instance_top_queries',
+    'read-instance transactions': 'input_mcp_read_instance_transactions',
+    'read-instance waits': 'input_mcp_read_instance_waits',
+    'read-node key': 'input_mcp_read_node_key',
+    'read-node status': 'input_mcp_read_node_status',
+    'read-object source': 'input_mcp_read_object_source',
+    'read-object table': 'input_mcp_read_object_table',
+    'read-query-plan': 'input_mcp_read_query_plan',
+    'read-store query': 'input_mcp_read_store_query',
+    'read-store schema': 'input_mcp_read_store_schema',
+    'request-key': 'input_key_request',
+    'run-backup start': 'input_mcp_run_backup_start',
+    'run-backup stop': 'input_mcp_run_backup_stop',
+    'run-cmd': 'input_mcp_run_cmd',
+    'run-restore entry': 'input_mcp_run_restore_entry',
+    'run-select': 'input_mcp_run_select',
+    'run-sql-script': 'input_mcp_run_sql_script',
+    'run-sql-write': 'input_mcp_run_sql_write',
+    'send-file archive': 'input_mcp_copy_archive',
+    'send-file file': 'input_mcp_copy_one_file',
+    'shrink-log': 'input_mcp_shrink_log',
+}
+MCP_ANSWERS: dict[str, tuple[str, ...]] = {
+    'apply-patch': ('output_mcp_apply_patch',),
+    'build-inventory-summary': ('output_mcp_build_inventory_summary',),
+    'build-showcase': ('output_mcp_build_showcase',),
+    'check-config credentials': ('output_mcp_check_config_credentials', 'output_mcp_printed_text'),
+    'check-config identifiers': ('output_mcp_check_config_identifiers',),
+    'check-config objects': ('output_mcp_check_config_objects', 'output_mcp_printed_text'),
+    'check-config references': ('output_mcp_check_config_references', 'output_mcp_printed_text'),
+    'check-config secret-literals': ('output_mcp_check_config_secret_literals',),
+    'check-config secrets': ('output_mcp_check_config_secrets',),
+    'check-instance compare-databases': ('output_mcp_check_instance_compare_databases',),
+    'check-instance metadata': ('output_mcp_check_instance_metadata',),
+    'check-instance patch-build': ('output_mcp_check_instance_patch_build',),
+    'check-instance patch-precheck': ('output_mcp_check_instance_patch_precheck',),
+    'check-instance restore': ('output_mcp_check_instance_restore',),
+    'copy-files direct': ('output_mcp_copy_files_direct',),
+    'copy-files relay': ('output_mcp_copy_files_relay',),
+    'copy-instance-metadata export': ('output_mcp_copy_instance_metadata_export',),
+    'copy-instance-metadata replay': ('output_mcp_copy_instance_metadata_replay',),
+    'copy-schema': ('output_mcp_copy_schema',),
+    'create-tool-root': ('output_mcp_create_tool_root', 'output_mcp_printed_text'),
+    'delete-files empty-folders': ('output_mcp_delete_files_empty_folders',),
+    'delete-files share-file': ('output_mcp_delete_files_share_file',),
+    'delete-files stray-file': ('output_mcp_delete_files_stray_file',),
+    'delete-files verified': ('output_mcp_delete_files_verified',),
+    'encrypt-file': ('output_mcp_encrypt_file',),
+    'export-config': ('output_mcp_export_config', 'output_mcp_printed_text'),
+    'import-config': ('output_mcp_import_config', 'output_mcp_printed_text'),
+    'kill-session': ('output_mcp_kill_session',),
+    'list-files backup-sets': ('output_mcp_list_files_backup_sets',),
+    'list-files folder': ('output_mcp_list_files_folder',),
+    'list-files prune-plan': ('output_mcp_list_files_prune_plan',),
+    'list-files share-folder': ('output_mcp_list_files_share_folder',),
+    'list-objects databases': ('output_mcp_list_objects_databases',),
+    'list-objects jobs': ('output_mcp_list_objects_jobs',),
+    'list-objects schemas': ('output_mcp_list_objects_schemas',),
+    'list-targets': ('output_mcp_list_targets', 'output_mcp_printed_text'),
+    'manage-app-command set': ('output_mcp_manage_app_command_set',),
+    'manage-config encrypt-secrets': ('output_mcp_manage_config_encrypt_secrets', 'output_mcp_printed_text'),
+    'manage-config lift-example': ('output_mcp_manage_config_lift_example',),
+    'manage-config remove-entry': ('output_mcp_manage_config_remove_entry',),
+    'manage-config standardize-names': ('output_mcp_manage_config_standardize_names',),
+    'manage-config upgrade': ('output_mcp_manage_config_upgrade',),
+    'manage-credential add-host-login': ('output_mcp_manage_credential_add_host_login',),
+    'manage-credential add-share-login': ('output_mcp_manage_credential_add_share_login',),
+    'manage-credential remove': ('output_mcp_manage_credential_remove',),
+    'manage-credential rotate-password': ('output_mcp_manage_credential_rotate_password',),
+    'manage-credential seal-ssh-key': ('output_mcp_manage_credential_seal_ssh_key',),
+    'manage-host install-updates': ('output_mcp_manage_host_install_updates',),
+    'manage-host restart-host': ('output_mcp_manage_host_restart_host',),
+    'manage-host restart-service': ('output_mcp_manage_host_service',),
+    'manage-host start-service': ('output_mcp_manage_host_service',),
+    'manage-host stop-service': ('output_mcp_manage_host_service',),
+    'manage-instance add': ('output_mcp_manage_instance_add',),
+    'manage-instance remove': ('output_mcp_manage_instance_remove',),
+    'manage-instance remove-from-report': ('output_mcp_manage_instance_remove_from_report',),
+    'manage-instance set-active': ('output_mcp_manage_instance_set_active',),
+    'manage-job disable': ('output_mcp_manage_job_disable',),
+    'manage-job start': ('output_mcp_manage_job_start',),
+    'manage-lab-database create': ('output_mcp_manage_lab_database_create',),
+    'manage-lab-database move': ('output_mcp_manage_lab_database_move',),
+    'manage-metric set-env': ('output_mcp_manage_metric_set_env',),
+    'manage-metric set-severity': ('output_mcp_manage_metric_set_severity',),
+    'manage-metric switch': ('output_mcp_manage_metric_switch',),
+    'manage-sql-task add-command': ('output_mcp_manage_sql_task_add_command',),
+    'manage-sql-task add-target': ('output_mcp_manage_sql_task_add_target',),
+    'manage-staging finish': ('output_mcp_manage_staging_finish',),
+    'manage-staging prepare': ('output_mcp_manage_staging_prepare',),
+    'read-config-reference': ('output_mcp_read_config_reference',),
+    'read-file content': ('output_mcp_read_file_content',),
+    'read-file sha256': ('output_mcp_read_file_sha256',),
+    'read-guide': ('output_mcp_read_guide', 'output_mcp_printed_text'),
+    'read-host facts': ('output_mcp_read_host_facts',),
+    'read-host ports': ('output_mcp_read_host_ports',),
+    'read-instance blocking': ('output_mcp_read_instance_activity',),
+    'read-instance deadlocks': ('output_mcp_read_instance_activity',),
+    'read-instance errorlog': ('output_mcp_read_instance_activity',),
+    'read-instance requests': ('output_mcp_read_instance_activity',),
+    'read-instance status': ('output_mcp_read_instance_status',),
+    'read-instance top-queries': ('output_mcp_read_instance_activity',),
+    'read-instance transactions': ('output_mcp_read_instance_transactions',),
+    'read-instance waits': ('output_mcp_read_instance_activity',),
+    'read-node key': ('output_mcp_read_node_key',),
+    'read-node status': ('output_mcp_read_node_status', 'output_mcp_printed_text'),
+    'read-object source': ('output_mcp_read_object_source',),
+    'read-object table': ('output_mcp_read_object_table',),
+    'read-query-plan': ('output_mcp_read_query_plan',),
+    'read-store query': ('output_mcp_read_store_query',),
+    'read-store schema': ('output_mcp_read_store_schema',),
+    'request-key': ('output_mcp_request_key',),
+    'run-backup start': ('output_mcp_run_backup_start',),
+    'run-backup stop': ('output_mcp_run_backup_stop',),
+    'run-cmd': ('output_mcp_run_cmd', 'output_mcp_printed_text'),
+    'run-restore entry': ('output_mcp_run_restore_entry_plan', 'output_mcp_run_restore_entry_started'),
+    'run-select': ('output_mcp_run_select', 'output_mcp_run_select_rendered'),
+    'run-sql-script': ('output_mcp_run_sql_script',),
+    'run-sql-write': ('output_mcp_run_sql_write', 'output_mcp_run_sql_write_rendered'),
+    'send-file archive': ('output_mcp_send_file_archive',),
+    'send-file file': ('output_mcp_send_file_file',),
+    'shrink-log': ('output_mcp_shrink_log',),
 }
 
 MODELS: Mapping[str, type[Declared]] = Models(_FACTORIES, globals())

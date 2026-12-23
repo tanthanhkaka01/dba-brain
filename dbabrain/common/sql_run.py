@@ -162,7 +162,9 @@ from dbabrain.common import sql_execution
 from dbabrain.lib.connection_spec import ConnectionSpec, ConnectionSpecError
 from dbabrain.lib import sql_access as sql_access_rules
 from dbabrain.lib import sql_task_target
+from dbabrain.lib.coerce import json_safe
 from dbabrain.lib.driver_warnings import read_next_set
+from dbabrain.lib.pg_one_statement import execute_one_statement
 from dbabrain.lib.target_profile import SOURCE_REQUEST, TargetProfile, ToolChoice
 # Re-exported: the row/timeout limits, the sqlplus DEFINE handling and SqlRunError moved to
 # dbabrain/lib/sql_text.py so apps can prepare and validate a request without importing `common`.
@@ -287,7 +289,7 @@ class SqlRunRequest:
         return cls(
             target=target,
             sql=sql,
-            database=str(payload.get("database_name") or "").strip(),
+            database=_database_name(payload.get("database_name")),
             max_rows=_positive_int(payload.get("max_rows"), DEFAULT_MAX_ROWS, "max_rows"),
             timeout_seconds=_positive_int(
                 payload.get("timeout_seconds"), DEFAULT_TIMEOUT_SECONDS, "timeout_seconds"
@@ -500,16 +502,16 @@ def run_sql(request: Any) -> dict[str, Any]:
 
 
 def json_safe_result(result: dict[str, Any]) -> dict[str, Any]:
-    """Copy of ``result`` whose rows are JSON-serializable (dates/Decimals become text).
+    """Copy of ``result`` whose rows are JSON-serializable (dates, Decimals and time spans become text).
 
     **Every** set is converted, not just the top-level one. Missing the ones inside
     ``result_sets`` would leave a `datetime` in the object the CLI is about to `json.dumps` —
     which fails at the very end of a run that already did all its work.
     """
     safe = dict(result)
-    safe["rows"] = [sql_execution.make_json_safe(list(row)) for row in result.get("rows", [])]
+    safe["rows"] = [json_safe(list(row)) for row in result.get("rows", [])]
     safe["result_sets"] = [
-        {**item, "rows": [sql_execution.make_json_safe(list(row)) for row in item.get("rows", [])]}
+        {**item, "rows": [json_safe(list(row)) for row in item.get("rows", [])]}
         for item in result.get("result_sets", [])
     ]
     return safe
@@ -926,7 +928,8 @@ def execute_capture(
         if values:
             cursor.execute(statement, values)
         else:
-            cursor.execute(statement)
+            # The server refuses a second statement in it: the split above is this side's reading of the text.
+            execute_one_statement(cursor, statement)
         while True:
             description = cursor.description
             if description:
@@ -1001,6 +1004,15 @@ def query_value(cursor: Any, sql_text: str, *, params: "Sequence[Any] | None" = 
     one driver and ``COUNT(*)`` on another."""
     rows = query_rows(cursor, sql_text, params=params, db_type=db_type)
     return next(iter(rows[0].values()), None) if rows else None
+
+
+def _database_name(value: Any) -> str:
+    """``database_name``, on one line: a name goes into connection strings, client options and scripts, and one with a line
+    break or a control character is no database's (the review of 2026-12-22, R-02)."""
+    name = str(value or "").strip()
+    if len(name.splitlines()) > 1 or any(ord(char) < 32 or ord(char) == 127 for char in name):
+        raise SqlRunError(f"database_name {name[:60]!r} holds a line break or a control character - a database's name is one line.")
+    return name
 
 
 def _positive_int(value: Any, default: int, name: str, *, allow_zero: bool = False) -> int:

@@ -22,10 +22,13 @@ never a restore.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
+from collections.abc import Iterable
 from typing import Any
 
 from dbabrain.lib import chain_coordinates as coords
 from dbabrain.lib import coerce, integrity
+from dbabrain.lib.restore import position_chain
 from dbabrain.reports.page_texts import page_rules
 
 
@@ -71,8 +74,13 @@ def _short(text: Any) -> str:
 
 
 def restore_outcome(*, action: Any, phase: Any, chain_result: Any = None, chain_error: Any = "",
-                    run_error: Any = "") -> dict:
+                    run_error: Any = "", applied: bool | None = None) -> dict:
     """What happened to ONE file in the restore that used it last, in words (0.39.0).
+
+    ``applied`` (2.7.0.12): whether that run applied the file (``BackupCatalogStore.applied_by_its_run``). A
+    file it copied and never applied - the run failed before it, passed it over, or left it out of its line - is
+    ``copied, not restored``, with why: run 23677 failed before its first RESTORE and 239 files read *restore
+    fail*, though not one of them was restored. ``None`` where it is not known: read by the run and the line.
 
     The operator, 2026-11-14, on a log the page showed as ``error``: the run it was in had stopped at
     its first file - a lockdown refused the full's REPLACE - and never reached this log, whose copy was
@@ -82,6 +90,9 @@ def restore_outcome(*, action: Any, phase: Any, chain_result: Any = None, chain_
     was passed over. ``{"state": done | fail | skipped | running, "label", "reason"}``.
     """
     run_error, chain_error = _short(run_error), _short(chain_error)
+    if action != integrity.ACTION_COPY_ONLY and applied is False and phase in ("done", *FAILED_PHASES):
+        return {"state": "copied", "label": "copied, not restored", "reason": _not_applied(phase, chain_result,
+                                                                                          chain_error, run_error)}
     if action == integrity.ACTION_COPY_ONLY:
         if phase in ("done", "copied"):
             return {"state": "done", "label": "copy done", "reason": ""}
@@ -97,7 +108,7 @@ def restore_outcome(*, action: Any, phase: Any, chain_result: Any = None, chain_
     if phase in FAILED_PHASES:
         if chain_result == "failed":
             reason = chain_error or run_error
-        elif chain_result == "applied":
+        elif chain_result == "applied" or applied:
             reason = "this file went in; the restore failed after it - " + run_error
         elif chain_result == "planned":
             reason = "the restore stopped before this file - " + run_error
@@ -110,9 +121,21 @@ def restore_outcome(*, action: Any, phase: Any, chain_result: Any = None, chain_
     return {"state": "running", "label": "restore running", "reason": ""}
 
 
+def _not_applied(phase: Any, chain_result: Any, chain_error: str, run_error: str) -> str:
+    """Why a file a restore copied was not restored by it (2.7.0.12)."""
+    failed = f" - {run_error}" if phase in FAILED_PHASES and run_error else ""
+    if chain_result == "failed":
+        return f"its own restore failed - {chain_error or run_error or 'no reason was recorded'}"
+    if chain_result == "skipped":
+        return f"passed over ({chain_error or 'the engine had nothing to apply from it'})" + failed
+    if chain_result == "planned":
+        return "the restore stopped before this file" + failed
+    return "no line of the restore's chain carried it" + failed
+
+
 def _restored_ok(row: dict) -> bool:
     return (row.get("verdict") in integrity.PROVEN_VERDICTS and row.get("action") == "restore"
-            and row.get("run_phase") == "done")
+            and row.get("run_phase") == "done" and bool(row.get("applied")))
 
 
 def _restore(row: dict) -> dict:
@@ -138,6 +161,8 @@ def _restore(row: dict) -> dict:
         "sourcePath": row.get("source_host_path") or row.get("source_path") or "",
         "targetPath": row.get("target_host_path") or row.get("target_path") or "",
         "testedOk": _restored_ok(row),
+        # Whether the run applied the file (2.7.0.12); null on a row read without it.
+        "applied": None if row.get("applied") is None else bool(row.get("applied")),
         "refusedReason": row.get("refused_reason") or "",
     }
 
@@ -281,12 +306,12 @@ def _gap_said(lost: dict, bases: list[dict]) -> str:
     return integrity.chain_gap_said(gap) if gap else ""
 
 
-def damaged_breaks(damaged: list[dict], bases: list[dict], retention: list[dict], *, now: int) -> list[dict]:
+def damaged_breaks(damaged: list[position_chain.Damage], retention: list[dict], *, now: int) -> list[dict]:
     """The damaged files of one server that hold its verdict CRITICAL (2.4.0.2, Q1 - the operator, 2026-12-18): those
     no verified repository copy carries whose broken window still lies inside their entry's restore window.
 
-    ``damaged``: ``BackupCatalogStore.damaged_files`` of the server; ``bases``: its files as ``position_rows`` gives them
-    (the next full or differential is read from these); ``retention``: ``retention_by_entry`` - each entry's
+    ``damaged``: each file and what its loss breaks, as the restore's own procedure says it
+    (``lib.restore.position_chain.damage``); ``retention``: ``retention_by_entry`` - each entry's
     ``pitr_reach_seconds``, the reach a restore of it is promised; ``now``: epoch seconds.
 
     A lost log breaks its chain from its own start to the next full or differential (``lib.integrity.chain_gap``):
@@ -297,12 +322,12 @@ def damaged_breaks(damaged: list[dict], bases: list[dict], retention: list[dict]
     reach = {str(row.get("backup_id") or ""): coerce.as_optional_int(row.get("pitr_reach_seconds"))
              for row in retention or ()}
     out: list[dict] = []
-    for row in damaged or ():
+    for lost in damaged:
+        row, gap = lost.row, lost.gap
         if str(row.get("offload_state") or "").lower() == "verified":
             continue
-        if integrity.chain_whole_said(row, bases):
+        if lost.whole:
             continue    # a log that held no change, or whose changes other logs carry: nothing is lost (2.5.0.4)
-        gap = integrity.chain_gap(row, bases)
         if gap is not None:
             end = gap.get("next_base_started_at")
         else:
@@ -322,17 +347,15 @@ def damaged_breaks(damaged: list[dict], bases: list[dict], retention: list[dict]
 
 
 def load_damaged(catalog: Any, damaged: list[dict], *, retention: list[dict], now: int) -> list[dict]:
-    """:func:`damaged_breaks` for one server's damaged files, the store read here: its files per engine, each with its
-    run's start - the next full or differential is found as the backup's own message finds it. Nothing read when the
-    server has none, which is every server but a few."""
-    if not damaged:
-        return []
-    bases: list[dict] = []
+    """:func:`damaged_breaks` for one server's damaged files (``BackupCatalogStore.damaged_files`` names them), per
+    engine from the rows and runs a restore of it is planned from. Nothing read when the server has none, which is
+    every server but a few."""
+    found: list[position_chain.Damage] = []
     for server_id, engine in sorted({(str(row.get("server_id") or ""), str(row.get("engine") or "")) for row in damaged}):
         rows, runs = catalog.position_rows(server_id=server_id, engine=engine)
-        started = {run.get("backup_run_id"): run.get("started_at") for run in runs}
-        bases.extend({**row, "run_started_at": started.get(row.get("backup_run_id"))} for row in rows)
-    return damaged_breaks(damaged, bases, retention, now=now)
+        found += position_chain.damage([row["file_id"] for row in damaged if (row["server_id"], row["engine"])
+                                        == (server_id, engine)], rows, runs)
+    return damaged_breaks(found, retention, now=now)
 
 
 def is_damaged(row: dict) -> bool:
@@ -475,6 +498,7 @@ def build_chains(backup_rows: list[dict], chain_rows: list[dict]) -> dict[int, d
             group["full"], group["diff"] = _runs_as_one(group["full"]), _runs_as_one(group["diff"])
 
     chains: dict[int, dict] = {}
+    between: dict[tuple[str, str], dict[str, Any]] = {}
     for row in backup_rows:
         level = _level(row)
         if level not in ("diff", "log"):
@@ -490,8 +514,11 @@ def build_chains(backup_rows: list[dict], chain_rows: list[dict]) -> dict[int, d
         # A piece of a level 1 run is read as its run (2.6.0.4): the run's numbers, not the piece's.
         standing = next((d for d in group["diff"] for piece in (d.get(PIECES) or ())
                          if int(piece["file_id"]) == file_id), row) if level == "diff" else row
+        if level == "log" and _of(row) not in between:
+            between[_of(row)] = _candidates(group)
         full, diffs, logs, broken, note = _by_coordinates(standing, level, full, group, engine=engine,
-                                                          cumulative=engine == "sqlserver")
+                                                          cumulative=engine == "sqlserver",
+                                                          between=between.get(_of(row)))
         if full is None:
             chains[file_id] = _no_chain(row, word, note)
             continue
@@ -543,14 +570,34 @@ def _without_numbers(rows: tuple | list, word: str) -> str:
     return f"{shown} {'has' if len(names) == 1 else 'have'} no {word} in the catalog"
 
 
+def _candidates(group: dict[str, list[dict]]) -> dict[str, Any]:
+    """What every log of one database picks its candidates from, worked out once for the database (2.7.0.40):
+    the moment of each diff and of each log that has a place, beside the lists - which are sorted by those
+    moments, so "the files between the full and this log" is one cut of a list, the very rows comparing each
+    file's moment gave - and each log with its numbers, as ``restore_set`` takes them.
+
+    Until then a log compared its moment with every file of its database: a page of 500 logs over a database of
+    36,000 files made 18 million comparisons and read the same numbers a million times - 20 seconds of one
+    server's page, and more with every backup taken. Only the candidates are picked here; the chain is still
+    read by the engine's numbers."""
+    logs = [entry for entry in group["log"] if not coords.no_place(entry.get("file_type"), entry.get("file_name"))]
+    places: dict[int, list[int]] = {}
+    for index, entry in enumerate(logs):
+        places.setdefault(int(entry["file_id"]), []).append(index)
+    return {"diff_at": [_moment(d) for d in group["diff"]], "log_at": [_moment(entry) for entry in logs],
+            "logs": [(entry, _coords(entry), True) for entry in logs], "places": places}
+
+
 def _by_coordinates(row: dict, level: str, full: dict, group: dict[str, list[dict]], *, engine: str,
-                    cumulative: bool) -> tuple[dict | None, list[dict], list[dict], str, str]:
+                    cumulative: bool, between: dict[str, Any] | None
+                    ) -> tuple[dict | None, list[dict], list[dict], str, str]:
     """``(full, diffs, logs, broken, note)`` of ``row``'s chain read by its engine's numbers only
     (:func:`dbabrain.lib.chain_coordinates.restore_set` - one rule with the restore page and the planner; 2.5.0.1:
     never by the order the files ended in, and never falling back to it). ``full`` is the candidate a log's
     chain is read from - the newest full before it. The answer's ``full`` is ``None`` when no chain can be read
     - a diff naming no base or one the catalog does not hold, a file that is no WAL segment - and ``note``
-    says why, by name. A file the chain needs with no numbers ends it: ``broken`` names it."""
+    says why, by name. A file the chain needs with no numbers ends it: ``broken`` names it. ``between``:
+    :func:`_candidates` of a log's database; a diff, which follows the bases it names, reads none."""
     word = coords.WORD.get(engine, "position")
     name = str(row.get("file_name"))
     at, since = _moment(row), _moment(full)
@@ -570,14 +617,15 @@ def _by_coordinates(row: dict, level: str, full: dict, group: dict[str, list[dic
             current = parent
     if coords.no_place(row.get("file_type"), row.get("file_name")):
         return None, [], [], "", f"read by {word}: {name} is no WAL segment - it has no place in a chain"
-    diffs = [d for d in group["diff"] if since < _moment(d) < at]
-    logs = [entry for entry in group["log"] if since < _moment(entry) <= at
-            and not coords.no_place(entry.get("file_type"), entry.get("file_name"))]
-    if not any(int(entry["file_id"]) == int(row["file_id"]) for entry in logs):
-        logs.append(row)
-    found = coords.restore_set(engine, (full, _coords(full)), [(d, _coords(d)) for d in diffs],
-                               [(entry, _coords(entry), True) for entry in logs], cumulative=cumulative,
-                               through=lambda item: int(item["file_id"]) == int(row["file_id"]))
+    # The diffs after the full and before this log; the logs after the full up to this log's moment (:func:`_candidates`).
+    diffs = group["diff"][bisect_right(between["diff_at"], since):bisect_left(between["diff_at"], at)]
+    first, last = bisect_right(between["log_at"], since), bisect_right(between["log_at"], at)
+    logs = between["logs"][first:last]
+    own = int(row["file_id"])
+    if not any(first <= index < last for index in between["places"].get(own, ())):
+        logs.append((row, _coords(row), True))
+    found = coords.restore_set(engine, (full, _coords(full)), [(d, _coords(d)) for d in diffs], logs,
+                               cumulative=cumulative, through=lambda item: int(item["file_id"]) == own)
     notes = [f"{item.get('file_name')} passed over: {why}" for item, why in found.passed]
     if any(int(item["file_id"]) == int(row["file_id"]) for item in found.still):
         # A log ending where the chain ends (2.3): never applied - its moment is restored by what comes before it.
@@ -663,7 +711,8 @@ def build_files(backup_rows: list[dict], restore_rows: list[dict], *, server_id:
             "virus": _virus(row),
             "path": row.get("host_path") or row.get("file_path") or "",
             "container": row.get("container_name") or "",
-            # Counted by the store over every restore, not only the rows read here.
+            # Counted by the store over every restore, not only the rows read here: every copy of it (2.7.0.12 -
+            # said "copied", not "used"), and the restores that applied it.
             "usedCount": int(row.get("used_count") or 0),
             "restoredOk": int(row.get("restored_ok_count") or 0),
             # The restores that used it, by how they ended (0.39.0): done and fail.
@@ -678,7 +727,9 @@ def build_files(backup_rows: list[dict], restore_rows: list[dict], *, server_id:
                                                  phase=row.get("last_restore_result"),
                                                  chain_result=row.get("last_chain_result"),
                                                  chain_error=row.get("last_chain_error"),
-                                                 run_error=row.get("last_run_error"))}
+                                                 run_error=row.get("last_run_error"),
+                                                 # A mark written before 2.7.0.12 may name a run that only copied it.
+                                                 applied=bool(row.get("last_applied")))}
                      if row.get("last_restore_run_id") is not None else None),
             "lastRestore": _restore(restores[0]) if restores else None,
             "repo": repository.get(int(row["file_id"])),
@@ -721,15 +772,17 @@ def build_files(backup_rows: list[dict], restore_rows: list[dict], *, server_id:
             "container": "",
             "usedCount": 1,
             "restoredOk": 1 if restore["testedOk"] else 0,
-            "restoreDone": 1 if restore["action"] == integrity.ACTION_RESTORE and restore["phase"] == "done" else 0,
-            "restoreFail": 1 if restore["action"] == integrity.ACTION_RESTORE and restore["phase"] in FAILED_PHASES
-            else 0,
+            # Counted only where the run applied it (2.7.0.12), as the store counts a backup row's.
+            "restoreDone": 1 if (restore["action"] == integrity.ACTION_RESTORE and restore["phase"] == "done"
+                                 and restore["applied"]) else 0,
+            "restoreFail": 1 if (restore["action"] == integrity.ACTION_RESTORE and restore["phase"] in FAILED_PHASES
+                                 and restore["applied"]) else 0,
             "mark": {"at": restore["at"], "action": restore["action"], "target": restore["target"],
                      "result": restore["phase"], "verdict": restore["verdict"],
                      "outcome": restore_outcome(action=restore["action"], phase=restore["phase"],
                                                 chain_result=row.get("chain_result"),
                                                 chain_error=row.get("chain_error"),
-                                                run_error=row.get("run_error"))},
+                                                run_error=row.get("run_error"), applied=restore["applied"])},
             "lastRestore": restore,
             "repo": None, "onServer": None,
         })
@@ -864,24 +917,22 @@ def _drill_ok(run: dict) -> bool:
 
 
 def build_drills(runs: list[dict], *, now, entries: list[dict] | None = None) -> list[dict]:
-    """One row per restore entry from its runs (newest first): its tier, last run, last success, the
-    7- and 30-day success rates, and its state against the tier's deadline (``lib.drill_tiers``).
+    """One row per restore entry from its runs (newest first): last run, last success and how many of the last 7 and 30
+    days' runs succeeded. **It judges nothing** (2.7.0.44): whether a database is proven, and how late a proof may be, is
+    ``db.restore_drill``'s to say, per database; an entry is only what was run. ``tier`` is how often the entry says it is
+    meant to run.
 
-    ``entries`` are the configured restore entries: an active one with a tier and no run in the
-    window read is listed OVERDUE - the window is twice the longest deadline, so it is late whatever
-    it did before - instead of being absent from the table (audit 2026-11-05, C3)."""
+    ``entries`` are the configured restore entries: an active one never run is listed as such instead of being absent
+    (audit 2026-11-05, C3), and a run whose entry is gone is ``removed`` - history."""
     from datetime import timedelta
-
-    from dbabrain.lib import drill_tiers
 
     by_entry: dict[str, list[dict]] = {}
     for run in runs:
         by_entry.setdefault(str(run.get("restore_id") or "(no id)"), []).append(run)
+    configured = None if entries is None else {str(e.get("restore_id") or "") for e in entries}
     rows = []
     for restore_id, entry_runs in sorted(by_entry.items()):
-        tier = next((r.get("tier") for r in entry_runs if r.get("tier")), None)
         success = next((r for r in entry_runs if _drill_ok(r)), None)
-        last_success = _instant(success.get("ended_at") or success.get("started_at")) if success else None
 
         def rate(days: int) -> tuple[int, int]:
             window = [r for r in entry_runs if (_instant(r.get("started_at")) or now) >= now - timedelta(days=days)]
@@ -891,31 +942,26 @@ def build_drills(runs: list[dict], *, now, entries: list[dict] | None = None) ->
         ok_30, runs_30 = rate(30)
         last = entry_runs[0]
         rows.append({
-            "restore_id": restore_id, "tier": tier, "source": last.get("source_server_id"),
-            "target": last.get("target_server_id"), "last_run": last.get("started_at"),
-            "last_phase": last.get("phase"), "last_success": success.get("ended_at") if success else None,
+            "restore_id": restore_id, "tier": next((r.get("tier") for r in entry_runs if r.get("tier")), None),
+            "source": last.get("source_server_id"), "target": last.get("target_server_id"),
+            "last_run": last.get("started_at"), "last_phase": last.get("phase"),
+            "last_success": success.get("ended_at") if success else None,
             "ok_7": ok_7, "runs_7": runs_7, "ok_30": ok_30, "runs_30": runs_30,
-            "state": drill_tiers.drill_state(tier, last_success, now),
+            # A drill whose entry is gone from the config: its runs stay in the catalog, history (2026-11-11: the
+            # store's repository drill read "error" for a week after its entry was removed).
+            "removed": configured is not None and restore_id not in configured,
         })
-    if entries is not None:
-        # A drill whose entry is gone from the config: its runs stay in the catalog, but it is no
-        # deadline's any more - listed as such, never as a failing drill (2026-11-11: the store's
-        # repository drill read "error" for a week after its entry was removed).
-        configured = {str(e.get("restore_id") or "") for e in entries}
-        for row in rows:
-            if row["restore_id"] not in configured:
-                row["state"] = "REMOVED"
     listed = {row["restore_id"] for row in rows}
     for entry in entries or []:
         restore_id = str(entry.get("restore_id") or "")
-        tier = str(entry.get("tier") or "").lower() or None
-        if not restore_id or restore_id in listed or not tier or entry.get("active") is False:
+        if not restore_id or restore_id in listed or entry.get("active") is False \
+                or str(entry.get("action") or integrity.ACTION_RESTORE) != integrity.ACTION_RESTORE:
             continue
         rows.append({
-            "restore_id": restore_id, "tier": tier, "source": entry.get("server_id"),
-            "target": entry.get("target_server_id"), "last_run": None, "last_phase": "no run in the window",
-            "last_success": None, "ok_7": 0, "runs_7": 0, "ok_30": 0, "runs_30": 0,
-            "state": drill_tiers.OVERDUE if drill_tiers.deadline(tier) else drill_tiers.UNTIERED,
+            "restore_id": restore_id, "tier": str(entry.get("tier") or "").lower() or None,
+            "source": entry.get("server_id"), "target": entry.get("target_server_id"), "last_run": None,
+            "last_phase": "never run", "last_success": None, "ok_7": 0, "runs_7": 0, "ok_30": 0, "runs_30": 0,
+            "removed": False,
         })
     rows.sort(key=lambda row: row["restore_id"])
     return rows
@@ -997,73 +1043,96 @@ def build_open_steps(rows: list[dict]) -> list[dict]:
              "error": str(row.get("error_text") or ""), "ended": row.get("ended_at")} for row in rows]
 
 
-def build_coverage(rows: list[dict], *, recovery_models: dict[tuple[str, str], str] | None = None) -> list[dict]:
-    """Per server and database (1.252): the levels its present backups hold, how many are copied
-    off the host, the last restore that used one - and what is missing, named. Complete is: a full,
-    log or WAL backups, a copy off the host, a drill. A repository and a virus scan are not counted
-    until they exist (1.240 is off until V-1; 1.242). A database backed up by an export (``EXP_DUMP`` /
-    ``EXPDP_DUMP``) is asked for no log; one that holds every backup and lacks only a drill is
-    ``undrilled``, apart from ``incomplete`` (2.88.29).
-
-    ``recovery_models`` - ``{(server_id, database): model}`` as collected (``DATABASE_CONFIG``,
-    0.41.0, 1.396): a database in SIMPLE recovery has no log to back up, so none is asked of it; its
-    model is said. Not collected, nothing is assumed: log backups stay asked for."""
-    recovery_models = recovery_models or {}
-    grouped: dict[tuple[str, str], dict] = {}
+def _held(rows: Iterable[dict]) -> dict[tuple[str, str], dict]:
+    """``{(server, database): what the catalog holds}`` from ``BackupCatalogStore.coverage``'s rows, names lower case:
+    the file types, how many files and how many of them copied off the host, the newest of each level."""
+    held: dict[tuple[str, str], dict] = {}
     for row in rows:
-        key = (str(row.get("server_id") or ""), str(row.get("database_name") or ""))
-        item = grouped.setdefault(key, {"server_id": key[0], "database_name": key[1],
-                                        "engine": row.get("engine"), "levels": set(), "types": set(), "files": 0,
-                                        "offloaded": 0, "newest_full": None, "newest_diff": None,
-                                        "newest_log": None, "last_restored": None})
-        item["types"].add(str(row.get("file_type") or "").upper())
-        level = integrity.LEVEL_OF_FILE_TYPE.get(str(row.get("file_type") or "").upper())
-        if level:
-            item["levels"].add(level)
+        server, database = str(row.get("server_id") or ""), str(row.get("database_name") or "")
+        item = held.setdefault((server.lower(), database.lower()), {
+            "server_id": server, "database_name": database, "engine": str(row.get("engine") or ""), "types": set(),
+            "files": 0, "offloaded": 0, "waiting": 0, "failed": 0, "full": None, "diff": None, "log": None})
+        file_type = str(row.get("file_type") or "").upper()
+        level = integrity.LEVEL_OF_FILE_TYPE.get(file_type)
+        item["types"].add(file_type)
         item["files"] += int(row.get("files") or 0)
-        item["offloaded"] += int(row.get("offloaded") or 0)
-        if level == "full":
-            item["newest_full"] = max(filter(None, [item["newest_full"], row.get("newest")]), default=None)
-        if level == "diff":
-            # A differential or an incremental (1.345): the table said when the newest full and the
-            # newest log were, and nothing of the level between them.
-            item["newest_diff"] = max(filter(None, [item["newest_diff"], row.get("newest")]), default=None)
-        if level == "log":
-            item["newest_log"] = max(filter(None, [item["newest_log"], row.get("newest")]), default=None)
-        item["last_restored"] = max(filter(None, [item["last_restored"], row.get("last_restored")]), default=None)
+        for count in ("offloaded", "waiting", "failed"):
+            item[count] += int(row.get(count) or 0)
+        if level:
+            item[level] = max(filter(None, [item[level], row.get("newest")]), default=None)
+    return held
+
+
+#: The states of a restore's proof (``db.restore_drill``), worst first: an instance shows the worst of its databases'.
+PROOF_ORDER = ("never_restored", "failing", "stale", "slow", "never_drilled", "not_judged", "proven", "not_required")
+#: The policy's statuses, worst first. ``NOT_JUDGED``: nothing was read to judge.
+BACKUP_ORDER = ("CRITICAL", "WARNING", "NOT_JUDGED", "OK", "NOT_REQUIRED")
+NOT_JUDGED = "NOT_JUDGED"
+
+
+def build_instances(rows: list[dict], *, judged: dict[str, dict], proofs: list[dict],
+                    records: dict[str, dict]) -> list[dict]:
+    """Each server and database: what backs it up, whether that is within policy, what the catalog holds of it and
+    whether a restore of it is proven - the backup and the restore page's one source (2.7.0.42, 2.7.0.46).
+
+    **No verdict is made here.** ``judged`` is ``lib.backup_policy``'s answer per server, the one the server page, the
+    fleet page, the SLA and Telegram print; ``proofs`` is ``db.restore_drill``'s, the SLA's. Until then this page judged
+    dbabrain's own entries by a rule of its own: *complete* over twelve databases of a server whose other eight nobody
+    backs up. A database is listed when the server reports it **or** the catalog holds a backup of it.
+
+    ``records``: the register's switched-on servers by lower-case ``server_id``. A server of the catalog that is not one
+    of them is ``current: False`` - retired, or gone. A PostgreSQL cluster is one unit in the catalog and whatever the
+    collector calls it on the server: one row.
+    """
+    from dbabrain.lib import backup_policy
+    from dbabrain.lib.catalog_backups import WHOLE_CLUSTER
+
+    held = _held(rows)
+    proof_of = {(one["server_id"].lower(), one["database_name"].lower()): one for one in proofs}
+    evaluations = {server.lower(): (server, result) for server, result in judged.items()}
+    names = {item["server_id"].lower(): item["server_id"] for item in held.values()}
+    names.update({key: server for key, (server, _result) in evaluations.items()})
     out = []
-    lowered = {(server.lower(), database.lower()): model for (server, database), model in recovery_models.items()}
-    for item in grouped.values():
-        model = lowered.get((item["server_id"].lower(), item["database_name"].lower()), "")
-        item["recovery_model"] = model
-        # Backed up by an export (exp / expdp, 2.88.28): a dump is the whole database at one moment and
-        # nothing replays after it - an 8i in NOARCHIVELOG has no log to back up. Asking for one read as a
-        # failing backup (the operator, 2026-12-08).
-        exported = bool(item["types"] & EXPORT_FILE_TYPES) and "log" not in item["levels"]
-        item["backed_up_by"] = "export" if exported else ""
-        missing = []
-        if "full" not in item["levels"]:
-            missing.append("a full backup")
-        if "log" not in item["levels"] and model.upper() != "SIMPLE" and not exported:
-            missing.append("log / WAL backups")
-        if not item["offloaded"]:
-            missing.append("a copy off the host")
-        if not item["last_restored"]:
-            missing.append("a restore drill")
-        out.append({**item, "levels": sorted(item["levels"]), "types": sorted(item["types"]), "missing": missing,
-                    "status": coverage_status(missing)})
-    return sorted(out, key=lambda r: (COVERAGE_ORDER.index(r["status"]), r["server_id"], r["database_name"]))
+    for key, server in sorted(names.items()):
+        result = evaluations.get(key, (server, None))[1]
+        reported = {str(one["database"]).lower(): one for one in (result or {}).get("databases") or []}
+        of_server = {database: item for (owner, database), item in held.items() if owner == key}
+        units: dict[str, tuple[dict | None, dict | None]] = {}
+        if WHOLE_CLUSTER in of_server and reported:
+            worst = min(reported.values(), key=lambda one: BACKUP_ORDER.index(_status(one)))
+            units[WHOLE_CLUSTER] = (worst, of_server.pop(WHOLE_CLUSTER))
+            reported = {}
+        for database in {*reported, *of_server}:
+            units[database] = (reported.get(database), of_server.get(database))
+        databases = []
+        for database, (record, item) in units.items():
+            databases.append({
+                "database_name": (item or {}).get("database_name") if database == WHOLE_CLUSTER else
+                (record or {}).get("database") or (item or {}).get("database_name"),
+                "recovery_model": (record or {}).get("recovery_model") or "",
+                "status": _status(record), "reason": (record or {}).get("reason") or "",
+                "asked": record is not None and record["status"] != backup_policy.NOT_REQUIRED, "record": record,
+                "by": backup_policy.taken_by(record) if record is not None else backup_policy.BY_DBABRAIN,
+                "export": any(slot.get("taken_as") == "export" for slot in ((record or {}).get("types") or {}).values()),
+                "own": (record or {}).get("types") or {}, "held": item,
+                "proof": proof_of.get((key, database)),
+            })
+        databases.sort(key=lambda one: (BACKUP_ORDER.index(one["status"]), _proof_rank(one),
+                                        str(one["database_name"]).lower()))
+        record = records.get(key)
+        out.append({
+            "server_id": server, "current": record is not None, "judged": result is not None,
+            "engine": next((item["engine"] for item in of_server.values() if item["engine"]), "")
+            or next((one["held"]["engine"] for one in databases if one["held"]), "") or str((record or {}).get("db_type") or ""),
+            "summary": (result or {}).get("summary") or {}, "databases": databases})
+    return out
 
 
-#: The dump types of an export (``lib.integrity``): a database backed up this way is asked for no log.
-EXPORT_FILE_TYPES = frozenset({"EXP_DUMP", "EXPDP_DUMP"})
-#: Worst first. ``undrilled``: every backup a restore needs is held, none restored yet - nothing failed,
-#: and the page must not read as if it had (the operator, 2026-12-08: *do not let it look like a backup
-#: error*). ``incomplete``: a kind of backup or its copy is missing.
-COVERAGE_ORDER = ("incomplete", "undrilled", "complete")
+def _status(record: dict | None) -> str:
+    """A judged database's status; one the server did not report, or no policy could judge, is not judged."""
+    status = str((record or {}).get("status") or NOT_JUDGED)
+    return status if status in BACKUP_ORDER else NOT_JUDGED
 
 
-def coverage_status(missing: list[str]) -> str:
-    if not missing:
-        return "complete"
-    return "undrilled" if missing == ["a restore drill"] else "incomplete"
+def _proof_rank(database: dict) -> int:
+    return PROOF_ORDER.index(database["proof"]["state"]) if database["proof"] else len(PROOF_ORDER)

@@ -27,7 +27,10 @@ SINCE = date(2026, 1, 1)
 def _row(kind: str, at: str, *, ok: bool = True, **extra) -> dict:
     """A catalog row: by default verified on the repository; ``ok=False`` is a file pruned from both."""
     held = {"offload_state": "verified"} if ok else {"offload_state": None, "on_disk": 0, "state": "pruned"}
-    return {"file_type": kind, "ended_at": at, "verdict": "ok", **held, **extra}
+    # Every chain column, as the catalog's read has them: a row without them is refused by name (2.7.0.57).
+    chain = dict.fromkeys(("chain_first", "chain_last", "chain_checkpoint", "chain_base", "chain_diff_base", "chain_timeline",
+                           "chain_sequence_first", "chain_sequence_last"))
+    return {"file_type": kind, "ended_at": at, "verdict": "ok", **chain, **held, **extra}
 
 
 def _pos(at: str) -> int:
@@ -335,9 +338,11 @@ def test_each_server_is_a_row_of_its_own_and_its_databases_wrap_inside_it():
 
 
 def test_an_instance_says_how_many_of_its_databases_have_restore_points(tmp_path):
-    """The operator, 2026-12-09: *"2 databases" should say 2 of how many*. The whole is what the instance
-    itself reported (DATABASE_CONFIG), less the ones the config exempts; a count never read is said, not guessed."""
+    """The operator, 2026-12-09: *"2 databases" should say 2 of how many*. The whole is the databases the policy asks a
+    backup of, as on every other page (2.7.0.46); a count never read is said, not guessed."""
     from dbabrain.db.backup_catalog import BackupCatalogStore
+    from dbabrain.lib import backup_policy
+    from dbabrain.reports import backup_catalog_sections
 
     catalog = BackupCatalogStore(tmp_path / "catalog.sqlite")
     catalog.initialize()
@@ -346,13 +351,23 @@ def test_an_instance_says_how_many_of_its_databases_have_restore_points(tmp_path
                                    file_type="FULL", database_name=database, file_path=f"/b/{database}_FULL.bak",
                                    verdict="ok", size_bytes=10, checksum_after_backup="0" * 64,
                                    backup_ended_at="2026-12-01T01:00:00Z")
-    collected = {("S1", name): "FULL" for name in ("master", "model", "msdb", "tempdb", "APP", "Tpro_Stag", "Old")}
-    on_instance = backup_restore_report.instance_databases(collected, exempt=("master", "model", "msdb", "tempdb"))
-    assert on_instance == {"S1": ["APP", "Old", "Tpro_Stag"]}
-    section = backup_restore_report.render_calendars(catalog, now=NOW, minutes=0, on_instance=on_instance)
-    assert "2 / 3 databases" in section
-    unread = backup_restore_report.render_calendars(catalog, now=NOW, minutes=0, on_instance=None)
-    assert "2 / ? databases" in unread and "reported no database list" in unread
+    policy = {"defaults": {"types": {"FULL": {"required": True, "warn_hours": 24, "critical_hours": 48}}},
+              "exclude_databases": ["Scratch"], "overrides": [{"database_name": "master", "types": {"FULL": {"required": False}}}]}
+    judged = {"S1": backup_policy.evaluate_backup_policy([
+        {"metric_code": "BACKUP_LAST_RESULT", "metric_item": f"{name} / {kind}", "metric_value": value, "message":
+         f"database={name}, recovery_model=SIMPLE, backup_type={kind}, backup_finish_date=NULL{taken}"}
+        for name, kind, value, taken in (("APP", "FULL", "5", ", evidence=backup_catalog"),
+                                         ("Tpro_Stag", "FULL", "5", ", evidence=backup_catalog"),
+                                         ("Old", "UNKNOWN", "-1", ""), ("master", "UNKNOWN", "-1", ""),
+                                         ("Scratch", "UNKNOWN", "-1", ""))], server_id="S1", policy=policy, now=NOW.replace(tzinfo=None))}
+
+    def section(answers):
+        instances = backup_catalog_sections.build_instances(catalog.coverage(), judged=answers, proofs=[],
+                                                            records={"s1": {"server_id": "S1"}})
+        return backup_restore_report.render_calendars(catalog, now=NOW, minutes=0, instances=instances)
+
+    assert "2 / 3 databases" in section(judged) and "Nobody backs up (1):</span> Old" in section(judged)
+    assert "2 / ? databases" in section({}) and "No backup metric is read from it" in section({})
 
 
 def test_an_oracle_day_with_only_an_expdp_full_is_its_own_colour_and_a_day_with_rman_keeps_rmans():

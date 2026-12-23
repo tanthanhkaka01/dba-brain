@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import landing_of
+from conftest import landing_of, listing_of
 from dbabrain.common.restorestep import RestoreStepError
 from dbabrain.common.restorestep import sqlserver as mssql
 
@@ -96,11 +96,7 @@ def test_the_restore_from_the_repository_asks_for_it(monkeypatch):
 
     full = {"path": "/stage/APP/FULL/APP_FULL_1.bak", "first_lsn": 900, "last_lsn": 1000, "checkpoint_lsn": 950}
 
-    def listed(request):
-        files = [full] if request["kinds"][0] == "full" else []
-        return {"files": files, "newest_finished_at": "2026-11-01 01:00:00" if files else None}
-
-    monkeypatch.setattr(restore_by_id, "_list_backup_files", listed)
+    monkeypatch.setattr(restore_by_id, "_list_backup_files", listing_of({"full": [full]}, database="APP"))
     monkeypatch.setattr(restore_by_id, "_visible_dir", lambda job: "/stage")
     monkeypatch.setattr(restore_by_id, "_sqlserver_port", lambda job, data_dir=None: 1433)
     job = SimpleNamespace(checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="APP_TO_LAB", env={"MSSQL_USER": "dba"}, landing=landing_of("APP"),

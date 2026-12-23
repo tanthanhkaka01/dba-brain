@@ -23,13 +23,15 @@ from pathlib import Path
 
 import pytest
 
+from dbabrain.lib import chain_coordinates
 from dbabrain.reports import backup_catalog_sections as S
 
 
 def _row(file_id: int, kind: str, at: str, *, engine: str = "sqlserver", name: str | None = None, **chain) -> dict:
     """A catalog row as ``chain_rows`` answers it, verified on the repository; ``chain`` its coordinates by
     short name - first, last, checkpoint, diff_base, timeline."""
-    return {"file_id": file_id, "server_id": "S1", "database_name": "SALES", "engine": engine, "file_type": kind,
+    return {**dict.fromkeys(chain_coordinates.COLUMNS), "file_id": file_id,
+            "server_id": "S1", "database_name": "SALES", "engine": engine, "file_type": kind,
             "file_name": name or f"SALES_{kind}_{file_id}", "ended_at": at, "verdict": "ok", "state": "present",
             "on_disk": 1, "source_deleted_at": None, "pruned_by": None, "offload_state": "verified",
             "offload_server_id": "REPO", "offload_verified_at": at,
@@ -38,7 +40,7 @@ def _row(file_id: int, kind: str, at: str, *, engine: str = "sqlserver", name: s
 
 def _bare(row: dict) -> dict:
     """The row as catalogued with no coordinates - before 2.1.0, or a run cut before it read them."""
-    return {key: value for key, value in row.items() if not key.startswith("chain_")}
+    return {**row, **dict.fromkeys(chain_coordinates.COLUMNS)}
 
 
 A = _row(1, "FULL", "2026-12-04T01:00:00Z", first=1000, last=1100, checkpoint=1050)

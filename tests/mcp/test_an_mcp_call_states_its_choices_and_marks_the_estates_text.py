@@ -25,8 +25,9 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import run_locally_as_an_admin, whole
+from run_sql_answer import run_sql_stdout
 
-from dbabrain.lib import mcp_calls
+from dbabrain.lib import mcp_calls, mcp_schema
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib import shared_objects
 from dbabrain.mcp import server as S
@@ -67,7 +68,8 @@ def ran(monkeypatch):
     calls = []
     monkeypatch.setattr(S, "_log", lambda node, **row: None)
     monkeypatch.setattr(S.common_cli, "spawn", lambda command, request, **_k: (calls.append((command, request)) or (
-        SimpleNamespace(stdout=json.dumps({"success": True, "operation": command, "data": {"rows": [["x"]]}}),
+        SimpleNamespace(stdout=run_sql_stdout(request) if command == "run-sql" else
+                        json.dumps({"success": True, "operation": command, "data": {"rows": [["x"]]}}),
                         stderr="", returncode=0), "")))
     return calls
 
@@ -78,18 +80,14 @@ def _call(node, tool, request):
 
 def _schemas(node):
     """Every offered operation's own request schema: (tool, value, schema)."""
-    from dbabrain.lib.data_sources import request_fill
-
-    entries = node.commands()
     for tool in S.tool_list(node):
         spec = node.settings.tools[tool["name"]]
         if spec.kind != "command":
             continue
         for value in tool["operations"]:
-            operation = spec.operations[value]
-            command = "run-sql" if operation.command == M.SQL_WRITE_TOOL else operation.command
-            yield tool["name"], value, M.operation_schema(operation, entries.get(command, {}),
-                                                          fills=request_fill.FILLS.get(command, ()))
+            # Each operation's own model (2.7.0.38), as offered_tools has it.
+            yield tool["name"], value, mcp_schema.request_model(tool["name"], (value,), tools=node.settings.tools,
+                                                                choosing=False).model_json_schema()
 
 
 # --------------------------------------------------------------------------- I1: the estate's text is marked
@@ -162,7 +160,8 @@ def test_a_delete_without_dry_run_is_refused_before_it_runs(data_dir, ran):
                    {"operation": "stray-file", "path": "/srv/x.bak", "must_be_under": "/srv", "timeout_seconds": 60})
 
     assert answer["success"] is False and ran == []
-    assert "dry_run" in answer["error"] and "no default" in answer["error"]
+    # Its own entry requires it (2.7.0.27: `requires`), where the command line has a default.
+    assert "dry_run" in answer["error"] and "required" in answer["error"]
 
 
 def test_a_delete_that_states_dry_run_runs(data_dir, ran):
@@ -183,10 +182,12 @@ def test_run_select_refuses_commit_by_name_and_does_not_offer_it(data_dir, ran, 
     assert field not in schemas["run-select"]["properties"] and field in schemas["run-sql-write"]["properties"]
 
 
-def test_run_select_with_commit_false_runs(data_dir, ran):
-    _call(_node(data_dir), "run-select", {"server_id": "LAB-ON", "sql_text": "SELECT 1", "commit": False})
+def test_run_select_refuses_commit_stated_false_too(data_dir, ran):
+    """Until 2.7.0.25 a commit stated false was dropped (ORD 526). run-select's model declares no commit, so any is a
+    field it does not take, refused by name (the operator, 2026-12-21: a clear model in and out)."""
+    answer = _call(_node(data_dir), "run-select", {"server_id": "LAB-ON", "sql_text": "SELECT 1", "commit": False})
 
-    assert [command for command, _request in ran] == ["run-sql"]
+    assert answer["success"] is False and "commit" in answer["error"] and ran == []
 
 
 def test_the_guide_offers_no_place_to_write_it(data_dir):

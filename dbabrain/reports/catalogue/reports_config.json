@@ -3,13 +3,15 @@
   "notes": [
     "'inventory_exclude_ip_prefixes' lists server ip prefixes the inventory pages leave out. It was a constant in dbabrain/lib/inventory_render.py until 2026-08-21, which meant the rendering library itself decided which of this estate's machines nobody gets to see. Empty means show everything.",
     "'restart_notice_hours' is how long a host or instance restart stays news (HOST_RESTART, INSTANCE_RESTART): every report page leads with a red block naming the restarts in it, and a restart's Telegram message counts the server's restarts in it. 0 or absent is no block. The operator, 2026-12-11: by a period, 24 hours or so.",
-    "'backup_exempt_databases' names, by engine, the databases no backup is asked of: the restore page lists every database an instance reports (DATABASE_CONFIG) that has no backup in the catalog, less these. SQL Server's tempdb cannot be backed up; master, model and msdb can and normally are - list them here only when the estate decides they are not. Edit this list, never the code (2026-12-10)."
+    "'restart_notice_quiet_environments' are the values of an instance's environment whose restarts are no red block when each was clean and asked for: such a server is one folded line under it (2.7.0.53). Its Telegram message is as it was. Absent or empty: every restart is in the block."
   ],
   "inventory_exclude_ip_prefixes": [],
   "restart_notice_hours": 24,
-  "backup_exempt_databases": {
-    "sqlserver": ["tempdb"]
-  },
+  "restart_notice_quiet_environments": [
+    "dev",
+    "test",
+    "lab"
+  ],
   "reports": [
     {
       "report_code": "rp_metric_daily_logging",
@@ -122,7 +124,7 @@
     ],
     "graded_window": "hour",
     "judged_metrics": [
-      { "code": "PERFORMANCE_IO_LATENCY", "how": "counter", "warning": 20, "critical": 50, "min_ios": 20,
+      { "code": "PERFORMANCE_IO_LATENCY", "how": "counter", "min_ios": 20,
         "why": "The collector's figure is the average since the engine started; the page differences the counters." },
       { "code": "PAGE_LIFE_EXPECTANCY", "how": "gauge", "warning": 2000, "critical": 300, "lowest_is_worst": true,
         "why": "One reading of a gauge that swings by a factor of three; the page grades its average." },
@@ -143,6 +145,7 @@
     "restore_calendar": { "weeks": 53, "least_days": 30 },
     "cost_threshold_for_parallelism": { "finding_at": 5, "advised_from": 30, "advised_to": 50 },
     "score": { "critical": 20, "critical_most": 60, "warning": 5, "warning_most": 30, "stale_most": 40 },
+    "standing_debt": { "metrics": [], "verdict_at_most": "WARNING" },
     "meters": {
       "query_store_storage": { "warning": 75, "critical": 90 },
       "tablespace_used": { "warning": 85, "critical": 95 },
@@ -334,7 +337,7 @@
             "note": "Latency above ~20 ms per read means storage, not SQL, is the bottleneck. Read per backend type, object and context between the last two stored reads of pg_stat_io (POSTGRES_IO_READ_LATENCY_INTERVAL); the average since the counters started is not shown here."
           },
           "sqlserver": {
-            "threshold": "log writes WARN ≥ 20 ms · CRITICAL ≥ 50 ms, data reads ≥ 50 / 200 ms, in a 10 s sample (PERFORMANCE_IO_LATENCY_INTERVAL); data file reads WARN ≥ 20 · CRITICAL ≥ 50 ms, held 2 intervals, from 100 reads (SQLSERVER_DATA_FILE_READ_LATENCY_INTERVAL)",
+            "threshold": "log writes WARN ≥ 20 ms · CRITICAL ≥ 50 ms, data reads ≥ 50 / 200 ms, in a 10 s sample, CRITICAL when two samples in a row reach it (PERFORMANCE_IO_LATENCY_INTERVAL); data file reads WARN ≥ 20 · CRITICAL ≥ 50 ms, held 2 intervals, from 100 reads (SQLSERVER_DATA_FILE_READ_LATENCY_INTERVAL)",
             "note": "Latency above ~20 ms per I/O means storage, not SQL, is the bottleneck. Read from a 10-second sample of the file stats and from the data files' reads between two stored readings; the average since the engine started is not shown here."
           },
           "oracle": {
@@ -441,6 +444,11 @@
       }
     },
     "fleet_cards": {
+      "standing_debt": {
+        "title": "Standing debt - {items} item(s) on {servers} server(s)",
+        "body": "Findings of the metrics page_rules.standing_debt names in data/reports_config.json: true, and not today's work. {detail}.",
+        "action": "Plan them: a patch window, a CHECKDB schedule. A metric is taken off the list there, and then holds a server's verdict again."
+      },
       "metric_problem": {
         "title": "{label} — {items} item(s) on {servers} server(s)",
         "body": "{detail}. Metric: {code}."
@@ -480,10 +488,10 @@
         "body": "A service the host is monitored for is stopped or missing: {servers}. On an application host this is the workload itself being down.",
         "action": "{metric_action} If the name is wrong, fix OS_SERVICE_NAMES for that target."
       },
-      "log_rpo_violated": {
-        "title": "Transaction-log RPO violated on {count} server(s)",
-        "body": "The newest LOG backup is past the RPO these databases are held to: {servers}. Point-in-time recovery is unavailable for the period since that backup. Whether the log *chain* is intact is a separate question: it needs backup LSN and recovery-fork evidence, which is not collected.",
-        "action": "Check the LOG backup job, its destination and its credentials, and confirm no database silently switched to SIMPLE. Verify LSN continuity before deciding a fresh FULL is required — taking one when the chain was intact discards a working restore path."
+      "backup_policy_violated": {
+        "title": "Backup policy violated on {count} server(s)",
+        "body": "Databases outside data/backup_policy.json, by server: {servers}. The Backups page names every one, with who backs it up and whether a restore of it is proven.",
+        "action": "A database nobody backs up: add it to a backup entry, or say in data/backup_policy.json that no backup is asked of it, with a note. A late log: check the log backup job, its destination and its credentials, and that the database did not switch to SIMPLE. Verify LSN continuity before deciding a fresh FULL is required — taking one when the chain was intact discards a working restore path."
       },
       "backup_not_graded": {
         "title": "Backup compliance is not being graded on {count} server(s)",
@@ -503,7 +511,7 @@
       "no_log_requirement": {
         "title": "{count} server(s) have no LOG backup requirement",
         "body": "Policy requires no transaction-log backup on: {servers}. Worst-case data loss is a whole FULL cycle.",
-        "action": "Confirm the recovery model is deliberately SIMPLE. If it is not, move the databases to FULL recovery and schedule log backups."
+        "action": "Read each reason. A SIMPLE recovery model is confirmed, or the databases moved to FULL and their log backed up; an override of data/backup_policy.json is somebody's decision, and its note says whose."
       },
       "failed_logins": {
         "title": "Failed logins on {count} server(s)",

@@ -36,7 +36,7 @@ def _row(kind: str, at: str, *, ok: bool = True, name: str = "", **chain) -> dic
     """A catalog row, verified on the repository unless ``ok=False`` (pruned from both); ``chain`` its
     coordinates by short name - first, last, checkpoint, diff_base, timeline."""
     held = {"offload_state": "verified"} if ok else {"offload_state": None, "on_disk": 0, "state": "pruned"}
-    return {"file_type": kind, "ended_at": at, "verdict": "ok", "file_name": name, **held,
+    return {**dict.fromkeys(coords.COLUMNS), "file_type": kind, "ended_at": at, "verdict": "ok", "file_name": name, **held,
             **{f"chain_{key}": str(value) for key, value in chain.items()}}
 
 
@@ -77,7 +77,7 @@ def test_the_operators_log_applies_after_every_full_whose_last_lsn_it_holds():
 def test_the_same_rows_without_lsns_are_never_read_by_order():
     """UC-081-TC25: by order L was C's chain and C's day was covered - a chain the catalog cannot prove. Read by the
     numbers only, each full reaches its own moment and says it carries none; the log is placed nowhere."""
-    plain = [{k: v for k, v in row.items() if not k.startswith("chain_")} for row in _abcl()]
+    plain = [{**row, **dict.fromkeys(coords.COLUMNS)} for row in _abcl()]
     days = _days(plain)
     for day in ("2026-11-26", "2026-12-01", "2026-12-02"):
         tip = days[date.fromisoformat(day)]["tip"]
@@ -120,7 +120,7 @@ def test_a_diff_restores_only_onto_the_full_its_base_lsn_names():
             _row("DIFF", "2026-12-02T01:00:00Z", first=1, last=C["last"], checkpoint=C["checkpoint"],
                  diff_base=A["checkpoint"])]
     assert _day(rows, "2026-12-02")["level"] == 1, "valid: its full is A, not the pruned B before it"
-    plain = [{k: v for k, v in row.items() if not k.startswith("chain_")} for row in rows]
+    plain = [{**row, **dict.fromkeys(coords.COLUMNS)} for row in rows]
     day = _day(plain, "2026-12-02")
     assert day["level"] == 0, "never the newest full before it by time"
     assert "not usable - diff 01:00: it carries no base LSN in the catalog" in day["tip"]

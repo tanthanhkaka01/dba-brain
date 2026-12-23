@@ -19,7 +19,8 @@ key's and an invite's lifetimes, the local user - is the node's ``mcp_tools.json
 What is held, each a threat of the plan's section 1.2:
 
 * the set's declared model, strict (``lib.models``: an undeclared key, a wrong type, a missing field - T15);
-* ``security_level`` ``account``; ``signed`` is phase b's and refused until it is built;
+* ``security_level`` one this build runs; ``unsigned_tools`` naming only tools of the catalogue - a typo there would
+  leave a tool signed that its admin believed open, or the other way round after a rename (2.7.0.31);
 * one user per ``user_id`` and one per email after one normalisation, strip and lower-case (T01, T02);
 * a level from 0 to the tool-level table's ``admin_level`` - the file has no admin line of its own (T18);
 * every tool of a grant a tool (or ``tool:operation``) of the tool-level table, every server a record of the
@@ -41,6 +42,7 @@ only in the operator's store.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -56,8 +58,11 @@ SELECTOR_OBJECT = "mcp_server_selector"
 INSTANCE_OBJECT = "db_instance"
 #: The selector field that names records one by one - the only way to reach the node's own record and its host.
 BY_ID = "server_id"
-#: ``security_level`` values this build runs. ``signed`` is declared, and refused until phase b builds it.
-BUILT_SECURITY_LEVELS = ("account",)
+#: ``security_level`` where a relayed call that changes something runs only signed by its person's own key (2.7.0.31,
+#: ``lib.signed_intent``); at ``account`` the signed-in email and the user's rights decide alone.
+SIGNED = "signed"
+#: ``security_level`` values this build runs - one the reference declares and no build runs yet is refused by name.
+BUILT_SECURITY_LEVELS = ("account", SIGNED)
 #: How the refusals name what was read.
 THE_SET = "this node's MCP users"
 
@@ -146,10 +151,31 @@ class RelaySettings:
     certificate_warn_days: int
     #: 2.3: how far this machine's clock may be from dbabrain.dev's when a frame's pass is read (``lib.frame_pass``).
     pass_clock_slack_seconds: int
+    #: 2.7.0.31: the tools marked as changing something that need no signature at ``signed``, and how far off a signed
+    #: call's deadline may be. No default here: a settings object made without them would answer who must sign by guess.
+    unsigned_tools: tuple[str, ...]
+    signed_call_seconds: int
+    #: 2.7.0.84: the notify level whose Telegram chat hears every change of the users and the registration. No default
+    #: here: a chat guessed is a change said where nobody looks for it.
+    notice_level: str
     #: 2.90.07 (ORD 568): the hosts a tunnel key's sign-in may have sent its code to (``redirect_host`` of the pass),
     #: lower case, and whether a pass naming none is refused.
     redirect_hosts: tuple[str, ...] = ("claude.ai", "claude.com")
     redirect_host_required: bool = True
+    #: 2.7.0.62 (ORD 577): the only accounts this node answers, whatever their level here; None - no such list. An
+    #: empty list is a list: nobody.
+    accepted_accounts: tuple[str, ...] | None = None
+    #: 2.7.0.67 (ORD 572, P-03): the id of the one dbabrain.dev signing key this node may be linked by; None - whichever
+    #: signed its link.
+    service_skid: str | None = None
+    #: 2.7.0.68: what ``tools/list`` shows a user of this node: ``callable`` - the tools they may call somewhere; ``all`` -
+    #: every tool the node offers. It shows; what they may run is decided at each call, the same either way.
+    tools_listed: str = "callable"
+
+    def accepts(self, account: Any) -> bool:
+        if self.accepted_accounts is None:
+            return True
+        return str(account or "").strip().lower() in self.accepted_accounts
 
 
 @dataclass(frozen=True)
@@ -212,7 +238,7 @@ def records_and_node(inventory_document: Any) -> tuple[dict[str, dict[str, Any]]
 
 def parse_relay_settings(document: Any, *, source: str = M.FILE_NAME) -> RelaySettings:
     """The relay's fields of the node's ``mcp_tools.json`` (the whole document, held to its declared model): every
-    one stated - their values live in that file - and ``signed`` refused until phase b builds it."""
+    one stated - their values live in that file."""
     from dbabrain.lib import model_rules
 
     try:
@@ -220,14 +246,57 @@ def parse_relay_settings(document: Any, *, source: str = M.FILE_NAME) -> RelaySe
     except model_rules.DeclarationError as exc:
         raise McpUsersError(str(exc)) from None
     if model.security_level not in BUILT_SECURITY_LEVELS:
-        raise McpUsersError(f"{source}: security_level {model.security_level!r} is built in phase b - until then "
+        raise McpUsersError(f"{source}: security_level {model.security_level!r} is not one this build runs - "
                             f"{' or '.join(BUILT_SECURITY_LEVELS)}.")
     return RelaySettings(security_level=model.security_level, tunnel_key_seconds=model.tunnel_key_seconds,
                          invite_seconds=model.invite_seconds, local_user_id=model.local_user_id,
                          certificate_warn_days=model.certificate_warn_days,
                          pass_clock_slack_seconds=model.pass_clock_slack_seconds,
+                         unsigned_tools=_unsigned_tools(model.unsigned_tools, source),
+                         signed_call_seconds=model.signed_call_seconds,
+                         notice_level=model.notice_level.strip().lower(),
                          redirect_hosts=_redirect_hosts(model.redirect_hosts, source),
-                         redirect_host_required=model.redirect_host_required)
+                         redirect_host_required=model.redirect_host_required,
+                         accepted_accounts=_accepted_accounts(model.accepted_accounts, source),
+                         service_skid=_service_skid(model.service_skid, source),
+                         tools_listed=model.tools_listed)
+
+
+def _service_skid(stated: Any, source: str) -> str | None:
+    """``service_skid`` as a key's id is written: 16 hexadecimal characters (``lib.dbabrain_key.skid_of``)."""
+    if stated is None:
+        return None
+    if not re.fullmatch(r"[0-9a-f]{16}", stated):
+        raise McpUsersError(f"{source}: service_skid is {stated!r} - the id of a dbabrain.dev signing key is 16 characters 0-9 a-f, "
+                            "or null for whichever signed this node's link.")
+    return stated
+
+
+def _accepted_accounts(stated: Any, source: str) -> tuple[str, ...] | None:
+    """``accepted_accounts`` as emails, each once - a wildcard or a domain is refused: the list names people."""
+    if stated is None:
+        return None
+    accounts = []
+    for item in stated:
+        try:
+            account = normalise_account(item)
+        except McpUsersError as exc:
+            raise McpUsersError(f"{source}: accepted_accounts names {item!r}, which is no email ({exc})") from None
+        if account in accounts:
+            raise McpUsersError(f"{source}: accepted_accounts names {account} twice")
+        accounts.append(account)
+    return tuple(accounts)
+
+
+def _unsigned_tools(names: Any, source: str) -> tuple[str, ...]:
+    """``unsigned_tools``, each a tool of the catalogue by its own name, once."""
+    strangers = [name for name in names if name not in M.TOOLS]
+    if strangers:
+        raise McpUsersError(f"{source}: unsigned_tools names {', '.join(map(repr, strangers))} - no tool of this node's "
+                            "catalogue (`dbabrain mcp tools` lists them).")
+    if len(set(names)) != len(names):
+        raise McpUsersError(f"{source}: unsigned_tools names one tool twice.")
+    return tuple(names)
 
 
 def _redirect_hosts(hosts: Any, source: str) -> tuple[str, ...]:

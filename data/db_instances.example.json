@@ -7,7 +7,7 @@
     "'default_credential_name' names an entry in users.json. Passwords are never here.",
     "'cmd_access' is how OS-level metrics reach the machine: ssh or winrm, with a credential_name from users.json remote_credentials. method 'local' means 'run inside this process's own machine' and is refused when 'host' names a remote address - it would silently report the local CPU under a remote machine's name.",
     "'metrics.enabled' turns collection off for one instance. 'metrics.disabled_collector_types' drops a whole collector (for example 'cmd' on a container that has no shell worth reaching). 'metrics.metric_overrides' re-grades one metric's severity for this instance only, optionally per metric item.",
-    "'report_policy.disabled_metric_codes' keeps a metric out of the reports without stopping its collection - the rows stay in the store, they just do not become findings.",
+    "'report_policy.disabled_metric_codes' keeps the metrics it names out of the alerts without stopping their collection - the rows stay in the store, on the pages and in the SLA, they just do not become warning / critical messages. [\"*\"] names every metric of the instance, one added to the catalogue later included, and must be the only element.",
     "A broken entry costs one target, not the estate: an unparseable cmd_access is recorded against that target instead of aborting the scan."
   ],
 
@@ -96,7 +96,6 @@
       },
       "metrics": {"enabled": true, "disabled_collector_types": [], "metric_overrides": {}},
       "reports": {"enabled": true},
-      "alerts": {"enabled": true},
       "note": "PostgreSQL takes a real database name in 'database' - unlike SQL Server, whose connection database is always master."
     },
     {
@@ -131,8 +130,8 @@
       },
       "metrics": {"enabled": true, "disabled_collector_types": ["cmd"], "metric_overrides": {}},
       "reports": {"enabled": true},
-      "alerts": {"enabled": false},
-      "note": "Alerts are off while this instance is onboarded: findings reach the reports for a few days first, so nobody is paged by what turns out to be this instance's normal shape. Oracle connects by service, so there is no 'database' key here."
+      "report_policy": {"disabled_metric_codes": ["*"]},
+      "note": "Alerts are off while this instance is onboarded (report_policy.disabled_metric_codes [\"*\"]: every metric): it is collected, on the pages and graded by the SLA for a few days first, so nobody is paged by what turns out to be this instance's normal shape. Oracle connects by service, so there is no 'database' key here."
     },
     {
       "sort_order": 4,

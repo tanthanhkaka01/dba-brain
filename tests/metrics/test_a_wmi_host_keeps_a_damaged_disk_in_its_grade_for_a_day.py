@@ -141,3 +141,26 @@ def test_a_capped_lasting_read_says_how_far_back_it_goes(tmp_path):
     message = _events(tmp_path, events, OS_EVENTLOG_MAX_EVENTS="2")["signal:storage"]["message"]
 
     assert re.search(r"\(at least: the newest 2 read, back to \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\) in the last", message)
+
+
+# A program that is no service can crash all day unseen (2.7.0.35). Windows 2003 writes five insertion strings - the
+# program, its version, the module, its version, the fault's address - and later Windows nine or more, code at 6.
+def test_ten_crashes_of_a_program_are_critical_and_named_in_both_layouts_windows_writes(tmp_path):
+    old = (0, "Application Error", 1000, 1, "Faulting application", "app.exe|1.0|ntdll.dll|5.2|0001888f")
+    new = (0, "Application Error", 1000, 1, "Faulting application",
+           "new.exe|1.0|69e94f6e|ucrtbase.dll|10.0|eb78ec60|c0000409|7caee|240c")
+    rows = _events(tmp_path, [old] * 9 + [new])
+
+    assert (rows["signal:app_crash"]["metric_value"], rows["signal:app_crash"]["status"]) == ("10", "CRITICAL")
+    assert ("crashed=app.exe in ntdll.dll at 0001888f x9; new.exe in ucrtbase.dll c0000409 x1, newest="
+            in rows["signal:app_crash"]["message"])
+    assert rows["signal:service_crash"]["status"] == "OK"
+
+
+def test_one_crash_is_a_warning_and_one_older_than_the_hour_is_not_told(tmp_path):
+    crash = ("Application Error", 1000, 1, "Faulting application", "app.exe|1.0|ntdll.dll|5.2|0001888f")
+
+    one = _events(tmp_path, [(0, *crash)])["signal:app_crash"]
+    assert (one["metric_value"], one["status"]) == ("1", "WARNING")
+    old = _events(tmp_path, [(7200, *crash)])["signal:app_crash"]
+    assert (old["metric_value"], old["status"]) == ("0", "OK") and "Application log" in old["message"]

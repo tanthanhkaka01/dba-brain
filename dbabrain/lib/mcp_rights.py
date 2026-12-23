@@ -7,7 +7,7 @@ list, 10 to read an instance, 50 for the store, files, SQL and the emergency act
 level is refused here by name, so it cannot ship as "no level, so anyone".
 
 Levels are keyed by the **by-object** tools (``lib.mcp_tools.TOOLS``), the tools an operation lives in. A call made
-through another name - a grouped tool, a former name - is read through the by-object tool that holds the operation it
+through another name - a former name - is read through the by-object tool that holds the operation it
 runs, so a level is never escaped by calling the same thing under another name (threat T05 of the plan).
 
 A node may state its own ``data/mcp_tool_levels.json``: it may raise a level, never lower one below the shipped value
@@ -39,8 +39,8 @@ class ToolLevels:
     levels: dict[tuple[str, str], int]
 
     def level(self, tool: str, operation: str, *, tools: dict[str, M.Tool] | None = None) -> int:
-        """The level of one operation of ``tool``. A tool of another catalogue (the grouped one) is read through the
-        by-object tool that holds the same operation; one with no home there is refused, never given a level."""
+        """The level of one operation of ``tool``. A tool by another name (a former one; the grouped
+        set is gone since 2.7.0.27) is read through the by-object tool that holds the same operation; one with no home there is refused, never given a level."""
         if (tool, operation) in self.levels:
             return self.levels[(tool, operation)]
         spec = (tools or {}).get(tool)

@@ -6,7 +6,7 @@ import sys
 import time
 from typing import Any
 
-from dbabrain.lib import response
+from dbabrain.lib import response, standing_form
 
 USAGE = """\
 Usage: python -m dbabrain.common.cli metric-batch -
@@ -39,11 +39,21 @@ config - the metrics app decides what is due, builds the items and grades the an
 
 An item that fails answers with "error"; the batch still succeeds. Only a request that cannot be
 read at all fails the command.
+
+       python -m dbabrain.common.cli metric-batch - --standing
+
+The same command, staying (2.7.0.34): one request a line on stdin, each answered with the same
+response on one line of stdout, followed by a line about the process itself
+({"standing": {"pid", "served", "retire", "detail"}} - its first line is one too, when it is
+ready). It ends when stdin ends. A collect pass keeps a few of these and hands them its batches
+one after another (dbabrain.transport.standing); by hand, the form above is the one to use.
 """
+
+OPERATION = "metric-batch"
 
 
 def run(argv: list[str], *, read_request: Any) -> int:
-    operation = "metric-batch"
+    operation = OPERATION
     if argv and argv[0] in {"-h", "--help"}:
         print(USAGE)
         return 0
@@ -52,24 +62,37 @@ def run(argv: list[str], *, read_request: Any) -> int:
         return response.emit(response.fail(
             operation, "the request must arrive on stdin (-): it carries a target's password and "
                        "secret values, which inline are visible on the command line"))
+    if argv[1:2] == [standing_form.FLAG]:
+        # Imported before the process says it is ready: its first request then costs what every
+        # later one does, and a batch's deadline is not spent on this process's imports.
+        from dbabrain.common import cli_standing, metric_batch  # noqa: F401
+        from dbabrain.lib import models  # noqa: F401 - what holds every request and every answer
+
+        return cli_standing.serve(operation, _answer)
     request, code = read_request("-", USAGE)
     if request is None:
         return code
+    return response.emit(_answer(request))
 
+
+def _answer(request: dict[str, Any]) -> dict[str, Any]:
+    """One batch, run, as the response both forms of the command send - printed whole by the
+    one-shot, on one line by the standing form."""
     from dbabrain.common import metric_batch
     from dbabrain.common.cli_docker_db import _stdout_is_stderr
 
+    operation = OPERATION
     started = time.monotonic()
     try:
         # A driver, the bridge or a library that prints must not land inside the JSON answer.
         with _stdout_is_stderr():
             data = metric_batch.run(request)
     except ValueError as exc:
-        return response.emit(response.fail(operation, str(exc)))
+        return response.fail(operation, str(exc))
     except Exception as exc:  # noqa: BLE001 - the caller parses an answer; a traceback is none
-        return response.emit(response.fail(operation, f"{type(exc).__name__}: {exc}"))
+        return response.fail(operation, f"{type(exc).__name__}: {exc}")
     failed = sum(1 for item in data["items"] if item.get("error"))
-    return response.emit(response.ok(
+    return response.ok(
         operation, message=f"{data['target_id']}: {len(data['items'])} item(s), {failed} failed",
         data=data, metrics={"duration_ms": int((time.monotonic() - started) * 1000),
-                            "items": len(data["items"]), "failed": failed}))
+                            "items": len(data["items"]), "failed": failed})

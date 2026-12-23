@@ -5,6 +5,9 @@
 '   OS_EVENT_SIGNAL_WINDOW_SECONDS (3600): WARNING from one event, CRITICAL from
 '   OS_EVENT_SIGNAL_CRITICAL_COUNT (10); an Error from the WHEA-Logger (none on 2003, which has no WHEA)
 '   CRITICAL at once; a service crash (7031 / 7034) whose text holds one of OS_DB_SERVICE_WORDS CRITICAL.
+' - signal:app_crash, the same grade: Application Error 1000 of the Application log, a program that ended on
+'   a fault whoever started it (the Service Control Manager tells only of a service), named with the
+'   module it faulted in and the code (Windows 2003 writes the fault's address, no code).
 ' - A damaged medium does not heal (2.5.0.2; ACME-192-0-2-53, 2026-12-18: 492 disk 7 "has a bad block"
 '   on Harddisk2 in a day, SQL Server's read of a backup on F: failing with OS error 23, and every hourly
 '   run OK because the storm was more than an hour old): a bad block (disk 7) and an NTFS structure found
@@ -21,7 +24,8 @@
 '   disk the host does not list).
 ' OS_EVENT_FIXTURE names a file of events that stands for the System log's signals in the tests, one per
 ' line: AgeSeconds (how long ago, 0 when empty), SourceName, EventCode, EventType, Message, tab-separated
-' (the PowerShell variant's fixture is JSON, which VBScript cannot parse); nothing sets it on a host.
+' (the PowerShell variant's fixture is JSON, which VBScript cannot parse), and for a crash a sixth field, its
+' insertion strings separated by "|"; nothing sets it on a host.
 Option Explicit
 On Error Resume Next
 
@@ -150,18 +154,33 @@ Function Strings(values)
     If IsArray(values) Then Strings = Join(values, " ")
 End Function
 
-' Provider (lowercase) -> ids, per class. An empty list is every id of the provider.
-Dim classNames, classes(3)
-classNames = Array("storage", "filesystem", "hardware", "service_crash")
+' "app.exe in module.dll c0000409" from an Application Error 1000's insertion strings: since Windows 2008 0 the
+' program, 3 the module, 6 the code; on 2003 0, 2 and 4 (the fault's address). No comma in it.
+Function CrashName(values)
+    CrashName = "program not named"
+    If Not IsArray(values) Then Exit Function
+    If UBound(values) >= 6 Then
+        CrashName = Excerpt(values(0) & " in " & values(3) & " " & values(6))
+    ElseIf UBound(values) >= 4 Then
+        CrashName = Excerpt(values(0) & " in " & values(2) & " at " & values(4))
+    End If
+End Function
+
+' Provider (lowercase) -> ids, per class. An empty list is every id of the provider. The last class is the
+' Application log's, the others the System log's.
+Dim classNames, classes(4)
+classNames = Array("storage", "filesystem", "hardware", "service_crash", "app_crash")
 classes(0) = Array(Array("disk", Array(7, 11, 51, 153, 157)), Array("storport", Array(129, 153)), Array("iscsiprt", Array(9, 39, 129)))
 classes(1) = Array(Array("ntfs", Array(50, 55, 98, 140)))
 classes(2) = Array(Array("whea-logger", Array()))
 classes(3) = Array(Array("service control manager", Array(7031, 7034)))
-Dim advice(3)
+classes(4) = Array(Array("application error", Array(1000)))
+Dim advice(4)
 advice(0) = "the storage path is timing out or failing - read the disk, HBA, multipath or the hypervisor datastore before SQL Server reports 833 / 823"
 advice(1) = "NTFS met corruption - plan chkdsk; OS_FILESYSTEM_HEALTH says whether the dirty bit is set"
 advice(2) = "the hardware reported an error (WHEA) - tell whoever owns the host; uncorrected ones end in a bug check"
 advice(3) = "a service terminated unexpectedly - the event names it; SQL Server's own error log says why"
+advice(4) = "a program ended on a fault - when it keeps crashing read what changed on the host just before the first one (an update; a driver; a new build)"
 ' What stays broken once logged: a subset of the classes above, read over the lasting window.
 Dim lasting(1), lastingAdvice(1)
 lasting(0) = Array(Array("disk", Array(7)))
@@ -173,7 +192,7 @@ Function ClassOf(source, code)
     Dim c, p, provider, name, ids, k
     ClassOf = -1
     provider = LCase(source)
-    For c = 0 To 3
+    For c = 0 To 4
         For Each p In classes(c)
             name = p(0): ids = p(1)
             If provider = name Or Right(provider, Len(name) + 1) = "-" & name Then
@@ -209,7 +228,9 @@ Function LastingClassOf(source, code)
 End Function
 
 Dim wmi, rows, item, signalWindow, criticalCount, dbWords, hours, maxEvents, lastingWindow
-Dim counts(3), newest(3), named(3), uncorrected, dbCrash, since, idList, query, c, k, w, status, why, key
+Dim crashed
+Set crashed = CreateObject("Scripting.Dictionary")
+Dim counts(4), newest(4), named(4), uncorrected, dbCrash, since, idList, query, c, k, w, status, why, key
 Dim kept(1), older(1), keptNewestAt(1), keptNewest(1), keptNamed(1), lastingRead, lastingOldest, signalSinceUtc, storageDisks
 Set storageDisks = CreateObject("Scripting.Dictionary")
 
@@ -308,8 +329,27 @@ Function DiskNote()
     Err.Clear
 End Function
 
+' The five programs that crashed most, "app.exe in module.dll c0000409 x19; ...": the row is read in a
+' message, not a list of a whole host.
+Function TopCrashed()
+    Dim n, key, best, bestKey
+    TopCrashed = ""
+    For n = 1 To 5
+        best = 0: bestKey = ""
+        For Each key In crashed.Keys
+            If crashed(key) > best Then
+                best = crashed(key): bestKey = key
+            End If
+        Next
+        If best = 0 Then Exit For
+        If TopCrashed <> "" Then TopCrashed = TopCrashed & "; "
+        TopCrashed = TopCrashed & bestKey & " x" & best
+        crashed.Remove bestKey
+    Next
+End Function
+
 ' One event of the signal window.
-Sub HourEvent(source, code, etype, message, strings)
+Sub HourEvent(source, code, etype, message, strings, crash)
     Dim c, key, w
     c = ClassOf(source, code)
     ' Errors and warnings only (EventType 1 / 2): Ntfs 98 is also written at Information level as
@@ -321,6 +361,7 @@ Sub HourEvent(source, code, etype, message, strings)
         key = source & "/" & code
         named(c)(key) = named(c)(key) + 1
         If c = 2 And CLng(etype) = 1 Then uncorrected = True
+        If c = 4 Then crashed(crash) = crashed(crash) + 1
         If c = 3 Then
             For Each w In dbWords
                 If Trim(w) <> "" And InStr(1, message & "", Trim(w), vbTextCompare) > 0 Then dbCrash = True
@@ -369,7 +410,7 @@ hours = Setting("OS_EVENTLOG_HOURS", "24")
 maxEvents = Setting("OS_EVENTLOG_MAX_EVENTS", "500")
 lastingWindow = Setting("OS_EVENT_LASTING_WINDOW_SECONDS", "86400")
 rows = ""
-For c = 0 To 3
+For c = 0 To 4
     counts(c) = 0: newest(c) = "": Set named(c) = CreateObject("Scripting.Dictionary")
 Next
 For c = 0 To 1
@@ -389,7 +430,7 @@ For c = 0 To 3
         Next
     Next
 Next
-Dim lastingIds, lastingSince, fixture, stream, line, f, age
+Dim lastingIds, lastingSince, fixture, stream, line, f, age, crash
 lastingIds = ""
 For c = 0 To 1
     For Each p In lasting(c)
@@ -411,17 +452,20 @@ If fixture <> "" Then
             f = Split(line, vbTab)
             age = 0
             If Trim(f(0)) <> "" Then age = CDbl(f(0))
-            If age <= signalWindow Then HourEvent f(1), f(2), f(3), f(4), ""
+            crash = ""
+            If UBound(f) >= 5 Then crash = CrashName(Split(f(5), "|"))
+            If age <= signalWindow Then HourEvent f(1), f(2), f(3), f(4), "", crash
             If age <= lastingWindow Then LastingEvent f(1), f(2), f(3), f(4), "", ToCim(DateAdd("s", -age, hostNow), hostOffset)
         End If
     Loop
     stream.Close
 Else
     queries = Array("SELECT SourceName, EventCode, EventType, Message, InsertionStrings FROM Win32_NTLogEvent WHERE Logfile = 'System' AND TimeGenerated >= '" & since & "' AND (" & idList & ")", _
-                    "SELECT SourceName, EventCode, EventType, Message, InsertionStrings FROM Win32_NTLogEvent WHERE Logfile = 'System' AND TimeGenerated >= '" & since & "' AND SourceName = 'Microsoft-Windows-WHEA-Logger'")
+                    "SELECT SourceName, EventCode, EventType, Message, InsertionStrings FROM Win32_NTLogEvent WHERE Logfile = 'System' AND TimeGenerated >= '" & since & "' AND SourceName = 'Microsoft-Windows-WHEA-Logger'", _
+                    "SELECT SourceName, EventCode, EventType, Message, InsertionStrings FROM Win32_NTLogEvent WHERE Logfile = 'Application' AND TimeGenerated >= '" & since & "' AND SourceName = 'Application Error' AND EventCode = 1000")
     For Each q In queries
         For Each item In wmi.ExecQuery(q, , 48)
-            HourEvent item.SourceName, item.EventCode, item.EventType, item.Message, Strings(item.InsertionStrings)
+            HourEvent item.SourceName, item.EventCode, item.EventType, item.Message, Strings(item.InsertionStrings), CrashName(item.InsertionStrings)
         Next
     Next
     ' Asked by id over the day, so no other event crowds a bad block out of the newest maxEvents.
@@ -431,11 +475,13 @@ Else
     Next
 End If
 If Err.Number <> 0 Then
-    rows = AddRow(rows, Row("signal:storage", "n/a", "events", "LOGGING", "not read: the System log's signals could not be read here. Error " & Err.Number & ": " & Err.Description))
+    rows = AddRow(rows, Row("signal:storage", "n/a", "events", "LOGGING", "not read: the event logs' signals could not be read here. Error " & Err.Number & ": " & Err.Description))
     Err.Clear
 Else
-    Dim lastingNote, keptIds, floor, total, disksText
-    For c = 0 To 3
+    Dim lastingNote, keptIds, floor, total, disksText, sourceLog
+    For c = 0 To 4
+        sourceLog = "System"
+        If c = 4 Then sourceLog = "Application"
         ' Which volumes the disks these events name hold - said once, after the first excerpt the row prints.
         disksText = ""
         If c = 0 Then disksText = DiskNote()
@@ -460,7 +506,7 @@ Else
             End If
         End If
         If counts(c) = 0 And lastingNote = "" Then
-            rows = AddRow(rows, Row("signal:" & classNames(c), "0", "events", "OK", "No " & classNames(c) & " signal in the System log over the last " & signalWindow & "s."))
+            rows = AddRow(rows, Row("signal:" & classNames(c), "0", "events", "OK", "No " & classNames(c) & " signal in the " & sourceLog & " log over the last " & signalWindow & "s."))
         ElseIf counts(c) = 0 Then
             ' A lasting event inside the hour the hour's own read missed (written between the two reads)
             ' is still one: the value is never 0 on a CRITICAL row.
@@ -482,6 +528,7 @@ Else
                 If ids <> "" Then ids = ids & "; "
                 ids = ids & key & " x" & named(c)(key)
             Next
+            If c = 4 Then ids = ids & ", crashed=" & TopCrashed()
             If lastingNote <> "" Then status = "CRITICAL"
             rows = AddRow(rows, Row("signal:" & classNames(c), CStr(total), "events", status, counts(c) & _
                 " event(s) in the last " & signalWindow & "s, critical_from=" & criticalCount & ", ids=" & ids & _

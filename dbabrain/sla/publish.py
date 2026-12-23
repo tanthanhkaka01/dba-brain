@@ -13,7 +13,9 @@ import html
 from datetime import datetime, timezone
 from pathlib import Path
 
+from dbabrain.lib import sealed_tree as _sealed
 from dbabrain.lib import data_sources, engine_sections, page_banner, page_kit, page_style
+from dbabrain.lib.json_io import atomic_write_text
 from dbabrain.db import lockdown_store
 from dbabrain.sla.models import SlaPolicy, SlaPolicyResult, SlaValidationSummary, state_key
 from dbabrain.sla.storage import SlaStore
@@ -208,12 +210,22 @@ def render_html(summary: SlaValidationSummary, *, recent_runs: list[dict],
                 runtime_dir: Path | str | None = None,
                 data_dir: Path | str | None = None,
                 calendar_month_html: str | None = None,
-                tiers: Any = None) -> str:
+                tiers: Any = None,
+                inventory: list[dict] | None = None) -> str:
+    """The SLA page, read by system first (ORD 552, 2026-12-21).
+
+    ``inventory`` is ``db_instances.json``'s records (``data_sources.load_db_instances``): each
+    instance's ``system`` and ``db_type`` are read from its record. ``None`` reads none - every
+    instance is then *Not in the inventory*, which is what the page says.
+    """
     generated_at = format_display()
-    # Three levels, the way an SLO dashboard is read: the estate, each engine, each instance. The
-    # page used to have one level only - a list of SLI codes per question ("AVAILABILITY_SUCCESS_
-    # RATIO: STALE" sixteen times, no instance named) - and then every check of every server.
-    instances = _instances(summary)
+    # An SLA belongs to a service, and a service is several machines: the page reads the estate,
+    # then each system (the instance record's `system`), then each instance. Until 2026-12-21 the
+    # only grouping was the engine, which put one application cluster under three headings, and every
+    # instance with a finding was open - on this estate all 54, a page 49,512 px tall.
+    records = _records_by_server(inventory)
+    instances = _instances(summary, records)
+    groups = _system_groups(instances, records)
     history = "\n".join(_html_history_row(run) for run in recent_runs) or (
         '<tr><td colspan="6" class="muted">No stored runs.</td></tr>'
     )
@@ -253,9 +265,7 @@ def render_html(summary: SlaValidationSummary, *, recent_runs: list[dict],
         page_banner=page_banner.render(alert=lockdown_store.page_notice(), console=data_sources.console_href(),
             title="SLA / SLO compliance", snapshot_at=generated_at, here="sla.html",
             links=None if report_dir is None else page_banner.siblings_present(
-                lambda name: name == "sla.html" or (report_dir / name).exists(),
-                index_usage=page_banner.pick_index_usage(
-                    path.name for path in report_dir.glob("index-usage_*.htm*")))),
+                lambda name: name == "sla.html" or (report_dir / name).exists())),
         generated_at=html.escape(generated_at),
         status=html.escape(summary.status),
         banner_class=_PAGE_CLASS.get(banner_class, "idle"),
@@ -278,12 +288,12 @@ def render_html(summary: SlaValidationSummary, *, recent_runs: list[dict],
         headline_note=html.escape(_headline_note()),
         delta_note=html.escape(_delta_note(summary, previous_state)),
         history_note=html.escape(_history_note(recent_runs, history_limit)),
-        engine_cards=_engine_cards(instances),
-        matrix=_instance_matrix(instances, _area_columns(summary)),
-        attention=_attention_table(instances),
+        filter_bar=_filter_bar(groups, instances),
+        system_table=_system_table(groups),
+        engine_table=_engine_table(instances),
+        system_sections=_system_sections(groups),
         calendar_month_section=calendar_month_html,
         tiers_section=_tiers_section(tiers),
-        rows=_server_sections(summary, instances=instances),
         history=history,
     ))
 
@@ -322,15 +332,18 @@ def _tiers_section(tiers: Any) -> str:
             f'<td class="num-cell">{len(members)}</td>'
             f'<td class="prose">{names}</td>'
             "</tr>")
-    return ('<section><div class="sec-head"><h2>Service tiers</h2>'
-            '<span class="hint">The objectives a tiered check is graded against, from sla_policies.json. An '
+    # Folded (2026-12-21): reference, read when a tier is in question - not on the way to a finding.
+    return ('<section><details class="fold ref"><summary><h2>Service tiers</h2>'
+            f'<span class="hint">{len(defined)} tier{"s" if len(defined) != 1 else ""}, '
+            f'{len(assignments)} instance{"s" if len(assignments) != 1 else ""} assigned</span></summary>'
+            '<p class="hint">The objectives a tiered check is graded against, from sla_policies.json. An '
             'instance in no tier is measured and shown, not judged. The RPO objective is stated here; backups are '
-            'graded against backup_policy.json.</span></div>'
+            'graded against backup_policy.json.</p>'
             '<div class="tbl-scroll"><table><thead><tr><th>Tier</th><th>Name</th>'
             '<th class="num-cell">Availability</th><th class="num-cell">RPO objective</th>'
             '<th class="num-cell">RTO objective</th><th class="num-cell">Drill at least every</th>'
             '<th>Burn alerts</th><th class="num-cell">Instances</th><th>Assigned</th></tr></thead>'
-            f'<tbody>{"".join(rows)}</tbody></table></div></section>')
+            f'<tbody>{"".join(rows)}</tbody></table></div></details></section>')
 
 
 def _headline_note() -> str:
@@ -396,7 +409,8 @@ def publish_html(summary: SlaValidationSummary, *, recent_runs: list[dict], out_
                  runtime_dir: Path | str | None = None,
                  data_dir: Path | str | None = None,
                  calendar_month_html: str | None = None,
-                 tiers: Any = None) -> Path:
+                 tiers: Any = None,
+                 inventory: list[dict] | None = None) -> Path:
     """Write the stable ``sla.html`` (served at /report_dba/sla.html) plus a dated archive
     copy, refresh the ``index.html`` landing hub, and return the stable page path."""
     directory = Path(out_dir)
@@ -404,9 +418,10 @@ def publish_html(summary: SlaValidationSummary, *, recent_runs: list[dict], out_
     page = render_html(summary, recent_runs=recent_runs, previous_state=previous_state,
                        history_limit=history_limit, report_dir=directory,
                        policies=policies, store=store, runtime_dir=runtime_dir,
-                       data_dir=data_dir, calendar_month_html=calendar_month_html, tiers=tiers)
+                       data_dir=data_dir, calendar_month_html=calendar_month_html, tiers=tiers,
+                       inventory=inventory)
     stable_path = directory / "sla.html"
-    stable_path.write_text(page, encoding="utf-8")
+    atomic_write_text(stable_path, page)
     # One archive per DAY, overwritten, via the shared helper — not one per run. Stamping every
     # hourly run left 696 files and 422 MB in the serving directory over four weeks, growing
     # without bound: an archive nobody prunes eventually costs more than the history is worth.
@@ -416,21 +431,46 @@ def publish_html(summary: SlaValidationSummary, *, recent_runs: list[dict], out_
     # The archive groups by day, so the stamp has to be on the same clock as every other
     # archived report - this one was UTC while all the rest were the host's.
     archive_daily([stable_path], stamp=file_stamp())
-    publish_index(summary, out_dir=directory)
+    publish_index(summary, out_dir=directory, changed=_delta_note(summary, previous_state))
     return stable_path
 
 
-def publish_index(summary: SlaValidationSummary | None, *, out_dir: str | Path) -> Path:
-    """Write/refresh ``index.html`` — the landing hub for /report_dba/ that links to the SLA
-    page and the inventory report. Idempotent; safe to call on every publish."""
+def publish_index(summary: SlaValidationSummary | None, *, out_dir: str | Path, changed: str = "") -> Path:
+    """Write/refresh ``index.html`` — the landing hub for /report_dba/ that links to every report. ``changed``: what the SLA
+    page says moved since the run before. Idempotent; safe to call on every publish."""
     directory = Path(out_dir)
     directory.mkdir(parents=True, exist_ok=True)
     index_path = directory / "index.html"
-    index_path.write_text(render_index_html(summary, directory=directory), encoding="utf-8")
+    atomic_write_text(index_path, render_index_html(summary, directory=directory, changed=changed))
     return index_path
 
 
-def render_index_html(summary: SlaValidationSummary | None, *, directory: Path) -> str:
+#: The cards beside the SLA's and the inventory's: a page's file, its mark, its title and what it answers.
+_REPORT_CARDS = (
+    ("backup.html", "💾", "Backups", "what backs each database up, and whether that is within backup_policy.json"),
+    ("restore.html", "⏪", "Restores", "what each instance can be restored to, and the drills that prove it"),
+    ("server-metrics.html", "📈", "Server metrics", "one server at a time: its verdict, its problems, its charts"),
+    ("index-usage.html", "📇", "Index usage", "which indexes are used, disabled, fragmented or never read"),
+)
+
+
+def _state_note(directory: Path, name: str) -> str:
+    """What the published page ``name`` says of itself (``page_banner.page_state``), as its card prints it; the inventory's
+    newest dated file answers for its stable name, which the web host serves."""
+    path = directory / name
+    if not path.exists() and name == "database-inventory.html":
+        path = max(directory.glob("*_database-inventory-report.html"), default=path)
+    if not path.exists():
+        return ""
+    level, said, moment = page_banner.page_state(_sealed.read_text_opened(path))
+    if not said:
+        return ""
+    css = {"CRITICAL": "bad", "WARNING": "warn", "OK": "ok"}.get(level, "nodata")
+    badge = f'<span class="badge {css}">{html.escape(level)}</span> ' if level else ""
+    return f'{badge}{html.escape(said)}<span class="muted"> · {html.escape(moment)}</span><br>'
+
+
+def render_index_html(summary: SlaValidationSummary | None, *, directory: Path, changed: str = "") -> str:
     generated_at = format_display()
     if summary is not None:
         emoji, css = STATUS_DISPLAY.get(summary.status, ("", "nodata"))
@@ -439,6 +479,8 @@ def render_index_html(summary: SlaValidationSummary | None, *, directory: Path) 
             f'<span class="badge {css}">{emoji} {html.escape(summary.status)}</span> '
             f"· {summary.passed_count} passed / {summary.at_risk_count} at risk{burn_part} / "
             f"{summary.failed_count} failed / {summary.no_data_count} no-data"
+            # The status is red on most days; what moved is what a reader comes back for (2.7.0.54, X-2).
+            + (f"<br>{html.escape(changed)}" if changed else "")
         )
     else:
         sla_status = '<span class="muted">not evaluated yet</span>'
@@ -454,23 +496,25 @@ def render_index_html(summary: SlaValidationSummary | None, *, directory: Path) 
         # registered it reports NOT_CONFIGURED and publishes nothing, which is correct and is
         # exactly what this card has to say. The same run writes `server-metrics.html` and the
         # `index-usage_*` pages, so all three are missing together and for this one reason.
-        note=("Servers, storage, health triage · supports ?date=" if inventory_available else
+        note=(_state_note(directory, "database-inventory.html") + "servers, storage, health triage · supports ?date="
+              if inventory_available else
               "not generated yet — produced hourly by "
               "<code>reports inventory-workflow --beauty 1</code> once an instance is registered "
               "in <code>data/db_instances.json</code>"),
         disabled=not inventory_available,
     )
     sla_card = _index_card(href="sla.html", emoji="📊", title="SLA / SLO compliance", note=sla_status, disabled=False)
+    # Every report has its card and says its own state on it; until 2.7.0.54 there were two, and nothing here spoke of a backup.
+    report_cards = "\n  ".join(
+        _index_card(href=name, emoji=emoji, title=title, note=_state_note(directory, name) + html.escape(what), disabled=False)
+        for name, emoji, title, what in _REPORT_CARDS if (directory / name).exists())
     return page_kit.inline(_INDEX_TEMPLATE.format(
         banner_css=page_banner.CSS,
         page_banner=page_banner.render(alert=lockdown_store.page_notice(), console=data_sources.console_href(),
             title="Reports", snapshot_at=generated_at, here="index.html",
-            links=page_banner.siblings_present(
-                lambda name: (directory / name).exists(),
-                index_usage=page_banner.pick_index_usage(
-                    path.name for path in directory.glob("index-usage_*.htm*")))),
+            links=page_banner.siblings_present(lambda name: (directory / name).exists())),
         generated_at=html.escape(generated_at),
-        sla_card=sla_card, inventory_card=inventory_card))
+        sla_card=sla_card, inventory_card=inventory_card, report_cards=report_cards))
 
 
 def _index_card(*, href: str, emoji: str, title: str, note: str, disabled: bool) -> str:
@@ -542,24 +586,53 @@ def _engine_of(result) -> str:
 _FLEET_KEY, _FLEET_LABEL = "", "Fleet-wide (no single target)"
 
 
-def _instances(summary) -> list[dict]:
-    """One entry per instance (``server_id``): its engine, its results, its verdict and counts.
+def _records_by_server(inventory: list[dict] | None) -> dict[str, dict]:
+    """``db_instances.json``'s records by ``server_id``; ``{}`` when the page was given none."""
+    records: dict[str, dict] = {}
+    for record in inventory or ():
+        if isinstance(record, dict) and str(record.get("server_id") or "").strip():
+            records[str(record["server_id"]).strip()] = record
+    return records
+
+
+def _system_of(record: dict | None) -> str:
+    """The ``system`` a record states, or ``""`` when it states none. A label, compared and printed;
+    never inferred from the site, the environment or a host name (ORD 552)."""
+    if not record:
+        return ""
+    return str(record.get("system") or "").strip()
+
+
+def _instances(summary, records: dict[str, dict] | None = None) -> list[dict]:
+    """One entry per instance (``server_id``): its engine, its system, its results, its verdict and counts.
 
     Ordered the way every section of the page reads them: by engine, then worst instance first,
     then by name - so the SQL Server instance that is failing is the first SQL Server row in the
     matrix, the first SQL Server card line and the first SQL Server detail block.
+
+    The engine is the instance record's ``db_type`` when ``records`` holds it: a host registered
+    with ``target_id`` ``<server_id>/<host name>`` read its host name as the engine and landed
+    under *Other* (17 machines of one cluster, 2026-12-21). A server with no record keeps its
+    ``target_id``'s middle segment - the only statement of it there is.
     """
+    records = records or {}
     by_server: dict[str, list] = {}
     for result in summary.results:
         by_server.setdefault(_server_of(result), []).append(result)
     instances = []
     for server, results in by_server.items():
-        engine = next((key for key in (_engine_of(result) for result in results) if key), "")
+        record = records.get(server) if server else None
+        if record is not None:
+            engine = engine_sections.section_of(record.get("db_type"))
+        else:
+            engine = next((key for key in (_engine_of(result) for result in results) if key), "")
         if server and not engine:
             engine = "other"
         instances.append({
             "server": server,
             "engine": engine,
+            "listed": record is not None,
+            "system": _system_of(record),
             "results": results,
             "status": _worst_status(results),
             "failed": sum(1 for r in results if r.status == "FAILED"),
@@ -617,39 +690,187 @@ def _scope_line(instances: list[dict], checks: int, passed: int) -> str:
             f"engine{'s' if engines != 1 else ''} · {passed} of {checks} checks passed")
 
 
-def _engine_cards(instances: list[dict]) -> str:
-    """One card per engine: its verdict, how much of it passes, and the instances to look at."""
-    cards = []
+def _counts(members: list[dict]) -> dict:
+    """The counts of a group of instances, summed from each instance's own (``_instances``)."""
+    results = [result for entry in members for result in entry["results"]]
+    return {
+        "results": results,
+        "checks": len(results),
+        "status": _worst_status(results),
+        "passed": sum(entry["passed"] for entry in members),
+        "failed": sum(entry["failed"] for entry in members),
+        "burning": sum(entry.get("burning", 0) for entry in members),
+        "at_risk": sum(entry["at_risk"] for entry in members),
+        "no_data": sum(entry["no_data"] for entry in members),
+        "bad_now": sum(entry["bad_now"] for entry in members),
+    }
+
+
+def _passed_cell(counts: dict) -> str:
+    """``430 of 665 (65%)``: the share with the two numbers it is made of."""
+    checks = counts["checks"]
+    if not checks:
+        return '<span class="muted">no check</span>'
+    share = round(100.0 * counts["passed"] / checks)
+    return f'{counts["passed"]} of {checks} <span class="muted">({share}%)</span>'
+
+
+def _count_cell(value: int, css: str) -> str:
+    return f'<span class="{css}">{value}</span>' if value else '<span class="muted">0</span>'
+
+
+def _engine_table(instances: list[dict]) -> str:
+    """One row per engine: its verdict and its counts - the engine cards of 2026-10-02 as one table.
+
+    Kept beside the systems because the question it answers is still asked: *is PostgreSQL fine
+    while SQL Server is not*.
+    """
+    rows = []
     for _key, label, members in _engines(instances):
-        results = [result for entry in members for result in entry["results"]]
-        status = _worst_status(results)
-        passed = sum(entry["passed"] for entry in members)
-        share = round(100.0 * passed / len(results)) if results else 0
-        counts = (f'<span class="c crit">{sum(e["failed"] for e in members)} failed</span>'
-                  f'<span class="c idle">{sum(e["no_data"] for e in members)} cannot measure</span>'
-                  f'<span class="c warn">{sum(e["at_risk"] for e in members)} at risk</span>'
-                  f'<span class="c ok">{passed} passed</span>')
-        attention = [entry for entry in members if entry["status"] not in _NOT_A_FINDING]
-        if attention:
-            names = ", ".join(_instance_link(entry) for entry in attention[:8])
-            more = f" and {len(attention) - 8} more" if len(attention) > 8 else ""
-            look = f'<div class="look"><b>Look at:</b> {names}{more}</div>'
+        counts = _counts(members)
+        machines = sum(1 for entry in members if entry["server"])
+        rows.append(
+            "<tr>"
+            f"<td><b>{html.escape(label)}</b></td><td>{_badge(counts['status'])}</td>"
+            f'<td class="num-cell">{machines or "—"}</td>'
+            f'<td class="num-cell">{_passed_cell(counts)}</td>'
+            f'<td class="num-cell">{_count_cell(counts["failed"], "crit-text")}</td>'
+            f'<td class="num-cell">{_count_cell(counts["at_risk"], "warn-text")}</td>'
+            f'<td class="num-cell">{_count_cell(counts["no_data"], "idle-text")}</td>'
+            f'<td class="num-cell">{_count_cell(counts["bad_now"], "crit-text")}</td>'
+            "</tr>")
+    if not rows:
+        return '<p class="muted">No policy results.</p>'
+    return ('<div class="tbl-scroll"><table><thead><tr><th>Engine</th><th>Verdict</th>'
+            '<th class="num-cell">Instances</th><th class="num-cell">Checks passed</th>'
+            '<th class="num-cell">Failed</th><th class="num-cell">At risk</th>'
+            '<th class="num-cell">Cannot measure</th><th class="num-cell">Bad now</th></tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table></div>')
+
+
+#: The groups that are not a system, in the order they follow the systems. Each is a state the
+#: page says in words, never a system it made up: a record that states no ``system``, a result whose
+#: server has no record at all, and the results that name no machine.
+_UNSET_KEY, _UNSET_LABEL = "none", "No system set"
+_UNLISTED_KEY, _UNLISTED_LABEL = "unlisted", "Not in the inventory"
+_FLEET_GROUP_KEY = "fleet"
+_SPECIAL_RANK = {_UNSET_KEY: 1, _UNLISTED_KEY: 2, _FLEET_GROUP_KEY: 3}
+
+
+def _is_active(record: dict) -> bool:
+    value = record.get("active", record.get("enabled", True))
+    return value is not False
+
+
+def _system_groups(instances: list[dict], records: dict[str, dict]) -> list[dict]:
+    """The page's groups: one per ``system`` a record states, then *No system set*, *Not in the
+    inventory* and *Fleet-wide* - each only when it has something in it.
+
+    A named system also carries the active machines the inventory puts in it (``machines``) and
+    those of them no policy graded this run (``ungraded``): a machine of a service that nothing
+    grades is a gap a reader of that service has to see, and the results alone cannot show it.
+    """
+    buckets: dict[str, list[dict]] = {}
+    for entry in instances:
+        if not entry["server"]:
+            key = _FLEET_GROUP_KEY
+        elif not entry.get("listed"):
+            key = _UNLISTED_KEY
+        elif entry.get("system"):
+            key = "s:" + entry["system"]
         else:
-            look = '<div class="look ok-text">Every instance passes every check.</div>'
-        bad_now = sum(entry["bad_now"] for entry in members)
-        now = (f'<span class="now crit">{bad_now} bad right now</span>' if bad_now
-               else '<span class="now ok">nothing bad right now</span>')
-        machines = len(members) if members and members[0]["server"] else 0
-        cards.append(
-            f'<div class="ecard {_status_class(status)}">'
-            f'<div class="ehead"><span class="ename">{html.escape(label)}</span>{_badge(status)}</div>'
-            f'<div class="ebig"><span class="pct">{share}%</span>'
-            f'<span class="of">of {len(results)} checks passed'
-            + (f" · {machines} instance{'s' if machines != 1 else ''}" if machines else "")
-            + f"</span></div>"
-            f'<div class="counts">{counts}</div>{now}{look}</div>'
-        )
-    return "".join(cards) or '<p class="muted">No policy results.</p>'
+            key = _UNSET_KEY
+        buckets.setdefault(key, []).append(entry)
+
+    graded = {entry["server"] for entry in instances if entry["server"]}
+    in_system: dict[str, list[str]] = {}
+    for server, record in records.items():
+        if not _is_active(record):
+            continue
+        system = _system_of(record)
+        in_system.setdefault("s:" + system if system else _UNSET_KEY, []).append(server)
+    for key in in_system:
+        if key.startswith("s:"):
+            buckets.setdefault(key, [])
+
+    groups = []
+    slugs: set[str] = set()
+    for key, members in buckets.items():
+        if key.startswith("s:"):
+            label, kind = key[2:], "system"
+        elif key == _UNSET_KEY:
+            label, kind = _UNSET_LABEL, key
+        elif key == _UNLISTED_KEY:
+            label, kind = _UNLISTED_LABEL, key
+        else:
+            label, kind = _FLEET_LABEL, key
+        machines = sorted(in_system.get(key, [])) if kind in ("system", _UNSET_KEY) else []
+        slug = "sys-" + ("".join(ch if ch.isalnum() else "-" for ch in label.lower()).strip("-") or "x")
+        while slug in slugs:
+            slug += "-"
+        slugs.add(slug)
+        counts = _counts(members)
+        groups.append({
+            "key": key, "label": label, "kind": kind, "anchor": slug,
+            "members": members, "counts": counts, "machines": machines,
+            "ungraded": [server for server in machines if server not in graded] if kind == "system" else [],
+        })
+
+    def rank(group) -> tuple:
+        counts = group["counts"]
+        return (_SPECIAL_RANK.get(group["key"], 0),
+                _status_rank(counts["status"]) if counts["checks"] else 8,
+                -counts["failed"], -counts["bad_now"], -counts["no_data"], group["label"].lower())
+
+    return sorted(groups, key=rank)
+
+
+def _engine_labels(members: list[dict]) -> str:
+    keys = [key for key, _label in engine_sections.present_sections(entry["engine"] for entry in members
+                                                                    if entry["server"])]
+    return ", ".join(engine_sections.section_label(key) for key in keys)
+
+
+def _tier_labels(members: list[dict]) -> str:
+    return ", ".join(sorted({entry["tier"] for entry in members if entry.get("tier")}))
+
+
+def _machines_cell(group: dict) -> str:
+    graded = sum(1 for entry in group["members"] if entry["server"])
+    if group["kind"] not in ("system", _UNSET_KEY):
+        return f"{graded}" if graded else "—"
+    return f'{graded} <span class="muted">of {len(group["machines"])}</span>'
+
+
+def _system_table(groups: list[dict]) -> str:
+    """One row per system, worst first: the answer to "which service is not meeting its objectives"."""
+    if not groups:
+        return '<p class="muted">No policy results.</p>'
+    rows = []
+    for group in groups:
+        counts = group["counts"]
+        verdict = _badge(counts["status"]) if counts["checks"] else '<span class="muted">no check</span>'
+        name = html.escape(group["label"])
+        name = f"<b>{name}</b>" if group["kind"] == "system" else f"<i>{name}</i>"
+        rows.append(
+            f'<tr data-system="{html.escape(group["key"], quote=True)}">'
+            f'<td><a href="#{group["anchor"]}">{name}</a></td><td>{verdict}</td>'
+            f'<td class="num-cell">{_machines_cell(group)}</td>'
+            f'<td class="num-cell">{_passed_cell(counts)}</td>'
+            f'<td class="num-cell">{_count_cell(counts["failed"], "crit-text")}</td>'
+            f'<td class="num-cell">{_count_cell(counts["burning"], "crit-text")}</td>'
+            f'<td class="num-cell">{_count_cell(counts["at_risk"], "warn-text")}</td>'
+            f'<td class="num-cell">{_count_cell(counts["no_data"], "idle-text")}</td>'
+            f'<td class="num-cell">{_count_cell(counts["bad_now"], "crit-text")}</td>'
+            f"<td class=\"wrap\">{html.escape(_engine_labels(group['members'])) or '—'}</td>"
+            f"<td class=\"wrap\">{html.escape(_tier_labels(group['members'])) or '—'}</td>"
+            "</tr>")
+    return ('<div class="tbl-scroll"><table id="by-system"><thead><tr><th>System</th><th>Verdict</th>'
+            '<th class="num-cell" title="instances with a result this run, of the active machines the inventory '
+            'puts in the system">Instances graded</th><th class="num-cell">Checks passed</th>'
+            '<th class="num-cell">Failed</th><th class="num-cell">Burning</th><th class="num-cell">At risk</th>'
+            '<th class="num-cell">Cannot measure</th><th class="num-cell">Bad now</th><th>Engines</th>'
+            f'<th>Tiers</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
 
 
 #: The SLI areas the matrix has a column for, in reading order. A result's ``domain`` (or its
@@ -715,40 +936,58 @@ def _cell_title(result) -> str:
         quote=True)
 
 
-def _instance_matrix(instances: list[dict], columns: list[tuple[str, str]]) -> str:
-    """Every instance against every SLI area, grouped by engine; the worst result fills a cell."""
-    if not instances:
-        return '<p class="muted">No policy results.</p>'
-    head = ("<thead><tr><th>Instance</th><th>Tier</th><th>Verdict</th>"
+def _filter_attrs(entry: dict) -> str:
+    """What the filter bar reads off an instance's row or block: its name, engine, and whether it
+    passes and has anything bad right now."""
+    passing = "1" if entry["status"] in _NOT_A_FINDING else "0"
+    return (f' data-inst="{html.escape(entry["server"] or "fleet", quote=True)}"'
+            f' data-engine="{html.escape(entry["engine"] or "", quote=True)}"'
+            f' data-passing="{passing}" data-badnow="{1 if entry["bad_now"] else 0}"')
+
+
+def _group_matrix(members: list[dict]) -> str:
+    """A system's instances against the SLI areas its checks fall in; the worst result fills a cell.
+
+    One row per instance, worst first, the engine a column of its own: a system is several
+    engines (an application cluster is a SQL Server and a dozen hosts), so grouping its rows by engine again
+    would split it a second time.
+    """
+    graded = [entry for entry in members if entry["results"]]
+    if not graded:
+        return ""
+    present = {_area_of(result) for entry in graded for result in entry["results"]}
+    columns = [(key, label) for key, label, _domains in _AREAS if key in present]
+    if "other" in present:
+        columns.append(("other", "Other"))
+    head = ("<thead><tr><th>Instance</th><th>Engine</th><th>Tier</th><th>Verdict</th>"
             + "".join(f'<th class="center">{label}</th>' for _key, label in columns)
             + '<th class="center">Bad now</th></tr></thead>')
     body = []
-    span = len(columns) + 4
-    for _key, label, members in _engines(instances):
-        body.append(f'<tr class="grp"><th colspan="{span}">{html.escape(label)}'
-                    f'<span class="gcount">{len(members)}</span></th></tr>')
-        for entry in members:
-            cells = []
-            for area, _label in columns:
-                results = _worst_first(r for r in entry["results"] if _area_of(r) == area)
-                if not results:
-                    cells.append('<td class="center na">—</td>')
-                    continue
-                worst = results[0]
-                extra = f'<span class="more">+{len(results) - 1}</span>' if len(results) > 1 else ""
-                cells.append(f'<td class="center"><span class="cell b-{_status_class(worst.status)}" '
-                             f'title="{_cell_title(worst)}">{_reading(worst)}</span>{extra}</td>')
-            now = (f'<span class="now crit">{entry["bad_now"]}</span>' if entry["bad_now"]
-                   else '<span class="muted">0</span>')
-            tier = html.escape(entry.get("tier") or "") or '<span class="muted">—</span>'
-            body.append(f'<tr><td class="srv">{_instance_link(entry)}</td><td>{tier}</td>'
-                        f"<td>{_badge(entry['status'])}</td>{''.join(cells)}"
-                        f'<td class="center">{now}</td></tr>')
+    for entry in sorted(graded, key=lambda e: (_status_rank(e["status"]), -e["failed"], -e["bad_now"],
+                                               -e["no_data"], e["server"])):
+        cells = []
+        for area, _label in columns:
+            results = _worst_first(r for r in entry["results"] if _area_of(r) == area)
+            if not results:
+                cells.append('<td class="center na">—</td>')
+                continue
+            worst = results[0]
+            extra = f'<span class="more">+{len(results) - 1}</span>' if len(results) > 1 else ""
+            cells.append(f'<td class="center"><span class="cell b-{_status_class(worst.status)}" '
+                         f'title="{_cell_title(worst)}">{_reading(worst)}</span>{extra}</td>')
+        now = (f'<span class="now crit">{entry["bad_now"]}</span>' if entry["bad_now"]
+               else '<span class="muted">0</span>')
+        tier = html.escape(entry.get("tier") or "") or '<span class="muted">—</span>'
+        engine = engine_sections.section_label(entry["engine"]) if entry["server"] else "—"
+        body.append(f'<tr{_filter_attrs(entry)}><td class="srv">{_instance_link(entry)}</td>'
+                    f"<td>{html.escape(engine)}</td><td>{tier}</td>"
+                    f"<td>{_badge(entry['status'])}</td>{''.join(cells)}"
+                    f'<td class="center">{now}</td></tr>')
     return f'<div class="tbl-scroll"><table class="matrix">{head}<tbody>{"".join(body)}</tbody></table></div>'
 
 
 def _attention_table(instances: list[dict]) -> str:
-    """Every check that did not pass, worst first, each naming its engine and its instance."""
+    """Every check of these instances that did not pass, worst first, bad right now first."""
     rows = []
     for entry in instances:
         for result in entry["results"]:
@@ -775,8 +1014,11 @@ def _attention_table(instances: list[dict]) -> str:
         not_counted = str(getattr(result, "not_counted", "") or "")
         if not_counted:
             reason = f"{reason} Not counted: {not_counted}." if reason else f"Not counted: {not_counted}."
+        bad_now = 1 if getattr(result, "current_status", "") == "BAD" else 0
         body.append(
-            "<tr>"
+            f'<tr data-inst="{html.escape(entry["server"] or "fleet", quote=True)}"'
+            f' data-engine="{html.escape(entry["engine"] or "", quote=True)}" data-passing="0"'
+            f' data-badnow="{bad_now}">'
             f"<td>{_status_cell(result)}</td>"
             f"<td>{html.escape(engine)}</td>"
             f'<td class="srv">{_instance_link(entry)}</td>'
@@ -793,36 +1035,119 @@ def _attention_table(instances: list[dict]) -> str:
             f'</tr></thead><tbody>{"".join(body)}</tbody></table></div>')
 
 
-def _server_sections(summary, *, instances: list[dict] | None = None) -> str:
-    """Every instance's checks, one block per server, grouped under its engine.
+def _detail_blocks(members: list[dict]) -> str:
+    """Each instance's every check, one folded block per instance, worst instance first.
 
-    A block is open when something in it did not pass: the page opens on what needs reading and
-    keeps the 40 healthy instances one click away instead of 400 rows down.
+    Closed, all of them (2026-12-21): the rule was "open when anything did not pass", and on an
+    estate where every instance has one finding it opened all 54 and hid nothing. A click on the
+    instance anywhere on the page opens its block.
     """
+    output = []
+    for entry in members:
+        title = html.escape(entry["server"]) if entry["server"] else _FLEET_LABEL
+        counts = (f'{entry["failed"]} failed &middot; {entry["at_risk"]} at risk &middot; '
+                  f'{entry["passed"]} passed &middot; {len(entry["results"])} checks')
+        rows = "\n".join(_html_policy_row(result) for result in _worst_first(entry["results"]))
+        output.append(
+            f'<details class="inst" id="{_anchor(entry["server"])}"{_filter_attrs(entry)}>'
+            f'<summary><span class="dot {_status_class(entry["status"])}"></span>'
+            f'<span class="iname">{title}</span>{_badge(entry["status"])}'
+            + (f'<span class="badge b-idle">{html.escape(entry["tier"])}</span>' if entry.get("tier") else "")
+            + f'<span class="icount">{counts}</span></summary>'
+            '<div class="tbl-scroll"><table><thead><tr>'
+            "<th>Status</th><th>Check</th><th>Target</th><th>Area</th><th>Now</th><th>Measured</th>"
+            "<th>Objective</th><th>Budget left</th><th>Good / total</th><th>Coverage / data</th>"
+            f"</tr></thead><tbody>{rows}</tbody></table></div></details>"
+        )
+    return "".join(output)
+
+
+def _server_sections(summary, *, instances: list[dict] | None = None) -> str:
+    """Every instance's checks, one block per server, grouped under its engine."""
     instances = _instances(summary) if instances is None else instances
     output: list[str] = []
     for key, label, members in _engines(instances):
         if key != _FLEET_KEY:
             output.append(f'<h3 class="eng-head">{html.escape(label)}'
                           f'<span class="gcount">{len(members)}</span></h3>')
-        for entry in members:
-            title = html.escape(entry["server"]) if entry["server"] else _FLEET_LABEL
-            counts = (f'{entry["failed"]} failed &middot; {entry["at_risk"]} at risk &middot; '
-                      f'{entry["passed"]} passed &middot; {len(entry["results"])} checks')
-            rows = "\n".join(_html_policy_row(result) for result in _worst_first(entry["results"]))
-            opened = " open" if entry["status"] not in _NOT_A_FINDING else ""
-            output.append(
-                f'<details class="inst" id="{_anchor(entry["server"])}"{opened}>'
-                f'<summary><span class="dot {_status_class(entry["status"])}"></span>'
-                f'<span class="iname">{title}</span>{_badge(entry["status"])}'
-                + (f'<span class="badge b-idle">{html.escape(entry["tier"])}</span>' if entry.get("tier") else "")
-                + f'<span class="icount">{counts}</span></summary>'
-                '<div class="tbl-scroll"><table><thead><tr>'
-                "<th>Status</th><th>Check</th><th>Target</th><th>Area</th><th>Now</th><th>Measured</th>"
-                "<th>Objective</th><th>Budget left</th><th>Good / total</th><th>Coverage / data</th>"
-                f"</tr></thead><tbody>{rows}</tbody></table></div></details>"
-            )
+        output.append(_detail_blocks(members))
     return "".join(output) or '<p class="muted">No policy results.</p>'
+
+
+def _group_hint(group: dict) -> str:
+    if group["kind"] == _UNSET_KEY:
+        return ("These instances' records in db_instances.json state no <code>system</code>. Set it on each "
+                "machine of a service to read them as one.")
+    if group["kind"] == _UNLISTED_KEY:
+        return ("These results name a server that has no record in db_instances.json, so no system can be "
+                "read for it.")
+    if group["kind"] == _FLEET_GROUP_KEY:
+        return "Results that name no single machine (a fleet-wide policy)."
+    return ""
+
+
+def _system_sections(groups: list[dict]) -> str:
+    """One section per group: its counts, its machines nothing grades, its matrix, what did not pass
+    (folded), and each instance's checks (folded)."""
+    output = []
+    for group in groups:
+        counts = group["counts"]
+        members = group["members"]
+        verdict = _badge(counts["status"]) if counts["checks"] else '<span class="muted">no check</span>'
+        machines = sum(1 for entry in members if entry["server"])
+        summary_bits = [f"{machines} instance{'s' if machines != 1 else ''} graded"]
+        if group["kind"] in ("system", _UNSET_KEY):
+            summary_bits.append(f"{len(group['machines'])} active in the inventory")
+        summary_bits.append(f"{counts['passed']} of {counts['checks']} checks passed")
+        if counts["bad_now"]:
+            summary_bits.append(f'<span class="crit-text">{counts["bad_now"]} bad right now</span>')
+        parts = [f'<section class="sys" id="{group["anchor"]}" data-system="{html.escape(group["key"], quote=True)}">'
+                 f'<div class="sys-head"><h2>{html.escape(group["label"])}</h2>{verdict}'
+                 f'<span class="hint">{" · ".join(summary_bits)}</span></div>']
+        hint = _group_hint(group)
+        if hint:
+            parts.append(f'<p class="hint">{hint}</p>')
+        if group["ungraded"]:
+            names = ", ".join(html.escape(server) for server in group["ungraded"])
+            parts.append(f'<p class="ungraded"><b>Graded by no SLA policy this run '
+                         f'({len(group["ungraded"])}):</b> <span class="mono">{names}</span></p>')
+        parts.append(_group_matrix(members))
+        not_passing = [result for entry in members for result in entry["results"]
+                       if result.status not in _NOT_A_FINDING]
+        if members:
+            on = len({entry["server"] for entry in members for r in entry["results"]
+                      if r.status not in _NOT_A_FINDING})
+            parts.append(f'<details class="fold attn"><summary><b>Not passing</b> '
+                         f'<span class="hint">{len(not_passing)} check{"s" if len(not_passing) != 1 else ""} on '
+                         f'{on} instance{"s" if on != 1 else ""}, worst first</span></summary>'
+                         f"{_attention_table(members)}</details>")
+            parts.append('<h3 class="eng-head">Every check, by instance</h3>' + _detail_blocks(members))
+        else:
+            parts.append('<p class="muted">No check graded any machine of this system this run.</p>')
+        parts.append("</section>")
+        output.append("".join(parts))
+    return "".join(output) or '<p class="muted">No policy results.</p>'
+
+
+def _filter_bar(groups: list[dict], instances: list[dict]) -> str:
+    """System, engine, what to show and a name to find - read by the page's own script.
+
+    ``?system=<name>`` in the address opens the page on one system, so a reader can be sent the
+    view of their service. With no script the page shows everything, which is still all true.
+    """
+    systems = ['<option value="">Every system</option>'] + [
+        f'<option value="{html.escape(group["key"], quote=True)}" data-name="{html.escape(group["label"], quote=True)}">'
+        f'{html.escape(group["label"])}</option>' for group in groups]
+    engines = ['<option value="">Every engine</option>'] + [
+        f'<option value="{html.escape(key, quote=True)}">{html.escape(label)}</option>'
+        for key, label in engine_sections.present_sections(entry["engine"] for entry in instances if entry["server"])]
+    return ('<div class="ffilters fbar" id="filters">'
+            f'<label class="ffilter">System <select id="f-system">{"".join(systems)}</select></label>'
+            f'<label class="ffilter">Engine <select id="f-engine">{"".join(engines)}</select></label>'
+            '<label class="ffilter">Show <select id="f-show"><option value="all">every instance and check</option>'
+            '<option value="notpassing">not passing</option><option value="bad">bad right now</option></select></label>'
+            '<label class="ffilter">Find instance <input id="f-find" type="search" placeholder="server_id"></label>'
+            '<span class="fcount" id="f-count"></span></div>')
 
 
 def _now_cell(result: SlaPolicyResult) -> str:
@@ -979,8 +1304,8 @@ def _html_history_row(run: dict) -> str:
 
 
 #: The page. Light, and in the inventory page's palette and parts - masthead, KPI strip, section
-#: heads, bordered tables, badges - so the reports read as one product. It was the one dark page
-#: among them, with a layout of its own that the operator called the ugliest of the set.
+#: heads, bordered tables, badges - so the reports read as one product. Read by system since
+#: 2026-12-21 (ORD 552): the estate, each system, each instance; the filters are the backup page's.
 _PAGE_TEMPLATE = """<!doctype html>
 <html lang="en">
 <head>
@@ -989,36 +1314,45 @@ _PAGE_TEMPLATE = """<!doctype html>
 <title>DBA Brain · SLA / SLO compliance</title>
 <style>
 {page_css}
-  .engines {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:12px; }}
-  /* Cards, tables and badges are Tabler's (lib.page_kit.ALIASES); these are the page's layout and its state edges. */
-  .ecard {{ border-top:4px solid var(--faint); padding:13px 15px; }}
-  .ecard.ok {{ border-top-color:var(--ok); }} .ecard.warn {{ border-top-color:var(--warn); }}
-  .ecard.crit {{ border-top-color:var(--crit); }} .ecard.idle {{ border-top-color:var(--faint); }}
-  .ehead {{ display:flex; justify-content:space-between; align-items:center; gap:8px; }}
-  .ename {{ font-size:15px; font-weight:700; }}
-  .ebig {{ margin:8px 0 6px; }}
-  .ebig .pct {{ font-size:28px; font-weight:700; letter-spacing:-.02em; margin-right:6px; }}
-  .ebig .of {{ font-size:12px; color:var(--muted); }}
-  .counts {{ display:flex; flex-wrap:wrap; gap:4px 10px; font-size:12px; }}
-  .counts .c.crit {{ color:var(--crit); }} .counts .c.warn {{ color:var(--warn); }}
-  .counts .c.ok {{ color:var(--ok); }} .counts .c.idle {{ color:var(--muted); }}
-  .now {{ display:inline-block; margin-top:6px; font-size:12px; font-weight:600; }}
+  /* Cards, tables, badges and selects are Tabler's (lib.page_kit.ALIASES); these are the page's layout and its state edges. */
+  .fbar {{ display:flex; flex-wrap:wrap; align-items:center; gap:6px 4px;
+          margin:14px 0 6px; padding:8px 12px; background:var(--surface-2); border:1px solid var(--line); border-radius:6px; }}
+  .ffilter {{ font-size:12px; color:var(--muted); margin-right:12px; display:inline-flex; align-items:center; gap:6px; }}
+  .ffilter input {{ font:inherit; font-size:12px; padding:3px 8px; border:1px solid var(--line); border-radius:4px; width:14em; }}
+  .fcount {{ font-size:12px; color:var(--muted); margin-left:auto; }}
+  .crit-text {{ color:var(--crit); font-weight:600; }} .warn-text {{ color:var(--warn); font-weight:600; }}
+  .idle-text {{ color:var(--muted); font-weight:600; }}
+  #by-system tr.picked td {{ background:var(--surface-2); }}
+  #by-system td a {{ color:var(--ink); text-decoration:none; }} #by-system td a:hover {{ color:var(--link); }}
+  section.sys {{ margin-top:22px; padding-top:6px; border-top:2px solid var(--line); }}
+  .sys-head {{ display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; margin-bottom:6px; }}
+  .sys-head h2 {{ margin:0; }}
+  .sys-head .hint {{ color:var(--muted); }}
+  p.hint {{ color:var(--muted); margin:4px 0 8px; }}
+  .ungraded {{ font-size:12.5px; margin:4px 0 8px; }}
+  .mono {{ font-family:var(--mono); font-size:11.5px; }}
+  details.fold {{ margin:8px 0; }}
+  details.fold > summary {{ cursor:pointer; list-style:none; display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; padding:9px 14px; }}
+  details.fold > summary::-webkit-details-marker {{ display:none; }}
+  details.fold > summary::before {{ content:"\\25b8"; color:var(--faint); }}
+  details.fold[open] > summary::before {{ content:"\\25be"; }}
+  details.fold > summary h2 {{ margin:0; }}
+  details.fold > .tbl-scroll, details.fold > p {{ margin-left:14px; margin-right:14px; }}
+  .now {{ display:inline-block; font-size:12px; font-weight:600; }}
   .now.crit {{ color:var(--crit); }} .now.ok {{ color:var(--ok); }}
-  .look {{ margin-top:6px; font-size:12px; }}
-  .look a {{ color:var(--link); text-decoration:none; font-family:var(--mono); font-size:11.5px; }}
-  .ok-text {{ color:var(--ok); }}
   tbody td {{ white-space:nowrap; }}
-  tr.grp th {{ background:var(--surface-2); text-align:left; color:var(--brand); }}
+  tbody td.wrap {{ white-space:normal; }}
+  table.matrix thead th {{ white-space:normal; vertical-align:bottom; }}
   .gcount {{ margin-left:8px; text-transform:none; letter-spacing:0; }}
   td.srv a {{ color:var(--ink); text-decoration:none; font-weight:600; }}
   td.srv a:hover {{ color:var(--link); }}
   td.na {{ color:var(--faint); }}
   .cell {{ font-family:var(--mono); min-width:58px; text-align:center; cursor:default; }}
   .more {{ font-size:10.5px; color:var(--muted); margin-left:4px; }}
-  .good-line {{ color:var(--ok); font-weight:600; }}
-  h3.eng-head {{ margin:20px 0 8px; }}
-  details.inst {{ margin-bottom:8px; }}
-  details.inst > summary {{ cursor:pointer; list-style:none; display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:10px 14px; }}
+  .good-line {{ color:var(--ok); font-weight:600; margin:8px 14px; }}
+  h3.eng-head {{ margin:14px 0 8px; }}
+  details.inst {{ margin-bottom:6px; }}
+  details.inst > summary {{ cursor:pointer; list-style:none; display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:8px 14px; }}
   details.inst > summary::-webkit-details-marker {{ display:none; }}
   details.inst > summary::before {{ content:"\\25b8"; color:var(--faint); }}
   details.inst[open] > summary::before {{ content:"\\25be"; }}
@@ -1026,7 +1360,8 @@ _PAGE_TEMPLATE = """<!doctype html>
   details.inst .icount {{ font-size:12px; color:var(--muted); margin-left:auto; }}
   details.inst .tbl-scroll {{ border:none; border-top:1px solid var(--line); border-radius:0; box-shadow:none; margin:0; }}
   .burn-rates {{ margin-top:4px; font-size:11px; }}
-  @media print {{ details.inst {{ break-inside:avoid; }} }}
+  [hidden] {{ display:none !important; }}
+  @media print {{ details.inst {{ break-inside:avoid; }} .fbar {{ display:none; }} }}
 {banner_css}
 </style>
 </head>
@@ -1050,39 +1385,29 @@ _PAGE_TEMPLATE = """<!doctype html>
 </header>
 <div class="wrap">
   <div class="notes"><p>{headline_note}</p><p>{delta_note}</p></div>
+  {filter_bar}
 
   <section>
-    <div class="sec-head"><h2>By database engine</h2>
-      <span class="hint">One card per engine: its verdict, how many of its checks pass, and which instances to look at.</span></div>
-    <div class="engines">{engine_cards}</div>
+    <div class="sec-head"><h2>By system</h2>
+      <span class="hint">One row per system, worst first - the <code>system</code> each instance's record in db_instances.json states. Click a system for its instances.</span></div>
+    {system_table}
   </section>
-
   <section>
-    <div class="sec-head"><h2>Instance matrix</h2>
-      <span class="hint">Every instance against every SLI area, grouped by engine. A cell is the worst check in that area; hover it for the policy, the objective and the data quality. Click an instance for all its checks.</span></div>
-    {matrix}
-    <div class="legend"><span><span class="badge b-ok">passed</span></span><span><span class="badge b-warn">at risk</span></span>
-      <span><span class="badge b-crit">failed</span></span><span><span class="badge b-idle">no data</span> cannot measure</span><span>— the area has no check for this instance</span></div>
+    <div class="sec-head"><h2>By engine</h2>
+      <span class="hint">The same checks counted by database engine.</span></div>
+    {engine_table}
   </section>
+  <div class="legend"><span><span class="badge b-ok">passed</span></span><span><span class="badge b-warn">at risk</span></span>
+    <span><span class="badge b-crit">failed</span></span><span><span class="badge b-idle">no data</span> cannot measure</span><span>— the area has no check for this instance</span>
+    <span>A matrix cell is the worst check in that area; hover it for the policy, the objective and the data quality.</span></div>
 
-  <section>
-    <div class="sec-head"><h2>Needs attention</h2>
-      <span class="hint">Every check that did not pass, worst first. <b>Now</b> is the newest collection; the status is the rolling window.</span></div>
-    {attention}
-  </section>
-
-{tiers_section}
+{system_sections}
 
 {calendar_month_section}
 
-  <section>
-    <div class="sec-head"><h2>Instance detail</h2>
-      <span class="hint">Grouped by engine. An instance with anything not passing is open; the rest are one click away. A server contributes several targets (<code>server_id/db_type/service</code>), so they are listed together.</span></div>
-{rows}
-  </section>
+{tiers_section}
 
-  <section>
-    <div class="sec-head"><h2>Recent runs</h2><span class="hint">{history_note}</span></div>
+  <section><details class="fold ref"><summary><h2>Recent runs</h2><span class="hint">{history_note}</span></summary>
     <div class="tbl-scroll">
     <table>
       <thead><tr><th>Run</th><th>Time</th><th>Status</th><th class="num-cell">Passed</th><th class="num-cell">At risk</th><th class="num-cell">Failed / no data</th></tr></thead>
@@ -1091,8 +1416,60 @@ _PAGE_TEMPLATE = """<!doctype html>
       </tbody>
     </table>
     </div>
-  </section>
+  </details></section>
 </div>
+<script>
+/* The filter bar (2026-12-21): which system, which engine, what to show, a name to find. Nothing is
+   fetched; it hides what does not match. ?system=<name> opens the page on one system. */
+(function () {{
+  var fs = document.getElementById("f-system"), fe = document.getElementById("f-engine"),
+      fw = document.getElementById("f-show"), ff = document.getElementById("f-find"),
+      fc = document.getElementById("f-count");
+  if (!fs) {{ return; }}
+  function keep(el, engine, show, find) {{
+    if (engine && el.getAttribute("data-engine") !== engine) {{ return false; }}
+    if (find && (el.getAttribute("data-inst") || "").toLowerCase().indexOf(find) < 0) {{ return false; }}
+    if (show === "notpassing" && el.getAttribute("data-passing") === "1") {{ return false; }}
+    if (show === "bad" && el.getAttribute("data-badnow") !== "1") {{ return false; }}
+    return true;
+  }}
+  function apply() {{
+    var system = fs.value, engine = fe.value, show = fw.value, find = ff.value.trim().toLowerCase();
+    var narrowed = engine || find || show !== "all", shownSystems = 0, shownInstances = 0;
+    document.querySelectorAll("section.sys").forEach(function (sec) {{
+      var on = !system || sec.getAttribute("data-system") === system, rows = 0;
+      sec.querySelectorAll("[data-inst]").forEach(function (el) {{
+        var ok = on && keep(el, engine, show, find);
+        el.hidden = !ok;
+        if (ok && el.tagName === "TR" && el.closest("table.matrix")) {{ rows += 1; }}
+      }});
+      sec.hidden = !on || (narrowed && rows === 0);
+      if (!sec.hidden) {{ shownSystems += 1; shownInstances += rows; }}
+      var attn = sec.querySelector("details.attn");
+      if (attn && system) {{ attn.open = true; }}
+    }});
+    document.querySelectorAll("#by-system tr[data-system]").forEach(function (tr) {{
+      tr.classList.toggle("picked", !!system && tr.getAttribute("data-system") === system);
+    }});
+    fc.textContent = (system || narrowed) ? shownSystems + " system(s), " + shownInstances + " instance(s) shown" : "";
+  }}
+  var wanted = new URLSearchParams(location.search).get("system");
+  if (wanted) {{
+    Array.prototype.forEach.call(fs.options, function (option) {{
+      if (option.value === wanted || option.getAttribute("data-name") === wanted) {{ fs.value = option.value; }}
+    }});
+  }}
+  function openHash() {{
+    var id = decodeURIComponent(location.hash.slice(1)), el = id && document.getElementById(id);
+    if (el && el.tagName === "DETAILS") {{ el.open = true; el.hidden = false; el.scrollIntoView(); }}
+  }}
+  [fs, fe, fw].forEach(function (el) {{ el.addEventListener("change", apply); }});
+  ff.addEventListener("input", apply);
+  window.addEventListener("hashchange", openHash);
+  apply();
+  openHash();
+}})();
+</script>
 </body>
 </html>
 """
@@ -1123,8 +1500,9 @@ _INDEX_TEMPLATE = """<!doctype html>
 <div class="wrap">
   {page_banner}
   <div class="sub">Web host landing page</div>
-  {sla_card}
   {inventory_card}
+  {sla_card}
+  {report_cards}
 </div>
 </body>
 </html>

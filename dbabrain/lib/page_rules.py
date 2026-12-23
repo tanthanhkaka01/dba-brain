@@ -11,7 +11,9 @@ written twice. They are one object now, and the code states none of them: a file
   Exactly one is ``newest_only`` - the latest interval or reading, within ``seconds``.
 * ``graded_window`` - the key of the window a severity is taken from; the newest reading answers when it has none yet.
 * ``judged_metrics`` - the metrics a page judges over the windows, not by their newest row, and ``how``: ``counter``
-  (disk latency: the counters differenced, graded by ``warning`` / ``critical`` with at least ``min_ios`` I/Os),
+  (disk latency: the counters differenced for the figure, a direction with under ``min_ios`` I/Os left out; the severity
+  is the collector's own that held. The latency that lasts is graded once, by the interval metrics that difference the
+  same counters - until 2.7.0.39 the page graded them a second time, by a rule of its own that one burst could fill),
   ``gauge`` (the average, graded by ``warning`` / ``critical``), ``held`` (the severity the collector gave that held) and
   ``held_per_collection`` (the same across the metric's items, only ever lowering). ``items`` / ``item_suffix`` narrow
   one to some of its items; ``lowest_is_worst`` reads the thresholds downwards.
@@ -33,13 +35,16 @@ written twice. They are one object now, and the code states none of them: a file
   one that only turns red states no ``warning``): the Query Store's storage, a tablespace, a process limit, a rollback
   segment's waits, a cache's hit ratio, the recovery area, a host's CPU and memory on the fleet page, and the score's own bar.
 * ``score`` - what a ``critical`` and a ``warning`` take off 100, the most each may take, and the most a stale server has.
+* ``standing_debt`` - the ``metrics`` whose finding is a debt of the estate and not something to act on today: listed and
+  scored at its grade, in one card of the fleet page, while a server's verdict takes no more than ``verdict_at_most`` from
+  it. Empty as shipped: which finding is a debt is the operator's to say (2.7.0.47).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["PAGE_RULES", "cost_advice", "cost_range", "graded_codes", "graded_window", "judged_rule", "newest_window", "severity_by_value", "share_text", "span_text",
+__all__ = ["PAGE_RULES", "cost_advice", "cost_range", "debt_metrics", "graded_codes", "graded_window", "judged_rule", "newest_window", "severity_by_value", "share_text", "span_text",
            "state_page_rules", "stated_page_rules", "thresholds_text", "widest_seconds"]
 
 PAGE_RULES = "page_rules"
@@ -64,9 +69,11 @@ _COUNTS = {"charts": _OBJECTS["charts"], "table_rows": _OBJECTS["table_rows"],
 _GROUPS = ("primary", "diagnostics", "database_size")
 _METERS = ("query_store_storage", "tablespace_used", "process_limit_used", "rollback_wait", "cache_hit", "recovery_area_unreclaimable",
            "host_used", "score")
-_KEYS = ("meters", "windows", "graded_window", "judged_metrics", "metric_groups", *_OBJECTS)
+_KEYS = ("meters", "windows", "graded_window", "judged_metrics", "metric_groups", "standing_debt", *_OBJECTS)
+#: What a standing debt may be worth to a verdict at most.
+_DEBT_AT_MOST = ("WARNING", "OK")
 #: ``{how: the fields it needs}``.
-_HOW = {"counter": ("warning", "critical", "min_ios"), "gauge": ("warning", "critical"), "held": (),
+_HOW = {"counter": ("min_ios",), "gauge": ("warning", "critical"), "held": (),
         "held_per_collection": ()}
 
 
@@ -177,6 +184,12 @@ def stated_page_rules(document: Any) -> dict[str, Any]:
     _hold_fields(rules["metric_groups"], _GROUPS, (), f"{where}.metric_groups")
     for name in _GROUPS:
         _hold_texts(rules["metric_groups"][name], f"{where}.metric_groups.{name}")
+    debt = rules["standing_debt"]
+    _hold_fields(debt, ("metrics", "verdict_at_most"), (), f"{where}.standing_debt")
+    if debt["metrics"] != []:
+        _hold_texts(debt["metrics"], f"{where}.standing_debt.metrics")
+    if debt["verdict_at_most"] not in _DEBT_AT_MOST:
+        raise ValueError(f"{where}.standing_debt.verdict_at_most must be one of: {', '.join(_DEBT_AT_MOST)}")
     return rules
 
 
@@ -192,7 +205,16 @@ def state_page_rules(document: dict[str, Any], shipped: dict[str, Any]) -> list[
     missing = [name for name in ours if name not in stated]
     for name in missing:
         stated[name] = ours[name]
-    return [{"where": PAGE_RULES, "field": name, "value": "the shipped setting"} for name in missing]
+    changes = [{"where": PAGE_RULES, "field": name, "value": "the shipped setting"} for name in missing]
+    # A counter states no threshold since 2.7.0.39: the interval metrics grade it, by their own collector_env.
+    for metric in stated["judged_metrics"] if isinstance(stated.get("judged_metrics"), list) else []:
+        if not isinstance(metric, dict) or metric.get("how") != "counter":
+            continue
+        gone = [name for name in ("warning", "critical") if metric.pop(name, None) is not None]
+        if gone:
+            changes.append({"where": f"{PAGE_RULES}.judged_metrics.{metric.get('code')}", "field": ", ".join(gone),
+                            "value": "removed: the interval metrics grade the counters"})
+    return changes
 
 
 # --------------------------------------------------------------------------- #
@@ -224,8 +246,15 @@ def judged_rule(rules: dict[str, Any], code: str, item: str) -> dict[str, Any] |
 
 
 def graded_codes(rules: dict[str, Any]) -> list[str]:
-    """The metrics the page grades by value: their collector logs them without judging."""
-    return sorted({metric["code"] for metric in rules["judged_metrics"] if "warning" in metric})
+    """The metrics whose window decides though their newest row says nothing: those the page grades by value, and a
+    counter, whose window may have held a severity its newest minute no longer has (Oracle grades its own)."""
+    return sorted({metric["code"] for metric in rules["judged_metrics"]
+                   if "warning" in metric or metric["how"] == "counter"})
+
+
+def debt_metrics(rules: dict[str, Any]) -> frozenset[str]:
+    """The metric codes whose finding is a standing debt (``standing_debt``)."""
+    return frozenset(rules["standing_debt"]["metrics"])
 
 
 def severity_by_value(metric: dict[str, Any], value: float | None) -> str:

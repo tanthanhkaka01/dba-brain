@@ -1559,11 +1559,8 @@ class WinrmSession(RemoteSession):
             raise
         client = self._file_client()
         wsman = client.wsman
-        # The bytes of one object: what fits a WSMan envelope once base64 and PSRP's headers are added -
-        # pypsrp's own sizing for copy().
-        block = max(1024, int((wsman.max_payload_size - 82) / 4 * 3))
 
-        def objects() -> Iterator[list[str]]:
+        def objects(block: int) -> Iterator[list[str]]:
             pending = bytearray()
             for chunk in chunks:
                 pending += chunk
@@ -1575,9 +1572,14 @@ class WinrmSession(RemoteSession):
 
         try:
             with RunspacePool(wsman) as pool:
+                # The bytes of one object: what fits a WSMan envelope once base64 and PSRP's headers are
+                # added - pypsrp's own sizing for copy(), and like it read once the pool is open: opening
+                # raises the envelope from 150 KB to the 500 KB a host of PowerShell 3+ takes. Read before,
+                # every object went at the small size: 3.3 MB/s where 4.3 was there (2026-12-23, ORD 531).
+                block = max(1024, int((wsman.max_payload_size - 82) / 4 * 3))
                 shell = PowerShell(pool)
                 shell.add_script(_STREAM_WRITE_SCRIPT).add_argument(remote_path)
-                output = shell.invoke(input=objects())
+                output = shell.invoke(input=objects(block))
                 if shell.had_errors:
                     said = "; ".join(str(item) for item in shell.streams.error) or "no error text"
                     raise RemoteExecError(f"writing {remote_path} on {self.access.host} failed: {said}",
@@ -1647,7 +1649,7 @@ class WinrmFiles:
     writable, each staged file given its backup's time - and ``backup_copy`` asks for all of it in
     SFTP's words. These are those words, each one PowerShell command on the host: ``listdir_attr``,
     ``stat``, ``mkdir``, ``open(path, "w")`` for a small file (the marker, the write probe),
-    ``remove``, ``utime``. Bulk bytes never go this way - a restore's plaintext is streamed by
+    ``remove``, ``utime`` - and :meth:`utime_many`, which SFTP does not have. Bulk bytes never go this way - a restore's plaintext is streamed by
     :meth:`WinrmSession.put_stream`. A path is SFTP's form of a drive path (``/C:/x``) or the drive
     path itself; a missing one raises ``FileNotFoundError`` (ENOENT), as paramiko does.
     """
@@ -1722,6 +1724,33 @@ class WinrmFiles:
         self._ask(f"if (-not (Test-Path -LiteralPath {literal} -PathType Leaf)) {{ 'MISSING' }} else {{ "
                   f"(Get-Item -LiteralPath {literal} -Force).LastWriteTimeUtc = "
                   f"(New-Object DateTime 1970,1,1,0,0,0,([DateTimeKind]::Utc)).AddSeconds({int(times[1])}) }}", path)
+
+    #: Files per command of :meth:`utime_many`: their paths stay far inside the 32 KB an environment variable
+    #: holds, which is how the local-PowerShell way of ``run`` hands a script over.
+    TIMED_PER_COMMAND = 50
+
+    def utime_many(self, times: Sequence[tuple[str, int]]) -> dict[str, str]:
+        """Each ``(path, epoch seconds)`` given its time; ``{path: reason}`` of those that were not.
+
+        A command over WinRM opens a session of its own, so one command a file made a chain of 1,104 logs
+        wait minutes after its last byte had landed (2026-12-23, run 26356, ORD 531)."""
+        refused: dict[str, str] = {}
+        for at in range(0, len(times), self.TIMED_PER_COMMAND):
+            some = times[at:at + self.TIMED_PER_COMMAND]
+            asked = ", ".join(quote_powershell(f"{int(when)}|{self.native(path)}") for path, when in some)
+            lines = self._ask(
+                "$from = New-Object DateTime 1970,1,1,0,0,0,([DateTimeKind]::Utc); $n = 0; "
+                f"foreach ($one in @({asked})) {{ $when, $path = $one -split '\\|', 2; try {{ "
+                "if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'No such file' }; "
+                "(Get-Item -LiteralPath $path -Force).LastWriteTimeUtc = $from.AddSeconds([long]$when); "
+                "'TIMED' + [char]9 + $n } catch { 'NOT' + [char]9 + $n + [char]9 + $_.Exception.Message }; $n++ }",
+                some[0][0])
+            said = {parts[1]: parts for parts in (line.split("\t", 2) for line in lines) if len(parts) > 1}
+            for number, (path, _when) in enumerate(some):
+                answer = said.get(str(number), ["", "", "the host said nothing about it"])
+                if answer[0] != "TIMED":
+                    refused[path] = answer[-1]
+        return refused
 
     def open(self, path: str, mode: str = "r") -> "_WinrmSmallFile":
         if mode not in ("w", "wb"):

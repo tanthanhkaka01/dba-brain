@@ -156,9 +156,8 @@ def parse_space_check(entry: dict | None) -> SpaceCheck:
 #: not at run time: an entry that says its restore is measured, and is not, is the gap this field
 #: would otherwise open on the day it is added.
 MEASURE_RESTORE_UNSUPPORTED = (
-    "space_check.measure_restore is not supported for a script-driven restore yet (PostgreSQL, "
-    "Oracle, SQL Server in a container): only a share-driven SQL Server restore can ask its target "
-    "what the backup holds. Leave it out - the copy is still held to the factor.")
+    "space_check.measure_restore is not supported: no restore can ask its target what the backup "
+    "holds yet. Leave it out - the copy is still held to the factor.")
 
 
 def as_request(rule: SpaceCheck) -> dict[str, object]:

@@ -114,12 +114,15 @@ def test_findings_are_not_duplicated():
 # The overlay has to carry it, or the merge drops it
 # --------------------------------------------------------------------------- #
 def test_overlay_carries_the_severity_block():
-    overlay = build_server_overlay("SRV", "10.0.0.1", {}, {"worst": "CRITICAL"})
-    assert overlay["metric_severity"] == {"worst": "CRITICAL"}
+    problems = [{"code": "OS_CPU_USAGE", "items": [{"severity": "WARNING"}, {"severity": "CRITICAL"}]},
+                {"code": "JOB_FAILED", "items": [{"severity": "WARNING"}]}]
+    assert build_server_overlay("SRV", "10.0.0.1", {}, problems)["metric_severity"] == {
+        "worst": "CRITICAL", "critical_codes": ["OS_CPU_USAGE"], "warning_codes": ["JOB_FAILED", "OS_CPU_USAGE"],
+        "critical_rows": 1, "warning_rows": 2, "debt_codes": [], "debt_rows": 0}
 
 
-def test_overlay_without_severity_is_still_valid():
-    assert build_server_overlay("SRV", "10.0.0.1", {})["metric_severity"] == {}
+def test_an_overlay_with_no_problem_is_ok_and_not_unknown():
+    assert build_server_overlay("SRV", "10.0.0.1", {})["metric_severity"]["worst"] == "OK"
 
 
 @pytest.mark.parametrize("module_name", ["dbabrain.reports.inventory_summary", "dbabrain.control.inventory"])
@@ -170,9 +173,7 @@ def test_severity_uses_only_the_latest_row_per_metric_item(tmp_path):
     store.insert_results(run_id=run, results=[result("CRITICAL", _ts(1))])
     store.insert_results(run_id=run, results=[result("OK", _ts(9))])
 
-    severity = store.fetch_severity_by_server(days=7)
-    assert severity["SRV"]["worst"] == "OK"
-    assert severity["SRV"]["critical_codes"] == []
+    assert store.fetch_current_problems(days=7, judged_codes=[]) == {}
 
 
 def test_a_still_failing_metric_is_still_critical(tmp_path):
@@ -188,8 +189,6 @@ def test_a_still_failing_metric_is_still_critical(tmp_path):
             metric_code="JOB_FAILED", metric_item="sql_agent", metric_value="3", metric_unit="",
             status="CRITICAL", message="", collected_at=stamp, importance=3)])
 
-    severity = store.fetch_severity_by_server(days=7)
-    assert severity["SRV"]["worst"] == "CRITICAL"
-    assert severity["SRV"]["critical_codes"] == ["JOB_FAILED"]
-    # Counted once - it is one condition, not one per collection cycle.
-    assert severity["SRV"]["critical_rows"] == 1
+    # Once - it is one condition, not one per collection cycle.
+    [row] = store.fetch_current_problems(days=7, judged_codes=[])["SRV"]
+    assert (row["metric_code"], row["status"]) == ("JOB_FAILED", "CRITICAL")

@@ -13,12 +13,11 @@ caller inherited two file reads it may not have wanted: a Telegram action, a CI 
 tool holding its own connection details had to write them into ``db_instances.json`` first.
 
 So a request may now carry a ``connection`` block instead, and when it does **no inventory file is
-read**. The one thing that can still touch a file is the password, and only when the caller asks
-for it by reference:
+read**. The password is stated one of two ways:
 
 * ``"password": "..."`` — fully self-contained, nothing is read at all.
-* ``"password_ref": "MSSQL_..."`` — resolved from the environment first, then the encrypted secret
-  store. That is the *only* remaining read, it is material rather than config, and it is opt-in.
+* ``"password_ref": "MSSQL_..."`` — kept as the name it is. The app that holds a secret store resolves
+  it before it calls; a ``common`` command refuses it (rules R09, G3.5): no store and no environment is read.
 
 Nothing here opens anything or connects to anything: it validates the block and returns the same
 shape ``sql_run.resolve_sqlserver_target`` returns, so everything downstream — ``connect_target``,
@@ -100,8 +99,8 @@ class ConnectionSpec:
         password_ref = str(payload.get("password_ref") or "").strip()
         if not password and not password_ref and not os_login:
             raise ConnectionSpecError(
-                "connection needs a password: give \"password\" (nothing is read) or "
-                "\"password_ref\" (resolved from the environment, then the secret store)."
+                "connection needs a password: give \"password\". A \"password_ref\" is resolved only by "
+                "an app that holds the secret store."
             )
 
         port = payload.get("port")

@@ -19,10 +19,13 @@ fix lets them through on purpose (``LET_THROUGH``); a call whose tool left MCP (
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 from conftest import run_locally_as_an_admin
+from answer_samples import command_answer
+from run_sql_answer import run_sql_stdout
 
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib import shared_objects
@@ -34,6 +37,14 @@ SCENARIOS = {f"S{n:02d}" for n in range(1, 15)} | {"H1", "H2", "H3", "H4", "A1",
 #: A call the bench saw refused that runs today, and the fix that made it run.
 LET_THROUGH = {("S08", "sql_file"): "run-sql reads a sql_file where the node offers read-file, and checks its text "
                                     "as sql_text (the bench's S08 agent wrote a script to put its report file into JSON)"}
+#: A call the bench ran that is refused today on purpose, and the rule that refuses it: the field the refusal names.
+REFUSED_SINCE = {("sql-target-add", "credential_name"): "2.7.0.28 (the operator, 2026-12-21: no fallback in dbabrain) - "
+                 "a SQL target names its login; the bench's A1 / A3 agent left it out and the target ran with its "
+                 "instance's default_credential_name"}
+
+#: run-select's first word is SELECT since 2.7.0.33 (the operator, 2026-12-22: *no DECLARE, no WITH*): what the bench's
+#: agents wrote as a WITH query or behind DECLARE lines ran then and is refused now, the refusal saying what to write.
+SELECT_FIRST = "starts with SELECT"
 
 
 def _catalogue():
@@ -60,18 +71,24 @@ def ran(monkeypatch, node):
 
     def spawn(command, request, **_k):
         calls.append((command, request))
-        return type("R", (), {"stdout": json.dumps({"success": True, "operation": command}), "stderr": "",
-                              "returncode": 0})(), ""
+        # run-sql answers its whole answer: run-select's is held to its model before it is sent (2.7.0.25).
+        # Any other its least whole answer: every answer is held to its operation's model (2.7.0.27).
+        stdout = run_sql_stdout(request) if command == "run-sql" else json.dumps(command_answer(command))
+        return type("R", (), {"stdout": stdout, "stderr": "", "returncode": 0})(), ""
 
     def store(name):
         def run(_target, *args, **kwargs):
             calls.append((name, {"args": list(args), **{k: v for k, v in kwargs.items() if k in ("table", "max_rows")}}))
-            return {"success": True, "operation": name}
+            # What db.read_only_query answers: one SELECT's rows, or the tables with their columns.
+            return ({"columns": ["n"], "rows": [[1]], "row_count": 1, "truncated": False} if name == "store-query"
+                    else {"tables": {"job_runs": "id, job_code"}})
         return run
 
     monkeypatch.setattr(S.common_cli, "spawn", spawn)
     monkeypatch.setattr(S, "_log", lambda node, **row: None)
     monkeypatch.setattr(request_fill, "fill_request", lambda _c, request, **_k: request)
+    # These servers are in no inventory: the engine is stated as the connection is.
+    monkeypatch.setattr("dbabrain.lib.mcp_calls.engine_of", lambda _request, **_k: "sqlserver")
     monkeypatch.setattr(read_only_query, "store_query", store("store-query"))
     monkeypatch.setattr(read_only_query, "store_schema", store("store-schema"))
     monkeypatch.setattr(backend.StoreTarget, "from_config", classmethod(lambda cls, _config: None))
@@ -128,7 +145,7 @@ def _today(call: dict, tmp_path: Path) -> tuple[str, dict, str, dict]:
             sent["sql_file"] = str(file)
             request = {**{k: v for k, v in request.items() if k != "sql_file"}, "sql_text": file.read_text("utf-8")}
         try:
-            expected = M.read_only_request(request)
+            expected = M.read_only_request(request, "sqlserver")
         except M.ReadOnlyRefusal:
             expected = None  # refused before it reaches run-sql: nothing is expected there
     elif command == M.SQL_WRITE_TOOL:
@@ -152,11 +169,19 @@ def _let_through(call: dict) -> str:
                  if scenario in call["scenarios"] and field in request), "")
 
 
+def _refused_since(call: dict) -> str:
+    request = (call["arguments"] or {}).get("request") or {}
+    if call["tool"] == "run-sql" and re.match(r"(?:\s|--[^\n]*\n|/\*.*?\*/)*(?:WITH|DECLARE)\b", str(request.get("sql_text") or ""),
+                                              re.IGNORECASE | re.DOTALL):
+        return SELECT_FIRST
+    return next((field for (tool, field) in REFUSED_SINCE if call["tool"] == tool and field not in request), "")
+
+
 def _id(call: dict) -> str:
     return f"{'+'.join(call['scenarios'])}-{call['tool']}"
 
 
-@pytest.mark.parametrize("call", [c for c in CALLS if c["tool"] not in M.OFF_MCP_TOOLS
+@pytest.mark.parametrize("call", [c for c in CALLS if c["tool"] not in M.OFF_MCP_TOOLS and not _refused_since(c)
                                   and (c["bench_answer"] == "ran" or _let_through(c))], ids=_id)
 def test_a_bench_call_reaches_its_command_with_its_request_through_the_new_tool(tmp_path, node, ran, call):
     from dbabrain.mcp import server as S
@@ -164,7 +189,8 @@ def test_a_bench_call_reaches_its_command_with_its_request_through_the_new_tool(
     tool, arguments, command, expected = _today(call, tmp_path)
     answer = json.loads(S.call_tool(node, tool, arguments))
 
-    assert answer.get("success") is True, answer
+    # read-store answers its rows or tables, with no `success` - only a refusal or a failure says false.
+    assert answer.get("success") is not False and not answer.get("error"), answer
     assert ran == [(command, expected)]
 
 
@@ -178,6 +204,24 @@ def test_a_bench_call_refused_then_is_refused_today_for_the_same_reason(tmp_path
     kind = call["bench_refusal"].split(":")[0]
     assert answer["success"] is False and answer["error"].startswith(kind), answer
     assert ran == []
+
+
+@pytest.mark.parametrize("call", [c for c in CALLS if _refused_since(c)
+                                  and (c["bench_answer"] == "ran" or _let_through(c))], ids=_id)
+def test_a_bench_call_a_later_rule_refuses_is_refused_by_that_rule_and_runs_nothing(tmp_path, node, ran, call):
+    from dbabrain.mcp import server as S
+
+    tool, arguments, _command, _expected = _today(call, tmp_path)
+    answer = json.loads(S.call_tool(node, tool, arguments))
+
+    assert answer["success"] is False and _refused_since(call) in answer["error"], answer
+    assert ran == []
+
+
+def test_every_rule_that_refuses_a_bench_call_refuses_one():
+    for (tool, field) in REFUSED_SINCE:
+        assert any(c["tool"] == tool and c["bench_answer"] == "ran" and field not in c["arguments"]["request"]
+                   for c in CALLS), (tool, field)
 
 
 def test_a_call_let_through_since_the_bench_was_refused_there():

@@ -294,6 +294,20 @@ def _metadata_on(record: dict[str, Any], _above: Any = None) -> bool:
     return isinstance(block, dict) and block.get("enabled") is True
 
 
+def _replays_agent_jobs(record: dict[str, Any], _above: Any = None) -> bool:
+    """A restore whose block replays Agent jobs: on, its post-database phase listed (none listed: both), and
+    ``agent_jobs`` among its artifacts (none named: every one) - ``backup_restore.server_metadata.replays_agent_jobs``,
+    read off the record as written."""
+    if not _metadata_on(record):
+        return False
+    block = record["server_metadata"]
+    phases = block.get("phases") or ["pre-database", "post-database"]
+    phases = [phases] if isinstance(phases, str) else phases
+    artifacts = block.get("artifacts") or []
+    return ("post-database" in [str(item).strip().lower() for item in phases]
+            and (not artifacts or "agent_jobs" in [str(item).strip() for item in artifacts]))
+
+
 def _metadata_source(*sources: str) -> Callable[[dict[str, Any], Any], bool]:
     def applies(record: dict[str, Any], _above: Any = None) -> bool:
         block = record.get("server_metadata")
@@ -602,6 +616,12 @@ def _metadata_rows() -> tuple[Stated, ...]:
         # 1.518 phase 4: the server's folder is listed before its files are pulled (list-files states its limit).
         Stated("server_metadata.listing_timeout_seconds", _integrity.BUNDLE_LISTING_TIMEOUT_SECONDS,
                "how long one listing of the server's bundle folder may take", applies=_metadata_source("server")),
+        # 2.7.0.9: run 23953 replayed 14 Agent jobs enabled, on their source schedules, some reaching the source's
+        # linked servers. Nothing it ran on is true or false - each job kept its source's flag - so nothing is written
+        # for it: the operator states it.
+        Stated("server_metadata.agent_jobs_enabled", _UNKNOWN,
+               "whether the Agent jobs it replays are created enabled (true) or disabled (false)",
+               applies=_replays_agent_jobs),
     )
 _HOURS = "how many hours back the copy reaches - a window's every file, a share's staged FULL"
 _ENV = "what its script is told beyond what the tool hands it"
@@ -805,6 +825,8 @@ _DECIDES: dict[str, str] = {}
 for _table in FIELDS.values():
     for _field in _table:
         _DECIDES.setdefault(_field.name, _field.decides)
+#: The fields no record ran on a value for, so ``upgrade-config`` has none to write: only the operator states them.
+_ONLY_STATED = frozenset(_field.name for _table in FIELDS.values() for _field in _table if _field.ran_on is _UNKNOWN)
 
 
 # --------------------------------------------------------------------------- #
@@ -877,10 +899,14 @@ def require_stated(names: Any, *, label: str = "restore") -> None:
     if not missing:
         return
     why = "; ".join(f"{name} - {_DECIDES[name]}" for name in missing)
-    raise StatedError(
-        f"{label} states no {', '.join(missing)}, so a default nobody can read in the entry would decide: {why}. "
-        "State " + ("it" if len(missing) == 1 else "them") + ", or run upgrade-config - it writes the value the "
-        "entry has been running on.")
+    only_stated = [name for name in missing if name in _ONLY_STATED]
+    how = "State " + ("it" if len(missing) == 1 else "them")
+    if len(only_stated) < len(missing):
+        how += ", or run upgrade-config - it writes the value the entry has been running on"
+        if only_stated:
+            how += f", but for {', '.join(only_stated)}: no value stood for that, so state it"
+    raise StatedError(f"{label} states no {', '.join(missing)}, so a default nobody can read in the entry would "
+                      f"decide: {why}. {how}.")
 
 
 def _put(record: dict[str, Any], path: str, value: Any, above: dict[str, Any] | None) -> None:

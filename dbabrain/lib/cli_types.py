@@ -455,6 +455,9 @@ DbActivityAnswer = TypedDict('DbActivityAnswer', {
     'view': str | None,
     'rows': list[Any] | None,
     'count': int | None,
+    'log_number': int | None,
+    'search': str | None,
+    'note': str | None,
 }, total=False)
 
 
@@ -1230,6 +1233,12 @@ RestoreLandedAnswer = TypedDict('RestoreLandedAnswer', {
     'last_backup_type': Required[str | None],
     'restored_at': Required[str | None],
     'verdict': Required[str],
+    'last_kind': str,
+    'last_file': str,
+    'still_until': str,
+    'still_logs': int,
+    'planned': bool,
+    'engine': str,
 }, total=False)
 
 
@@ -1514,6 +1523,7 @@ ServerMetadataSummaryAnswer = TypedDict('ServerMetadataSummaryAnswer', {
     'warnings': list[str],
     'failures': list[str],
     'replayed': list[str],
+    'left_out': list[str],
 }, total=False)
 
 
@@ -1709,7 +1719,7 @@ MoveDbDockerAnswer = TypedDict('MoveDbDockerAnswer', {
 MetricBatchRequest = TypedDict('MetricBatchRequest', {
     'target': Required[dict[str, Any] | None],
     'secrets': dict[str, Any] | None,
-    'items': Required[list[dict[str, Any]] | None],
+    'items': Required[list[Any] | None],
 }, total=False)
 
 
@@ -1793,7 +1803,7 @@ PrepareStagingRequest = TypedDict('PrepareStagingRequest', {
     'staging_marker': str | None,
     'replace': list[str] | None,
     'plan_only': bool | None,
-    'incoming': list[dict[str, Any]] | None,
+    'incoming': list[Any] | None,
     'dry_run': bool | None,
 }, total=False)
 
@@ -1810,11 +1820,493 @@ StagingChainRequest = TypedDict('StagingChainRequest', {
 }, total=False)
 
 
+#: Where a command runs on a host: how it is reached, its login, and the container or pod inside it.
+HostBlockRequest = TypedDict('HostBlockRequest', {
+    'runtime': str | None,
+    'access': str | None,
+    'method': str | None,
+    'host': str | None,
+    'port': int | None,
+    'username': str | None,
+    'password': str | None,
+    'key_file': str | None,
+    'key_passphrase': str | None,
+    'container': str | None,
+    'pod': str | None,
+    'namespace': str | None,
+    'pod_container': str | None,
+    'sudo': bool | None,
+    'ssl': bool | None,
+    'auth': str | None,
+    'winrm_auth': str | None,
+    'smb_min_protocol': str | None,
+}, total=False)
+
+
+#: Where an MCP tool's command runs on a host: the host block without the secrets, which never enter through MCP.
+McpHostBlockRequest = TypedDict('McpHostBlockRequest', {
+    'access': str | None,
+    'runtime': str | None,
+    'host': str | None,
+    'port': int | None,
+    'username': str | None,
+    'key_file': str | None,
+    'container': str | None,
+    'pod': str | None,
+    'namespace': str | None,
+    'pod_container': str | None,
+    'sudo': bool | None,
+    'ssl': bool | None,
+    'auth': str | None,
+    'smb_min_protocol': str | None,
+}, total=False)
+
+
+#: The login of a host files are copied to or staged on, over SSH or WinRM.
+FileLoginRequest = TypedDict('FileLoginRequest', {
+    'host': Required[str],
+    'port': int | None,
+    'username': str | None,
+    'password': str | None,
+    'key_file': str | None,
+    'key_passphrase': str | None,
+    'platform': str | None,
+    'method': str | None,
+    'open_timeout_seconds': int | None,
+    'container': str | None,
+    'ssl': bool | None,
+    'auth': str | None,
+    'winrm_auth': str | None,
+    'cert_validation': bool | None,
+}, total=False)
+
+
+#: The SSH host an MCP copy reads its files from. No secret enters through MCP.
+McpCopySourceRequest = TypedDict('McpCopySourceRequest', {
+    'host': Required[str],
+    'port': int | None,
+    'username': str | None,
+    'key_file': str | None,
+    'platform': str | None,
+    'open_timeout_seconds': int | None,
+    'container': str | None,
+}, total=False)
+
+
+#: The SSH host an MCP copy writes its files to, or a staging reads the backup from. No secret enters through MCP.
+McpSshHostRequest = TypedDict('McpSshHostRequest', {
+    'host': Required[str],
+    'port': int | None,
+    'username': str | None,
+    'key_file': str | None,
+    'platform': str | None,
+    'open_timeout_seconds': int | None,
+}, total=False)
+
+
+#: The host an MCP staging prepares or finishes the folder on. No secret enters through MCP.
+McpStagingTargetRequest = TypedDict('McpStagingTargetRequest', {
+    'host': Required[str],
+    'port': int | None,
+    'username': str | None,
+    'key_file': str | None,
+    'platform': str | None,
+    'method': str | None,
+    'open_timeout_seconds': int | None,
+    'ssl': bool | None,
+    'auth': str | None,
+    'cert_validation': bool | None,
+}, total=False)
+
+
+#: The host a sqlcmd runs on.
+SqlcmdHostRequest = TypedDict('SqlcmdHostRequest', {
+    'host': str | None,
+    'port': int | None,
+    'username': str | None,
+    'password': str | None,
+    'key_file': str | None,
+    'key_passphrase': str | None,
+    'open_timeout_seconds': int | None,
+}, total=False)
+
+
+#: The host an MCP script's sqlcmd runs on. No secret enters through MCP.
+McpSqlcmdHostRequest = TypedDict('McpSqlcmdHostRequest', {
+    'host': str | None,
+    'port': int | None,
+    'username': str | None,
+    'key_file': str | None,
+    'open_timeout_seconds': int | None,
+}, total=False)
+
+
+#: The Ubuntu host a lab database's containers run on, over SSH.
+DockerHostRequest = TypedDict('DockerHostRequest', {
+    'host': Required[str],
+    'username': Required[str],
+    'port': int | None,
+    'password': str | None,
+    'key_file': str | None,
+    'key_passphrase': str | None,
+    'label': str | None,
+}, total=False)
+
+
+#: The Ubuntu host a lab database's containers run on. No secret enters through MCP.
+McpDockerHostRequest = TypedDict('McpDockerHostRequest', {
+    'host': Required[str],
+    'username': Required[str],
+    'port': int | None,
+    'key_file': str | None,
+    'label': str | None,
+}, total=False)
+
+
+#: A Windows share, and the login that opens it.
+ShareLoginRequest = TypedDict('ShareLoginRequest', {
+    'host': Required[str],
+    'share': Required[str],
+    'username': str | None,
+    'password': str | None,
+    'domain': str | None,
+    'min_protocol': str | None,
+    'io_timeout_seconds': int | None,
+}, total=False)
+
+
+#: A Windows share an MCP copy reads from. No secret enters through MCP.
+McpShareLoginRequest = TypedDict('McpShareLoginRequest', {
+    'host': Required[str],
+    'share': Required[str],
+    'username': str | None,
+    'domain': str | None,
+    'min_protocol': str | None,
+    'io_timeout_seconds': int | None,
+}, total=False)
+
+
+#: One file to copy, and the facts it must arrive with.
+CopyFileRequest = TypedDict('CopyFileRequest', {
+    'source': Required[str],
+    'target': Required[str],
+    'file_name': Required[str],
+    'size_bytes': Required[int],
+    'sha256': Required[str],
+}, total=False)
+
+
+#: The public key files are encrypted for while they are copied.
+CopyEncryptionRequest = TypedDict('CopyEncryptionRequest', {
+    'recipients': Required[list[str]],
+    'key_id': Required[int],
+    'key_expires_at': Required[str],
+}, total=False)
+
+
+#: One file to delete, and the facts it is held to first.
+VerifiedFileRequest = TypedDict('VerifiedFileRequest', {
+    'path': Required[str],
+    'file_name': Required[str],
+    'size_bytes': Required[int],
+    'sha256': Required[str],
+    'must_be_under': Required[str],
+}, total=False)
+
+
+#: One empty folder to delete.
+EmptyFolderRequest = TypedDict('EmptyFolderRequest', {
+    'path': Required[str],
+    'must_be_under': Required[str],
+}, total=False)
+
+
+#: One file a copy landed, to be finished in its staging folder.
+StagedFileRequest = TypedDict('StagedFileRequest', {
+    'path': Required[str],
+    'mtime': float | None,
+    'size_bytes': int | None,
+}, total=False)
+
+
+#: One file the caller is about to write into a staging folder.
+IncomingFileRequest = TypedDict('IncomingFileRequest', {
+    'path': Required[str],
+    'size_bytes': Required[int],
+}, total=False)
+
+
+#: The SQL Server instance that lists its own backup folder.
+BackupInstanceRequest = TypedDict('BackupInstanceRequest', {
+    'host': Required[str],
+    'port': int | None,
+    'username': str | None,
+    'password': str | None,
+    'os_login': dict[str, Any] | None,
+}, total=False)
+
+
+#: The SQL Server instance that lists its own backup folder. No secret enters through MCP.
+McpBackupInstanceRequest = TypedDict('McpBackupInstanceRequest', {
+    'host': Required[str],
+    'port': int | None,
+    'username': str | None,
+}, total=False)
+
+
+#: Where the approval of a dangerous operation came from.
+AuthorizedByRequest = TypedDict('AuthorizedByRequest', {
+    'channel': str | None,
+}, total=False)
+
+
+#: When a maintenance operation may run: one approved window (start, end), or the recurring fields of time_window.
+MaintenanceWindowRequest = TypedDict('MaintenanceWindowRequest', {
+    'start': str | None,
+    'end': str | None,
+    'from_year': int | None,
+    'to_year': int | None,
+    'from_month': int | None,
+    'to_month': int | None,
+    'from_day': int | None,
+    'to_day': int | None,
+    'from_hour': int | None,
+    'to_hour': int | None,
+    'from_minute': int | None,
+    'to_minute': int | None,
+    'weekdays': list[int] | None,
+}, total=False)
+
+
+#: The limits of reading a host's facts, for this run only.
+McpWaitFactsRequest = TypedDict('McpWaitFactsRequest', {
+    'connect_timeout_seconds': int,
+    'facts_timeout_seconds': int,
+    'max_uptime_days_warn': int,
+    'min_free_gb_system': float,
+}, total=False)
+
+
+#: The limits of a service operation, for this run only.
+McpWaitServiceRequest = TypedDict('McpWaitServiceRequest', {
+    'connect_timeout_seconds': int,
+    'facts_timeout_seconds': int,
+    'services_timeout_seconds': int,
+    'poll_seconds': int,
+}, total=False)
+
+
+#: The limits of a host restart, for this run only.
+McpWaitRestartRequest = TypedDict('McpWaitRestartRequest', {
+    'connect_timeout_seconds': int,
+    'facts_timeout_seconds': int,
+    'down_timeout_seconds': int,
+    'up_timeout_seconds': int,
+    'services_timeout_seconds': int,
+    'poll_seconds': int,
+}, total=False)
+
+
+#: The limits of an update of a host, for this run only.
+McpWaitUpdatesRequest = TypedDict('McpWaitUpdatesRequest', {
+    'connect_timeout_seconds': int,
+    'facts_timeout_seconds': int,
+    'down_timeout_seconds': int,
+    'up_timeout_seconds': int,
+    'services_timeout_seconds': int,
+    'poll_seconds': int,
+    'patch_timeout_seconds': int,
+}, total=False)
+
+
+#: What a server is, where the inventory does not say it: it decides the script dialect and the tool.
+TargetProfileRequest = TypedDict('TargetProfileRequest', {
+    'db_type': str | None,
+    'major_version': int | None,
+    'platform': str | None,
+    'os': str | None,
+    'os_text': str | None,
+    'os_major': int | None,
+    'os_minor': int | None,
+    'runtime': str | None,
+    'container_name': str | None,
+}, total=False)
+
+
+#: The newest run of one app command.
+LastRunRequest = TypedDict('LastRunRequest', {
+    'status': str | None,
+    'started_at': str | None,
+}, total=False)
+
+
+#: One end of a schema copy.
+SchemaSideRequest = TypedDict('SchemaSideRequest', {
+    'target': str | None,
+    'credential_name': str | None,
+    'connection': dict[str, Any] | None,
+    'database_name': Required[str],
+    'schema': str | None,
+}, total=False)
+
+
+#: One end of an MCP schema copy.
+McpSchemaSideRequest = TypedDict('McpSchemaSideRequest', {
+    'target': Required[str],
+    'database_name': Required[str],
+    'schema': str | None,
+}, total=False)
+
+
+#: One of two databases compared.
+DatabaseSideRequest = TypedDict('DatabaseSideRequest', {
+    'target': str | None,
+    'credential_name': str | None,
+    'connection': dict[str, Any] | None,
+    'database_name': Required[str],
+}, total=False)
+
+
+#: One of two databases an MCP tool compares.
+McpDatabaseSideRequest = TypedDict('McpDatabaseSideRequest', {
+    'target': str | None,
+    'database_name': Required[str],
+}, total=False)
+
+
+#: One end of a file relayed between two hosts.
+RelaySideRequest = TypedDict('RelaySideRequest', {
+    'target': str | None,
+    'server_id': str | None,
+    'access': dict[str, Any] | None,
+    'path': Required[str],
+}, total=False)
+
+
+#: One end of a file an MCP tool relays between two hosts.
+McpRelaySideRequest = TypedDict('McpRelaySideRequest', {
+    'target': Required[str],
+    'path': Required[str],
+}, total=False)
+
+
+#: A second server a task's program reads from, by name.
+TaskSourceRequest = TypedDict('TaskSourceRequest', {
+    'server_id': Required[str],
+    'db_type': Required[str],
+    'credential_name': Required[str],
+    'instance_name': str | None,
+    'service_name': str | None,
+}, total=False)
+
+
+#: The program whose output becomes a SQL task's input.
+TaskProgramRequest = TypedDict('TaskProgramRequest', {
+    'script': Required[str],
+    'args': list[str],
+    'rows_path': str | None,
+    'parameter': str | None,
+    'batch_rows': int,
+    'timeout_seconds': int,
+    'accept_exit_codes': list[int],
+    'target_connection': bool | None,
+    'host_connection': bool | None,
+    'rows_as_result': bool | None,
+    'source_connection': dict[str, Any] | None,
+    'payload_format': str | None,
+}, total=False)
+
+
+#: One argument a SQL task's script reads.
+TaskParameterRequest = TypedDict('TaskParameterRequest', {
+    'name': Required[str],
+    'type': str | None,
+    'default': str | None,
+    'required': bool | None,
+    'description': str | None,
+}, total=False)
+
+
+#: Who hears that a SQL task ran, warned or failed, as a registration states it: a rule left out is written the way the target would have run.
+TaskNotifyRequest = TypedDict('TaskNotifyRequest', {
+    'logging_on_run': dict[str, Any] | None,
+    'alert_on_warning': dict[str, Any] | None,
+    'alert_on_error': dict[str, Any] | None,
+}, total=False)
+
+
+#: The reference clocks a metric's reading is compared with.
+MetricClockRequest = TypedDict('MetricClockRequest', {
+    'reference': list[str] | None,
+    'timeout_seconds': float | None,
+}, total=False)
+
+
+#: One metric of a batch: a query (sql), a script run on the host (script), or a program run on this machine (local).
+MetricItemRequest = TypedDict('MetricItemRequest', {
+    'id': str | None,
+    'kind': Required[str],
+    'timeout_seconds': int | None,
+    'sql': str | None,
+    'max_rows': int | None,
+    'per_database': bool | None,
+    'max_databases': int | None,
+    'script': str | None,
+    'shell': str | None,
+    'access': dict[str, Any] | None,
+    'credential': dict[str, Any] | None,
+    'path': str | None,
+    'argv': list[str] | None,
+    'env': dict[str, Any] | None,
+    'clock': dict[str, Any] | None,
+    'require_local_host': bool | None,
+    'host': str | None,
+}, total=False)
+
+
+#: One severity remap.
+SeverityRemapRequest = TypedDict('SeverityRemapRequest', {
+    'server_id': Required[str],
+    'metric_code': Required[str],
+    'metric_item': str | None,
+    'severity_map': dict[str, Any] | None,
+    'note': str | None,
+}, total=False)
+
+
+#: What encrypt-file takes over MCP: its command's request, the host without its secrets.
+McpEncryptFileRequest = TypedDict('McpEncryptFileRequest', {
+    'host': Required[dict[str, Any] | None],
+    'path': Required[str],
+    'file_name': Required[str],
+    'size_bytes': Required[int],
+    'sha256': Required[str],
+    'must_be_under': Required[str],
+    'recipients': Required[list[str]],
+    'key_id': Required[int],
+    'key_expires_at': Required[str],
+    'timeout_seconds': Required[int],
+}, total=False)
+
+
+#: What build-showcase takes over MCP: its command's request, without the notes a request file is documented with.
+McpBuildShowcaseRequest = TypedDict('McpBuildShowcaseRequest', {
+    'source': str | None,
+    'output': str | None,
+    'pattern': str | None,
+    'stamp': bool | None,
+    'allow': list[str] | None,
+    'extra_terms': dict[str, Any] | None,
+    'force': bool | None,
+    'verify': bool | None,
+}, total=False)
+
+
 #: The files that just travelled into a staging, to be given their source's times, and the folder to open for the engine. (finish-staging)
 FinishStagingRequest = TypedDict('FinishStagingRequest', {
     'target': Required[dict[str, Any] | None],
     'target_dir': Required[str | None],
-    'files': list[dict[str, Any]] | None,
+    'files': list[Any] | None,
     'open_for_engine': bool | None,
 }, total=False)
 
@@ -2118,6 +2610,1970 @@ RunSqlAnswer = TypedDict('RunSqlAnswer', {
 }, total=False)
 
 
+#: What every MCP tool answers around its data: the envelope each tool's own answer extends.
+McpAnswerAnswer = TypedDict('McpAnswerAnswer', {
+    'untrusted': str | None,
+    'success': Required[bool],
+    'message': str | None,
+    'error': str | None,
+    'error_kind': str | None,
+    'metrics': dict[str, Any] | None,
+    'warning': str | None,
+}, total=False)
+
+
+#: What run-select takes over MCP: one SELECT on one server the node's inventory names, always rolled back - a change goes through run-sql-write - and how its rows come back.
+McpRunSelectRequest = TypedDict('McpRunSelectRequest', {
+    'server_id': Required[str],
+    'sql_text': str | None,
+    'sql_file': str | None,
+    'format': str | None,
+    'output_path': str | None,
+    'database_name': str | None,
+    'params': list[Any] | None,
+    'named_params': dict[str, Any] | None,
+    'capture': str | None,
+    'max_rows': int | None,
+    'max_result_sets': int | None,
+    'connect_timeout_seconds': int | None,
+    'timeout_seconds': int | None,
+}, total=False)
+
+
+#: What run-select answers when its statement ran and its format is json.
+McpRunSelectAnswer = TypedDict('McpRunSelectAnswer', {
+    'untrusted': Required[str],
+    'operation': Required[str],
+    'message': Required[str],
+    'data': Required[dict[str, Any]],
+    'metrics': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What a run-select statement returned, and where it ran.
+McpRunSelectDataAnswer = TypedDict('McpRunSelectDataAnswer', {
+    'server_id': Required[str],
+    'database_name': Required[str],
+    'columns': list[str] | None,
+    'rows': list[Any] | None,
+    'truncated': bool | None,
+    'result_sets': list[Any] | None,
+    'result_sets_truncated': bool | None,
+    'row_count': Required[int],
+    'affected_rows': Required[int],
+    'committed': Required[bool],
+    'warnings': list[str] | None,
+    'via': str | None,
+    'login': str | None,
+    'client': str | None,
+}, total=False)
+
+
+#: One result set of a run-select answer.
+McpRunSelectResultSetAnswer = TypedDict('McpRunSelectResultSetAnswer', {
+    'columns': Required[list[str]],
+    'rows': Required[list[Any]],
+    'row_count': int | None,
+    'truncated': Required[bool],
+}, total=False)
+
+
+#: The counts of a run-select answer.
+McpRunSelectMetricsAnswer = TypedDict('McpRunSelectMetricsAnswer', {
+    'row_count': Required[int],
+    'affected_rows': Required[int],
+    'result_sets': Required[int],
+}, total=False)
+
+
+#: What run-select answers when its statement ran and its format is not json: the rows as text, or the workbook it wrote.
+McpRunSelectRenderedAnswer = TypedDict('McpRunSelectRenderedAnswer', {
+    'untrusted': Required[str],
+    'operation': Required[str],
+    'output': str | None,
+    'file': dict[str, Any] | None,
+    'stderr': str | None,
+}, total=False)
+
+
+#: The workbook a run-select of format xlsx wrote.
+McpRunSelectFileAnswer = TypedDict('McpRunSelectFileAnswer', {
+    'output_path': Required[str],
+    'bytes': Required[int],
+    'row_count': Required[int],
+    'truncated_cells': Required[int],
+    'note': str | None,
+}, total=False)
+
+
+#: What list-targets answers when it succeeded: list-targets's answer, as the node sends it.
+McpListTargetsAnswer = TypedDict('McpListTargetsAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What list-objects databases answers when it succeeded: list-databases's answer, as the node sends it.
+McpListObjectsDatabasesAnswer = TypedDict('McpListObjectsDatabasesAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What list-objects schemas answers when it succeeded: list-schemas's answer, as the node sends it.
+McpListObjectsSchemasAnswer = TypedDict('McpListObjectsSchemasAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What list-objects jobs answers when it succeeded: list-jobs's answer, as the node sends it.
+McpListObjectsJobsAnswer = TypedDict('McpListObjectsJobsAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What list-files folder answers when it succeeded: list-files's answer, as the node sends it.
+McpListFilesFolderAnswer = TypedDict('McpListFilesFolderAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What list-files share-folder answers when it succeeded: smb-list's answer, as the node sends it.
+McpListFilesShareFolderAnswer = TypedDict('McpListFilesShareFolderAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What list-files backup-sets answers when it succeeded: list-backup-files's answer, as the node sends it.
+McpListFilesBackupSetsAnswer = TypedDict('McpListFilesBackupSetsAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What list-files prune-plan answers when it succeeded: prune-backup-files's answer, as the node sends it.
+McpListFilesPrunePlanAnswer = TypedDict('McpListFilesPrunePlanAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What read-instance status answers when it succeeded: db-status's answer, as the node sends it.
+McpReadInstanceStatusAnswer = TypedDict('McpReadInstanceStatusAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What read-instance requests / blocking / waits / top-queries / deadlocks / errorlog answer when they succeeded: db-activity's answer, as the node sends it.
+McpReadInstanceActivityAnswer = TypedDict('McpReadInstanceActivityAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What read-instance transactions answers when it succeeded: trace-session's answer, as the node sends it.
+McpReadInstanceTransactionsAnswer = TypedDict('McpReadInstanceTransactionsAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What read-object table answers when it succeeded: table-info's answer, as the node sends it.
+McpReadObjectTableAnswer = TypedDict('McpReadObjectTableAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What read-object source answers when it succeeded: object-source's answer, as the node sends it.
+McpReadObjectSourceAnswer = TypedDict('McpReadObjectSourceAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What read-query-plan answers when it succeeded: query-plan's answer, as the node sends it.
+McpReadQueryPlanAnswer = TypedDict('McpReadQueryPlanAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What read-file content answers when it succeeded: read-file's answer, as the node sends it.
+McpReadFileContentAnswer = TypedDict('McpReadFileContentAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What read-file sha256 answers when it succeeded: file-checksum's answer, as the node sends it.
+McpReadFileSha256Answer = TypedDict('McpReadFileSha256Answer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What read-host facts answers when it succeeded: host-facts's answer, as the node sends it.
+McpReadHostFactsAnswer = TypedDict('McpReadHostFactsAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What read-host ports answers when it succeeded: probe-host's answer, as the node sends it.
+McpReadHostPortsAnswer = TypedDict('McpReadHostPortsAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What read-node status answers when it succeeded: self-status's answer, as the node sends it.
+McpReadNodeStatusAnswer = TypedDict('McpReadNodeStatusAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What read-node key answers when it succeeded: key-status's answer, as the node sends it.
+McpReadNodeKeyAnswer = TypedDict('McpReadNodeKeyAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What read-config-reference answers when it succeeded: describe-object's answer, as the node sends it.
+McpReadConfigReferenceAnswer = TypedDict('McpReadConfigReferenceAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What read-guide answers when it succeeded: guide's answer, as the node sends it.
+McpReadGuideAnswer = TypedDict('McpReadGuideAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What check-config objects answers when it succeeded: check-objects's answer, as the node sends it.
+McpCheckConfigObjectsAnswer = TypedDict('McpCheckConfigObjectsAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What check-config references answers when it succeeded: check-references's answer, as the node sends it.
+McpCheckConfigReferencesAnswer = TypedDict('McpCheckConfigReferencesAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What check-config credentials answers when it succeeded: check-credentials's answer, as the node sends it.
+McpCheckConfigCredentialsAnswer = TypedDict('McpCheckConfigCredentialsAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What check-config secrets answers when it succeeded: check-secret's answer, as the node sends it.
+McpCheckConfigSecretsAnswer = TypedDict('McpCheckConfigSecretsAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What check-config secret-literals answers when it succeeded: check-secret-literals's answer, as the node sends it.
+McpCheckConfigSecretLiteralsAnswer = TypedDict('McpCheckConfigSecretLiteralsAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What check-config identifiers answers when it succeeded: check-identifiers's answer, as the node sends it.
+McpCheckConfigIdentifiersAnswer = TypedDict('McpCheckConfigIdentifiersAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What check-instance metadata answers when it succeeded: sqlserver-verify-instance's answer, as the node sends it.
+McpCheckInstanceMetadataAnswer = TypedDict('McpCheckInstanceMetadataAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What check-instance patch-precheck answers when it succeeded: sqlserver-precheck's answer, as the node sends it.
+McpCheckInstancePatchPrecheckAnswer = TypedDict('McpCheckInstancePatchPrecheckAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What check-instance patch-build answers when it succeeded: sqlserver-verify-build's answer, as the node sends it.
+McpCheckInstancePatchBuildAnswer = TypedDict('McpCheckInstancePatchBuildAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What check-instance compare-databases answers when it succeeded: compare-databases's answer, as the node sends it.
+McpCheckInstanceCompareDatabasesAnswer = TypedDict('McpCheckInstanceCompareDatabasesAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What run-sql-script answers when it succeeded: run-sqlcmd's answer, as the node sends it.
+McpRunSqlScriptAnswer = TypedDict('McpRunSqlScriptAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What run-cmd answers when it succeeded: run-cmd's answer, as the node sends it.
+McpRunCmdAnswer = TypedDict('McpRunCmdAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What run-backup stop answers when it succeeded: backup-stop's answer, as the node sends it.
+McpRunBackupStopAnswer = TypedDict('McpRunBackupStopAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What run-backup start answers when it succeeded: backup-database's answer, as the node sends it.
+McpRunBackupStartAnswer = TypedDict('McpRunBackupStartAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-staging finish answers when it succeeded: finish-staging's answer, as the node sends it.
+McpManageStagingFinishAnswer = TypedDict('McpManageStagingFinishAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-staging prepare answers when it succeeded: prepare-staging's answer, as the node sends it.
+McpManageStagingPrepareAnswer = TypedDict('McpManageStagingPrepareAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-instance remove answers when it succeeded: instance-remove's answer, as the node sends it.
+McpManageInstanceRemoveAnswer = TypedDict('McpManageInstanceRemoveAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-instance remove-from-report answers when it succeeded: report-server-remove's answer, as the node sends it.
+McpManageInstanceRemoveFromReportAnswer = TypedDict('McpManageInstanceRemoveFromReportAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-instance set-active answers when it succeeded: instance-active's answer, as the node sends it.
+McpManageInstanceSetActiveAnswer = TypedDict('McpManageInstanceSetActiveAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-instance add answers when it succeeded: instance-add's answer, as the node sends it.
+McpManageInstanceAddAnswer = TypedDict('McpManageInstanceAddAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-credential rotate-password answers when it succeeded: rotate-password's answer, as the node sends it.
+McpManageCredentialRotatePasswordAnswer = TypedDict('McpManageCredentialRotatePasswordAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-credential remove answers when it succeeded: credential-remove's answer, as the node sends it.
+McpManageCredentialRemoveAnswer = TypedDict('McpManageCredentialRemoveAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-credential add-host-login answers when it succeeded: remote-credential-add's answer, as the node sends it.
+McpManageCredentialAddHostLoginAnswer = TypedDict('McpManageCredentialAddHostLoginAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-credential add-share-login answers when it succeeded: smb-credential's answer, as the node sends it.
+McpManageCredentialAddShareLoginAnswer = TypedDict('McpManageCredentialAddShareLoginAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-credential seal-ssh-key answers when it succeeded: seal-ssh-key's answer, as the node sends it.
+McpManageCredentialSealSshKeyAnswer = TypedDict('McpManageCredentialSealSshKeyAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-sql-task add-command answers when it succeeded: sql-command-add's answer, as the node sends it.
+McpManageSqlTaskAddCommandAnswer = TypedDict('McpManageSqlTaskAddCommandAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-sql-task add-target answers when it succeeded: sql-target-add's answer, as the node sends it.
+McpManageSqlTaskAddTargetAnswer = TypedDict('McpManageSqlTaskAddTargetAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-metric switch answers when it succeeded: metric-toggle's answer, as the node sends it.
+McpManageMetricSwitchAnswer = TypedDict('McpManageMetricSwitchAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-metric set-severity answers when it succeeded: metric-severity's answer, as the node sends it.
+McpManageMetricSetSeverityAnswer = TypedDict('McpManageMetricSetSeverityAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-metric set-env answers when it succeeded: metric-env's answer, as the node sends it.
+McpManageMetricSetEnvAnswer = TypedDict('McpManageMetricSetEnvAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-app-command set answers when it succeeded: app-command-set's answer, as the node sends it.
+McpManageAppCommandSetAnswer = TypedDict('McpManageAppCommandSetAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-config remove-entry answers when it succeeded: entry-remove's answer, as the node sends it.
+McpManageConfigRemoveEntryAnswer = TypedDict('McpManageConfigRemoveEntryAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-config upgrade answers when it succeeded: upgrade-config's answer, as the node sends it.
+McpManageConfigUpgradeAnswer = TypedDict('McpManageConfigUpgradeAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-config standardize-names answers when it succeeded: standardize-field-names's answer, as the node sends it.
+McpManageConfigStandardizeNamesAnswer = TypedDict('McpManageConfigStandardizeNamesAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-config lift-example answers when it succeeded: lift-example's answer, as the node sends it.
+McpManageConfigLiftExampleAnswer = TypedDict('McpManageConfigLiftExampleAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-config encrypt-secrets answers when it succeeded: encrypt-secret's answer, as the node sends it.
+McpManageConfigEncryptSecretsAnswer = TypedDict('McpManageConfigEncryptSecretsAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-host restart-host answers when it succeeded: host-restart's answer, as the node sends it.
+McpManageHostRestartHostAnswer = TypedDict('McpManageHostRestartHostAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-host install-updates answers when it succeeded: host-updates's answer, as the node sends it.
+McpManageHostInstallUpdatesAnswer = TypedDict('McpManageHostInstallUpdatesAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-host start-service / stop-service / restart-service answer when they succeeded: service-action's answer, as the node sends it.
+McpManageHostServiceAnswer = TypedDict('McpManageHostServiceAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-job disable answers when it succeeded: disable-job's answer, as the node sends it.
+McpManageJobDisableAnswer = TypedDict('McpManageJobDisableAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-job start answers when it succeeded: start-job's answer, as the node sends it.
+McpManageJobStartAnswer = TypedDict('McpManageJobStartAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-lab-database move answers when it succeeded: move-db-docker's answer, as the node sends it.
+McpManageLabDatabaseMoveAnswer = TypedDict('McpManageLabDatabaseMoveAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What manage-lab-database create answers when it succeeded: create-db-docker's answer, as the node sends it.
+McpManageLabDatabaseCreateAnswer = TypedDict('McpManageLabDatabaseCreateAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What kill-session answers when it succeeded: kill-spid's answer, as the node sends it.
+McpKillSessionAnswer = TypedDict('McpKillSessionAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What shrink-log answers when it succeeded: shrink-log's answer, as the node sends it.
+McpShrinkLogAnswer = TypedDict('McpShrinkLogAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What apply-patch answers when it succeeded: sqlserver-apply-cu's answer, as the node sends it.
+McpApplyPatchAnswer = TypedDict('McpApplyPatchAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What copy-schema answers when it succeeded: copy-schema's answer, as the node sends it.
+McpCopySchemaAnswer = TypedDict('McpCopySchemaAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What copy-instance-metadata replay answers when it succeeded: sqlserver-replay-instance's answer, as the node sends it.
+McpCopyInstanceMetadataReplayAnswer = TypedDict('McpCopyInstanceMetadataReplayAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What copy-instance-metadata export answers when it succeeded: sqlserver-export-instance's answer, as the node sends it.
+McpCopyInstanceMetadataExportAnswer = TypedDict('McpCopyInstanceMetadataExportAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What copy-files direct answers when it succeeded: copy-files's answer, as the node sends it.
+McpCopyFilesDirectAnswer = TypedDict('McpCopyFilesDirectAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What copy-files relay answers when it succeeded: relay-file's answer, as the node sends it.
+McpCopyFilesRelayAnswer = TypedDict('McpCopyFilesRelayAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What send-file file answers when it succeeded: send-file's answer, as the node sends it.
+McpSendFileFileAnswer = TypedDict('McpSendFileFileAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What send-file archive answers when it succeeded: push-file's answer, as the node sends it.
+McpSendFileArchiveAnswer = TypedDict('McpSendFileArchiveAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What delete-files stray-file answers when it succeeded: delete-file's answer, as the node sends it.
+McpDeleteFilesStrayFileAnswer = TypedDict('McpDeleteFilesStrayFileAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What delete-files verified answers when it succeeded: delete-verified-files's answer, as the node sends it.
+McpDeleteFilesVerifiedAnswer = TypedDict('McpDeleteFilesVerifiedAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What delete-files empty-folders answers when it succeeded: delete-empty-folders's answer, as the node sends it.
+McpDeleteFilesEmptyFoldersAnswer = TypedDict('McpDeleteFilesEmptyFoldersAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What delete-files share-file answers when it succeeded: smb-delete's answer, as the node sends it.
+McpDeleteFilesShareFileAnswer = TypedDict('McpDeleteFilesShareFileAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What encrypt-file answers when it succeeded: encrypt-file's answer, as the node sends it.
+McpEncryptFileAnswer = TypedDict('McpEncryptFileAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What request-key answers when it succeeded: key-request's answer, as the node sends it.
+McpRequestKeyAnswer = TypedDict('McpRequestKeyAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What create-tool-root answers when it succeeded: init's answer, as the node sends it.
+McpCreateToolRootAnswer = TypedDict('McpCreateToolRootAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What export-config answers when it succeeded: export-data's answer, as the node sends it.
+McpExportConfigAnswer = TypedDict('McpExportConfigAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What import-config answers when it succeeded: import-data's answer, as the node sends it.
+McpImportConfigAnswer = TypedDict('McpImportConfigAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What build-showcase answers when it succeeded: build-showcase's answer, as the node sends it.
+McpBuildShowcaseAnswer = TypedDict('McpBuildShowcaseAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What build-inventory-summary answers when it succeeded: inventory-summary's answer, as the node sends it.
+McpBuildInventorySummaryAnswer = TypedDict('McpBuildInventorySummaryAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: query-plan's answer as the node sends it: the summary, the plan document only with plan_xml.
+McpReadQueryPlanDataAnswer = TypedDict('McpReadQueryPlanDataAnswer', {
+    'plan_chars': int | None,
+    'plan_note': str | None,
+    'server_id': str | None,
+    'db_type': str | None,
+    'database_name': str | None,
+    'format': str | None,
+    'plan': str | None,
+    'plan_truncated': bool | None,
+    'estimated_cost': float | None,
+    'estimated_rows': float | None,
+    'top_operators': list[Any] | None,
+    'missing_indexes': list[Any] | None,
+}, total=False)
+
+
+#: What run-sql-write answers with format json: what the statement did, and where.
+McpRunSqlWriteAnswer = TypedDict('McpRunSqlWriteAnswer', {
+    'operation': Required[str],
+    'data': Required[dict[str, Any]],
+}, total=False)
+
+
+#: What run-sql-write answers with a format other than json: the result as text, or the workbook it wrote.
+McpRunSqlWriteRenderedAnswer = TypedDict('McpRunSqlWriteRenderedAnswer', {
+    'operation': Required[str],
+    'untrusted': Required[str],
+    'output': str | None,
+    'file': dict[str, Any] | None,
+    'stderr': str | None,
+}, total=False)
+
+
+#: What check-instance restore answers: the restore entry's plan, nothing restored.
+McpCheckInstanceRestoreAnswer = TypedDict('McpCheckInstanceRestoreAnswer', {
+    'untrusted': str | None,
+    'success': Required[bool],
+    'operation': Required[str],
+    'restore_id': Required[str],
+    'dry_run': Required[bool],
+    'output': Required[str],
+}, total=False)
+
+
+#: What run-restore entry answers with dry_run true: the entry's plan, nothing restored.
+McpRunRestoreEntryPlanAnswer = TypedDict('McpRunRestoreEntryPlanAnswer', {
+    'untrusted': str | None,
+    'success': Required[bool],
+    'operation': Required[str],
+    'restore_id': Required[str],
+    'dry_run': Required[bool],
+    'output': Required[str],
+}, total=False)
+
+
+#: What run-restore entry answers with dry_run false: the restore started on the node, and how to follow it.
+McpRunRestoreEntryStartedAnswer = TypedDict('McpRunRestoreEntryStartedAnswer', {
+    'success': Required[bool],
+    'operation': Required[str],
+    'restore_id': Required[str],
+    'started': Required[bool],
+    'pid': Required[int | None],
+    'log': Required[str],
+    'follow': Required[str],
+    'message': Required[str],
+}, total=False)
+
+
+#: What read-store schema answers: the tables the caller may read with their columns, or one table's columns with their types.
+McpReadStoreSchemaAnswer = TypedDict('McpReadStoreSchemaAnswer', {
+    'untrusted': str | None,
+    'tables': dict[str, Any] | None,
+    'table': str | None,
+    'columns': list[dict[str, Any]] | None,
+}, total=False)
+
+
+#: What read-store query answers: the rows of one read-only SELECT on the store.
+McpReadStoreQueryAnswer = TypedDict('McpReadStoreQueryAnswer', {
+    'untrusted': str | None,
+    'columns': Required[list[str]],
+    'rows': Required[list[Any]],
+    'row_count': Required[int],
+    'truncated': Required[bool],
+}, total=False)
+
+
+#: What a command operation answers when its request asked for a format other than json and the command printed text: the text, as it printed it.
+McpPrintedTextAnswer = TypedDict('McpPrintedTextAnswer', {
+    'operation': Required[str],
+    'output': Required[str],
+    'stderr': Required[str],
+}, total=False)
+
+
+#: What list-objects databases takes over MCP: the fields of list-databases's request it reads, and the server it runs on.
+McpListObjectsDatabasesRequest = TypedDict('McpListObjectsDatabasesRequest', {
+    'view': Required[str],
+    'server_id': str | None,
+    'include_system': bool | None,
+    'timeout_seconds': int | None,
+}, total=False)
+
+
+#: What list-objects schemas takes over MCP: the fields of list-schemas's request it reads, and the server it runs on.
+McpListObjectsSchemasRequest = TypedDict('McpListObjectsSchemasRequest', {
+    'view': Required[str],
+    'server_id': str | None,
+    'database_name': str | None,
+    'include_system': bool | None,
+    'timeout_seconds': int | None,
+}, total=False)
+
+
+#: What list-objects jobs takes over MCP: the fields of list-jobs's request it reads, and the server it runs on.
+McpListObjectsJobsRequest = TypedDict('McpListObjectsJobsRequest', {
+    'view': Required[str],
+    'server_id': str | None,
+    'database_name': str | None,
+    'enabled_only': bool | None,
+    'timeout_seconds': int | None,
+}, total=False)
+
+
+#: What list-files folder takes over MCP: the fields of list-files's request it reads.
+McpListFilesFolderRequest = TypedDict('McpListFilesFolderRequest', {
+    'view': Required[str],
+    'host': dict[str, Any] | None,
+    'folder': Required[str],
+    'max_files': int | None,
+    'timeout_seconds': Required[int],
+    'with_folders': bool | None,
+}, total=False)
+
+
+#: What list-files share-folder takes over MCP: the fields of smb-list's request it reads.
+McpListFilesShareFolderRequest = TypedDict('McpListFilesShareFolderRequest', {
+    'view': Required[str],
+    'host': str | None,
+    'share': str | None,
+    'username': str | None,
+    'domain': str | None,
+    'backend': str | None,
+    'min_protocol': str | None,
+    'io_timeout_seconds': int | None,
+    'timeout_seconds': int | None,
+    'path': str | None,
+    'recurse': bool | None,
+    'suffixes': list[str] | None,
+}, total=False)
+
+
+#: What list-files backup-sets takes over MCP: the fields of list-backup-files's request it reads.
+McpListFilesBackupSetsRequest = TypedDict('McpListFilesBackupSetsRequest', {
+    'view': Required[str],
+    'host': dict[str, Any] | None,
+    'target': dict[str, Any] | None,
+    'db_type': Required[str | None],
+    'path': Required[str | None],
+    'database_name': str | None,
+    'kinds': list[str] | None,
+    'latest': bool | None,
+    'after': str | None,
+    'before': str | None,
+    'timeout_seconds': int | None,
+    'wal_segments': bool | None,
+}, total=False)
+
+
+#: What list-files prune-plan takes over MCP: the fields of prune-backup-files's request it reads.
+McpListFilesPrunePlanRequest = TypedDict('McpListFilesPrunePlanRequest', {
+    'view': Required[str],
+    'host': dict[str, Any] | None,
+    'target': dict[str, Any] | None,
+    'db_type': Required[str | None],
+    'path': Required[str | None],
+    'database_name': str | None,
+    'kinds': list[str] | None,
+    'latest': bool | None,
+    'after': str | None,
+    'before': str | None,
+    'mode': str | None,
+    'cleanup_retention': int | None,
+    'timeout_seconds': int | None,
+    'wal_segments': bool | None,
+}, total=False)
+
+
+#: What read-instance status takes over MCP: the fields of db-status's request it reads, and the server it runs on.
+McpReadInstanceStatusRequest = TypedDict('McpReadInstanceStatusRequest', {
+    'view': Required[str],
+    'server_id': str | None,
+    'depth': str | None,
+    'database_name': str | None,
+    'database_names': list[str] | None,
+}, total=False)
+
+
+#: What read-instance requests takes over MCP: the fields of db-activity's request it reads, and the server it runs on.
+McpReadInstanceRequestsRequest = TypedDict('McpReadInstanceRequestsRequest', {
+    'view': Required[str],
+    'server_id': str | None,
+    'database_name': str | None,
+    'max_rows': int | None,
+    'timeout_seconds': int | None,
+}, total=False)
+
+
+#: What read-instance blocking takes over MCP: the fields of db-activity's request it reads, and the server it runs on.
+McpReadInstanceBlockingRequest = TypedDict('McpReadInstanceBlockingRequest', {
+    'view': Required[str],
+    'server_id': str | None,
+    'database_name': str | None,
+    'max_rows': int | None,
+    'timeout_seconds': int | None,
+}, total=False)
+
+
+#: What read-instance waits takes over MCP: the fields of db-activity's request it reads, and the server it runs on.
+McpReadInstanceWaitsRequest = TypedDict('McpReadInstanceWaitsRequest', {
+    'view': Required[str],
+    'server_id': str | None,
+    'database_name': str | None,
+    'max_rows': int | None,
+    'timeout_seconds': int | None,
+}, total=False)
+
+
+#: What read-instance top-queries takes over MCP: the fields of db-activity's request it reads, and the server it runs on.
+McpReadInstanceTopQueriesRequest = TypedDict('McpReadInstanceTopQueriesRequest', {
+    'view': Required[str],
+    'server_id': str | None,
+    'database_name': str | None,
+    'max_rows': int | None,
+    'timeout_seconds': int | None,
+}, total=False)
+
+
+#: What read-instance deadlocks takes over MCP: the fields of db-activity's request it reads, and the server it runs on.
+McpReadInstanceDeadlocksRequest = TypedDict('McpReadInstanceDeadlocksRequest', {
+    'view': Required[str],
+    'server_id': str | None,
+    'database_name': str | None,
+    'max_rows': int | None,
+    'timeout_seconds': int | None,
+}, total=False)
+
+
+#: What read-instance errorlog takes over MCP: the fields of db-activity's request it reads, and the server it runs on.
+McpReadInstanceErrorlogRequest = TypedDict('McpReadInstanceErrorlogRequest', {
+    'view': Required[str],
+    'server_id': str | None,
+    'database_name': str | None,
+    'max_rows': int | None,
+    'log_number': int | None,
+    'search': str | None,
+    'timeout_seconds': int | None,
+}, total=False)
+
+
+#: What read-instance transactions takes over MCP: the fields of trace-session's request it reads, and the server it runs on.
+McpReadInstanceTransactionsRequest = TypedDict('McpReadInstanceTransactionsRequest', {
+    'view': Required[str],
+    'server_id': str | None,
+    'session_id': int | None,
+    'blocking_only': bool | None,
+    'min_tran_seconds': int | None,
+    'timeout_seconds': int | None,
+    'database_name': str | None,
+}, total=False)
+
+
+#: What read-object table takes over MCP: the fields of table-info's request it reads, and the server it runs on.
+McpReadObjectTableRequest = TypedDict('McpReadObjectTableRequest', {
+    'view': Required[str],
+    'server_id': str | None,
+    'database_name': str | None,
+    'object': str | None,
+    'timeout_seconds': int | None,
+}, total=False)
+
+
+#: What read-object source takes over MCP: the fields of object-source's request it reads, and the server it runs on.
+McpReadObjectSourceRequest = TypedDict('McpReadObjectSourceRequest', {
+    'view': Required[str],
+    'server_id': str | None,
+    'database_name': str | None,
+    'object': str | None,
+    'timeout_seconds': int | None,
+}, total=False)
+
+
+#: What read-query-plan takes over MCP: the fields of query-plan's request it reads, and the server it runs on.
+McpReadQueryPlanRequest = TypedDict('McpReadQueryPlanRequest', {
+    'plan_xml': bool | None,
+    'server_id': str | None,
+    'database_name': str | None,
+    'sql_text': str | None,
+    'timeout_seconds': int | None,
+}, total=False)
+
+
+#: What read-file content takes over MCP: the fields of read-file's request it reads.
+McpReadFileContentRequest = TypedDict('McpReadFileContentRequest', {
+    'view': Required[str],
+    'host': dict[str, Any] | None,
+    'path': Required[str],
+    'max_bytes': int | None,
+    'timeout_seconds': int | None,
+}, total=False)
+
+
+#: What read-file sha256 takes over MCP: the fields of file-checksum's request it reads.
+McpReadFileSha256Request = TypedDict('McpReadFileSha256Request', {
+    'view': Required[str],
+    'host': dict[str, Any] | None,
+    'paths': list[str] | None,
+    'algorithm': str | None,
+    'timeout_seconds': Required[int],
+    'folder': str | None,
+    'include': list[str] | None,
+    'container': str | None,
+    'max_files': int | None,
+}, total=False)
+
+
+#: What read-host facts takes over MCP: the fields of host-facts's request it reads, and the server it runs on.
+McpReadHostFactsRequest = TypedDict('McpReadHostFactsRequest', {
+    'view': Required[str],
+    'wait': dict[str, Any] | None,
+    'server_id': str | None,
+    'platform': str | None,
+    'services': list[str] | None,
+    'evidence': str | None,
+}, total=False)
+
+
+#: What read-host ports takes over MCP: the fields of probe-host's request it reads, and the server it runs on.
+McpReadHostPortsRequest = TypedDict('McpReadHostPortsRequest', {
+    'view': Required[str],
+    'host': str | None,
+    'server_id': str | None,
+    'ports': list[Any] | None,
+    'timeout_seconds': int | None,
+}, total=False)
+
+
+#: What read-node status takes over MCP: the fields of self-status's request it reads.
+McpReadNodeStatusRequest = TypedDict('McpReadNodeStatusRequest', {
+    'view': Required[str],
+    'format': str | None,
+    'last_runs': dict[str, Any] | None,
+    'store_error': str | None,
+}, total=False)
+
+
+#: What read-node key takes over MCP: the fields of key-status's request it reads.
+McpReadNodeKeyRequest = TypedDict('McpReadNodeKeyRequest', {
+    'view': Required[str],
+    'online': bool | None,
+}, total=False)
+
+
+#: What check-config objects takes over MCP: the fields of check-objects's request it reads.
+McpCheckConfigObjectsRequest = TypedDict('McpCheckConfigObjectsRequest', {
+    'check': Required[str],
+    'data_dir': str | None,
+    'format': str | None,
+}, total=False)
+
+
+#: What check-config references takes over MCP: the fields of check-references's request it reads.
+McpCheckConfigReferencesRequest = TypedDict('McpCheckConfigReferencesRequest', {
+    'check': Required[str],
+    'data_dir': str | None,
+    'format': str | None,
+}, total=False)
+
+
+#: What check-config credentials takes over MCP: the fields of check-credentials's request it reads.
+McpCheckConfigCredentialsRequest = TypedDict('McpCheckConfigCredentialsRequest', {
+    'check': Required[str],
+    'data_dir': str | None,
+    'format': str | None,
+}, total=False)
+
+
+#: What check-config secrets takes over MCP: the fields of check-secret's request it reads.
+McpCheckConfigSecretsRequest = TypedDict('McpCheckConfigSecretsRequest', {
+    'check': Required[str],
+    'refs': list[str] | None,
+    'match': str | None,
+    'timeout_seconds': int | None,
+}, total=False)
+
+
+#: What check-config secret-literals takes over MCP: the fields of check-secret-literals's request it reads.
+McpCheckConfigSecretLiteralsRequest = TypedDict('McpCheckConfigSecretLiteralsRequest', {
+    'check': Required[str],
+    'root': str | None,
+    'paths': list[str] | None,
+    'store': str | None,
+}, total=False)
+
+
+#: What check-config identifiers takes over MCP: the fields of check-identifiers's request it reads.
+McpCheckConfigIdentifiersRequest = TypedDict('McpCheckConfigIdentifiersRequest', {
+    'check': Required[str],
+    'root': str | None,
+    'paths': list[str] | None,
+    'allow': list[str] | None,
+    'extensions': list[str] | None,
+    'extra_terms': list[str] | None,
+    'from_inventory': bool | None,
+    'max_examples': int | None,
+}, total=False)
+
+
+#: What check-instance metadata takes over MCP: the fields of sqlserver-verify-instance's request it reads, and the server it runs on.
+McpCheckInstanceMetadataRequest = TypedDict('McpCheckInstanceMetadataRequest', {
+    'check': Required[str],
+    'server_id': str | None,
+    'bundle_dir': str | None,
+}, total=False)
+
+
+#: What check-instance patch-precheck takes over MCP: the fields of sqlserver-precheck's request it reads, and the server it runs on.
+McpCheckInstancePatchPrecheckRequest = TypedDict('McpCheckInstancePatchPrecheckRequest', {
+    'check': Required[str],
+    'server_id': str | None,
+    'instance_name': str | None,
+    'installer': str | None,
+    'installer_sha256': str | None,
+    'skip_hash': bool | None,
+    'expected_build': str | None,
+    'registry_key': str | None,
+    'setup_account': str | None,
+    'window': dict[str, Any] | None,
+    'ignore_window': bool | None,
+}, total=False)
+
+
+#: What check-instance patch-build takes over MCP: the fields of sqlserver-verify-build's request it reads, and the server it runs on.
+McpCheckInstancePatchBuildRequest = TypedDict('McpCheckInstancePatchBuildRequest', {
+    'check': Required[str],
+    'server_id': str | None,
+    'instance_name': str | None,
+    'expected_build': str | None,
+    'registry_key': str | None,
+}, total=False)
+
+
+#: What check-instance compare-databases takes over MCP: the fields of compare-databases's request it reads.
+McpCheckInstanceCompareDatabasesRequest = TypedDict('McpCheckInstanceCompareDatabasesRequest', {
+    'check': Required[str],
+    'source': Required[dict[str, Any]],
+    'destination': Required[dict[str, Any]],
+    'tables': list[str] | None,
+    'exact': bool | None,
+    'timeout_seconds': int | None,
+}, total=False)
+
+
+#: What run-sql-write takes over MCP: the fields of run-sql's request it reads, and the server it runs on.
+McpRunSqlWriteRequest = TypedDict('McpRunSqlWriteRequest', {
+    'server_id': str | None,
+    'sql_text': str | None,
+    'sql_file': str | None,
+    'database_name': str | None,
+    'profile': dict[str, Any] | None,
+    'driver': str | None,
+    'oracle_client_mode': str | None,
+    'params': list[Any] | None,
+    'define': dict[str, Any] | None,
+    'defines': dict[str, Any] | None,
+    'prelude': str | None,
+    'named_params': dict[str, Any] | None,
+    'autocommit': bool | None,
+    'commit': bool | None,
+    'capture': str | None,
+    'max_rows': int | None,
+    'max_result_sets': int | None,
+    'connect_timeout_seconds': int | None,
+    'timeout_seconds': int | None,
+    'output_path': str | None,
+    'format': str | None,
+}, total=False)
+
+
+#: What run-sql-script takes over MCP: the fields of run-sqlcmd's request it reads.
+McpRunSqlScriptRequest = TypedDict('McpRunSqlScriptRequest', {
+    'host': dict[str, Any] | None,
+    'sql': Required[str | None],
+    'instance': str | None,
+    'sqlcmd_path': str | None,
+    'container': str | None,
+    'username': str | None,
+    'login_timeout_seconds': int | None,
+    'query_timeout_seconds': int | None,
+    'timeout_seconds': int | None,
+    'via': str | None,
+    'db_type': str | None,
+    'database_name': str | None,
+    'client_path': str | None,
+    'role': str | None,
+}, total=False)
+
+
+#: What run-cmd takes over MCP: the fields of run-cmd's request it reads, and the server it runs on.
+McpRunCmdRequest = TypedDict('McpRunCmdRequest', {
+    'confirm': str | None,
+    'server_id': str | None,
+    'platform': str | None,
+    'profile': dict[str, Any] | None,
+    'command': str | None,
+    'script': str | None,
+    'stdin': str | None,
+    'sudo': bool | None,
+    'timeout_seconds': int | None,
+    'format': str | None,
+    'assume_yes': bool | None,
+    'authorized_by': dict[str, Any] | None,
+    'reason': str | None,
+}, total=False)
+
+
+#: What run-backup stop takes over MCP: the fields of backup-stop's request it reads.
+McpRunBackupStopRequest = TypedDict('McpRunBackupStopRequest', {
+    'operation': Required[str],
+    'host': dict[str, Any] | None,
+    'run_tag': Required[str | None],
+    'db_type': Required[str | None],
+    'env': dict[str, Any] | None,
+    'timeout_seconds': Required[int],
+}, total=False)
+
+
+#: What run-backup start takes over MCP: the fields of backup-database's request it reads.
+McpRunBackupStartRequest = TypedDict('McpRunBackupStartRequest', {
+    'operation': Required[str],
+    'host': dict[str, Any] | None,
+    'db_type': Required[str | None],
+    'label': str | None,
+    'level': str | None,
+    'script': str | None,
+    'script_path': str | None,
+    'env': dict[str, Any] | None,
+    'timeout': Required[int],
+    'hash_timeout_seconds': Required[int],
+    'dry_run': bool | None,
+}, total=False)
+
+
+#: What manage-staging finish takes over MCP: the fields of finish-staging's request it reads.
+McpManageStagingFinishRequest = TypedDict('McpManageStagingFinishRequest', {
+    'operation': Required[str],
+    'target': Required[dict[str, Any] | None],
+    'target_dir': Required[str | None],
+    'files': list[Any] | None,
+    'open_for_engine': bool | None,
+}, total=False)
+
+
+#: What manage-staging prepare takes over MCP: the fields of prepare-staging's request it reads.
+McpManageStagingPrepareRequest = TypedDict('McpManageStagingPrepareRequest', {
+    'operation': Required[str],
+    'source': dict[str, Any] | None,
+    'target': dict[str, Any] | None,
+    'source_dir': str | None,
+    'target_dir': str | None,
+    'chain': dict[str, Any] | None,
+    'include': list[str] | None,
+    'window_hours': float | None,
+    'make_readable': bool | None,
+    'space_check': dict[str, Any] | None,
+    'staging_marker': str | None,
+    'replace': list[str] | None,
+    'plan_only': bool | None,
+    'incoming': list[Any] | None,
+    'dry_run': bool | None,
+}, total=False)
+
+
+#: What manage-instance remove takes over MCP: the fields of instance-remove's request it reads, and the server it runs on.
+McpManageInstanceRemoveRequest = TypedDict('McpManageInstanceRemoveRequest', {
+    'operation': Required[str],
+    'data_dir': str | None,
+    'server_id': Required[str | None],
+    'apply': bool | None,
+}, total=False)
+
+
+#: What manage-instance remove-from-report takes over MCP: the fields of report-server-remove's request it reads, and the server it runs on.
+McpManageInstanceRemoveFromReportRequest = TypedDict('McpManageInstanceRemoveFromReportRequest', {
+    'operation': Required[str],
+    'data_dir': str | None,
+    'server_id': Required[str | None],
+    'inventory': str | None,
+    'apply': bool | None,
+}, total=False)
+
+
+#: What manage-instance set-active takes over MCP: the fields of instance-active's request it reads, and the server it runs on.
+McpManageInstanceSetActiveRequest = TypedDict('McpManageInstanceSetActiveRequest', {
+    'operation': Required[str],
+    'server_id': Required[str],
+    'active': Required[bool],
+    'data_dir': str | None,
+}, total=False)
+
+
+#: What manage-instance add takes over MCP: the fields of instance-add's request it reads, and the server it runs on.
+McpManageInstanceAddRequest = TypedDict('McpManageInstanceAddRequest', {
+    'operation': Required[str],
+    'server_id': Required[str | None],
+    'db_type': Required[str | None],
+    'ip': Required[str | None],
+    'site': Required[str],
+    'environment': Required[str],
+    'port': int | None,
+    'service_name': str | None,
+    'database_name': str | None,
+    'username': str | None,
+    'password_ref': str | None,
+    'credential_name': str | None,
+    'role': str | None,
+    'replace': bool | None,
+    'active': bool | None,
+    'keep_default': bool | None,
+    'instance_name': str | None,
+    'sid': str | None,
+    'major_version': int | None,
+    'server_name': str | None,
+    'os': str | None,
+    'platform': str | None,
+    'owner': str | None,
+    'oracle_home': str | None,
+    'pg_bin_dir': str | None,
+    'pg_data_dir': str | None,
+    'container_name': str | None,
+    'note': str | None,
+}, total=False)
+
+
+#: What manage-credential rotate-password takes over MCP: the fields of rotate-password's request it reads.
+McpManageCredentialRotatePasswordRequest = TypedDict('McpManageCredentialRotatePasswordRequest', {
+    'operation': Required[str],
+    'refs': list[str] | None,
+    'match': str | None,
+    'host_overrides': dict[str, Any] | None,
+    'password_length': int | None,
+    'plaintext_store': str | None,
+    'dry_run': bool | None,
+    'timeout_seconds': int | None,
+}, total=False)
+
+
+#: What manage-credential remove takes over MCP: the fields of credential-remove's request it reads, and the server it runs on.
+McpManageCredentialRemoveRequest = TypedDict('McpManageCredentialRemoveRequest', {
+    'operation': Required[str],
+    'data_dir': str | None,
+    'credential_name': Required[str | None],
+    'server_id': str | None,
+    'apply': bool | None,
+}, total=False)
+
+
+#: What manage-credential add-host-login takes over MCP: the fields of remote-credential-add's request it reads, and the server it runs on.
+McpManageCredentialAddHostLoginRequest = TypedDict('McpManageCredentialAddHostLoginRequest', {
+    'operation': Required[str],
+    'server_id': Required[str | None],
+    'host': str | None,
+    'server_description': str | None,
+    'username': Required[str | None],
+    'password_ref': str | None,
+    'auth_type': str | None,
+    'key_file': str | None,
+    'credential_name': str | None,
+    'role': str | None,
+    'account_owner': str | None,
+    'note': str | None,
+    'method': str | None,
+    'platform': str | None,
+    'port': int | None,
+    'shell': str | None,
+    'ssl': bool | None,
+    'enabled': bool | None,
+    'replace': bool | None,
+}, total=False)
+
+
+#: What manage-credential add-share-login takes over MCP: the fields of smb-credential's request it reads.
+McpManageCredentialAddShareLoginRequest = TypedDict('McpManageCredentialAddShareLoginRequest', {
+    'operation': Required[str],
+    'username': str | None,
+    'domain': str | None,
+    'target': str | None,
+}, total=False)
+
+
+#: What manage-credential seal-ssh-key takes over MCP: the fields of seal-ssh-key's request it reads.
+McpManageCredentialSealSshKeyRequest = TypedDict('McpManageCredentialSealSshKeyRequest', {
+    'operation': Required[str],
+    'key_file': Required[str | None],
+    'passphrase_ref': Required[str | None],
+    'generate': bool | None,
+    'comment': str | None,
+    'also_plaintext': bool | None,
+}, total=False)
+
+
+#: What manage-sql-task add-command takes over MCP: the fields of sql-command-add's request it reads.
+McpManageSqlTaskAddCommandRequest = TypedDict('McpManageSqlTaskAddCommandRequest', {
+    'operation': Required[str],
+    'display_name': Required[str | None],
+    'db_type': Required[str | None],
+    'sql_id': int | None,
+    'sql_code': str | None,
+    'script_type': str | None,
+    'script_path': str | None,
+    'script_paths': list[str] | None,
+    'final_script_paths': list[str] | None,
+    'sql_text': str | None,
+    'version_from': str | None,
+    'version_to': str | None,
+    'parameters': list[Any] | None,
+    'autocommit': bool | None,
+    'progress_per_file': bool | None,
+    'input_type': str | None,
+    'input': dict[str, Any] | None,
+    'active': bool | None,
+    'note': str | None,
+    'replace': bool | None,
+}, total=False)
+
+
+#: What manage-sql-task add-target takes over MCP: the fields of sql-target-add's request it reads, and the server it runs on.
+McpManageSqlTaskAddTargetRequest = TypedDict('McpManageSqlTaskAddTargetRequest', {
+    'operation': Required[str],
+    'sql_id': Required[int | None],
+    'server_id': Required[str | None],
+    'target_no': int | None,
+    'instance_name': str | None,
+    'service_name': str | None,
+    'database_name': str | None,
+    'credential_name': Required[str],
+    'time_window': dict[str, Any] | None,
+    'manual_only': bool | None,
+    'notify': dict[str, Any] | None,
+    'logging_on_run': bool | None,
+    'alert_on_error': bool | None,
+    'logging_chat': str | None,
+    'logging_chat_id': str | None,
+    'error_chat': str | None,
+    'error_chat_id': str | None,
+    'output': dict[str, Any] | None,
+    'output_chat': str | None,
+    'output_chat_id': str | None,
+    'output_max_rows': int | None,
+    'active': bool | None,
+    'note': str | None,
+    'replace': bool | None,
+}, total=False)
+
+
+#: What manage-metric switch takes over MCP: the fields of metric-toggle's request it reads, and the server it runs on.
+McpManageMetricSwitchRequest = TypedDict('McpManageMetricSwitchRequest', {
+    'operation': Required[str],
+    'server_id': Required[str | None],
+    'scope': Required[str | None],
+    'state': Required[str | None],
+    'reason': str | None,
+    'data_dir': str | None,
+}, total=False)
+
+
+#: What manage-metric set-severity takes over MCP: the fields of metric-severity's request it reads, and the server it runs on.
+McpManageMetricSetSeverityRequest = TypedDict('McpManageMetricSetSeverityRequest', {
+    'operation': Required[str],
+    'server_id': str | None,
+    'metric_code': str | None,
+    'metric_item': str | None,
+    'severity_map': dict[str, Any] | None,
+    'note': str | None,
+    'items': list[Any] | None,
+    'data_dir': str | None,
+}, total=False)
+
+
+#: What manage-metric set-env takes over MCP: the fields of metric-env's request it reads, and the server it runs on.
+McpManageMetricSetEnvRequest = TypedDict('McpManageMetricSetEnvRequest', {
+    'operation': Required[str],
+    'server_id': Required[str],
+    'env': Required[dict[str, Any]],
+    'metric_code': str | None,
+    'data_dir': str | None,
+}, total=False)
+
+
+#: What manage-app-command set takes over MCP: the fields of app-command-set's request it reads.
+McpManageAppCommandSetRequest = TypedDict('McpManageAppCommandSetRequest', {
+    'operation': Required[str],
+    'app_code': Required[str | None],
+    'active': bool | None,
+    'node_role': str | None,
+    'run_mode': str | None,
+    'max_parallel': int | None,
+    'time_window': dict[str, Any] | None,
+    'sort_order': int | None,
+    'display_name': str | None,
+    'note': str | None,
+    'data_dir': str | None,
+}, total=False)
+
+
+#: What manage-config remove-entry takes over MCP: the fields of entry-remove's request it reads.
+McpManageConfigRemoveEntryRequest = TypedDict('McpManageConfigRemoveEntryRequest', {
+    'operation': Required[str],
+    'data_dir': str | None,
+    'file': Required[str | None],
+    'match': Required[dict[str, Any] | None],
+    'apply': bool | None,
+}, total=False)
+
+
+#: What manage-config upgrade takes over MCP: the fields of upgrade-config's request it reads.
+McpManageConfigUpgradeRequest = TypedDict('McpManageConfigUpgradeRequest', {
+    'operation': Required[str],
+    'data_dir': str | None,
+    'dry_run': bool | None,
+    'steps': list[str] | None,
+}, total=False)
+
+
+#: What manage-config standardize-names takes over MCP: the fields of standardize-field-names's request it reads.
+McpManageConfigStandardizeNamesRequest = TypedDict('McpManageConfigStandardizeNamesRequest', {
+    'operation': Required[str],
+    'data_dir': str | None,
+    'dry_run': bool | None,
+    'file': str | None,
+}, total=False)
+
+
+#: What manage-config lift-example takes over MCP: the fields of lift-example's request it reads.
+McpManageConfigLiftExampleRequest = TypedDict('McpManageConfigLiftExampleRequest', {
+    'operation': Required[str],
+    'source': Required[str | None],
+    'destination': str | None,
+    'blank_keys': list[str] | None,
+    'write': bool | None,
+}, total=False)
+
+
+#: What manage-config encrypt-secrets takes over MCP: the fields of encrypt-secret's request it reads.
+McpManageConfigEncryptSecretsRequest = TypedDict('McpManageConfigEncryptSecretsRequest', {
+    'operation': Required[str],
+    'source': str | None,
+    'dest': str | None,
+    'force': bool | None,
+    'format': str | None,
+}, total=False)
+
+
+#: What manage-host restart-host takes over MCP: the fields of host-restart's request it reads, and the server it runs on.
+McpManageHostRestartHostRequest = TypedDict('McpManageHostRestartHostRequest', {
+    'operation': Required[str],
+    'wait': dict[str, Any] | None,
+    'overrides': list[str] | None,
+    'confirm': str | None,
+    'server_id': str | None,
+    'platform': str | None,
+    'services': list[str] | None,
+    'window': dict[str, Any] | None,
+    'ignore_window': bool | None,
+    'evidence': str | None,
+    'dry_run': bool | None,
+    'assume_yes': bool | None,
+    'authorized_by': dict[str, Any] | None,
+    'reason': str | None,
+    'confirm_target': str | None,
+}, total=False)
+
+
+#: What manage-host install-updates takes over MCP: the fields of host-updates's request it reads, and the server it runs on.
+McpManageHostInstallUpdatesRequest = TypedDict('McpManageHostInstallUpdatesRequest', {
+    'operation': Required[str],
+    'wait': dict[str, Any] | None,
+    'overrides': list[str] | None,
+    'confirm': str | None,
+    'server_id': str | None,
+    'platform': str | None,
+    'services': list[str] | None,
+    'window': dict[str, Any] | None,
+    'ignore_window': bool | None,
+    'evidence': str | None,
+    'dry_run': bool | None,
+    'assume_yes': bool | None,
+    'authorized_by': dict[str, Any] | None,
+    'reason': str | None,
+    'restart': bool | None,
+    'confirm_target': str | None,
+}, total=False)
+
+
+#: What manage-host stop-service takes over MCP: the fields of host-service's request it reads, and the server it runs on.
+McpManageHostStopServiceRequest = TypedDict('McpManageHostStopServiceRequest', {
+    'operation': Required[str],
+    'wait': dict[str, Any] | None,
+    'confirm': str | None,
+    'server_id': str | None,
+    'platform': str | None,
+    'services': list[str] | None,
+    'evidence': str | None,
+    'dry_run': bool | None,
+    'assume_yes': bool | None,
+    'authorized_by': dict[str, Any] | None,
+    'reason': str | None,
+    'confirm_target': str | None,
+}, total=False)
+
+
+#: What manage-host restart-service takes over MCP: the fields of host-service's request it reads, and the server it runs on.
+McpManageHostRestartServiceRequest = TypedDict('McpManageHostRestartServiceRequest', {
+    'operation': Required[str],
+    'wait': dict[str, Any] | None,
+    'confirm': str | None,
+    'server_id': str | None,
+    'platform': str | None,
+    'services': list[str] | None,
+    'evidence': str | None,
+    'dry_run': bool | None,
+    'assume_yes': bool | None,
+    'authorized_by': dict[str, Any] | None,
+    'reason': str | None,
+    'confirm_target': str | None,
+}, total=False)
+
+
+#: What manage-host start-service takes over MCP: the fields of host-service's request it reads, and the server it runs on.
+McpManageHostStartServiceRequest = TypedDict('McpManageHostStartServiceRequest', {
+    'operation': Required[str],
+    'wait': dict[str, Any] | None,
+    'confirm': str | None,
+    'server_id': str | None,
+    'platform': str | None,
+    'services': list[str] | None,
+    'evidence': str | None,
+    'dry_run': bool | None,
+    'assume_yes': bool | None,
+    'authorized_by': dict[str, Any] | None,
+    'reason': str | None,
+    'confirm_target': str | None,
+}, total=False)
+
+
+#: What manage-job disable takes over MCP: the fields of disable-job's request it reads, and the server it runs on.
+McpManageJobDisableRequest = TypedDict('McpManageJobDisableRequest', {
+    'operation': Required[str],
+    'confirm': str | None,
+    'server_id': str | None,
+    'database_name': str | None,
+    'job_name': str | None,
+    'timeout_seconds': int | None,
+    'dry_run': bool | None,
+    'assume_yes': bool | None,
+    'authorized_by': dict[str, Any] | None,
+    'reason': str | None,
+    'confirm_target': str | None,
+}, total=False)
+
+
+#: What manage-job start takes over MCP: the fields of start-job's request it reads, and the server it runs on.
+McpManageJobStartRequest = TypedDict('McpManageJobStartRequest', {
+    'operation': Required[str],
+    'confirm': str | None,
+    'server_id': str | None,
+    'database_name': str | None,
+    'job_name': str | None,
+    'timeout_seconds': int | None,
+    'dry_run': bool | None,
+    'assume_yes': bool | None,
+    'authorized_by': dict[str, Any] | None,
+    'reason': str | None,
+    'confirm_target': str | None,
+}, total=False)
+
+
+#: What manage-lab-database move takes over MCP: the fields of move-db-docker's request it reads.
+McpManageLabDatabaseMoveRequest = TypedDict('McpManageLabDatabaseMoveRequest', {
+    'operation': Required[str],
+    'source': Required[dict[str, Any] | None],
+    'destination': Required[dict[str, Any] | None],
+    'name': Required[str | None],
+    'engine': Required[str | None],
+    'containers_dir': Required[str | None],
+    'dest_containers_dir': str | None,
+    'stage_dir': str | None,
+    'include_volumes': bool | None,
+    'commit_container': bool | None,
+    'stop_source': bool | None,
+    'keep_stage': bool | None,
+    'force': bool | None,
+    'health_timeout': int | None,
+    'dry_run': bool | None,
+}, total=False)
+
+
+#: What manage-lab-database create takes over MCP: the fields of create-db-docker's request it reads.
+McpManageLabDatabaseCreateRequest = TypedDict('McpManageLabDatabaseCreateRequest', {
+    'operation': Required[str],
+    'remote': dict[str, Any] | None,
+    'name': Required[str | None],
+    'engine': Required[str | None],
+    'version': Required[str | None],
+    'mode': str | None,
+    'replicas': int | None,
+    'host_port': int | None,
+    'password_ref': str | None,
+    'backup_mount': str | None,
+    'network_subnet': str | None,
+    'data_host_dir': str | None,
+    'run_as': str | None,
+    'timezone': str | None,
+    'containers_dir': Required[str | None],
+    'worker_host': str | None,
+    'install_docker': bool | None,
+    'health_timeout': int | None,
+    'force': bool | None,
+    'dry_run': bool | None,
+}, total=False)
+
+
+#: What kill-session takes over MCP: the fields of kill-spid's request it reads, and the server it runs on.
+McpKillSessionRequest = TypedDict('McpKillSessionRequest', {
+    'confirm': str | None,
+    'server_id': str | None,
+    'session_id': int | None,
+    'report_rollback': bool | None,
+    'timeout_seconds': int | None,
+    'dry_run': bool | None,
+    'assume_yes': bool | None,
+    'authorized_by': dict[str, Any] | None,
+    'reason': str | None,
+    'confirm_target': str | None,
+}, total=False)
+
+
+#: What shrink-log takes over MCP: the fields of shrink-log's request it reads, and the server it runs on.
+McpShrinkLogRequest = TypedDict('McpShrinkLogRequest', {
+    'confirm': str | None,
+    'server_id': str | None,
+    'database_name': str | None,
+    'size_mb': float | None,
+    'timeout_seconds': int | None,
+    'dry_run': bool | None,
+    'assume_yes': bool | None,
+    'authorized_by': dict[str, Any] | None,
+    'reason': str | None,
+    'confirm_target': str | None,
+}, total=False)
+
+
+#: What apply-patch takes over MCP: the fields of sqlserver-apply-cu's request it reads, and the server it runs on.
+McpApplyPatchRequest = TypedDict('McpApplyPatchRequest', {
+    'confirm': str | None,
+    'server_id': str | None,
+    'instance_name': str | None,
+    'kb': str | None,
+    'installer': str | None,
+    'installer_sha256': str | None,
+    'skip_hash': bool | None,
+    'expected_build': str | None,
+    'registry_key': str | None,
+    'setup_account': str | None,
+    'window': dict[str, Any] | None,
+    'ignore_window': bool | None,
+    'dry_run': bool | None,
+    'assume_yes': bool | None,
+    'authorized_by': dict[str, Any] | None,
+    'reason': str | None,
+    'confirm_target': str | None,
+}, total=False)
+
+
+#: What copy-schema takes over MCP: the fields of copy-schema's request it reads, and the server it runs on.
+McpCopySchemaRequest = TypedDict('McpCopySchemaRequest', {
+    'source': Required[dict[str, Any]],
+    'destination': Required[dict[str, Any]],
+    'mode': str | None,
+    'tables': list[str] | None,
+    'include_tables': list[str] | None,
+    'exclude_tables': list[str] | None,
+    'modules': list[str] | None,
+    'include_modules': list[str] | None,
+    'exclude_modules': list[str] | None,
+    'with_data': list[str] | None,
+    'batch_size': int | None,
+    'create_schema': bool | None,
+    'skip_nonempty_tables': bool | None,
+    'map_filegroups': dict[str, Any] | None,
+    'partition_boundaries': str | None,
+    'module_passes': int | None,
+    'phases': list[str] | None,
+    'plan': bool | None,
+    'verify': bool | None,
+    'report_unsupported': bool | None,
+    'assert_dest_instance': str | None,
+    'lock_name': str | None,
+    'lock_timeout_seconds': int | None,
+    'timeout_seconds': int | None,
+}, total=False)
+
+
+#: What copy-instance-metadata replay takes over MCP: the fields of sqlserver-replay-instance's request it reads, and the server it runs on.
+McpCopyInstanceMetadataReplayRequest = TypedDict('McpCopyInstanceMetadataReplayRequest', {
+    'operation': Required[str],
+    'confirm': str | None,
+    'server_id': str | None,
+    'bundle_dir': str | None,
+    'include': list[str] | None,
+    'phase': str | None,
+    'on_missing_secret': str | None,
+    'on_unsupported': str | None,
+    'dry_run': bool | None,
+    'assume_yes': bool | None,
+    'authorized_by': dict[str, Any] | None,
+    'reason': str | None,
+}, total=False)
+
+
+#: What copy-instance-metadata export takes over MCP: the fields of sqlserver-export-instance's request it reads, and the server it runs on.
+McpCopyInstanceMetadataExportRequest = TypedDict('McpCopyInstanceMetadataExportRequest', {
+    'operation': Required[str],
+    'server_id': str | None,
+    'output_dir': str | None,
+    'include': list[str] | None,
+    'secret_prefix': str | None,
+}, total=False)
+
+
+#: What copy-files direct takes over MCP: the fields of copy-files's request it reads.
+McpCopyFilesDirectRequest = TypedDict('McpCopyFilesDirectRequest', {
+    'operation': Required[str],
+    'source': dict[str, Any] | None,
+    'target': Required[dict[str, Any]],
+    'source_share': dict[str, Any] | None,
+    'files': Required[list[Any]],
+    'overwrite': Required[bool],
+    'timeout_seconds': Required[int],
+    'stall_seconds': Required[int],
+    'transfer': Required[str],
+    'encrypt': dict[str, Any] | None,
+}, total=False)
+
+
+#: What copy-files relay takes over MCP: the fields of relay-file's request it reads.
+McpCopyFilesRelayRequest = TypedDict('McpCopyFilesRelayRequest', {
+    'operation': Required[str],
+    'source': Required[dict[str, Any]],
+    'destination': Required[dict[str, Any]],
+    'overwrite': bool | None,
+    'make_dirs': bool | None,
+}, total=False)
+
+
+#: What fetch-file file and send-file file take over MCP: one file, copied from or to a server's host.
+McpCopyOneFileRequest = TypedDict('McpCopyOneFileRequest', {
+    'operation': Required[str],
+    'server_id': str | None,
+    'remote_path': str | None,
+    'local_path': str | None,
+    'overwrite': bool | None,
+    'make_dirs': bool | None,
+}, total=False)
+
+
+#: What fetch-file archive and send-file archive take over MCP: files packed into one archive on the way.
+McpCopyArchiveRequest = TypedDict('McpCopyArchiveRequest', {
+    'operation': Required[str],
+    'host': dict[str, Any] | None,
+    'remote_path': str | None,
+    'local_path': str | None,
+}, total=False)
+
+
+#: What delete-files stray-file takes over MCP: the fields of delete-file's request it reads.
+McpDeleteFilesStrayFileRequest = TypedDict('McpDeleteFilesStrayFileRequest', {
+    'operation': Required[str],
+    'host': dict[str, Any] | None,
+    'path': str | None,
+    'must_be_under': Required[str | None],
+    'force': bool | None,
+    'dry_run': Required[bool],
+    'timeout_seconds': Required[int],
+}, total=False)
+
+
+#: What delete-files verified takes over MCP: the fields of delete-verified-files's request it reads.
+McpDeleteFilesVerifiedRequest = TypedDict('McpDeleteFilesVerifiedRequest', {
+    'operation': Required[str],
+    'host': dict[str, Any] | None,
+    'files': Required[list[Any]],
+    'dry_run': Required[bool],
+    'timeout_seconds': Required[int],
+}, total=False)
+
+
+#: What delete-files empty-folders takes over MCP: the fields of delete-empty-folders's request it reads.
+McpDeleteFilesEmptyFoldersRequest = TypedDict('McpDeleteFilesEmptyFoldersRequest', {
+    'operation': Required[str],
+    'host': dict[str, Any] | None,
+    'folders': Required[list[Any]],
+    'dry_run': Required[bool],
+    'timeout_seconds': Required[int],
+}, total=False)
+
+
+#: What delete-files share-file takes over MCP: the fields of smb-delete's request it reads.
+McpDeleteFilesShareFileRequest = TypedDict('McpDeleteFilesShareFileRequest', {
+    'operation': Required[str],
+    'host': str | None,
+    'share': str | None,
+    'username': str | None,
+    'domain': str | None,
+    'backend': str | None,
+    'min_protocol': str | None,
+    'io_timeout_seconds': int | None,
+    'timeout_seconds': int | None,
+    'paths': list[str] | None,
+    'force': bool | None,
+}, total=False)
+
+
+#: What check-instance restore takes over MCP: the restore entry whose plan is read, and the moment - nothing is restored. What is restored, from where, onto which host and under which names is the entry's in restore_config.json - it takes no server_id; an incident restore is an entry of its own: register it inactive and run it by its restore_id.
+McpCheckInstanceRestoreRequest = TypedDict('McpCheckInstanceRestoreRequest', {
+    'check': Required[str],
+    'restore_id': Required[str],
+    'point_in_time': str | None,
+}, total=False)
+
+
+#: What run-restore entry takes over MCP: the restore entry to run, the moment, and whether only its plan is read. What is restored, from where, onto which host and under which names is the entry's in restore_config.json - it takes no server_id; an incident restore is an entry of its own: register it inactive and run it by its restore_id.
+McpRunRestoreEntryRequest = TypedDict('McpRunRestoreEntryRequest', {
+    'operation': Required[str],
+    'restore_id': Required[str],
+    'point_in_time': str | None,
+    'dry_run': Required[bool],
+}, total=False)
+
+
+#: What read-store schema takes over MCP: the tables, or one table's columns.
+McpReadStoreSchemaRequest = TypedDict('McpReadStoreSchemaRequest', {
+    'view': Required[str],
+    'table': str | None,
+}, total=False)
+
+
+#: What read-store query takes over MCP: one read-only SELECT on the node's store.
+McpReadStoreQueryRequest = TypedDict('McpReadStoreQueryRequest', {
+    'view': Required[str],
+    'sql': Required[str],
+    'max_rows': int | None,
+}, total=False)
+
+
 #: What one shell command printed on a host. (run-cmd)
 RunCmdAnswer = TypedDict('RunCmdAnswer', {
     'server_id': str | None,
@@ -2349,11 +4805,11 @@ HostOperationRequest = TypedDict('HostOperationRequest', {
     'access': dict[str, Any] | None,
     'platform': str | None,
     'action': str | None,
-    'services': list[Any] | None,
-    'wait': bool | None,
+    'services': list[str] | None,
+    'wait': dict[str, Any] | None,
     'window': dict[str, Any] | None,
     'ignore_window': bool | None,
-    'overrides': list[Any] | None,
+    'overrides': list[str] | None,
     'evidence': str | None,
     'sudo': bool | None,
     'dry_run': bool | None,
@@ -2428,9 +4884,9 @@ SqlserverInstanceRequest = TypedDict('SqlserverInstanceRequest', {
     'credential_name': str | None,
     'output_dir': str | None,
     'bundle_dir': str | None,
-    'include': list[Any] | None,
+    'include': list[str] | None,
     'phase': str | None,
-    'overrides': dict[str, Any] | None,
+    'overrides': list[str] | None,
     'secret_prefix': str | None,
     'on_missing_secret': str | None,
     'on_unsupported': str | None,
@@ -2444,6 +4900,8 @@ SqlserverInstanceRequest = TypedDict('SqlserverInstanceRequest', {
     'secrets': dict[str, Any] | None,
     'rules': dict[str, Any] | None,
     'confirm_target': str | None,
+    'database_mappings': list[Any] | None,
+    'agent_jobs_enabled': bool | None,
 }, total=False)
 
 
@@ -2456,9 +4914,9 @@ FileTransferRequest = TypedDict('FileTransferRequest', {
     'local_path': str | None,
     'overwrite': bool | None,
     'make_dirs': bool | None,
-    'files': list[Any] | None,
+    'files': list[str] | None,
     'folder': str | None,
-    'include': list[Any] | None,
+    'include': str | None,
     'format': str | None,
     'archive_path': str | None,
     'checksum_files': bool | None,
@@ -2471,7 +4929,7 @@ FileTransferRequest = TypedDict('FileTransferRequest', {
 BackupPackRequest = TypedDict('BackupPackRequest', {
     'host': dict[str, Any] | None,
     'folder': str | None,
-    'files': list[Any] | None,
+    'files': list[str] | None,
     'archive_path': str | None,
     'format': str | None,
     'remote_path': str | None,
@@ -2503,7 +4961,7 @@ FileChecksumRequest = TypedDict('FileChecksumRequest', {
 
 #: Named files copied from one host to another, removing nothing - a repository copy. (copy-files)
 CopyFilesRequest = TypedDict('CopyFilesRequest', {
-    'files': list[dict[str, Any]] | None,
+    'files': list[Any] | None,
     'overwrite': Required[bool],
     'source': dict[str, Any] | None,
     'source_share': dict[str, Any] | None,
@@ -2532,7 +4990,7 @@ BackupFilesRequest = TypedDict('BackupFilesRequest', {
     'target': dict[str, Any] | None,
     'path': Required[str | None],
     'database_name': str | None,
-    'kinds': list[Any] | None,
+    'kinds': list[str] | None,
     'latest': bool | None,
     'after': str | None,
     'before': str | None,
@@ -2730,10 +5188,18 @@ DueCheckRequest = TypedDict('DueCheckRequest', {
 }, total=False)
 
 
-#: Which data/ folder to check - against the reference, or for logins that resolve. (check-objects, check-references, check-credentials)
+#: Which data/ folder to check against the reference. (check-objects, check-references)
 ConfigCheckRequest = TypedDict('ConfigCheckRequest', {
     'data_dir': str | None,
     'format': str | None,
+}, total=False)
+
+
+#: Which data/ folder's targets to check for logins that resolve, and of which servers. (check-credentials)
+CredentialsCheckRequest = TypedDict('CredentialsCheckRequest', {
+    'data_dir': str | None,
+    'format': str | None,
+    'server_ids': list[str] | None,
 }, total=False)
 
 
@@ -2742,7 +5208,7 @@ ConfigMigrationRequest = TypedDict('ConfigMigrationRequest', {
     'data_dir': str | None,
     'dry_run': bool | None,
     'file': str | None,
-    'steps': list[Any] | None,
+    'steps': list[str] | None,
 }, total=False)
 
 
@@ -2858,7 +5324,7 @@ BackupDatabaseRequest = TypedDict('BackupDatabaseRequest', {
     'script_path': str | None,
     'env': dict[str, Any] | None,
     'server_metadata': dict[str, Any] | None,
-    'timeout': int | None,
+    'timeout': Required[int],
     'hash_timeout_seconds': Required[int],
     'dry_run': bool | None,
 }, total=False)
@@ -2942,10 +5408,10 @@ SmbRequest = TypedDict('SmbRequest', {
     'timeout_seconds': int | None,
     'path': str | None,
     'recurse': bool | None,
-    'suffixes': list[Any] | None,
+    'suffixes': list[str] | None,
     'remote_path': str | None,
     'local_path': str | None,
-    'paths': list[Any] | None,
+    'paths': list[str] | None,
     'force': bool | None,
     'target': str | None,
 }, total=False)
@@ -3057,8 +5523,8 @@ SqlCommandAddRequest = TypedDict('SqlCommandAddRequest', {
     'sql_code': str | None,
     'script_type': str | None,
     'script_path': str | None,
-    'script_paths': list[Any] | None,
-    'final_script_paths': list[Any] | None,
+    'script_paths': list[str] | None,
+    'final_script_paths': list[str] | None,
     'sql_text': str | None,
     'version_from': str | None,
     'version_to': str | None,
@@ -3081,7 +5547,7 @@ SqlTargetAddRequest = TypedDict('SqlTargetAddRequest', {
     'instance_name': str | None,
     'service_name': str | None,
     'database_name': str | None,
-    'credential_name': str | None,
+    'credential_name': Required[str],
     'sql_access': dict[str, Any] | None,
     'time_window': dict[str, Any] | None,
     'manual_only': bool | None,
@@ -3112,7 +5578,7 @@ AddSqlRequest = TypedDict('AddSqlRequest', {
     'instance_name': str | None,
     'service_name': str | None,
     'database_name': str | None,
-    'credential_name': str | None,
+    'credential_name': Required[str],
     'from_day': int | None,
     'to_day': int | None,
     'from_hour': int | None,
@@ -3151,7 +5617,7 @@ MetricSeverityRequest = TypedDict('MetricSeverityRequest', {
     'metric_item': str | None,
     'severity_map': dict[str, Any] | None,
     'note': str | None,
-    'items': list[dict[str, Any]] | None,
+    'items': list[Any] | None,
     'data_dir': str | None,
 }, total=False)
 
@@ -3180,6 +5646,8 @@ AppCommandSetRequest = TypedDict('AppCommandSetRequest', {
     'node_role': str | None,
     'run_mode': str | None,
     'max_parallel': int | None,
+    'on_standby': bool | None,
+    'beside_another_node': bool | None,
     'time_window': dict[str, Any] | None,
     'sort_order': int | None,
     'display_name': str | None,
@@ -3322,7 +5790,7 @@ DbStatusRequest = TypedDict('DbStatusRequest', {
     'server_id': str | None,
     'depth': str | None,
     'database_name': str | None,
-    'database_names': list[Any] | None,
+    'database_names': list[str] | None,
     'connection': dict[str, Any] | None,
 }, total=False)
 
@@ -3363,8 +5831,9 @@ InventorySummaryRequest = TypedDict('InventorySummaryRequest', {
 
 #: Which secret refs to prove by using them. (check-secret)
 CheckSecretRequest = TypedDict('CheckSecretRequest', {
-    'refs': list[Any] | None,
+    'refs': list[str] | None,
     'match': str | None,
+    'server_ids': list[str] | None,
     'allow_name_host': bool | None,
     'timeout_seconds': int | None,
 }, total=False)
@@ -3372,7 +5841,7 @@ CheckSecretRequest = TypedDict('CheckSecretRequest', {
 
 #: Which secret refs to rotate, and how. (rotate-password)
 RotatePasswordRequest = TypedDict('RotatePasswordRequest', {
-    'refs': list[Any] | None,
+    'refs': list[str] | None,
     'match': str | None,
     'allow_name_host': bool | None,
     'host_overrides': dict[str, Any] | None,
@@ -3387,10 +5856,10 @@ RotatePasswordRequest = TypedDict('RotatePasswordRequest', {
 #: A tree to scan for this estate's identifiers. (check-identifiers)
 IdentifierScanRequest = TypedDict('IdentifierScanRequest', {
     'root': str | None,
-    'paths': list[Any] | None,
-    'allow': list[Any] | None,
-    'extensions': list[Any] | None,
-    'extra_terms': list[Any] | None,
+    'paths': list[str] | None,
+    'allow': list[str] | None,
+    'extensions': list[str] | None,
+    'extra_terms': list[str] | None,
     'from_inventory': bool | None,
     'max_examples': int | None,
 }, total=False)
@@ -3399,7 +5868,7 @@ IdentifierScanRequest = TypedDict('IdentifierScanRequest', {
 #: A tree to scan for secret values. (check-secret-literals)
 SecretLiteralsRequest = TypedDict('SecretLiteralsRequest', {
     'root': str | None,
-    'paths': list[Any] | None,
+    'paths': list[str] | None,
     'store': str | None,
 }, total=False)
 
@@ -3408,7 +5877,7 @@ SecretLiteralsRequest = TypedDict('SecretLiteralsRequest', {
 ExampleLiftRequest = TypedDict('ExampleLiftRequest', {
     'source': Required[str | None],
     'destination': str | None,
-    'blank_keys': list[Any] | None,
+    'blank_keys': list[str] | None,
     'write': bool | None,
 }, total=False)
 
@@ -3419,7 +5888,7 @@ ShowcaseRequest = TypedDict('ShowcaseRequest', {
     'output': str | None,
     'pattern': str | None,
     'stamp': bool | None,
-    'allow': list[Any] | None,
+    'allow': list[str] | None,
     'extra_terms': dict[str, Any] | None,
     'force': bool | None,
     'verify': bool | None,
@@ -3430,7 +5899,7 @@ ShowcaseRequest = TypedDict('ShowcaseRequest', {
 CompareDatabasesRequest = TypedDict('CompareDatabasesRequest', {
     'source': dict[str, Any] | None,
     'destination': dict[str, Any] | None,
-    'tables': list[Any] | None,
+    'tables': list[str] | None,
     'exact': bool | None,
     'timeout_seconds': int | None,
 }, total=False)
@@ -3441,21 +5910,21 @@ CopySchemaRequest = TypedDict('CopySchemaRequest', {
     'source': dict[str, Any] | None,
     'destination': dict[str, Any] | None,
     'mode': str | None,
-    'tables': list[Any] | None,
-    'include_tables': list[Any] | None,
-    'exclude_tables': list[Any] | None,
-    'modules': list[Any] | None,
-    'include_modules': list[Any] | None,
-    'exclude_modules': list[Any] | None,
-    'with_data': bool | None,
+    'tables': list[str] | None,
+    'include_tables': list[str] | None,
+    'exclude_tables': list[str] | None,
+    'modules': list[str] | None,
+    'include_modules': list[str] | None,
+    'exclude_modules': list[str] | None,
+    'with_data': list[str] | None,
     'batch_size': int | None,
     'create_schema': bool | None,
     'skip_nonempty_tables': bool | None,
     'map_filegroups': dict[str, Any] | None,
-    'partition_boundaries': bool | None,
+    'partition_boundaries': str | None,
     'module_passes': int | None,
-    'phases': list[Any] | None,
-    'plan': dict[str, Any] | None,
+    'phases': list[str] | None,
+    'plan': bool | None,
     'verify': bool | None,
     'report_unsupported': bool | None,
     'assert_dest_instance': str | None,
@@ -3793,6 +6262,49 @@ __all__ = [
     'CatalogCorrectRequest',
     'PrepareStagingRequest',
     'StagingChainRequest',
+    'HostBlockRequest',
+    'McpHostBlockRequest',
+    'FileLoginRequest',
+    'McpCopySourceRequest',
+    'McpSshHostRequest',
+    'McpStagingTargetRequest',
+    'SqlcmdHostRequest',
+    'McpSqlcmdHostRequest',
+    'DockerHostRequest',
+    'McpDockerHostRequest',
+    'ShareLoginRequest',
+    'McpShareLoginRequest',
+    'CopyFileRequest',
+    'CopyEncryptionRequest',
+    'VerifiedFileRequest',
+    'EmptyFolderRequest',
+    'StagedFileRequest',
+    'IncomingFileRequest',
+    'BackupInstanceRequest',
+    'McpBackupInstanceRequest',
+    'AuthorizedByRequest',
+    'MaintenanceWindowRequest',
+    'McpWaitFactsRequest',
+    'McpWaitServiceRequest',
+    'McpWaitRestartRequest',
+    'McpWaitUpdatesRequest',
+    'TargetProfileRequest',
+    'LastRunRequest',
+    'SchemaSideRequest',
+    'McpSchemaSideRequest',
+    'DatabaseSideRequest',
+    'McpDatabaseSideRequest',
+    'RelaySideRequest',
+    'McpRelaySideRequest',
+    'TaskSourceRequest',
+    'TaskProgramRequest',
+    'TaskParameterRequest',
+    'TaskNotifyRequest',
+    'MetricClockRequest',
+    'MetricItemRequest',
+    'SeverityRemapRequest',
+    'McpEncryptFileRequest',
+    'McpBuildShowcaseRequest',
     'FinishStagingRequest',
     'PrepareStagingAnswer',
     'FinishStagingAnswer',
@@ -3816,6 +6328,197 @@ __all__ = [
     'KeyRequestAnswer',
     'KeyStatusAnswer',
     'RunSqlAnswer',
+    'McpAnswerAnswer',
+    'McpRunSelectRequest',
+    'McpRunSelectAnswer',
+    'McpRunSelectDataAnswer',
+    'McpRunSelectResultSetAnswer',
+    'McpRunSelectMetricsAnswer',
+    'McpRunSelectRenderedAnswer',
+    'McpRunSelectFileAnswer',
+    'McpListTargetsAnswer',
+    'McpListObjectsDatabasesAnswer',
+    'McpListObjectsSchemasAnswer',
+    'McpListObjectsJobsAnswer',
+    'McpListFilesFolderAnswer',
+    'McpListFilesShareFolderAnswer',
+    'McpListFilesBackupSetsAnswer',
+    'McpListFilesPrunePlanAnswer',
+    'McpReadInstanceStatusAnswer',
+    'McpReadInstanceActivityAnswer',
+    'McpReadInstanceTransactionsAnswer',
+    'McpReadObjectTableAnswer',
+    'McpReadObjectSourceAnswer',
+    'McpReadQueryPlanAnswer',
+    'McpReadFileContentAnswer',
+    'McpReadFileSha256Answer',
+    'McpReadHostFactsAnswer',
+    'McpReadHostPortsAnswer',
+    'McpReadNodeStatusAnswer',
+    'McpReadNodeKeyAnswer',
+    'McpReadConfigReferenceAnswer',
+    'McpReadGuideAnswer',
+    'McpCheckConfigObjectsAnswer',
+    'McpCheckConfigReferencesAnswer',
+    'McpCheckConfigCredentialsAnswer',
+    'McpCheckConfigSecretsAnswer',
+    'McpCheckConfigSecretLiteralsAnswer',
+    'McpCheckConfigIdentifiersAnswer',
+    'McpCheckInstanceMetadataAnswer',
+    'McpCheckInstancePatchPrecheckAnswer',
+    'McpCheckInstancePatchBuildAnswer',
+    'McpCheckInstanceCompareDatabasesAnswer',
+    'McpRunSqlScriptAnswer',
+    'McpRunCmdAnswer',
+    'McpRunBackupStopAnswer',
+    'McpRunBackupStartAnswer',
+    'McpManageStagingFinishAnswer',
+    'McpManageStagingPrepareAnswer',
+    'McpManageInstanceRemoveAnswer',
+    'McpManageInstanceRemoveFromReportAnswer',
+    'McpManageInstanceSetActiveAnswer',
+    'McpManageInstanceAddAnswer',
+    'McpManageCredentialRotatePasswordAnswer',
+    'McpManageCredentialRemoveAnswer',
+    'McpManageCredentialAddHostLoginAnswer',
+    'McpManageCredentialAddShareLoginAnswer',
+    'McpManageCredentialSealSshKeyAnswer',
+    'McpManageSqlTaskAddCommandAnswer',
+    'McpManageSqlTaskAddTargetAnswer',
+    'McpManageMetricSwitchAnswer',
+    'McpManageMetricSetSeverityAnswer',
+    'McpManageMetricSetEnvAnswer',
+    'McpManageAppCommandSetAnswer',
+    'McpManageConfigRemoveEntryAnswer',
+    'McpManageConfigUpgradeAnswer',
+    'McpManageConfigStandardizeNamesAnswer',
+    'McpManageConfigLiftExampleAnswer',
+    'McpManageConfigEncryptSecretsAnswer',
+    'McpManageHostRestartHostAnswer',
+    'McpManageHostInstallUpdatesAnswer',
+    'McpManageHostServiceAnswer',
+    'McpManageJobDisableAnswer',
+    'McpManageJobStartAnswer',
+    'McpManageLabDatabaseMoveAnswer',
+    'McpManageLabDatabaseCreateAnswer',
+    'McpKillSessionAnswer',
+    'McpShrinkLogAnswer',
+    'McpApplyPatchAnswer',
+    'McpCopySchemaAnswer',
+    'McpCopyInstanceMetadataReplayAnswer',
+    'McpCopyInstanceMetadataExportAnswer',
+    'McpCopyFilesDirectAnswer',
+    'McpCopyFilesRelayAnswer',
+    'McpSendFileFileAnswer',
+    'McpSendFileArchiveAnswer',
+    'McpDeleteFilesStrayFileAnswer',
+    'McpDeleteFilesVerifiedAnswer',
+    'McpDeleteFilesEmptyFoldersAnswer',
+    'McpDeleteFilesShareFileAnswer',
+    'McpEncryptFileAnswer',
+    'McpRequestKeyAnswer',
+    'McpCreateToolRootAnswer',
+    'McpExportConfigAnswer',
+    'McpImportConfigAnswer',
+    'McpBuildShowcaseAnswer',
+    'McpBuildInventorySummaryAnswer',
+    'McpReadQueryPlanDataAnswer',
+    'McpRunSqlWriteAnswer',
+    'McpRunSqlWriteRenderedAnswer',
+    'McpCheckInstanceRestoreAnswer',
+    'McpRunRestoreEntryPlanAnswer',
+    'McpRunRestoreEntryStartedAnswer',
+    'McpReadStoreSchemaAnswer',
+    'McpReadStoreQueryAnswer',
+    'McpPrintedTextAnswer',
+    'McpListObjectsDatabasesRequest',
+    'McpListObjectsSchemasRequest',
+    'McpListObjectsJobsRequest',
+    'McpListFilesFolderRequest',
+    'McpListFilesShareFolderRequest',
+    'McpListFilesBackupSetsRequest',
+    'McpListFilesPrunePlanRequest',
+    'McpReadInstanceStatusRequest',
+    'McpReadInstanceRequestsRequest',
+    'McpReadInstanceBlockingRequest',
+    'McpReadInstanceWaitsRequest',
+    'McpReadInstanceTopQueriesRequest',
+    'McpReadInstanceDeadlocksRequest',
+    'McpReadInstanceErrorlogRequest',
+    'McpReadInstanceTransactionsRequest',
+    'McpReadObjectTableRequest',
+    'McpReadObjectSourceRequest',
+    'McpReadQueryPlanRequest',
+    'McpReadFileContentRequest',
+    'McpReadFileSha256Request',
+    'McpReadHostFactsRequest',
+    'McpReadHostPortsRequest',
+    'McpReadNodeStatusRequest',
+    'McpReadNodeKeyRequest',
+    'McpCheckConfigObjectsRequest',
+    'McpCheckConfigReferencesRequest',
+    'McpCheckConfigCredentialsRequest',
+    'McpCheckConfigSecretsRequest',
+    'McpCheckConfigSecretLiteralsRequest',
+    'McpCheckConfigIdentifiersRequest',
+    'McpCheckInstanceMetadataRequest',
+    'McpCheckInstancePatchPrecheckRequest',
+    'McpCheckInstancePatchBuildRequest',
+    'McpCheckInstanceCompareDatabasesRequest',
+    'McpRunSqlWriteRequest',
+    'McpRunSqlScriptRequest',
+    'McpRunCmdRequest',
+    'McpRunBackupStopRequest',
+    'McpRunBackupStartRequest',
+    'McpManageStagingFinishRequest',
+    'McpManageStagingPrepareRequest',
+    'McpManageInstanceRemoveRequest',
+    'McpManageInstanceRemoveFromReportRequest',
+    'McpManageInstanceSetActiveRequest',
+    'McpManageInstanceAddRequest',
+    'McpManageCredentialRotatePasswordRequest',
+    'McpManageCredentialRemoveRequest',
+    'McpManageCredentialAddHostLoginRequest',
+    'McpManageCredentialAddShareLoginRequest',
+    'McpManageCredentialSealSshKeyRequest',
+    'McpManageSqlTaskAddCommandRequest',
+    'McpManageSqlTaskAddTargetRequest',
+    'McpManageMetricSwitchRequest',
+    'McpManageMetricSetSeverityRequest',
+    'McpManageMetricSetEnvRequest',
+    'McpManageAppCommandSetRequest',
+    'McpManageConfigRemoveEntryRequest',
+    'McpManageConfigUpgradeRequest',
+    'McpManageConfigStandardizeNamesRequest',
+    'McpManageConfigLiftExampleRequest',
+    'McpManageConfigEncryptSecretsRequest',
+    'McpManageHostRestartHostRequest',
+    'McpManageHostInstallUpdatesRequest',
+    'McpManageHostStopServiceRequest',
+    'McpManageHostRestartServiceRequest',
+    'McpManageHostStartServiceRequest',
+    'McpManageJobDisableRequest',
+    'McpManageJobStartRequest',
+    'McpManageLabDatabaseMoveRequest',
+    'McpManageLabDatabaseCreateRequest',
+    'McpKillSessionRequest',
+    'McpShrinkLogRequest',
+    'McpApplyPatchRequest',
+    'McpCopySchemaRequest',
+    'McpCopyInstanceMetadataReplayRequest',
+    'McpCopyInstanceMetadataExportRequest',
+    'McpCopyFilesDirectRequest',
+    'McpCopyFilesRelayRequest',
+    'McpCopyOneFileRequest',
+    'McpCopyArchiveRequest',
+    'McpDeleteFilesStrayFileRequest',
+    'McpDeleteFilesVerifiedRequest',
+    'McpDeleteFilesEmptyFoldersRequest',
+    'McpDeleteFilesShareFileRequest',
+    'McpCheckInstanceRestoreRequest',
+    'McpRunRestoreEntryRequest',
+    'McpReadStoreSchemaRequest',
+    'McpReadStoreQueryRequest',
     'RunCmdAnswer',
     'TraceSessionAnswer',
     'DbStatusAnswer',
@@ -3858,6 +6561,7 @@ __all__ = [
     'DescribeObjectRequest',
     'DueCheckRequest',
     'ConfigCheckRequest',
+    'CredentialsCheckRequest',
     'ConfigMigrationRequest',
     'RestoreStepRequest',
     'RemoteTargetRequest',

@@ -81,7 +81,7 @@ def test_add_sql_task_from_bytes_and_inactive(tmp_path):
     data = _seed(tmp_path)
     result = add_sql_task(
         db_type="oracle", server_id="ora-01", sql_name="shrink",
-        sql_bytes="ALTER TABLE staging SHRINK SPACE;".encode("utf-8"), active=False,
+        sql_bytes="ALTER TABLE staging SHRINK SPACE;".encode("utf-8"), active=False, credential_name="cred_x",
         data_dir=data, tool_root=tmp_path,
     )
     assert result["active"] is False and result["db_type"] == "oracle"
@@ -109,11 +109,26 @@ def test_add_sql_task_rejects_bad_input(tmp_path):
                      data_dir=data, tool_root=tmp_path)
 
 
+@pytest.mark.parametrize("named", [None, "", "  "])
+def test_a_task_that_names_no_login_is_refused_and_nothing_is_written(tmp_path, named):
+    """`sql-target-add` refuses it since 2.7.0.28; `add-sql` went on writing a null login, and every run of that
+    target failed naming no credential_name (2.7.0.83)."""
+    data = _seed(tmp_path)
+    before = {name: (data / name).read_bytes() for name in ("sql_commands.json", "sql_targets.json")}
+
+    with pytest.raises(ConfigAdminError, match="credential_name is required: the login in users.json .* on s1"):
+        add_sql_task(db_type="sqlserver", server_id="s1", sql_name="n", sql_text="SELECT 1;", credential_name=named,
+                     data_dir=data, tool_root=tmp_path)
+
+    assert {name: (data / name).read_bytes() for name in before} == before
+    assert not list(tmp_path.rglob("*.sql"))
+
+
 def test_add_sql_task_atomic_no_partial_on_bad_timewindow(tmp_path):
     data = _seed(tmp_path)
     before_cmds = (data / "sql_commands.json").read_text(encoding="utf-8")
     with pytest.raises(ConfigAdminError):
-        add_sql_task(db_type="sqlserver", server_id="s", sql_name="n", sql_text="SELECT 1;",
+        add_sql_task(db_type="sqlserver", server_id="s", sql_name="n", sql_text="SELECT 1;", credential_name="cred_x",
                      time_window={"repeat_interval": -5}, data_dir=data, tool_root=tmp_path)
     # config unchanged and no stray .sql file
     assert (data / "sql_commands.json").read_text(encoding="utf-8") == before_cmds
@@ -146,7 +161,7 @@ def test_add_sql_answers_in_the_response_envelope(tmp_path, monkeypatch, capsys)
     data = _seed(tmp_path)
     code, answer = _run_cli(monkeypatch, capsys, [
         "add-sql",
-        json.dumps({"db_type": "sqlserver", "server_id": "s1", "sql_name": "nightly",
+        json.dumps({"db_type": "sqlserver", "server_id": "s1", "sql_name": "nightly", "credential_name": "cred_x",
                     "sql_text": "SELECT 1;", "data_dir": str(data)}),
     ], data_dir=data)
 
@@ -157,6 +172,22 @@ def test_add_sql_answers_in_the_response_envelope(tmp_path, monkeypatch, capsys)
     assert answer["data"]["script_path"].endswith("_nightly.sql")
 
 
+@pytest.mark.parametrize("login", [{}, {"credential_name": ""}, {"credential_name": None}])
+def test_add_sql_with_no_login_is_a_refusal_the_caller_can_read(tmp_path, monkeypatch, capsys, login):
+    """The same refusal through the command, as the bot and a shell reach it: named, exit 1, nothing registered
+    (2.7.0.83). It answered success until then, with a target that could never run."""
+    data = _seed(tmp_path)
+    before = (data / "sql_targets.json").read_bytes()
+    code, answer = _run_cli(monkeypatch, capsys, [
+        "add-sql",
+        json.dumps({"db_type": "sqlserver", "server_id": "s1", "display_name": "nightly",
+                    "sql_text": "SELECT 1;", "data_dir": str(data), **login}),
+    ], data_dir=data)
+
+    assert code == 1 and answer["success"] is False and "credential_name" in answer["error"]
+    assert (data / "sql_targets.json").read_bytes() == before and not list(tmp_path.rglob("*.sql"))
+
+
 def test_the_display_name_the_bot_sends_is_the_tasks_name(tmp_path, monkeypatch, capsys):
     """`display_name` is the field since 0.22.0 - the reference documents it and the Telegram
     command sends it - yet the JSON form was keyed by the flag's dest, `sql_name`, and refused
@@ -164,7 +195,7 @@ def test_the_display_name_the_bot_sends_is_the_tasks_name(tmp_path, monkeypatch,
     data = _seed(tmp_path)
     code, answer = _run_cli(monkeypatch, capsys, [
         "add-sql",
-        json.dumps({"db_type": "sqlserver", "server_id": "s1", "display_name": "nightly",
+        json.dumps({"db_type": "sqlserver", "server_id": "s1", "display_name": "nightly", "credential_name": "cred_x",
                     "sql_text": "SELECT 1;", "data_dir": str(data)}),
     ], data_dir=data)
 
@@ -180,7 +211,7 @@ def test_a_fresh_install_registers_a_task_that_names_no_chat_and_is_told_so(tmp_
     data = _seed(tmp_path)
     code, answer = _run_cli(monkeypatch, capsys, [
         "add-sql",
-        json.dumps({"db_type": "sqlserver", "server_id": "s1", "display_name": "nightly",
+        json.dumps({"db_type": "sqlserver", "server_id": "s1", "display_name": "nightly", "credential_name": "cred_x",
                     "sql_text": "SELECT 1;", "data_dir": str(data)}),
     ], data_dir=data)
 

@@ -34,9 +34,9 @@ def test_a_lock_hint_is_refused_by_name(sql, hint):
         read_only_sql(sql)
 
 
-def test_a_lock_hint_in_a_declaration_before_the_select_is_refused_too():
+def test_a_lock_hint_in_a_subquery_is_refused_too():
     with pytest.raises(ReadOnlyRefusal, match="XLOCK is not allowed"):
-        read_only_request({"sql_text": "DECLARE @n int = (SELECT COUNT(*) FROM t WITH (XLOCK)); SELECT @n"})
+        read_only_request({"sql_text": "SELECT (SELECT COUNT(*) FROM t WITH (XLOCK)) AS n"}, "sqlserver")
 
 
 @pytest.mark.parametrize("sql", [
@@ -55,4 +55,4 @@ def test_a_plain_read_still_runs(sql):
 
 def test_the_mcp_read_half_refuses_it_before_anything_runs():
     with pytest.raises(ReadOnlyRefusal, match="UPDLOCK"):
-        read_only_request({"server_id": "ACME-192-0-2-10", "sql_text": "SELECT * FROM t WITH (UPDLOCK)"})
+        read_only_request({"server_id": "ACME-192-0-2-10", "sql_text": "SELECT * FROM t WITH (UPDLOCK)"}, "sqlserver")

@@ -519,7 +519,7 @@ def object_terms(text: str) -> dict[str, str]:
     fields = interval_rates.message_fields(text)
     for key, kind in (("db", "database"), ("schema", "schema"),
                       ("table", "table"), ("index", "index"),
-                      # `login=tanthanh_dba, host=DB-THANH` — written into a collector message and
+                      # `login=jane_dba, host=DB-JANE` — written into a collector message and
                       # into the error text a failed connection hands back, and named by no
                       # configuration file when the login is one the estate does not monitor with.
                       # Added 2026-09-12, after a scrubbed page shipped a DBA's own account name.
@@ -784,7 +784,7 @@ def build_mapping(*, data_dir: str | Path | None = None, pages_text: str = "",
 
     # What the operator wrote into `extra_terms` is rewritten **wherever it appears**, not only as
     # a whole name. They are naming it by hand precisely because the page shapes did not reach it:
-    # `tanthanh_dba` sits inside a credential name and `ORG1` inside a server_id the page builds for
+    # `jane_dba` sits inside a credential name and `ORG1` inside a server_id the page builds for
     # itself, and `_` and `-` are word characters, so both survived a clean certification.
     for name, kind in named_by_hand.items():
         mapping.add(name, kind, loose=True)

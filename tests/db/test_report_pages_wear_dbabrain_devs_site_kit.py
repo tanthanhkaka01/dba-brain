@@ -14,7 +14,7 @@ import re
 
 from dbabrain.db.backup_catalog import BackupCatalogStore
 from dbabrain.lib import page_banner, page_frame, page_kit
-from dbabrain.reports import backup_restore_report
+from dbabrain.reports import backup_catalog_sections, backup_restore_report
 
 PAGE = '<html><body><div class="card"><table class="table"></table></div></body></html>'
 
@@ -91,7 +91,9 @@ def test_an_instance_is_one_row_and_its_databases_are_listed_on_request(tmp_path
     _file(catalog, "S1", "HR", "FULL", "2026-11-20T01:00:00Z")
     _file(catalog, "S2", "ONLY", "FULL", "2026-12-01T01:00:00Z")
 
-    html = backup_restore_report.render_backups(catalog, servers={"S1", "S2"}, minutes=0)
+    records = {server.lower(): {"server_id": server} for server in ("S1", "S2")}
+    instances = backup_catalog_sections.build_instances(catalog.coverage(), judged={}, proofs=[], records=records)
+    html = backup_restore_report.render_backups(instances, retention=[], records=records, minutes=0)
 
     assert html.count("<tr class='br-inst'>") == 2
     assert 'data-group="bk-S1"' in html and "2 databases" in html

@@ -90,15 +90,14 @@ def test_the_server_its_settings_and_the_names_that_are_not_tools_are_said(docum
 
 
 def test_the_document_is_the_products_not_a_nodes(document, tmp_path, monkeypatch):
-    """A node that switched tools off, or chose the grouped set, still writes the shipped catalogue."""
+    """A node that switched tools off still writes the shipped catalogue."""
     data = tmp_path / "data"
     data.mkdir()
-    (data / M.FILE_NAME).write_text(json.dumps({"disabled_tools": ["run-cmd", "list-objects"], "tool_set": "grouped"}),
+    (data / M.FILE_NAME).write_text(json.dumps({"disabled_tools": ["run-cmd", "list-objects"]}),
                                     encoding="utf-8")
     monkeypatch.setenv("DBABRAIN_HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     again = server.catalogue_document()
-    assert again["tool_set"] == "by-object"
     assert [tool["name"] for tool in again["tools"]] == [tool["name"] for tool in document["tools"]]
 
 

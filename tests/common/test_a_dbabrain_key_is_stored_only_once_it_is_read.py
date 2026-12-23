@@ -233,7 +233,10 @@ def test_key_status_with_no_key_says_what_still_runs(tmp_path, monkeypatch, caps
 
     message = _json.loads(capsys.readouterr().out)["message"]
     assert message.startswith("dbabrain key: none")
-    assert "metrics, SLA checks, SQL tasks" in message and "alerts" not in message
+    assert "metrics, SLA checks, SQL tasks and the web console" in message and "alerts" not in message
+    # 2.7.0.30: the MCP tools are not said to run without a key - a local call runs as local_user_id (null as
+    # shipped refuses it), a relayed one as its user; the key has nothing to do with either.
+    assert "MCP tools that only read" not in message
 
 
 def test_key_status_says_where_the_premium_features_are_decided_never_that_a_certificate_is_missing(tmp_path,

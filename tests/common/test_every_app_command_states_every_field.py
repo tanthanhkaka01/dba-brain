@@ -1,4 +1,4 @@
-"""Every app command states all fourteen of its fields - nothing is left to a default in the code.
+"""Every app command states all sixteen of its fields - nothing is left to a default in the code.
 
 Until 0.30.0 six of the eight shipped records left `run_mode` and `max_parallel` out and three left
 their `note` out, so a reader of the file could not tell that APP-METRICS ran `sync` - the reason the
@@ -10,6 +10,11 @@ A node upgraded from an older version has records with fields left out. `upgrade
 each the value the daemon had been giving it (`earlier_defaults.state_app_commands`), so stating the
 field changes nothing the node does; a field the daemon never filled is left for the configuration
 check to name.
+
+Fourteen until 2.7.0.20, which added where a command runs on an estate of two nodes (`on_standby`,
+`beside_another_node`). No daemon before the scheduler lease gave those a value, so `earlier-defaults`
+does not state them: `upgrade-config`'s `scheduler-lease` step does
+(tests/common/test_upgrade_config_states_the_scheduler_lease.py).
 """
 
 from __future__ import annotations
@@ -40,9 +45,15 @@ EXPECTED_FIELDS = (
     "active",
     "run_mode",
     "max_parallel",
+    "on_standby",
+    "beside_another_node",
     "time_window",
     "note",
 )
+
+#: What `earlier-defaults` leaves a legacy record with: every field but the two the lease's own step states.
+STATED_BY_EARLIER_DEFAULTS = tuple(name for name in EXPECTED_FIELDS
+                                   if name not in ("on_standby", "beside_another_node"))
 
 APP_COMMAND_FILES = present_copies(
     REPO_ROOT / "data" / "app_commands.json",
@@ -60,8 +71,8 @@ REFERENCE_COPIES = present_copies(
 
 
 @pytest.mark.parametrize("path", APP_COMMAND_FILES, ids=lambda p: p.relative_to(REPO_ROOT).as_posix())
-def test_every_shipped_app_command_states_all_fourteen_fields_in_exact_order(path: Path) -> None:
-    """Each record in every shipped app_commands.json states all 14 fields in the APP-SQL_TASKS order."""
+def test_every_shipped_app_command_states_all_sixteen_fields_in_exact_order(path: Path) -> None:
+    """Each record in every shipped app_commands.json states all 16 fields in the APP-SQL_TASKS order."""
     assert path.is_file(), f"{path} is missing"
     document = json.loads(path.read_text(encoding="utf-8"))
     commands = document.get("app_commands") or []
@@ -71,7 +82,7 @@ def test_every_shipped_app_command_states_all_fourteen_fields_in_exact_order(pat
         cmd_id = command.get("app_command_id", "<unnamed>")
         actual_keys = tuple(command.keys())
         assert actual_keys == EXPECTED_FIELDS, (
-            f"Record '{cmd_id}' in {path.name} does not match expected 14 keys in order:\n"
+            f"Record '{cmd_id}' in {path.name} does not match expected 16 keys in order:\n"
             f"  actual:   {actual_keys}\n"
             f"  expected: {EXPECTED_FIELDS}"
         )
@@ -104,14 +115,14 @@ def test_every_reference_copy_is_byte_identical_to_the_catalogue() -> None:
 
 
 def test_the_reference_marks_every_app_command_field_as_required_and_non_nullable() -> None:
-    """The shared reference defines app_command with required_field_count 14 and all fields required."""
+    """The shared reference defines app_command with required_field_count 16 and all fields required."""
     ref_path = shipped_config("shared_config_objects.json")
     document = json.loads(ref_path.read_text(encoding="utf-8"))
     shared_objects = document.get("shared_config_objects") or []
     app_cmd_entry = next(item for item in shared_objects if item.get("object") == "app_command")
 
-    assert app_cmd_entry["field_count"] == 14
-    assert app_cmd_entry["required_field_count"] == 14
+    assert app_cmd_entry["field_count"] == 16
+    assert app_cmd_entry["required_field_count"] == 16
 
     fields = app_cmd_entry.get("fields") or []
     assert sorted(f["field"] for f in fields) == sorted(EXPECTED_FIELDS)
@@ -127,7 +138,7 @@ def test_state_app_commands_fills_missing_fields_with_loader_defaults() -> None:
     """A legacy record missing run_mode, max_parallel, note, and sort_order gets loader defaults.
 
     Defaults: run_mode='sync', max_parallel=1, note='', sort_order=index+1 (or app_ord).
-    The resulting keys must be in the canonical 14-field order.
+    The resulting keys must be in the canonical order, without the two fields this step does not state.
     """
     incomplete_record = {
         "node_role": "worker",
@@ -153,15 +164,15 @@ def test_state_app_commands_fills_missing_fields_with_loader_defaults() -> None:
 
     assert len(changes) >= 4, f"expected at least 4 changes recorded, got {changes}"
     record = doc["app_commands"][0]
-    assert tuple(record.keys()) == EXPECTED_FIELDS
+    assert tuple(record.keys()) == STATED_BY_EARLIER_DEFAULTS
     assert record["run_mode"] == "sync"
     assert record["max_parallel"] == 1
     assert record["note"] == ""
     assert record["sort_order"] == 1
 
 
-def test_state_app_commands_leaves_a_complete_fourteen_field_record_unchanged() -> None:
-    """A complete 14-field record in canonical order produces zero changes and is left intact."""
+def test_state_app_commands_leaves_a_complete_sixteen_field_record_unchanged() -> None:
+    """A complete 16-field record in canonical order produces zero changes and is left intact."""
     ref_path = shipped_config("app_commands.json")
     doc = json.loads(ref_path.read_text(encoding="utf-8"))
     original_copy = copy.deepcopy(doc)
@@ -204,7 +215,7 @@ def test_upgrade_config_earlier_defaults_step_upgrades_legacy_app_commands_file(
 
     updated_doc = json.loads(app_cmd_file.read_text(encoding="utf-8"))
     record = updated_doc["app_commands"][0]
-    assert tuple(record.keys()) == EXPECTED_FIELDS
+    assert tuple(record.keys()) == STATED_BY_EARLIER_DEFAULTS
     assert record["run_mode"] == "sync"
     assert record["max_parallel"] == 1
     assert record["note"] == ""

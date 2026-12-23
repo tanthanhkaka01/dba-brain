@@ -58,6 +58,13 @@ def read_json_request(source: str) -> dict[str, Any]:
         payload_text = path.read_text(encoding="utf-8-sig")
     else:
         payload_text = source
+    return parse_json_request(payload_text)
+
+
+def parse_json_request(payload_text: str) -> dict[str, Any]:
+    """The request a text holds, or ``ValueError`` saying why it is none - the last step of
+    :func:`read_json_request`, on its own for a command's standing form (2.7.0.34), which reads a
+    request a line and must refuse a bad one in the words the one-shot uses."""
     try:
         request = json.loads(payload_text)
     except json.JSONDecodeError as exc:

@@ -44,6 +44,7 @@ from typing import Any
 
 from dbabrain.common.hostcmd import DOCKER, parse_host, run
 from dbabrain.common.restorestep import DIFF, FULL, LOG, RestoreStepError, moment_in_server_clock, stated_seconds
+from dbabrain.lib.timezone import format_display
 
 DUPLICATE = "duplicate"
 RESTORE = "restore"
@@ -337,7 +338,7 @@ def _alert_log(host: Any, prefix: str, *, sid: str, started: datetime | None,
     text, why = _read(host, prefix + f"tail -n {_READ_LINES} {shlex.quote(path)}", timeout=timeout)
     if text is None:
         return [], f"the alert log {path} {why}"
-    since = started.strftime("%Y-%m-%d %H:%M:%SZ")
+    since = format_display(started)
     cause = cause_lines(alert_since(text, started))
     return cause, f"the alert log {path}" + ("" if cause else f" has none since {since}")
 

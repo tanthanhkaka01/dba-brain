@@ -228,10 +228,10 @@ def backup_done(item: Any, row: dict[str, Any], *, result: Any, started_at: str,
                                stdout=getattr(result, "stdout", "")))
     if chain and chain.get("error"):
         # A warning, not a failure (the operator, 2026-11-16: the backup stands): ⚠, as every warning here.
-        lines.append(f"⚠ RMAN chain not recorded - {str(chain['error'])[:240]} (a restore from the repository "
-                     "needs one recorded by a run from this backup's level 0 on)")
+        lines.append(f"⚠ RMAN chain not recorded - {str(chain['error'])[:240]} (a restore to a point in time "
+                     "reads the source's clock from it when the source no longer answers)")
     elif chain:
-        lines.append(f"✅ RMAN chain recorded: {chain.get('piece_count', 0)} piece(s) - what a restore from the repository copies")
+        lines.append(f"✅ RMAN chain recorded: {chain.get('piece_count', 0)} piece(s), and the source's clock")
     return flow(item.backup_id, _head(row, "" if done else "FAILED"), lines)
 
 

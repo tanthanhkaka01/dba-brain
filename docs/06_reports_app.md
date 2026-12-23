@@ -2,17 +2,17 @@
 
 ## Purpose
 
-> **Needs the node's registration certificate (2.3; a dbabrain key 1.0.0 - 2.2).** Reports - scheduled, by hand and by the bot - start only on a node holding the node's registration certificate (2.3 - whatever dbabrain key the node holds; its admin runs `dbabrain mcp register` once the node is linked, and again before each certificate's term ends, 14 days at most - [16](./16_mcp_app.md#the-certificate-opens-the-premium-features-23)). Without one the scheduler does not start them and a run by hand says how to get one and exits 0 -
-the instant alerts (`rp_metric_hourly_warning`, `rp_metric_hourly_critical`) included: they are reports, and since 2.3 (the operator, 2026-12-17: *no exceptions, no fallback*) they wait for the certificate with the rest (1.5.0 - 2.2 ran them alone without one). Once the certificate expires, is revoked or superseded, or dbabrain.dev has not confirmed it within the contact window the certificate carries (dbabrain.dev's, signed into it), new work stops (exit 3, no grace) - the pages already published stay. [03](./03_app_command_daemon.md#the-gate-what-starts-without-the-nodes-certificate-and-the-warnings-23) has the gate.
+> **Needs the node's registration certificate.** Reports - scheduled, by hand and by the bot - start only on a node holding its registration certificate, whatever dbabrain key the node holds; its admin runs `dbabrain mcp register` once the node is linked, and again before each certificate's term ends, 14 days at most ([16](./16_mcp_app.md#the-certificate-opens-the-premium-features)). Without one the scheduler does not start them and a run by hand says how to get one and exits 0 -
+the instant alerts (`rp_metric_hourly_warning`, `rp_metric_hourly_critical`) included: they are reports, and wait for the certificate with the rest. Once the certificate expires, is revoked or superseded, or dbabrain.dev has not confirmed it within the contact window the certificate carries (dbabrain.dev's, signed into it), new work stops (exit 3, no grace) - the pages already published stay. [03](./03_app_command_daemon.md#the-gate-what-starts-without-the-nodes-certificate-and-the-warnings-23) has the gate.
 
 The Reports App builds manual or scheduled reports from collected metric data and queues report messages for delivery through Telegram.
 
 ## Package / Files
 
-- `dbabrain/reports/` - `server-metrics.html` is built by `server_report.py` (the payload, the page, the publish) over four layers split out of it on 2026-10-03: `server_series.py` (the catalog, one server's series, freshness - imports nothing else of the page), `server_health.py` (areas, problems, timeline, health), `server_sections.py` (linked servers, volumes, capacity, Query Store, databases, jobs, access) and `server_oracle.py` (tablespaces and the Oracle sections). `server_report` re-exports every name, so `server_report.build_volumes` and the other names below still resolve; the catalog's caches are `server_series`'s. `restores_table.py` draws the *Restores* table that `backup-restore.html` and each server's page both show (0.39.0). In the verdict's card, a *Clock* fact beside Critical / Warning / Series (a full-width line under the verdict until 2.88.91, the operator 2026-12-09: *too ugly - a small card that stands out*; the offsets on the card, coloured by the worst check, the reference, zone, NTP and read time on hover; `server_report.build_clock`, 2.88.79): the newest INSTANCE_CLOCK offset (SQL) and OS_CLOCK offset (the host's OS, 2.88.82) against the reference, each
-with its uncertainty, the zone, and OS_TIME_SYNC, in the worst of their statuses, each collector's words on hover - the two metrics were only folded charts under *Detailed / raw metrics*
+- `dbabrain/reports/` - `server-metrics.html` is built by `server_report.py` (the payload, the page, the publish) over four layers: `server_series.py` (the catalog, the servers' series, freshness - imports nothing else of the page), `server_health.py` (areas, problems, timeline, health), `server_sections.py` (linked servers, volumes, capacity, Query Store, databases, jobs, access) and `server_oracle.py` (tablespaces and the Oracle sections). `server_report` re-exports every name, so `server_report.build_volumes` and the other names below resolve; the catalog's caches are `server_series`'s. `restores_table.py` draws the *Restores* table that `restore.html` and each server's page both show. In the verdict's card, a *Clock* fact beside Critical / Warning / Series (`server_report.build_clock`): the newest INSTANCE_CLOCK offset (SQL) and OS_CLOCK offset (the host's OS) against the reference, each
+with its uncertainty, the zone, and OS_TIME_SYNC, coloured by the worst of their statuses; the reference, NTP, read time and each collector's words on hover
 - `data/reports_config.json`
-- the runtime store declared in `data/store_config.json` (PostgreSQL in this tree; `runtime/dbabrain.sqlite` when the backend is `sqlite`)
+- the runtime store declared in `data/store_config.json` (PostgreSQL or SQLite, whichever it names)
 
 ## Index usage report (`rp_index_usage_by_server`) — one per server_id
 
@@ -25,6 +25,20 @@ volume fits nowhere else, so it gets its own report:
 | per-server chart series | the aggregate only | `report_policy.chart_summary_only` — there is no time series in "never read" |
 | inventory summary | the counts | *how much* dead weight exists |
 | **this report** | the indexes themselves | *which* indexes, and what to do about each |
+
+**The menu opens `index-usage.html`, the list of these pages** (`write_index_list`), written by a whole pass before
+them: each server with when it was read, how far its counters reach, its drop candidates, disabled and fragmented indexes -
+and, apart, the pages the pass did not write, with when they were last written. Until then it opened one server's page, the
+first by name, and that server's index metric had stopped twelve days before. Each page says how long ago it was read by its
+reader's clock, since nobody writes the page of a server that is not collected.
+
+**On a short sample there is no count of what to drop.** The collector says when its counters do not reach back far enough
+(`SHORT SAMPLE ... until 7 days of uptime`; how far is `sql_settings` `trusted_min_hours` of `MAINTENANCE_INDEX_USAGE` in
+`metric_definitions.json`, 168 where it states none - a system with a month-end close states 840) and the page repeats it: *unused*, *cold*
+and *droppable* print `-` with the sample's length, and an index nobody read says *wait*. The page had a limit of its own.
+
+**One stored report a reading**: the pages are rebuilt every pass and the metric runs once a night, so a row of
+`reports` is written when the server's index or fragmentation reading is a new one.
 
 **On Oracle the same page is an inventory, not a usage report, and it says so in its own title.**
 Oracle records no per-index seek/scan counters unless every index is individually placed into
@@ -65,8 +79,7 @@ database it covered, because the rows arrive interleaved from several connection
 
 The SQL therefore emits **no cluster-wide summary row** — running per database, it would be
 written once per database under the same `metric_item`, and this parser keeps whichever arrived
-last. On the PGLAB cluster that was three rows each claiming to be the server total, the last of
-them describing a database with one index. `_fill_totals_from_databases` builds the server totals
+last. `_fill_totals_from_databases` builds the server totals
 by adding the per-database summaries instead, and only where the engine emitted none of its own —
 SQL Server's is authoritative and must not be doubled by adding its per-database rows on top.
 
@@ -123,7 +136,8 @@ python -m dbabrain.reports.cli --key-base64 "<b64>" --config config.json invento
 ### Where to read it
 
 Each run publishes an HTML copy into `<runtime>/reports`, which is the directory the webhost already
-serves, so the report has a URL rather than only a store row:
+serves, so the report has a URL rather than only a store row. A signed-in account below the console's `min_level_view` is
+refused ([12](./12_webhost_app.md)):
 
 ```
 http://192.0.2.249:8080/report_dba/index-usage_<slug>.html
@@ -151,7 +165,7 @@ either, the HTML pages carry relative hrefs — correct, because they are served
 webhost — and the Telegram messages leave the link out entirely, because a chat client cannot
 follow a relative href and a link that 404s is worse than no link.
 
-**`reports use-base-url` sets it** (2026-09-15), and it is the third command of its shape after
+**`reports use-base-url` sets it**, and it is the third command of its shape after
 `db use-store` and `telegram use-bot`. All three exist because the file they write is *catalogued
 configuration*: it travels inside a config bundle, so `import-data` hands a machine that has never
 run the source's identity and nothing says so. A node built for a soak then publishes links to the
@@ -241,7 +255,7 @@ columns would be, rather than leaving the absence to be guessed at.
 **The published page opens with a picker of the whole fleet** — one chip per server that has an
 index report, coloured by the worst thing found on it, the current server highlighted and not a link
 to itself, in the inventory's order (`server_order`, then server_id - `inventory_report.display_order`,
-2.2): it sorted by name, and the server metrics page listed the same estate another way (ORD 559). This report is one file per server, so unlike `server-metrics.html` it has no JavaScript
+2.2): it sorted by name, and the server metrics page listed the same estate another way. This report is one file per server, so unlike `server-metrics.html` it has no JavaScript
 to switch servers with; carrying the same list on every page is what makes the set navigable instead
 of reachable only by whoever remembers the file naming rule. Only servers whose page is being
 written this run, or already on disk, are offered — a link to a 404 looks like it should work. The
@@ -249,14 +263,14 @@ picker is HTML only: the stored copy feeds Telegram, where a fleet-sized nav blo
 4096-character budget.
 
 **The page is built like the other report pages** (`lib.page_style`, 2026-10-02; drawn with
-Tabler since 2026-10-30, see [How the pages look](#how-the-pages-look---tabler-vendored-2026-10-30)): a masthead with
+Tabler since 2026-10-30, see [How the pages look](#how-the-pages-look---tabler-vendored)): a masthead with
 the server and its engine (*SQL Server · index usage*, *Oracle · index inventory*), the totals as
 stat cards - a disabled or unusable index red, drop candidates, fragmented indexes and stale
 statistics amber, a zero never coloured - then the picker, the restart caveat as a banner, and every
 table in a bordered card. The report text is unchanged (it is the Telegram body too); only its first
 line, the title, is not repeated under the masthead.
 
-**Every report page takes the whole window** (2026-10-03) - the model's *fluid* layout
+**Every report page takes the whole window** - the model's *fluid* layout
 (`container-fluid`), where each page had capped its content at 1180px and centred it. A table
 that still cannot fit scrolls inside its own box (`.tbl-scroll`, the model's `table-responsive`),
 and two cells that used to force that were let wrap: an index's name on this page - one unbroken
@@ -277,30 +291,28 @@ the series' key.
 
 **Both pickers - this one and `server-metrics.html`'s - show one row per engine** (SQL Server,
 Oracle, PostgreSQL, Host only, then anything else), each labelled with its count, in the order
-`lib.engine_sections` gives (the operator, 2026-10-02). A flat row of 77 buttons mixed SQL Server
+`lib.engine_sections` gives. A flat row of 77 buttons mixed SQL Server
 instances, Oracle and PostgreSQL databases and bare hosts, so "the Oracle servers" was a search. On
 `server-metrics.html` the section comes from the inventory's `db_type` (`osOnly` is Host only) and a
 target with nothing collected sorts to the end of its row; on the index pages an entry is Oracle or
 PostgreSQL by the rows it holds, and SQL Server otherwise.
 
 
-## How the pages look - Tabler, vendored (2026-10-30)
+## How the pages look - Tabler, vendored
 
-The operator: *restyle the report pages in petweb's style, using open-source UI libraries - do not
-design anything by hand*. petweb is built on **Tabler** (Bootstrap 5 underneath), so every page
-this tool publishes - `database-inventory.html`, `server-metrics.html`, `backup.html`, `restore.html`,
-`sla.html`, `index-usage_<server>.html` and the hub `index.html` - is drawn with it:
+The pages use **Tabler** (Bootstrap 5 underneath), nothing drawn by hand: every page this tool publishes -
+`database-inventory.html`, `server-metrics.html`, `backup.html`, `restore.html`, `sla.html`, `index-usage_<server>.html` and
+the hub `index.html` - is drawn with it:
 its cards, tables, badges, buttons, alerts, selects, type scale and colour tokens. Until then the
-pages took Tabler only as a *vocabulary* (`lib.page_style`, 2026-10-02) and drew it by hand.
+pages took Tabler only as a *vocabulary* (`lib.page_style`) and drew it by hand.
 
 - **Vendored, never fetched.** `dbabrain/lib/vendor/tabler/tabler.min.css` is Tabler **1.6.1**
   (MIT, its `LICENSE` beside it), shipped as package data of `dbabrain.lib`. The worker serving the
   pages has no internet, and a page mailed on, printed or opened from disk must look the same, so
   each page carries its own copy inline, like the rest of its stylesheet. Every copy opens with the
   library's own copyright comment, which the MIT license asks for.
-- **dbabrain.dev's site kit around it** (2.0.0 - the operator, 2026-12-03: *the reports use the old
-  kit - use the new one*). `dbabrain/lib/vendor/site_kit/` is a copy of dbabrain.dev's kit (`kit.css`,
-  `bs/kit-bs.css`, its version in `VERSION`, 1.14.0 since 2.1.0), never edited here: a look a page needs goes into
+- **dbabrain.dev's site kit around it.** `dbabrain/lib/vendor/site_kit/` is a copy of dbabrain.dev's kit (`kit.css`,
+  `kit.js`, `bs/kit-bs.css`, its version in `VERSION`), never edited here: a look a page needs goes into
   the kit first, with its version raised, then is copied. A page carries `kit.css`, then Tabler, then
   `kit-bs.css` - the kit's own order - each filtered as below; `kit-bs.css` sets Tabler's tokens from the
   kit's, so every Tabler component takes the kit's type, colours and corners with no change to its
@@ -318,38 +330,41 @@ pages took Tabler only as a *vocabulary* (`lib.page_style`, 2026-10-02) and drew
   `.b-crit` is `.bg-red-lt`, `.tbl-scroll` is `.card.table-responsive`, `table.rpt` is
   `.table.table-sm.card-table` - and the kit copies Tabler's rules
   for that class onto the page's selector, what Sass's `@extend` does. Nothing is restated by hand.
-- **Every page is in dbabrain.dev's app frame, light or dark** (2.1, 1.523; the operator, 2026-12-09: *use the
-  whole kit*). `lib.page_banner` writes the frame's parts and `lib.page_frame` (through `page_kit.inline`) builds it:
+- **Every page is in dbabrain.dev's app frame, light or dark** (2.1). `lib.page_banner` writes the frame's parts and `lib.page_frame` (through `page_kit.inline`) builds it:
   a side menu - the product's mark and name, *Overview* (`index.html`) and the sibling pages that exist, each with
   its kit icon, the page shown marked, `dbabrain` and kit versions at its foot - foldable on a wide screen, a drawer
   on a phone; a top bar with the scope, the title, `snapshot <time>`, *Print / Save as PDF*, *Save as picture* and the
-  theme switch (2.1, 1.563; site kit 1.18.0, 1.19.2 - printed light, each `<details>` as the reader left it (1.567), in the page's own colours, in A4
-  landscape with every table's cells wrapping inside the paper (1.565, `page_banner.CSS`); the
+  theme switch (2.1, 1.563; site kit 1.18.0, 1.19.2 - printed light, each `<details>` as the reader left it, in the page's own colours, in A4
+  landscape with every table's cells wrapping inside the paper (`page_banner.CSS`); the
   picture is the page drawn by the browser, a page past ~32,000 px taken from its top and its file name saying so); the lockdown alert, the
   restart block (below) and then the page. `kit.js` and the icons are inline: a page fetches nothing. The theme is the reader's choice, kept in
   this browser under the family's key `theme`, else the system's; Tabler's `data-bs-theme` follows the kit's
   `data-theme`. `<!-- kit:header -->` opens the body: a comment on a node (no family header), the family header on
   dbabrain.dev/reports/. The head carries no contact, repository or author link - only the product.
-- **A restart leads the inventory and that server's page, and is its own message** (2.1, 1.557, 1.562; the operator, 2026-12-11, after a Windows
+- **A restart leads the inventory and that server's page, and is its own message** (2.1, after a Windows
   Server restarted twice for Windows Update and Telegram said only *Connection failed*, metric after metric). The
   rows are `HOST_RESTART` / `INSTANCE_RESTART` events (docs/04), and the period is `reports_config.json`
   `restart_notice_hours` (24; 0 or absent: no block):
   - the fleet inventory's frame carries a red block under the lockdown alert - *Restarted in the last 24 h - N
     servers*, one line per server: each restart, from when to when, how it went down, who asked; the server
     metrics page shows the block of the server picked, and no other's. The backup, restore, SLA and index pages
-    draw none (the operator, 2026-12-11: *on the inventory and the server_id of that critical only*). Only the
+    draw none. Only the
     events told at CRITICAL: a lab whose `severity_map` logs its findings has no block (the map read there since
     2.4.0.3, the store holding the grade). `db.restart_notice` reads the
     store the pages watch (`lockdown_store.watch_for_pages`) once per process; `lib.page_banner.restart_block`
-    draws it.
+    draws it, a server's newest restart on its line and the earlier ones folded under it.
+  - **not in red: a server whose every restart was clean and asked for** (`restart_events.clean_and_asked`: the host went down
+    cleanly and names who asked; its instance came up with it or was stopped cleanly) **and whose `environment` is one of
+    `restart_notice_quiet_environments`** (`reports_config.json`, `dev` `test` `lab` as shipped; absent or empty: none is).
+    Such servers are one folded line under the block: two sandbox hosts restarted six times each by an
+    administrator filled the inventory's first screen. The chat is told of each, CRITICAL, as before.
   - the critical level report (`create_metric_report_for_level`) takes the restart rows out of its bundle and
     writes one report per server, header `CRITICAL HOST RESTARTED: <server> (<ip>) - N times in the last 24h`
     (`INSTANCE RESTARTED` when no host event is in it): each new restart on its line, the ones of the window told
     before, and the server's reads that were not OK from 5 minutes before the first down to 5 minutes after the last
     up, counted by metric - *Those alerts were this restart.* `push_report_alerts` sends it to the critical chat like
     any report of that level; the event rows are marked reported, so a restart is told once. The collector reads a
-    restart on every pass of its look-back and every read is stored; **telling it once is the report's job** (2.1.0,
-    the operator 2026-12-11): every level report but `logging` leaves out an `event` row whose target, metric and
+    restart on every pass of its look-back and every read is stored; **telling it once is the report's job** (2.1.0): every level report but `logging` leaves out an `event` row whose target, metric and
     item an earlier report marked told (`_events_not_told`, on `MetricStore.reported_event_items`) and marks the
     repeat too, keeps the first of a repeat inside one fetch, and - when the store cannot say what was told - tells
     it: twice beats never. Whether a restart was planned cannot be read, so every one is CRITICAL (the operator:
@@ -390,20 +405,34 @@ for every field):
 
 | `report_code` | What it is | Sends |
 | --- | --- | --- |
-| `rp_metric_daily_logging` | the day's metrics, logging level | Telegram |
+| `rp_metric_daily_logging` | the day's samples: totals, the ten metrics with the most critical ones, what is new and gone since the day before, what is tracked | Telegram |
 | `rp_metric_hourly_warning` | metrics at WARNING | Telegram |
 | `rp_metric_hourly_critical` | metrics at CRITICAL | Telegram |
-| `rp_backup_health_daily` | backup age against `backup_policy.json` | Telegram |
+| `rp_backup_health_daily` | the state now of every server's backups and restores (below) | Telegram |
 | `rp_inventory_health` | the inventory: health overlay, merged `database-inventory.json`, its summary and the styled pages (`database-inventory.html`, `server-metrics.html`, index usage) | nothing - files the webhost serves; its run is recorded `built` / `failed` |
 
 Each entry's `time_window` is its own schedule; `APP-REPORTS-CREATE` is the pass that evaluates
-them, and its `timeout` is the budget for the whole pass, the inventory build included.
+them: every 30 seconds, and its `timeout`, 1800 seconds as shipped, is the budget for the whole pass, the inventory build
+included. A `timeout` in a report entry's own `time_window` is read by nothing.
 
-**A page build never holds the alerts** (2.2, item 1.594; the operator, 2026-12-14: *building reports and alerts
-must not wait on each other, like metric, backup, restore*). `APP-REPORTS-CREATE` is `run_mode: async`,
-`max_parallel: 3` - the inventory build, the alerts, one spare. While it was `sync` one pass evaluated the entries in
-turn, and the pass that built `rp_inventory_health` (~20 minutes on the estate) looked at no hourly alert (due every
-180 s) until it ended: the new ERP cluster's first CRITICAL rows reached no group. Each pass now **claims** a report
+**How often a level report says the same thing again is `repeat_after_seconds` of its entry** (`rp_metric_hourly_critical`
+and `rp_metric_hourly_warning`, checked every three minutes). Absent or 0, as shipped: every collection of a finding is told.
+Stated: a finding this report told - one target, metric and item, kept in the report's `metadata.told` - is not told again
+until that long after, while it stands. It is told at once when a collection in between read the metric and did not hold it
+(it went and came back; a collection that failed clears nothing), and one that got worse is the other report's, so it is told
+there. A report with something new counts what it leaves out, and says when that is told again; one with nothing new is not
+sent. On 2026-12-21 the two reports sent 2,395 messages; played again from their texts, that day at one hour is about 870, at
+six hours about 520, at a day about 350.
+
+**The daily backup report says what is true now** (`reports/backup_health_report.py`), from the two judgements the
+Backups page is drawn from: the backup jobs whose last run failed, a line for each server outside `backup_policy.json` with
+its databases by name (five of a reason, the rest counted), a line for each whose restores are not proven, and the rest as a
+count. Every engine. Until then it counted seven days of events, so each line showed the week's worst grade and largest age
+as today's and *FULL events: 641/641 OK* stood on any day. A server whose backup alerts are lowered or off is still said,
+marked *(alerts lowered)*: what an alert is lowered to is not what is true.
+
+**A page build never holds the alerts.** `APP-REPORTS-CREATE` is `run_mode: async`, `max_parallel: 3` - the inventory build, the
+alerts, one spare. Each pass **claims** a report
 before it evaluates it - a non-blocking lock on `<runtime_dir>/report_claims/<report_code>.lock`, held by the open
 handle, so a pass that dies releases it. A report another pass holds is skipped by this one
 (`skipped_reason: claimed by another pass`, `report_send_state` left to the holder) and the next is evaluated; the due
@@ -432,17 +461,37 @@ python -m dbabrain.reports.cli --config config.json force-hourly-report --target
 
 `force-hourly-report` reports **the latest stored results** for one target, then queues its alerts. **It collects nothing** (0.24.0, the operator: *a report does not run metrics*): it used to start `metrics.cli collect --force` for the target first - one app running another's CLI (rules R42), and on-demand work against a production instance at whatever hour someone typed it. So the report is at most one collection cycle old. A target with no stored rows is refused with the reason - collection switched off, or not reached by the schedule yet. `--include-windowed` is refused with the command that replaces it: to collect a night-window metric in the daytime, run `metrics.cli collect --target-id <id> --force --include-windowed` first.
 
-`force-hourly-report` resolves the target from `--target-ip`. When more than one configured target shares that IP, add `--db-type` and/or `--port` to pick exactly one (otherwise it fails with an "ambiguous target" error). The same-IP case is the norm for SRE lab HA clusters whose primary/standbys publish different ports on one worker.
+`force-hourly-report` takes `--server-id`, which names one instance, or `--target-ip`. When more than one configured target shares that IP, add `--db-type` and/or `--port` to pick exactly one (otherwise it fails with an "ambiguous target" error). The same-IP case is the norm for SRE lab HA clusters whose primary/standbys publish different ports on one worker.
 
 ### What the alert dedupe window covers (0.26.0)
 
-`push_report_alerts(dedupe_seconds=...)` (300 s from the scheduled queueing) skips a report whose
+`push_report_alerts(dedupe_seconds=...)` (300 s for the commands a person runs; the scheduled pass uses 0) skips a report whose
 `source_id` already went out inside the window. It applies to reports with a stable id - the
 latest-metrics report per level and target, a metric's history, the daily backup health - and since
 0.26.0 it also finds one that was queued in several parts: a body over Telegram's limit is queued as
-`<source_id>:part:<n>`, and the exact match never found those (review 0.25.0, F7.2). A level report's
+`<source_id>:part:<n>`, and the exact match never found those. A level report's
 id carries the moment it was generated and is never a duplicate, by design: it renders only rows no
 earlier report rendered, and marks them.
+
+### Keeping a machine's metrics out of the alerts (`report_policy.disabled_metric_codes`)
+
+`report_policy.disabled_metric_codes` on a `db_instances.json` record is the one switch for a machine's metric
+alerts. The codes it lists stay out of the hourly warning and critical messages and out of the restart notice;
+`["*"]` keeps **every** metric of the machine out, a metric added to the catalogue later included. `"*"` must be the
+only element: a list mixing it with codes is refused by `check-objects`, naming the field, and the reports reading
+such a list keep the machine in and log why - which of the two was meant is not guessed, and a machine silenced by
+a typo is the worse failure. The list is read once, by `lib.report_policy.report_policy_codes`, which
+`_filter_rows_for_reports` applies - so the daily logging summary and a metric's history report leave the same
+rows out. The machine is still collected, still on the server pages, and still graded by the SLA: the SLA does
+not read the list (`sla.compliance._policy_is_switched_off_for`).
+
+The operator, 2026-12-21, on a cluster of 26 machines sending ~1,300 messages a day: *there should be a way to
+turn off all alerts for every metric*; then *remove the alerts field entirely, since it is not used, and let
+disabled_metric_codes take `*`*. An instance field `alerts` - the last flag of the `active` -> `metrics` ->
+`reports` -> `alerts` cascade - was read only by a report built for one target (`push_report_alerts`), which now
+asks the target's `reports`, what `alerts` defaulted to. `upgrade-config` (`retired-alerts`) removes it from a
+node's records; one that said alerts off on a machine still reported is a conflict for the operator, since `["*"]`
+also leaves the machine out of the hourly messages.
 
 ### Single-metric history report (store-local)
 
@@ -517,7 +566,7 @@ safe:
   its row and its history until a person deletes it (`report-server-remove`).
 * **idempotent.** A daily workflow does not grow the file.
 * **the register decides**, through the flags dbabrain already cascades —
-  `enabled` → `metrics` → `reports` → `alerts`, each defaulting to the one before
+  `enabled` → `metrics` → `reports`, each defaulting to the one before
   (`lib.target_flags`). A plain registration with no flags is collected *and* reported, which is
   what makes "add an instance and it appears" true without a second switch to learn.
 
@@ -530,7 +579,7 @@ already looks.
 
 **The pages show what the register reports, not all of the file (2.1).** Until 2.1 the fleet page,
 the server pages and the summary were drawn from every row of the canonical file, so the add-only
-rule kept a server on them after it was switched off or removed: on 2026-12-12 (ORD 530) pages were
+rule kept a server on them after it was switched off or removed: on 2026-12-12 pages were
 still built for a server whose metrics had been switched off that hour, and for one that had left
 `db_instances.json` the day before. Now the workflow passes the `server_id`s of
 `reportable_servers(...)` to the renderers, and `lib.inventory_render.on_the_report` narrows the
@@ -561,7 +610,12 @@ injects the computed `SCOPE` / `SERVERS` / `TRIAGE` data the template renders fr
 low PLE, config drift, xp_cmdshell, un-collected hosts) plus one card per current metric problem
 (see "What 'current' means" below).
 
-**Damaged backups and unwatched OSes** (2.4.0.2) - the server page's two findings, carried as the overlay's
+**What a damaged file breaks is the restore's to say**: `lib.restore.position_chain.damage`, from the catalog
+rows a restore is planned from (`position_rows`), for the plan and for both pages - the window no restore reaches, or why
+the chain is whole without the file. A row read without its chain columns is refused by name, never read as a file the
+catalog holds no LSN of; a read of the damaged files that fails stops the page, never *none damaged*.
+
+**Damaged backups and unwatched OSes** - the server page's two findings, carried as the overlay's
 `damaged_backups` / `os_unwatched` blocks (`inventory_health`, both in `inventory_render.HEALTH_BLOCKS`), each item with
 its sentence: a server with a damaged file is **crit** before staleness is read, one whose OS is unwatched **warn**
 (`inventory_report._status`); two KPIs at the top (*Damaged backup files (N server(s))*, *OS not watched*), a column
@@ -574,92 +628,81 @@ Asked for on 2026-10-30, beside Fleet inventory, Server metrics, SLA and Index u
 server's backup files and every restore that used them, from the backup catalog
 (`docs/08_backup_restore_app.md`).
 
-**Two pages, grouped by instance** (2.0.0 - the operator, 2026-12-03: *this page is too hard to read:
-split it into backup and restore; group backups and drills by instance, then list the databases; one
-row per database is too noisy*). `backup_restore_report.build_page` writes:
+**Two pages, grouped by instance** (2.0.0). `backup_restore_report.build_page` writes:
 
 - **`backup.html`** - *Backup repositories*, *Backups by instance*, then the files table and the log backups below;
 - **`restore.html`** - *Backup repositories*, *Restore points* (the calendars), *Restore drills*, *Restores*;
 - **`backup-restore.html`** - only a pointer to both, forwarding to the first, so a bookmark still
   lands somewhere. Each is written under its stable name and its day.
 
-A grouped table has one row per instance showing its weakest database (or worst drill) in each column;
+A grouped table has one row per instance showing its weakest database in each column;
 the instance's count of databases (drills) is a button that lists them under it (`GROUPED_JS`, the
 `hidden` rows of `tr[data-of]`). The sections' class names are their own (`br-*`, `rp-*`).
 
-**Backups by instance** (`render_backups`; 0.35.0's coverage, 1.248 / 1.252 / 1.253 - gaps G8, G13,
-G14), from the catalog:
+**Backups by instance** (`render_backups`, from `backup_catalog_sections.build_instances`). **Every server a backup is read or held of, whoever takes it**, and no verdict made by this page: until then it judged dbabrain's own entries by a rule of its own, and read *complete* over twelve databases of
+a server whose other eight nobody backs up, while that server's page was CRITICAL.
 
-- **Coverage**, per database and shown per instance: the levels its present backups hold, how many are
-  copied off the host, its newest full, differential (or incremental - 1.345) and log - the instance row
-  the oldest of them and which database it is - the last restore that succeeded from one (a proven
-  copy in a `restore` run that ended `done` - 0.36.0), and what is missing - a full, log or WAL
-  backups, a copy off the host, a drill. *Complete* when nothing is. A repository and a virus scan
-  join the list when they exist (1.240, 1.242).
-- **The state reads in words, never as a failing backup** (2.88.29 - the operator, 2026-12-08: *do not
-  let it look like a backup error*): *complete* (green); *backed up - not drilled yet* (azure) when only
-  a drill is missing - every backup is there and nothing failed; *backup missing* (orange) when a kind
-  of backup or its copy is not there. An instance shows its worst database and *N of M databases* in
-  that state. Coverage is what the held backups cover, not a run's result. A database backed up by an
-  export (`EXP_DUMP` / `EXPDP_DUMP`, no RMAN log level held) is asked for no log, as one in SIMPLE
-  recovery is, and says why beside its name (*export dump: no log backups*).
+- **Backups** is `lib.backup_policy`'s answer - the server page's tile, the fleet page, the SLA - in the fleet page's words
+  (*compliant*, *aging*, *policy violated*, *not required*), with its count (*12 of 20 databases within policy*) and who
+  takes them: dbabrain, the server's own jobs, or nobody (`backup_policy.taken_by`: no backup in the catalog, and none of
+  its own within the critical limit). A server no metric is read of is *not judged* - its databases and recovery models are
+  not known - and what the catalog holds of it is still listed. A database server neither read nor backed up is named
+  under the table.
+- **What is missing**, each database by name (`backup_policy.missing_said`, the fleet page's card too): the ones nobody backs
+  up, never or since when; the ones outside the policy, with its reason; the ones whose restore is not proven.
+- **Restore proof** is `db.restore_drill`'s answer, the SLA's own (below, *Restore drills*). *Not drilled yet* is azure
+  and no warning: every backup may be there and nothing failed. A database whose drills all failed is *never restored - drills failed*, red, with the newest one's
+  error (2.7.0.45: the store's own backup, tried nine times, read *not drilled yet*).
+- **The newest full, differential (or incremental) and log**: an instance's row shows the oldest among the databases
+  somebody backs up, and which it is. The catalog's moments are in the page's clock; one of the server's own history is
+  in that server's, and says so.
+- A PostgreSQL cluster is one row, whatever its collector calls it. A database backed up by an export, or in SIMPLE
+  recovery, says beside its name why no log is asked of it. A server switched off or out of the register is folded
+  under the table.
 
-**Restore points** (`render_calendars`, `reports/restore_calendar.py`, 2.0.0 - the operator, 2026-12-03:
-*learn from Databasus: PostgreSQL and Oracle by instance, SQL Server by database, drawn like GitHub's
-calendar of days*). Up to a year of days - from the instance's oldest day with a backup, the last 30
-days at least (2.88.29, the operator, 2026-12-08: *a file 60 to 30 days back is still shown; empty old
-weeks are not*; `restore_calendar.weeks_for`, one width for all of an instance's databases; the instances'
+**Restore points** (`render_calendars`, `reports/restore_calendar.py`, 2.0.0). Up to a year of days - from the instance's oldest day with a backup, the last 30
+days at least (`restore_calendar.weeks_for`, one width for all of an instance's databases; the instances'
 cards and the databases in one sit side by side and wrap) - a column a week, Mon / Wed / Fri and the months named, the site
-kit's `k-cal`; each day coloured by **what a point-in-time restore covers of it** *today* (2.2, 1.638 - the operator,
-2026-12-16: *full + log chain covering 24h one colour, diff + log chain covering 24h another, in dbabrain's clock;
-today up to now less the RPO*; *only logs, but the whole day covered, another colour, between the blue and the
+kit's `k-cal`; each day coloured by **what a point-in-time restore covers of it** *today* (2.2; *only logs, but the whole day covered, another colour, between the blue and the
 red*). Each valid base gives a span from the moment it ended to the last log its chain reaches without a gap or a
 log that is not valid - a log the base's own run wrote (an RMAN level 0 or 1 archives the redo of its own run)
 ends where the base ends and adds nothing past it. A day is covered when the spans hold every moment of it, from
 its midnight in the page's clock to the next - **today** to now less the unit's configured RPO (the longest gap its
 schedules allow, `unit_rpo_seconds`). That moment judges only whether today is covered: today's own backups and the
-span they reach are read to now, so a diff of last night is today's even where the RPO is two days (2.5.0.5). A file its server could not read (`damaged`, 2.4.0.2) is not valid unless a
+span they reach are read to now, so a diff of last night is today's even where the RPO is two days. A file its server could not read (`damaged`) is not valid unless a
 verified repository copy carries it: its reason is *damaged on its server (<the host's words>)*. Covered: green with a valid **full** of its own, blue with a **diff**,
 violet (`LOG_LEVEL`) with neither - a log chain from an earlier base carries it. Not covered: rust with a valid
 full, gold with a diff, otherwise not coloured. The colours are the site kit's (`--k-c1` .. `--k-c7`, kit 1.22.0): any
 two of those stay apart for normal and colour-blind sight, in light and dark - Tabler's azure and indigo, which the
-diff's day and the day of logs only wore before, were nearly the same (the operator, 2026-12-16). Pointing at a day names it, says the span a restore reaches
+diff's day and the day of logs only wore before, were nearly the same. Pointing at a day names it, says the span a restore reaches
 (`point in time: 01:00-24:00`) and lists its bases (time, logs up to when) and why any is not usable - placed inside the window,
-measured where the day is on the screen (kit 1.17.6, the operator, 2026-12-10: a calendar at the right of a
+measured where the day is on the screen (kit 1.17.6: a calendar at the right of a
 wide row opened its text past the window, cut, with a scroll bar along the page), and as a bar along the
 screen's foot below 992 px (kit 1.17.2, 2026-12-09: the first column's text was cut off at the left) - and,
 from kit 1.22.0, clear of every part of the page that lies over it: the side menu, the top bar, anything fixed or
-sticky, on each side (the operator, 2026-12-16: the text ran under the side menu). A SQL Server's card says **`N / M databases`**: the
-databases with a calendar over the databases the instance itself reported (`DATABASE_CONFIG`, the
-last 3 days; `instance_databases`); `N / ?` when it reported none in that time. **Beside that count, in the
-card's header, it names each database it reported that has no backup in the catalog** (up there since 2026-12-11,
-the operator: *put it by the 1 / 2 databases* - under the calendars it came after a row of them) - *No dbabrain backup (2): Archive2019,
-Staging* (`not_backed_up`, 1.533 - the operator, 2026-12-10: *show the MSSQL databases no backup runs for,
-each name is enough; take them from the metric results, never a list by hand; put everything in config
-json*). An instance that reported databases and has none of them backed up gets a card of its own, its header
-only. The list follows the instance by itself: a database created is named from the next daily
-`DATABASE_CONFIG`, one dropped is gone three days later; a failed collection names no database. It is
-dbabrain's catalog that is read: a database backed up only by the instance's own Agent job is named too
-(on 2026-12-10, 11 of one server's 15 had a native backup in the last 48 hours, none in the catalog) -
-its `BACKUP_AGE` on the server's page says whether one exists. The
-databases no backup is asked of are `reports_config.json` **`backup_exempt_databases`**, by engine
-(`{"sqlserver": ["tempdb"]}` shipped; this estate states master, model, msdb and tempdb, which no
-backup entry takes) - read by `lib.data_sources.backup_exempt_databases`; nothing stated, nothing left out;
+sticky, on each side. A SQL Server's card says **`N / M databases`**: those
+dbabrain backs up over those a backup is asked of - the policy's count, the one of every other page (it was the
+databases `DATABASE_CONFIG` listed less a list of this page's own, 21 beside the others' 20); `N / ?` when no backup
+metric is read of it. **Beside that count, in the card's header, it names the ones dbabrain does not back up** (up there
+since 2026-12-11, the operator: *put it by the 1 / 2 databases* - under the calendars it came after a row of them, 2026-12-10: *show the MSSQL databases no backup runs for, each name is enough; take them from the metric results,
+never a list by hand*): *Nobody backs up (2): Archive2019, Staging*, and apart from them *Backed up by its server's own
+jobs (3): ...* (`not_backed_up`). An instance none of whose databases is in the catalog gets a card of its own, its
+header only. The list follows the instance by itself, from the newest collection of `BACKUP_LAST_RESULT`. Which databases
+need no backup is `backup_policy.json`'s to say, for every page: its overrides let one off, `exclude_databases` leaves one
+out (`reports_config.json`'s `backup_exempt_databases` is gone, `upgrade-config` step `backup-evidence` takes it out);
 no database name is in the code (until 1.533 the four system databases were a constant). Valid: the file's verdict is
 `ok`, it was never found changed, and it can still be had - on its server or verified on the
 repository (a file pruned by retention is not, so its day is uncoloured); a diff also needs the base its own
 numbers name (a SQL Server differential its full; a PostgreSQL or RMAN incremental the backup it names, itself held
 to its own base the same way). A chain is the logs the engine's numbers roll the base forward with; one not valid
-breaks it there. **Read by the engine's own numbers only** (2.1.0, 1.570;
-the operator, 2026-12-11: *full A 7 days ago, full B 2 days ago, full C 1 day ago, no log for 7 days, then
-log L - a full never breaks or truncates the log chain, so L applies after A, after B and after C*): a
+breaks it there. **Read by the engine's own numbers only** (2.1.0): a
 backup file's chain coordinates ([`01_runtime_store.md`](./01_runtime_store.md), schema 17;
 `lib.chain_coordinates`). A log then belongs to **every** valid base whose roll-forward point it holds - a SQL
 Server full's or diff's last LSN (`first_lsn <= base.last_lsn <= last_lsn`), a PostgreSQL base backup's start
 LSN on its timeline (the WAL segment holding it, its range from its name and size), an RMAN backup's checkpoint
 SCN in its incarnation - and the chain goes on through each log beginning where the one before ends (an Oracle
-archivelog: its thread's next sequence, 2.6.0.4), up to a gap or a log that is not valid - through every later full
-and diff, which break nothing. **A RAC chain reaches what every redo thread reaches** (2.6.0.4): the calendar, the RPO
+archivelog: its thread's next sequence), up to a gap or a log that is not valid - through every later full
+and diff, which break nothing. **A RAC chain reaches what every redo thread reaches**: the calendar, the RPO
 and the backup page's file chains take a chain's reach from `chain_coordinates.thread_ends` / `least_reach`, as the
 restore planner does - the calendar took the thread that reached furthest, and with a log missing in one thread a day
 stayed green. A missing log is named by its thread and sequence. A thread a run read `CLOSED`
@@ -671,7 +714,7 @@ diff restores onto the base its numbers name: a SQL Server differential onto the
 its `differential_base_lsn` (a copy-only or pruned full between them does not matter), a PostgreSQL incremental
 onto the backup whose start its `INCREMENTAL FROM LSN` is, an RMAN level 1 onto the newest level 0/1 at or before
 its incremental SCN (the newest by SCN); a diff whose base is not in the catalog is not a restore point (*the base it
-names (LSN ...) is not in the catalog*). **Never by the order the files ended in, on any engine** (2.5.0.1; the
+names (LSN ...) is not in the catalog*). **Never by the order the files ended in, on any engine** (the
 operator, 2026-12-18: *never fall back, read by LSN only, for Oracle, PostgreSQL and SQL Server; remove the reading by
 time entirely* - and *dbabrain never falls back*). Until then a base was read by its numbers only when every log after
 it had its range, otherwise by order up to the next base: one LOG run cut by a deploy left twelve logs on
@@ -696,18 +739,17 @@ base (`recovery_point`) follow the same chains; the WAL segments one run archive
 the backup page's file chains and the SQL Server restore planner read by the same rule - one place,
 `lib.chain_coordinates` (`named_parent`, `walk`, `restore_set`). A base backup of several files is one backup, valid
 when every file is. A day with several takes the best - full + log chain, diff + log chain, full, diff -
-and its text lists them all. **Each engine in its own words** (the operator, 2026-12-03: *PostgreSQL is
-not full + log*): SQL Server's full / diff / log, PostgreSQL's full / incremental base backup and its WAL,
+and its text lists them all. **Each engine in its own words**: SQL Server's full / diff / log, PostgreSQL's full / incremental base backup and its WAL,
 Oracle's RMAN level 0 / level 1 and its archivelogs - in the legend (a line per engine on the page) and in
 each day's text; the colours mean the same on all three. **An Oracle logical full** - Data Pump `expdp`
 (`EXPDP_DUMP`), `exp` on 8i (`EXP_DUMP`) - is a fifth colour (magenta, `data-k-level="5"`, *Expdp full only*),
 drawn only on a day no valid level 0 or level 1 colours; such a day keeps the RMAN colour and its text names the
-dump. A dump is imported, not restored: no level 1 builds on it and no archivelog chains from it (1.566; the
-operator, 2026-12-11). Days and times are the configured clock's, as every moment on every report
-page (the operator, 2026-12-03: *a report is all local or all UTC, never both*; README, *Which clock a
+dump. A dump is imported, not restored: no level 1 builds on it and no archivelog chains from it (the
+operator). Days and times are the configured clock's, as every moment on every report
+page (README, *Which clock a
 time is in*); the section's line, the legend and each day's text name the offset.
 
-**RPO and RTO** (1.568; the operator, 2026-12-11: *each database on its own, and the instance's total*), under each
+**RPO and RTO**, under each
 database's name and in the instance's card header, every number in seconds and read when the page is built - a
 changed config or a new drill shows on the next build:
 
@@ -715,52 +757,61 @@ changed config or a new drill shows on the next build:
   between two restore points (`lib.data_sources.backup_schedules` from `restore_config.json`,
   `lib.time_window.longest_gap_seconds` running each window as the scheduler does) - 900s under a 15-minute log
   job. A database without logs (SIMPLE recovery) is not given an all-databases log job's; the instance groups its
-  databases by value (`RPO 900s: the other 12 · 93,600s: DtradeProduction`). Past `backup_policy.json`'s warning
+  databases by value (`RPO 900s: the other 12 · 93,600s: SALESDB`). Past `backup_policy.json`'s warning
   limit the badge adds the newest restorable point's age (`now ...s`); the gaps the catalog measured are in the title.
-- **RTO** is the newest successful restore's (`BackupCatalogStore.restore_online_times`): from the job's START line
-  - a restore from the repository copies and decrypts before its run row opens (`restore_job_starts`, `job_runs` and
-  `job_runs_history`) - to the last step applied; a database's own is its share of the copy, by its files' bytes, and
-  the stretch from the one before it back. Its range: copy + full + diff (a failure right after a base) up to that
-  plus the measured average log times the most logs after one base (`restore_calendar.recovery_point`). Only an
-  instance that has been restored shows an RTO. Beside it, outside it, the check and the clearing of the plain files
-  after the restore and the whole job (`check 1,371s · clear files 306s · job 7,263s`).
+- **RTO** is the newest successful restore's (`BackupCatalogStore.restore_online_times`): from the job's START line, its
+  copy and decryption included, to the last step applied. The job's lines (`restore_job_starts`, `job_runs` and
+  `job_runs_history`) are read under both commands that restore an entry and under both names a step's line has had
+  (2.7.0.48: read under `restore-by-id` alone, no restore of the schedule's had a copy or a check here). A database's own is
+  its share of the copy, by its files' bytes, and its own steps, **each timed from the step before it in the run, whichever
+  database that was of**: a restore applies every full, then every differential, then the logs, and a step timed from its
+  own database's step before also counted the others'. Its range is of the same restore: copy + full + diff (a failure
+  right after a base) up to that plus the measured average log times the most logs after one base - in the catalog
+  (`restore_calendar.recovery_point`) or in that restore, whichever is more - so what it took lies within it; a restore with
+  no log has none. Only an instance that has been restored shows an RTO, and one of whose databases only some came back says
+  *RTO not measured whole*, in no colour. Beside it, outside it, the check and the clearing of the plain files after the
+  restore and the whole job (`check 1,371s · clear files 306s · job 7,263s`).
 - **The objectives apart** (the operator: *these are the drill's; the objective can differ*): a grey badge, RPO
   `backup_policy.json`'s critical limit (the LOG rule, or the data backup rule for a database without logs) and RTO
-  `sla_policies.json`'s restore drill `rto_target_seconds`. The badges are coloured against them: red past the
-  objective, yellow where only the range's top passes it.
+  that of the server's tier in `sla_policies.json` (`DrillRule.rto_seconds`, the restore proof's own rule; 2.7.0.48 - one
+  number, Tier 1's two hours, stood on every server). The badges are coloured against them: red past the objective, yellow
+  where only the range's top passes it, none for a server in no tier.
+
+**Not backed up by dbabrain** (`_not_ours`): one table under the calendars, a row for each server dbabrain takes no
+backup of - the databases its own jobs back up with the age of their newest full or differential and log, and the ones nobody
+does. Fourteen cards of a header and nothing under it stood there.
 
 **Restore drills** (`render_drills`), from the catalog and the configured restore entries read
 through `lib.data_sources.load_restore_entries`, grouped by the instance each restores from:
 
-- **Drills**, one row per restore entry over twice the longest deadline (64 days, 0.36.0), and an
-  active tiered entry with no run in it listed OVERDUE rather than left out: its tier (`restore_runs.tier`), its state
-  against the tier's deadline - OK, OVERDUE past 26 h / 7.5 days / 32 days since the last success,
-  NEVER, or UNTIERED - the last success, the last run and its phase, and the successes of 7 and 30
-  days. A success ended `done` with no database failing its check.
-- **What is history, and what has no log** (0.41.0, 1.395 / 1.396 - the operator, 2026-11-17): a drill
-  no longer configured and a database of a server no longer in `db_instances.json` are folded under
-  their table (*N ... - history, not counted above*), never among the live rows - drills made on scratch
-  copies of the data had filled them. The State column (the tier beside it) is drawn once a drill states a tier;
-  until then the line above the table says none is held to a deadline. A database in SIMPLE recovery -
-  as collected by `DATABASE_CONFIG` (`MetricStore.latest_values`, the last 3 days) - is asked for no log
-  backup and its levels say so; a model not collected assumes nothing.
-- **Retention** (1.233), a column of *Backups by instance*: its entries' retention per file type and
+- **One rule says whether a restore is proven** (`db.restore_drill`), for this table, the backup page, the SLA's
+  `RESTORE_DRILL_RTO_30D` and `db.cli restore-drill-status` ([09](./09_sla_slo_compliance_app.md), *Restore drill*). Every
+  instance dbabrain holds a backup of is a row, with a restore entry or without one, showing its worst database and why. A
+  proof does not end with the file it was made from: two Oracle servers read *not drilled yet* once retention had
+  removed the dumps their drills used.
+- **What ran**, folded under it: one row per restore entry - last run and its phase, last success, the successes of 7 and 30
+  days, `tier` as how often it is meant to run. An entry judges nothing: until 2.7.0.44 its tier had deadlines of its own (26
+  h, 7.5 days, 32 days), which no drill here stated, so the page held none to any while the SLA failed 33.
+- **What is history** (0.41.0): a drill no longer configured is folded under the
+  table (*N ... - history, not counted above*), never among the live rows - drills made on scratch copies of the data
+  had filled them.
+- **Retention**, a column of *Backups by instance*: its entries' retention per file type and
   point-in-time reach (the shorter of the base and the log window) in days, each distinct pair once, and
   every entry in full on hover - as the entry's newest run recorded them (`backup_runs.retention_json`, `pitr_reach_seconds`). Each server page prints
   its own entries' in one line above its backup files (`backup_files.js`, `retentionLine`).
-- **the backup steps left open** (2.5.0, 2.2.0.5 S7): under it, an `OPEN` line naming each backup step that failed
+- **the backup steps left open** (2.5.0): under it, an `OPEN` line naming each backup step that failed
   and waits for the next backup of its kind to carry it on - its run, entry, step and why
   (`BackupCatalogStore.open_backup_steps` -> `backup_catalog_sections.build_open_steps`, `openSteps` in the table's
   payload; `backup_files.js`, `openStepsLine`); the server page lists its own, the fleet page every server's. A step a
   later backup carried on is no longer listed.
 
-**Restores** (0.39.0, 1.365), last on `restore.html` (`backup_restore_report.render_restores`, from
+**Restores** (0.39.0), last on `restore.html` (`backup_restore_report.render_restores`, from
 `BackupCatalogStore.restore_history` through `backup_catalog_sections.build_restores`, drawn by
 `restores_table.restores_table` - the same table a server page folds under its backup files). The
 operator, 2026-11-13: *dbabrain must keep the full chain of files a restore used, so it can be shown
 which file was used for which restore* - the chain has been in the catalog since 1.367 and where
 each database stopped since 1.362, and no page read either. The newest 60 restores, newest first,
-one row each. **Its steps** (2.5.0, 2.2.0.5 S7): a failed run says under its end the step it failed at, by its
+one row each. **Its steps** (2.5.0): a failed run says under its end the step it failed at, by its
 `run_steps` row's number and name, and how it is recovered (`restores_table.RECOVERS`: *recoverable - run the same
 restore again*, or *not recoverable - fix its cause, then run it again*; *recovered by run N* once one did), and
 folds *the steps of its list, as they ran* - each step's state with its error, recoverable, started, ended. A run
@@ -781,7 +832,7 @@ from before 2.5.0 holds no steps: none are shown, none invented.
   *planned* (never reached) - when it was applied (`-` for a file that was not), and the STOPAT or
   the recovery the last one carried. A file the backup catalog does not know is marked.
 
-**Where the databases stopped, one line per outcome** (0.41.0, 1.394): the databases of a run that
+**Where the databases stopped, one line per outcome** (0.41.0): the databases of a run that
 reached the same place are one line - how many, a STOPAT's moment or the span of their last backups'
 ends, the verdict - with their names folded under it (*which*); a verdict that is NOT what was asked
 keeps its names in sight; one database is its own line. A failed run's reason is cut at 160 characters
@@ -795,16 +846,14 @@ The section's class names are its own (`rs-*`): the page shares the server page'
 `server_report.html`, in the page's colour tokens so they read in the dark theme too - the fleet page
 reads them from there. A long file name wraps inside its cell (never letter by letter, `min-width`)
 and the section scrolls sideways only as a last resort: at 1366 px a chain kept on one line pushed
-the table past the screen (looked at in a browser, 2026-11-14).
+the table past the screen (looked at in a browser).
 
-- **One table.** Each row is what a backup wrote and where it is now (0.37.0, the operator
-  2026-11-11: *encrypted or not, with which key, until when; the checksum and bytes before and after
-  encryption; the three files of one FULL as one backup*). The row: when, server, database, type,
+- **One table.** Each row is what a backup wrote and where it is now (0.37.0). The row: when, server, database, type,
   the file (with "N files" for a base backup directory), its size, its verdict, **Repository** -
   verified there and when, encrypted n of n with which age key and until when that key encrypts,
   or not copied / copy failed and why - **On the server** - still there, deleted once its copy was
   verified (when), only the manifest the next incremental reads, MISSING, or **DAMAGED** - there and its
-  bytes unreadable on its server, with when and the host's words (`damaged_at` / `damaged_why`, 2.4.0.2) -
+  bytes unreadable on its server, with when and the host's words (`damaged_at` / `damaged_why`) -
   and its restores. A damaged file is a problem row and is counted in the summary line (*N damaged*).
   `backup_catalog_sections._on_server` decides the state once; the chains and the restore calendar read it
   from there, through `_can_be_had`, so a damaged file can be had only by a verified repository copy.
@@ -834,9 +883,8 @@ the table past the screen (looked at in a browser, 2026-11-14).
   retention (history, not an alarm). `backup_catalog_sections.load_chains` / `build_chains` over
   `BackupCatalogStore.chain_rows` - **never by the row's recorded `chain_parent_file_id`**, which pointed at an
   older full for every row written after its full left the server (docs/01). **Read by the engine's numbers only -
-  never by the order the files ended in** (2.5.0.1; the operator, 2026-12-18: *never fall back, read by LSN only, for
-  Oracle, PostgreSQL and SQL Server*); time only picks the full a log's chain is read from (the newest before it) and
-  the candidate files. Since 2.1.0 (1.571; the operator, 2026-12-11) the reading is `lib.chain_coordinates.restore_set`, the
+  never by the order the files ended in**; time only picks the full a log's chain is read from (the newest before it) and
+  the candidate files. Since 2.1.0 the reading is `lib.chain_coordinates.restore_set`, the
   restore page's and the planner's rule - a diff onto the base it names (a SQL Server differential onto the
   full whose checkpoint LSN is its base, wherever it lies in time; one naming another full is *passed over*,
   said in the chain's note; one whose base is not in the catalog, or that names none, has no chain, *read by LSN: no
@@ -845,7 +893,7 @@ the table past the screen (looked at in a browser, 2026-11-14).
   read past (one on the page has no chain of its own). A gap is **BROKEN** with where (*read by LSN: a
   log is missing after X: none begins at LSN ...*) and the chain is not complete. A chain needing a damaged
   file that no verified repository copy carries is **BROKEN at** that file, *damaged on its server <when>
-  (<the host's words>)* (`damaged`, 2.4.0.2). A SQL Server log that ends where
+  (<the host's words>)* (`damaged`). A SQL Server log that ends where
   its chain ends (a database idle since, 2.3) is never applied: its chain is the files before it, complete, and
   its note says *X ends at the LSN Y ends at (...): nothing was written after it until this log was taken - never
   applied*. A file the chain needs that carries none of the numbers its place needs (a full with no roll-forward
@@ -855,18 +903,17 @@ the table past the screen (looked at in a browser, 2026-11-14).
   There is a **Server** column, and filters by server,
   database, file type, "used for a restore" and problems only. The **Database** choices are the
   databases on the page - only the picked server's once a server is picked.
-- **The same table as a server page's section** (1.217), built one way and drawn one way:
+- **The same table as a server page's section**, built one way and drawn one way:
   - `backup_catalog_sections.build_fleet` is each server's `build_files`, tagged with the server
     (`host`) and counted by the same `summarize`;
   - the page draws it with the server page's own `templates/backup_files.js`, injected into both;
   - its stylesheet is the server page's own, read from that template at render time.
 - **A copy is one row.** It sits on the source file's row (its mark and last restore), so a
   restore onto another server is not listed a second time as "restored here". A copy read from the
-  repository names the repository as its source; it is still its backup's (0.41.0, 1.395):
+  repository names the repository as its source; it is still its backup's (0.41.0):
   `server_restore_files` reads the backup's own server (`backup_server_id`) and such a copy is never a
   row of its own under the repository - each restore from the repository had added one per file.
-- **The logs apart** (0.41.0, 1.392 / 1.393 - the operator, 2026-11-17: *the logs in a block of their own
-  on the page, hidden by default, shown when clicked*). The page embeds each server's newest 500 files
+- **The logs apart** (0.41.0). The page embeds each server's newest 500 files
   that are **not** of the log stream (`server_backup_files(..., logs=False)`: FULL, DIFF, base backups,
   RMAN pieces, control files ...), so every full a restore needs is on it; it read the newest 500 of
   all, which on a server with a log every 15 minutes were the last hours' logs only, and the page had
@@ -878,7 +925,7 @@ the table past the screen (looked at in a browser, 2026-11-14).
   page opened from disk cannot fetch it and says so. `for_the_page` leaves out what the script never
   reads (the repository members' paths, a last restore's paths and hashes before the copy) - a field the
   script comes to read is taken off that list, held by a test.
-- **Narrow screens** (1.394): a server id breaks at its hyphens, never inside a word (`.brk`, two lines
+- **Narrow screens**: a server id breaks at its hyphens, never inside a word (`.brk`, two lines
   at least wide) - in the Server column, the repository's host and a restore's target - so the table
   fits 1366 px.
 - **Built first.** `inventory_report` writes them before the server pages and the inventory, so every
@@ -891,12 +938,9 @@ the table past the screen (looked at in a browser, 2026-11-14).
 **On a server page** the header carries `backup & restore files (N) ↓` once that server has files.
 It opens the folded section and goes to it.
 
-### Backup repositories - how full, and whether it will still fit (both pages, 2.1, 1.564)
+### Backup repositories - how full, and whether it will still fit (both pages, 2.1)
 
-The operator, 2026-12-11: *put the repository's size on the backup and restore reports, to know how much room is
-left; forecast whether it still has room after running a while - the growth less what retention deletes, the day
-it is full, enough for N days or not; the backups retention deleted take no room; an entry that has not run a whole
-retention cycle still grows until it has; assume many repositories, 20 servers on 4*. One line per **repository**
+One line per **repository**
 - an `offload_server_id` and the mount its entries' `offload_folder` is on (two folders on one mount are one
 repository: they fill one disk) - with the database servers whose entries offload there. Built by
 `lib.repository_capacity` (pure) from three readings, nothing measured by the page:
@@ -920,10 +964,7 @@ repository: they fill one disk) - with the database servers whose entries offloa
 **Nothing guessed.** A type whose first copy is younger than the window is **young**: a weekly full read over its
 first two days would be three times its rate, so it is named with what it holds and the day its rate is read, and
 left out of the forecast until then. No reading, no settings, an entry whose offload block does not parse, a copy of
-an entry no longer configured: each is printed under *Not computed*, with why. On 2026-12-11 100.118's `/mnt/nas`
-was 1,727 GB of 5,120 (the catalog's verified copies: 1,728 GB), growing 50 GB a day, settling at about 2,175 GB
-once the fulls (60 days) and diffs (30) have run a whole cycle; 247's and 50.253's entries and the two Oracle 8i
-exports (111 GB) were young.
+an entry no longer configured: each is printed under *Not computed*, with why.
 
 ## Linked servers (on `server-metrics.html`)
 
@@ -1006,7 +1047,7 @@ there is one and the newest pair where there is not, headed by the span it measu
 fleet question ("which of these is doing the work") answered without opening a server page, with
 the top wait beside it because *busy* and *busy waiting on WRITELOG* are different findings.
 
-### CPU: from the source each engine has (2026-10-16)
+### CPU: from the source each engine has
 
 "CPU used 0.0%" and "CPU time 0 ms" sat on a busy 2019 Standard ERP instance over every window
 while its host read 26% busy. The rows were differenced from the resource pools, and Resource
@@ -1036,7 +1077,7 @@ collectors carry `schedulers_online` beside `cpu_count`, `workload.cpu_facts` tu
 the engine may use them all - with the reason in the paragraph under it. The fleet page's chips say
 the same, and add **Host CPU**.
 
-Oracle and PostgreSQL fill the same table (1.149's port): transactions, logical and physical reads,
+Oracle and PostgreSQL fill the same table: transactions, logical and physical reads,
 log generated, logins and deadlocks under the rows SQL Server uses, and rows of their own where the
 meaning differs - Oracle's **User calls** and **Executions**, PostgreSQL's **Rows read / written**,
 **Temp files created** and **Temp written**. PostgreSQL keeps no CPU total, so its CPU rows are the
@@ -1116,7 +1157,7 @@ a platform or engine that collects the metric, and never names the other platfor
   word it read before; the areas every engine shares (Memory, Disk space, the temporary space, HA,
   Availability) have a general wording that names no engine. Which items answer each area's
   question is `health_areas` in the same file (2.5).
-- `fleet_cards`: the title, body and action of each of the fleet page's 22 cards, with the
+- `fleet_cards`: the title, body and action of each of the fleet page's cards, with the
   `{placeholders}` the page fills (`{count}`, `{detail}`, ...). The card built from one metric
   across servers takes its action from the metric's own sentences: when its servers' sentences
   differ it says each, named by whom it is for - *Windows: ... Linux: ...* - where it used to print
@@ -1139,7 +1180,7 @@ says.
 
 Still tables in the code: the row labels of the Workload section (SQL Server's own counters, named
 as SQL Server names them - one that said *Windows* for the operating system's low-memory signal was
-reworded) and the fifteen metrics that have no sentence of their own yet.
+reworded) and the metrics that state no `report_policy.action` yet.
 
 ## Transaction log and Top queries — who did the work (on `server-metrics.html`)
 
@@ -1245,7 +1286,7 @@ otherwise - with its first and last report, how many runs reported it, its worst
 peaks over the day (CPU per run, the ratio to the cheapest other plan, duration, reads), plus the
 average CPU now beside what the other plan averaged (`build_query_store_findings`).
 
-It is a table because the charts could not carry it (2026-10-02, the plan flip of 03:00-13:28 on
+It is a table because the charts could not carry it (the plan flip of 03:00-13:28 on
 one production database, simulated through the page builders): the metric's `metric_item` is the
 *kind* of finding, so three regressed queries in one run were one series showing one query's
 message; a kind seen for the first time had fewer than `charts.min_points` samples and was not drawn while
@@ -1295,15 +1336,14 @@ zero could credit weeks of calls to one interval. **Calls covered** says how man
 calls the percentiles describe; the mean is over all of them - a mean far above p99 with low
 coverage is a new statement worth reading. Only the newest collection decides `NOT_INSTALLED`, so
 a cluster enabled during the day shows its intervals at once. The rows are fetched for at most two
-days whatever the page's window (`LATENCY_DAYS`): an interval needs only the newest two
+days whatever the page's window (`page_rules.read_back_seconds.latency`, 172800): an interval needs only the newest two
 collections.
 
 **Connection probe** (0.30.0), first in the section and the same on every engine: the p50 / p95 /
 p99 and maximum of `INSTANCE_STATUS`'s own time over the last day, per instance - the connect, a
 one-row status query and the close, every 30 s, as `metric-batch` timed it
 (`server_latency.build_probe_latency`). It is the one real latency distribution every engine gives
-at no cost: each sample is one connect and one query, nothing averaged first (§2.8 of the 0.30.0
-sheet). Successful probes only; a failed one is counted beside them - a minute the availability SLO
+at no cost: each sample is one connect and one query, nothing averaged first. Successful probes only; a failed one is counted beside them - a minute the availability SLO
 reads as down. Recorded, never graded: no threshold has been agreed. The rows are read narrow
 (`MetricStore.fetch_execution_times`: five columns, no message - ~2,900 a target a day). Rows from
 before 0.30.0 hold no time, and the block says so.
@@ -1328,7 +1368,7 @@ findings ordered worst-first and capped at twenty rows per source.
 
 ## Backup & restore files — every file, and every restore that used it (on `server-metrics.html`, 0.34.0)
 
-**The ask** (the operator, 2026-10-29):
+**The ask**:
 - backup and restore on the server page, as one report, not two;
 - every file's information, newest first, filterable by file type;
 - the size in bytes, the checksum, the verification, the virus scan;
@@ -1345,7 +1385,7 @@ table, `backupFiles` in the payload. There are three kinds of row:
 | `restored here` | a file a restore or copy carried ONTO this server from another one |
 | `copied out` | a file carried from this server that no catalogued backup matches (a copy made before its backup was catalogued), kept so no copy is missing from its page |
 
-**A row this node's data key does not verify is said first** (2.4.0.1 phase 2.6, rule R61):
+**A row this node's data key does not verify is said first** (rule R61):
 `backup_catalog_sections.load_signatures` reads each backup row as a restore reads it (`file_verdicts`, its repository
 copy's place where it has one); the table carries each such file's `signature` (`{state, reason}`, null when it
 verifies), the summary its `unsigned` count, and `backup_files.js` draws a line above the table - *N catalog row(s)
@@ -1363,17 +1403,20 @@ Columns:
   unknown is never shown as `no`; a copy row has none of its own;
 - on disk, and "= catalog";
 - the virus scan;
-- **used for restore**: what happened to THIS file in the last restore that used it, and `used N× ·
-  restore done D · fail F` - **each restore or copy that uses the file adds one** (one
+- **used for restore**: what happened to THIS file in the last restore that APPLIED it, and `copied N× ·
+  restore done D · fail F` - **each restore or copy that copies the file adds one to copied** (one
   `restore_run_files` row per run and file, counted by the store over every run; the retries of one
-  copy are that run's attempts, not more uses; done and fail count the restores that ended `done` and
-  `error` / `refused`). The word is the file's, never the run's bare phase (0.39.0; the operator,
-  2026-11-14, on a log shown as `error` whose run had stopped at its first file, a lockdown's refusal,
+  copy are that run's attempts, not more copies); done and fail count the restores that applied it and ended
+  `done` and `error` / `refused` (2.7.0.12: a run that copied it and never applied it counts in neither - run
+  23677 read *fail* on 239 files it never restored). A file copied and never applied reads **copied, not
+  restored**, with why: the restore stopped before it, its own restore failed, it was passed over, or no line of the
+  chain carried it. The word is the file's, never the run's bare phase (0.39.0, on a log shown as `error` whose run had stopped at its first file, a lockdown's refusal,
   and never reached it: *restore done, fail with its reason; how many done, how many failed*):
   `restore done`; `restore fail` with its reason, read from the file's line of that run's chain
   (`restore_chain_files`) and the run's error - the file failed itself (its own error), *this file
   went in; the restore failed after it*, or *the restore stopped before this file*; `skipped` with
-  the engine's reason (a log passed over in a restore that reached its end); `copy done` /
+  the engine's reason (a log passed over in a restore that reached its end, on a mark from before 2.7.0.12);
+  `copied, not restored` for a mark whose run did not apply the file (written before 2.7.0.12); `copy done` /
   `copy fail` for a copy-only run; `restore running`.
 
 Three selects filter the rows already drawn:
@@ -1385,7 +1428,41 @@ The section opens by itself when a file is not ok, changed, missing, infected, o
 not proven. A page rebuilt for a past day (`as_of`) shows no files rather than today's. A store
 without the catalog yet shows nothing, and the page is still built.
 
-### Restores - what each restore of or onto this server applied (0.39.0, 1.365)
+### How the files, their copies and their chains are read
+
+One statement per call (`BackupCatalogStore.server_backup_files`): the page's files once (the server's newest
+`limit`), every run file that carried one of them once - by `file_id`, or by source server and file name for a copy
+made before its file was catalogued, never both - and the counts (`used_count`, `restored_ok_count`,
+`restore_done_count`, `restore_fail_count`, `last_restored_ok_at`) from that one join. Until 2.7.0.40 each count
+was a subquery per file that read every run file the server had ever sourced: 8 - 21 seconds a call on the
+estate's catalog, 58 calls a build, growing with every offload.
+
+A log's chain (`backup_catalog_sections.build_chains`) picks its candidates - the diffs and logs between its full
+and itself - as one cut of the database's lists, which are sorted by the moment each file ended; the lists'
+moments and each log's numbers are worked out once per database (`_candidates`), not once per row. Only the
+candidates are picked this way: the chain is read by the engine's numbers (`lib.chain_coordinates.restore_set`),
+as before. Two logs that begin at the same number after a gap are named in the order the catalog lists them - the
+tie was the row's address in memory, so two builds of one catalog could name different files.
+
+### How the servers' history is read
+
+**Once for every server of the build, not once per server.** `server_series.load_fleet_series` asks
+`MetricStore.fetch_fleet_series`: the store groups the window's rows by server, metric and item and answers one JSON
+text a series - `[epoch, value, status]` per row, oldest first - and `load_server_series` opens only the series a page
+draws. Each page therefore describes the moment the pass began to read. The rows a page never draws stay in the store:
+of a `report_policy.chart_summary_only` metric only the `summary` rows are read.
+
+**The messages are read apart.** Named in the grouped statement, every row's message went through the store's sort of
+nine million rows. The newest collection's unit and message come from index probes; every row's message only for the
+metrics whose figures are in it (the file sizes, and the counters of `page_rules.judged_metrics`).
+
+`fetch_metric_freshness` probes the index twice per server and metric - the newest attempt and the newest that
+succeeded - where it scanned the table.
+
+**A page is put in place whole** (`lib.json_io.atomic_write_text`): while it is written, and when a build is stopped
+midway, the page of the run before is served - also from a folder two nodes share.
+
+### Restores - what each restore of or onto this server applied (0.39.0)
 
 The files table says which restores used a file; this fold, right under it, says what each restore
 did. **Which restores:** those that read this server's backups or restored onto it - by the run's
@@ -1408,32 +1485,31 @@ a backup's end, a STOPAT and a stop point are the source server's clock, as reco
 
 ## Server detail — everything the inventory says about this server, and more (on `server-metrics.html`, 0.34.0)
 
-**A server not collected says so first** (2.1, G-14). `server_report.collection_state` reads the
+**A server not collected says so first** (2.1). `server_report.collection_state` reads the
 server's record in `db_instances.json` and the page opens with a note: the server is switched off
 (`active: false`), or its metrics are (`metrics.enabled: false`), or a collector class is
 (`disabled_collector_types`) - each with since when and why from `metrics.off_notes`, which
-`metric-toggle` writes (G-15), or *date / no reason recorded* for a switch made by hand. A collecting
+`metric-toggle` writes, or *date / no reason recorded* for a switch made by hand. A collecting
 server's page is unchanged, and a page rebuilt for a past day (`as_of`) carries no note.
 `collection_state` lives in `server_health` since 2.4.0.2 (re-exported by `server_report`): the fleet page reads it too.
 
-**The Event log chips take their row's own status** (2.5.0.2; the operator, 2026-12-18: *why is this SQL Server's
-report not critical for disk F, bad sectors?*): a `signal:` row of `OS_EVENTLOG_CRITICAL` is graded and shows its
+**The Event log chips take their row's own status**: a `signal:` row of `OS_EVENTLOG_CRITICAL` is graded and shows its
 whole message - what it found, where, what to do (`inventory_health.build_os_health`, `signal` true); a per-log row
 is context with its top ids. Until then every chip was amber *N error events* and a signal row's detail read `top=`,
 which it has none of - the bad blocks were never named. The fleet page's server detail does the same, the finding
 in the chip's title.
 
-**A volume on a failing disk says so** (2.5.0.6): the Volumes section and the fleet page's Disks graded a volume by how
+**A volume on a failing disk says so**: the Volumes section and the fleet page's Disks graded a volume by how
 full it is and nothing else, so one 14 % used over a disk with hundreds of bad blocks a day was green and last. Both read
 the collector's own `signal:storage` row through one reader (`server_series.failing_disk`), which names the volumes each
 disk holds: such a volume has that signal's severity, its room graded beside it (`spaceStatus`, the fleet's `room`), and is
 listed first; the section's note and the fleet's *A disk is failing* card carry the whole finding. A disk the collector
 could not place on a volume is said all the same.
 
-**The verdict counts what no metric carries** (2.4.0.2; the operator, 2026-12-18: *this DB, this OS, disk E or something
-has a serious error but the report is not showing it?* - a server read HEALTHY with a broken LOG chain, its OS collector
-off and its disk logging bad blocks). `server_health.build_findings` adds two facts to `build_health`'s counts, each
-said under the verdict (`health.findings`):
+**The verdict counts what no metric carries** (2.4.0.2 - a server read HEALTHY with a broken LOG chain, its OS collector
+off and its disk logging bad blocks). `server_health.build_findings` adds three facts to `build_health`'s counts, each
+said under the verdict (`health.findings`), and the fleet page takes the same list from the overlay
+(`findings_beside_metrics`):
 
 - **a damaged backup file inside its restore window - CRITICAL**, even on a stale page (the catalog's fact, not a
   sample). `BackupCatalogStore.damaged_files` (state `damaged`, still on its server) read once for the fleet;
@@ -1447,7 +1523,21 @@ said under the verdict (`health.findings`):
 - **an OS nobody watches - WARNING**, no state of its own (Q2): `server_health.os_unwatched` - metrics off for the server,
   or the collector type that reads the host (`lib.target_flags.OS_COLLECTOR_TYPE`) in `disabled_collector_types`; a
   server switched off altogether is retired, not unwatched. Each tile with a selector of that collector's metrics says
-  *OS not watched - ..., since ..., reason: ...*; its value stays what was read. A stale page stays UNKNOWN over it.
+  *OS not watched - ..., since ..., reason: ...*; its value stays what was read. A stale page stays UNKNOWN over it;
+- **the databases outside `backup_policy.json` - by the policy's own status** (`backup_policy.verdict`): a line
+  for each severity, its databases by name, counted one each. A server read WARNING, no critical, over a Backup tile that
+  was CRITICAL. The rows of `BACKUP_AGE` and `BACKUP_LAST_RESULT` are then the policy's to grade, on the card, the
+  timeline and the fleet alike (`backup_policy.rule_of_row`: the state and the two limits of that row's own type), and
+  leave the problem list: their SQL warns at 24 hours where the policy warns at 30, so a nightly backup was amber for an
+  hour a night, and a database in `exclude_databases` was red in the list and in no tile. With no policy to judge by, or a
+  reading that failed, a row keeps its own grade.
+
+**A standing debt does not hold a verdict**. On 2026-12-23, 70 of 77 servers read CRITICAL, 47 of them by the age
+of their patches alone - true, and the same every day, so the one that broke that morning stood among them. Which finding is
+such a debt is the operator's to say, in `page_rules.standing_debt`: its `metrics` are listed at their grade and cost the
+score what they did, their items are counted apart (*Standing debt*, `health.standingDebt`, the overlay's `debt_rows`) and in
+one card of the fleet page, and a server's verdict takes at most `verdict_at_most` from them (`WARNING`, or `OK` for nothing).
+It names no metric as shipped, so no level changes until one is stated. Alerts are not touched.
 
 **Disk space takes the disk's own storage signal** (2.4.0.2 on Disk latency, this tile since 2.5): `OS_EVENTLOG_CRITICAL`'s
 `signal:storage` (a bad block, a reset, a timeout) is an `only_not_ok` selector - it joins the area when it is not OK and is
@@ -1461,7 +1551,7 @@ value, how many more. No metric outranks another: CRITICAL before WARNING, then 
 fleet page's cards built from it are in the same order, where a metric with many items used to come before one with a
 single item.
 
-**The rule** (the operator, 2026-10-23): *the server metrics page is the page of one instance; it
+**The rule**: *the server metrics page is the page of one instance; it
 carries more than the inventory, never less.* It carried less: no version, patch or edition on any
 engine, no configuration, no security counts, no host facts - the inventory's Server Detail and
 Config tab had them all, one page away.
@@ -1505,7 +1595,7 @@ Server Detail uses**, so the two tables cannot disagree about a database — inc
 passes no `static_sizes`: the canonical-inventory fallback belongs to the fleet report, which is
 the only one with that file.
 
-**System databases are listed, and fixing that was the point (2026-08-14).** `DATABASE_STATUS` is
+**System databases are listed, and fixing that was the point.** `DATABASE_STATUS` is
 the authority on which databases still exist — without it, a database dropped this morning keeps a
 row until yesterday's daily size sample ages out of the window. But its SQL Server variant selects
 `WHERE d.database_id > 4`, so it never names `master`, `tempdb`, `model` or `msdb`. Letting it
@@ -1709,7 +1799,7 @@ which is what stops the same finding being sent every three minutes. What a repo
 is narrower than what it fetched, and getting that wrong loses alerts silently.
 
 The sweep after it - the rows of its scope that fell out of the window, marked so they are not fetched back - reads
-**one window below the cutoff**, not all of history (2.2, ORD 559): unbounded, it read every unmarked row of the
+**one window below the cutoff**, not all of history (2.2): unbounded, it read every unmarked row of the
 store, 8.9 million over 30 days, most of codes no report takes, ~50 s every three minutes. A row older than the
 cutoff is never fetched again by a pass with the same window, marked or not.
 
@@ -1847,7 +1937,7 @@ overlay (`protection`), so the fleet page and the server page render the same bl
 | Part | Shows |
 | --- | --- |
 | Findings | a production instance on an edition not meant for production; databases (Oracle: tablespaces) whose data is not encrypted at rest, as one line with the engine's way to turn it on; a TDE certificate dbabrain's vault does not hold; an Oracle auto-login keystore on the database host |
-| Changed at the last read | the change rows of the newest read (1.324), with their status - they are also in the level reports, once |
+| Changed at the last read | the change rows of the newest read, with their status - they are also in the level reports, once |
 | Data files | each database's state in the engine's own word, the algorithm, what protects the key, its thumbprint - and, for a thumbprint, whether the certificate vault holds it |
 | Administrators on the host | accounts by group, the sshd / Remote Desktop settings, the keys that open root, which account read it - and each section that could not be read, with its reason |
 
@@ -1861,7 +1951,7 @@ vault was read and holds that thumbprint; when the vault could not be read the c
 metric that failed prints the collector's message instead of an empty table - never *not
 encrypted*. A server with neither metric and no finding has no block.
 
-**The edition against the environment (1.325).** The edition is the one `INSTANCE_STATUS` reads;
+**The edition against the environment.** The edition is the one `INSTANCE_STATUS` reads;
 the environment is the instance's in `db_instances.json`; which environments are production and
 which editions are not meant for it is `SECURITY_DATA_ENCRYPTION`'s
 `report_policy.edition_rule` (`production_environments`, `non_production_editions` - an edition is
@@ -1913,18 +2003,26 @@ Three things about this data are easy to get wrong, and each is a test in
   than computed over a partial sum: the header says `N with no size reported` instead of a
   percentage that understates the machine.
 
-## Disk latency and page life expectancy - judged on the last hour of stored rows (both pages, 2026-10-26)
+## Disk latency and page life expectancy - judged on the last hour of stored rows (both pages)
 
-**The rule** (the operator, 2026-10-26): the collector and the alert reports alert on the instant and
+**The rule**: the collector and the alert reports alert on the instant and
 never read the store; the inventory and the server page read only the store, and may judge a metric
-differently from the alert. The two metrics the *report* grades (those of `page_rules.judged_metrics` with a `warning`
-- their SQL returns OK, or grades at 200 / 500 ms) were graded on their newest row, and for both
+differently from the alert. Two metrics were graded by the *report* on their newest row, and for both
 that row answers the wrong question:
 
 | Metric | The newest row is | Judged now on |
 | --- | --- | --- |
-| `PERFORMANCE_IO_LATENCY` | the average **since the engine started** (`sys.dm_io_virtual_file_stats`, `v$filestat`) | the file's counters differenced over the **last hour**, the slower of read and write, each direction only with at least 20 I/Os - the same 20 / 50 ms rule |
+| `PERFORMANCE_IO_LATENCY` | the average **since the engine started** (`sys.dm_io_virtual_file_stats`, `v$filestat`) | the file's counters differenced over the **last hour**, the slower of read and write, each direction only with at least 20 I/Os - shown, not graded |
 | `PAGE_LIFE_EXPECTANCY` | one reading of a gauge, every 10 minutes | the **last hour's average** - the same 2000 / 300 s rule |
+
+**Since 2.7.0.39 the page grades page life expectancy only** (the `judged_metrics` with a `warning`). Disk latency's
+figure is read as below and *shown, not graded*: each engine's interval metrics grade the same counters, on at least
+100 reads and only when two intervals in a row are slow, and the page's own rule beside them - an hour's average over
+20 I/Os against 20 / 50 ms - called one 15-minute burst CRITICAL over their OK. A finding on a disk is now their row on
+both pages. A `warning` or `critical` left on that entry of `page_rules` is refused by name; `upgrade-config`
+(`report-texts`) takes them out. Oracle 10g+ grades its own last interval, and its row holds the severity most of the
+hour's samples had. SQL Server's data-file *writes* are graded by no engine metric: `OS_DISK_LATENCY_INTERVAL` reads
+the volume under them.
 
 Measured the day it was written, on the fleet page's findings: one server's eleven CRITICAL files
 (the worst a data file at 72.95 ms, its average since a restart eight days earlier, and 2.3 ms over
@@ -1942,14 +2040,13 @@ average. The arithmetic is `interval_rates`; the windows, the gate and the sente
 the two metrics' rows. Oracle's two variants carry the counters from 2026-10-26; their rows from
 before have none, and are not graded until two collections with them exist.
 
-**The server page's Disk latency tile reads each engine's interval metrics instead (2.2, ORD 559).** The windows
-above are still what the problem list, the chart and the fleet page read; the tile takes the metrics whose
-collectors grade an interval: PostgreSQL `POSTGRES_IO_READ_LATENCY_INTERVAL`, SQL Server
+**The server page's Disk latency tile reads each engine's interval metrics instead (2.2).** The windows
+above are what the chart and the file's line show; the tile - and since 2.7.0.39 the problem list of both pages - takes
+the metrics whose collectors grade an interval: PostgreSQL `POSTGRES_IO_READ_LATENCY_INTERVAL`, SQL Server
 `PERFORMANCE_IO_LATENCY_INTERVAL` and `SQLSERVER_DATA_FILE_READ_LATENCY_INTERVAL`, Oracle
 `ORACLE_FILE_READ_LATENCY_INTERVAL` - a selector's `engines` names whose it is. On the store's PostgreSQL page the
 tile had shown the largest `PERFORMANCE_IO_LATENCY` row - an average since the counters started - with "autovacuum
-worker / relation / normal" as its source. Never a fallback (the operator, 2026-12-16: *dbabrain should not fall
-back; use it, or say clearly that it is missing*): a server without its engine's interval rows reads *not
+worker / relation / normal" as its source. Never a fallback: a server without its engine's interval rows reads *not
 collected*, and the detail names them (*no row of POSTGRES_IO_READ_LATENCY_INTERVAL for this server*) - as every
 tile with nothing to read now does. Its threshold and note are each engine's rule (`page_texts.areas.disk_latency`).
 
@@ -1997,15 +2094,16 @@ somebody decided not to be alerted about, and the next person deletes the overri
 quiet again. Instead it renders with a dashed border in the severity it would have been, a
 `silenced` badge, and a line saying the value is real and the silence is a decision.
 
-**Since 2.4.0.3 the collector stores the grade** (the operator, 2026-12-18: *the severity map belongs to the report
-side; a result graded CRITICAL stays CRITICAL, only the alert is lowered*). A new row's status is what the metric
+**Since 2.4.0.3 the collector stores the grade**. A new row's status is what the metric
 graded, so the tile is coloured by it, and `server_health.mark_silenced()` reads the server's **current** map from
 `db_instances.json` (`lib.severity_map.alert_level`) and puts `silencedTo` - the level the alert is told at - on each
 series entry it lowers. The tile then carries the same `silenced` badge and a line saying *graded X; its alert is told
 at Y by a severity_map*; each problem item carries `silenced → Y`. A map that raises a level is no mark. The fleet
 page reads the same: `inventory_health.build_metric_problems(metrics_config=)` marks each finding, its Status column
 counts a server's silenced findings (`model.silenced`, Q3), and a Priority Attention line says
-`[silenced: alert at Y]`. Lifting a map shows at the next page build; rows stored before 2.4.0.3 still read through
+`[silenced: alert at Y]`. **Where every critical finding of a server is silenced, the verdict and the fleet's Status say
+*all silenced* beside CRITICAL** (`server_health.all_silenced`), the Critical and Warning figures say how many of
+them are, and the fleet's KPI how many servers: graded as it is, and told to nobody. Lifting a map shows at the next page build; rows stored before 2.4.0.3 still read through
 `downgradedFrom`. Area member
 selection gained a matching key — `(severity, downgraded severity, priority, value)` — so a
 silenced finding is not hidden behind a genuinely healthy neighbour (`OS_CPU_USAGE` carries load
@@ -2092,8 +2190,8 @@ collector writes one row with `metric_item = NULL` ("SQL returned no rows"); tha
 different partition from the item it cleared, so per-item recency kept a CRITICAL lock row on the
 fleet page for the whole window after blocking had ended. Implemented in
 `dbabrain/lib/health_model.py` (`latest_snapshot`), applied by
-`MetricStore.fetch_severity_by_server`, `MetricStore.fetch_current_problems` and
-`inventory_health.index_by_server`. `metric_results` stays append-only — timelines and charts
+`MetricStore.fetch_current_problems` and `inventory_health.index_by_server`; the fleet's status is counted from the
+grouped problem list both pages print (`inventory_health.severity_of_problems`), not from the stored statuses. `metric_results` stays append-only — timelines and charts
 read the history; a verdict never does.
 
 **2. Every metric reports its own freshness.** A page-wide "data age" is the *newest* metric on
@@ -2103,7 +2201,7 @@ the server, which hides every late one behind it. `MetricStore.fetch_metric_fres
 `data/metric_definitions.json`, plus `notCollected` for catalog metrics with no evidence at all.
 A metric is expected of an engine only through a variant the catalog does not mark
 `"supported": false` - counting those made the Oracle page read *26 of 66* and the PostgreSQL one
-*22 of 66*, forty SQL Server-only metrics "not collected" (2026-10-02).
+*22 of 66*, forty SQL Server-only metrics "not collected".
 A health area whose own metric is LATE or FAILED reports UNKNOWN, not the last value that worked.
 The Backup area reads every engine's backup-result code (`backup_policy.BACKUP_LAST_RESULT_CODES`);
 fed `BACKUP_LAST_RESULT` alone, a PostgreSQL server read "not collected" over collected backups.
@@ -2113,7 +2211,7 @@ did not like the answer, everything else in `event_policy.COLLECTOR_FAILURE_ERRO
 never got one. Target severity maps downgrade auth/connect failures to WARNING, so status alone
 cannot tell the two apart.
 
-The store answers that snapshot itself (`MetricStore.fetch_newest_collections`, 2.5.0.9): the fleet page and the databases
+The store answers that snapshot itself (`MetricStore.fetch_newest_collections`): the fleet page and the databases
 section read it, not the window behind it. Before, 7 days of every health metric - 4.2 million rows, 6 GB of memory -
 were read for it at every build. What needs the history (workload, the last hour's judgement) reads its own window.
 
@@ -2130,15 +2228,15 @@ metric moves to another card by moving its selector; a code the server has no ro
 stops the page, naming `upgrade-config` (`report-texts`), which writes the shipped one. Comparing raw values first is what let disk read
 throughput in KB/s decide an area measured in percent, and SQL memory % stand in for CPU.
 
-**4. No limit of a page is in its code (2.5, the operator, 2026-12-19: *nothing on this report page is hard-coded, nor how much
-time is taken, counted from the newest*).** `reports_config.json` `page_rules` states them, and `lib/page_rules.py` says what
+**4. No limit of a page is in its code (2.5).** `reports_config.json` `page_rules` states them, and `lib/page_rules.py` says what
 each setting means and refuses one that is not a setting, a missing one or a threshold the wrong way round, by name:
 
 | Setting | What it decides |
 | --- | --- |
 | `windows`, `graded_window` | the spans a figure is read over, each counted back from the **newest sample**, with the names the page prints; the one a severity is taken from. A window added is a column more, with no code |
-| `judged_metrics`, `held` | the metrics graded over those windows and how (`counter`, `gauge`, `held`, `held_per_collection`), their `warning` / `critical` / `min_ios`; the share of the samples a severity must hold |
+| `judged_metrics`, `held` | the metrics read over those windows and how: `gauge` graded by its `warning` / `critical`; `held`, `held_per_collection` by the severity the collector's samples held; `counter` (disk latency) a figure from at least `min_ios` I/Os, graded by the interval metrics and not here; the share of the samples a severity must hold |
 | `engine_cpu_percent`, `cost_threshold_for_parallelism`, `score` | the limits of the database's own CPU, the advised range of one setting, what a finding takes off 100 |
+| `standing_debt` | the metrics whose finding is a debt and not today's work, and the most a verdict takes from one (none as shipped) |
 | `read_back_seconds` | how far back the workload, latency, probe, diagnostics and Query Store findings sections read - never more than the page's window |
 | `stale_after_seconds`, `late_after` | when a server's page, its fleet row or a volume is the past; when a metric is late |
 | `meters` | the colour limits of the percentages the page draws itself: Query Store storage, tablespaces, process limits, rollback waits, cache hit ratios, the recovery area, a host on the fleet page, the score |
@@ -2149,7 +2247,7 @@ as `{graded_window}`, `{held_share}` or `{PAGE_LIFE_EXPECTANCY[warning]}`. A fil
 stops the page, naming `upgrade-config` (`report-texts`), which writes each shipped setting not stated. What a collector
 counted keeps the collector's span (a job's `runs_7d`): the page reads it from the field's name.
 
-**A metric that only failed to collect is told to fix the collection (2026-10-27).** A Problems row
+**A metric that only failed to collect is told to fix the collection.** A Problems row
 (and a fleet card) says what to do from its metric's own sentence (`report_policy.action`, below) - *find the top process*, *free
 space* - and that answers a reading. When every finding of the metric is the `__collector__` row,
 there was none, and the row takes `health_model.COLLECTOR_FAILURE_ACTION` instead: fix what the
@@ -2157,7 +2255,21 @@ error names. Thirteen OS rows on a host whose SSH login was refused had read as 
 CPU, memory and disk. A real reading beside the failure keeps the metric's advice. Decided once in
 `health_model.group_findings`, which both pages build their list through.
 
-**A tile states what its percentage is of (2026-10-16).** The CPU, Memory and Disk space tiles carry
+**A finding is counted once, by the same function.** Two kinds of rows are not one finding each:
+
+- **A row that only sums up others** - `databases` over the databases with a finding, `certificates :: summary` over the
+  expired ones. The metric names them (`report_policy.summary_items`; a name that begins with `*` is an ending, for a row
+  a database). It is left out beside a finding of its own metric that is as grave; where its items are only recorded
+  (login health, the age of statistics) it is the finding, and counts. A new metric with a graded summary over graded
+  items names it there.
+- **The WARNINGs that only say a check could not be read** - a refused login, a permission, a timeout, no row where one was due.
+  They are one line of the server, *20 checks could not be read* (`CHECKS_NOT_READ`), with every check under it by the error
+  it met. One host whose SSH did not answer had twenty amber lines. The verdict stays at least WARNING while the line is
+  there, it is silenced only where every one of its checks is, and a CRITICAL about not reading - `INSTANCE_STATUS` that cannot
+  connect - keeps its level and its own line. A metric graded by its value (page life expectancy) is in it too: with no value
+  it had read OK.
+
+**A tile states what its percentage is of.** The CPU, Memory and Disk space tiles carry
 a `capacity` line read back from the totals their collectors already write, on every engine:
 **48 / 60 logical CPUs online / total · 1 socket, 30 cores, 2 threads per core**, and where the two differ what that does to the
 tile (*SQL Server saturated reads about 80% on this tile*, under a CRITICAL line of 90);
@@ -2167,7 +2279,7 @@ against its limit); **F: 852 / 1,024 GB used / total · 172 GB free · 8 volumes
 wrote no totals has no capacity line rather than a guessed one (`server_health._cpu_capacity`,
 `_memory_capacity`, `_disk_capacity`). The CPU pair is printed whenever the engine's scheduler count
 is known - **32 / 32** where it may use them all, a bare **32 logical CPUs** only where it was not
-asked. **Logical, said so (2026-10-30):** "32 CPUs · 16 cores" read as a contradiction on .245; the
+asked. **Logical, said so:** "32 CPUs · 16 cores" read as a contradiction on .245; the
 count is the OS's logical processors, and the topology adds **2 threads per core** when the two
 counts the collector read divide evenly, and nothing when they do not.
 The processors are printed in one form for every host, from what the OS collector wrote socket by
@@ -2177,7 +2289,7 @@ tiles read differently for it, and the `×` claimed the sockets alike, which the
 second is not (asked by the operator: *don't hard-code, show what is real, don't guess*). A row from
 before `cores_per_socket` was collected prints the totals only; a host that states no socket gets none.
 
-**A database in a container, and one without a host (2026-10-26).** The CPU tile of a container is
+**A database in a container, and one without a host.** The CPU tile of a container is
 its **share of the CPUs it may use** (`<container>:cpu_share`) with **1.35 of 8 CPUs busy** beside
 it and what the 8 is - `--cpus`, a CPU quota, a cpuset, or the host's count with no limit set - all
 read by the docker collector; `docker stats`' own figure is in CPUs (319 % = 3.19 busy) and is kept
@@ -2211,7 +2323,7 @@ limit**; *SQL Server holds* reads `sql_memory_held_mb` (committed on Linux, the 
 Windows), and a row from before 0.34.0 its `sql_physical_memory_in_use_mb`. The inventory takes no
 host RAM from a Linux limit (`inventory_health.build_sql_governance`).
 
-**A database in a container reads its container's CPU and memory (2026-10-03).** It has no host
+**A database in a container reads its container's CPU and memory.** It has no host
 login, so no `OS_*` collector runs for it, and its CPU and Memory tiles read *not collected* - the
 0.26 node's PostgreSQL 5433 did - while `DOCKER_CONTAINER_STATS` collected the container's own CPU
 and memory every five minutes under the same target. That collector names items after the
@@ -2222,7 +2334,7 @@ WARNING at 80 %, CRITICAL at 90 % - above), with the older percent-of-one-core `
 fallback; its memory is percent of the container's limit, WARNING at 90%. A container started with no
 `--memory` has the host's RAM as that limit: the collector writes `mem_basis` (`limit`, `host_no_limit`,
 `not_readable`, from `HostConfig.Memory`, 2.2) and the tile says *used / host RAM (no container limit)* - the
-store's page read 2 GB of the host's 31 as *container limit* (ORD 559). A container
+store's page read 2 GB of the host's 31 as *container limit*. A container
 problem carries its own action - the docker host, `docker ps -a`, `docker logs` - not the CPU note.
 
 **Backup is judged per database against a policy**, never from the newest backup evidence on the
@@ -2236,6 +2348,55 @@ minutes); not 60 to a warning, which an hourly log backup reaches just before ea
 *missing*. A stale LOG backup is reported as an **RPO violation**, never as a broken chain: chain
 continuity needs backup LSNs and recovery-fork ids that no collector gathers, and a fresh FULL taken
 on a false "broken" reading discards a working restore path.
+
+**What is judged is what is true of the backup now**. On 2026-12-22 a server whose log backups ran every 15
+minutes and were all verified on the repository was red on three cards. The one judgement is
+`lib.backup_policy.evaluate_backup_policy`, read by the server page's tile, the fleet page, the SLA and the daily
+Telegram report (`policy OK | WARNING | CRITICAL` and the reason on each database's line):
+
+- **A database dbabrain backs up is judged by its catalog**, any other by the server's history (docs/04, *Graders*) - on
+  every engine since 2.7.0.43: an Oracle 8i exported every night read UNKNOWN here and NO_DATA in the SLA. The fleet
+  page's *Backup & Recovery Posture* lists every server with a database, not SQL Server alone.
+- **One card lists every server the policy calls CRITICAL** (`backup_policy_violated`): it was raised on a late log
+  alone, so it said 11 servers over a posture table that said 16, and a server whose one gap was a database never
+  backed up was in no card.
+  Ages are minutes, grown from the collection to the moment the page is read; whole hours held to a 2-hour limit read
+  119 and 121 minutes alike.
+- **A copy that failed or was flagged by its scan is `copy_failed_status`** (CRITICAL), required type or not, also when
+  newer copies arrived after it: the chain restores to the hole. A copy still on its way is judged by the age of the
+  newest backup whole on the repository, so an offload that never runs is red once that passes the type's limit. An
+  entry that copies nothing off the host is not a failed copy. A green tile says where the copies are:
+  *5 database(s) kept on \<repository\>, newest LOG 14 min ago*.
+- **Old evidence adds no age.** A row older than `evidence_late_after_intervals` (1.5: the metric's own
+  `repeat_interval` and half of it as allowance) is graded as it stood when it was read, and its database is at least
+  `evidence_late_status` (WARNING): *not read again for 5h, so what ran since is not known*. A log backup that was on
+  time when read is not called old, nor fine; one that was 267 days old stays CRITICAL - *LOG 267d old when read* -
+  while its collector is down. The next reading clears it or keeps it. A catalog that could not be read is
+  `catalog_unread_status`.
+- **`system_databases`** (master, model, msdb) take `BACKUP_AGE`'s grade, held to `system_databases_at_most` (WARNING).
+
+**What no backup is asked of says so**. An override whose every requirement is off - `data_backup.required`
+false, `types.FULL.required` false, `types.LOG.required_for_recovery_models` empty - lets a server (`server_id`), a
+database on every server (`database_name`) or one database of one server off:
+
+```json
+{"server_id": "ACME-TEST-01", "note": "a test server: nothing on it is kept",
+ "data_backup": {"required": false},
+ "types": {"FULL": {"required": false}, "LOG": {"required_for_recovery_models": []}}}
+```
+
+The first override that matches is the one read, so one for a database on every server stands before those of servers.
+Such a database is `NOT_REQUIRED`: grey, neither red nor counted as compliant - *12/12 within policy* over databases
+nobody asks a backup of was a pass nothing earned. The tile reads *not required* (or *5/5 compliant · 3 database(s) no
+backup is asked of*), the fleet page *Not required*, the SLA `NOT_CONFIGURED` and not required, the daily report *no
+backup is asked of it*, and the restore page does not name it among the databases without a backup. Its `BACKUP_AGE`
+grade leaves the problem list, the timeline and the server's severity: the collector grades an age by its own hours and
+knows no policy. The age itself is still shown. One thing is still said of it: a copy dbabrain was to make and that
+failed. The Telegram alerts are not this file's: `report_policy.disabled_metric_codes` in `db_instances.json` is.
+
+The six fields are required and have no default: a `backup_policy.json` without one, or with a field nobody declared,
+stops the page naming it (it was read as *no policy configured*, which graded nothing); `upgrade-config`
+(`backup-evidence`) writes the shipped values.
 
 **And with no policy at all, nothing is graded.** `data/backup_policy.json` absent is not a
 permissive policy, and until 2026-09-14 the two produced the same page: with no rule, every type is

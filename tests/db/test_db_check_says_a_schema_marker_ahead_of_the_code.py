@@ -10,9 +10,14 @@ import re
 import sqlite3
 import time
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from dbabrain.db import backend
 from dbabrain.db import cli as db_cli
+from dbabrain.db import store as store_module
+from dbabrain.db.store import DbaBrainStore
 
 DB = Path(__file__).resolve().parents[2] / "dbabrain" / "db"
 
@@ -61,3 +66,54 @@ def test_check_knows_the_version_of_every_owner_the_code_writes():
         for owner in re.findall(r'record_schema_version\(\s*conn,\s*"(\w+)"', path.read_text(encoding="utf-8")):
             written.add(owner)
     assert written and written <= set(db_cli._code_schema_versions())
+
+
+# --------------------------------------------------------------------------- #
+# A store a newer tree has opened, and the node still on the version before (2.7.0.58)
+# --------------------------------------------------------------------------- #
+def _store(tmp_path):
+    store = DbaBrainStore(tmp_path / "store.sqlite")
+    store.initialize()
+    backend.reset_schema_ready()     # the next process
+    return store
+
+
+def test_code_one_version_behind_the_store_rebuilds_nothing(tmp_path, monkeypatch):
+    """On 2026-12-22 a command of the newer tree opened the worker's store; for 85 minutes every process of the worker
+    rebuilt the schema at its start and re-based every identity sequence under its neighbours."""
+    store = _store(tmp_path)
+    monkeypatch.setattr(store_module, "SCHEMA_VERSION", store_module.SCHEMA_VERSION - 1)
+    monkeypatch.setattr(backend, "resync_identity_sequences", lambda _conn: pytest.fail("the schema was built again"))
+
+    store.initialize()
+
+    assert backend.schema_is_ready(store_module.SCHEMA_OWNER, store.target)
+
+
+def test_a_store_behind_the_code_is_still_brought_forward(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    built = []
+    monkeypatch.setattr(store_module, "SCHEMA_VERSION", store_module.SCHEMA_VERSION + 1)
+    monkeypatch.setattr(backend, "resync_identity_sequences", built.append)
+
+    store.initialize()
+
+    assert len(built) == 1
+
+
+def test_an_identity_sequence_is_only_moved_forwards(monkeypatch):
+    """MAX(id) is of committed rows: beside a node that inserts, it is behind the ids already handed out. The statement
+    moves a sequence only when it is behind the rows (run on PostgreSQL 16 by hand, 2026-12-22)."""
+    sent = []
+
+    class Conn:
+        def execute(self, sql, params=()):
+            sent.append((sql, params))
+            return SimpleNamespace(fetchall=lambda: [{"table_name": "backup_files", "column_name": "file_id"}])
+
+    monkeypatch.setattr(backend, "PostgresConnection", Conn)
+    backend.resync_identity_sequences(Conn())
+
+    (_columns, (sql, params)) = sent
+    assert params == ("backup_files", "file_id")
+    assert "WHERE behind.newest > COALESCE(pg_sequence_last_value(" in sql

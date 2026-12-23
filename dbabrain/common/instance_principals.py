@@ -42,10 +42,12 @@ from typing import Any, Callable
 from dbabrain.common import host_ops, sql_run
 from dbabrain.common.evidence import FAIL, OK, SKIP, WARN, GateReport
 from dbabrain.lib import errors, sealed_tree
-from dbabrain.lib.instance_bundle import MANIFEST_NAME, POST_DATABASE, PRE_DATABASE, SERVER_DIR
+from dbabrain.lib.instance_bundle import (
+    MANIFEST_NAME, POST_DATABASE, PRE_DATABASE, SERVER_DIR, bundle_folder, one_line, secret_prefix)
 from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib.paths import TOOL_ROOT
 from dbabrain.lib.sql_access import normalize_db_type
+from dbabrain.lib.sql_text import sql_literal
 
 __all__ = ["ENGINES", "InstancePrincipalsError", "export_principals", "replay_principals", "verify_principals"]
 
@@ -75,16 +77,12 @@ def engine_of(request: dict[str, Any]) -> str:
     return normalize_db_type(str((request.get("connection") or {}).get("db_type") or "sqlserver"))
 
 
-def _literal(value: Any) -> str:
-    return "'" + str(value).replace("'", "''") + "'"
-
-
 def _ident(value: Any) -> str:
     return '"' + str(value).replace('"', '""') + '"'
 
 
 def _mysql_account(user: Any, host: Any) -> str:
-    return _literal(user) + "@" + _literal(host)
+    return sql_literal(user, "mysql") + "@" + sql_literal(host, "mysql")
 
 
 def _connect(request: dict[str, Any]):
@@ -146,9 +144,9 @@ def _pg_roles(cursor, notes: list[str]) -> list[tuple[str, str]]:
         if int(row.get("rolconnlimit") if row.get("rolconnlimit") is not None else -1) != -1:
             words.append(f"CONNECTION LIMIT {int(row['rolconnlimit'])}")
         if row.get("valid_until"):
-            words.append(f"VALID UNTIL {_literal(row['valid_until'])}")
+            words.append(f"VALID UNTIL {sql_literal(row['valid_until'], 'postgresql')}")
         if row.get("pw"):
-            words.append(f"PASSWORD {_literal(_text(row['pw']))}")
+            words.append(f"PASSWORD {sql_literal(_text(row['pw']), 'postgresql')}")
         out.append((row["rolname"], f"CREATE ROLE {_ident(row['rolname'])} WITH {' '.join(words)}"))
     return out
 
@@ -172,7 +170,7 @@ def _pg_role_settings(cursor, notes: list[str]) -> list[tuple[str, str]]:
             config = [item for item in config.strip("{}").split(",") if item]
         for item in config:
             name, _eq, value = str(item).strip('"').partition("=")
-            shown = value if name in _PG_LIST_SETTINGS else _literal(value)
+            shown = value if name in _PG_LIST_SETTINGS else sql_literal(value, "postgresql")
             where = f" IN DATABASE {_ident(row['datname'])}" if row.get("datname") else ""
             out.append((row["rolname"], f"ALTER ROLE {_ident(row['rolname'])}{where} SET {name} = {shown}"))
     return out
@@ -192,7 +190,7 @@ def _ora_users(cursor, notes: list[str]) -> list[tuple[str, str]]:
     out = []
     for row in users:
         name = row["username"]
-        ddl = _rows(cursor, "SELECT DBMS_LOB.SUBSTR(DBMS_METADATA.GET_DDL('USER', " + _literal(name)
+        ddl = _rows(cursor, "SELECT DBMS_LOB.SUBSTR(DBMS_METADATA.GET_DDL('USER', " + sql_literal(name, "oracle")
                     + "), 4000, 1) AS ddl FROM dual", "oracle")
         text = _text(ddl[0]["ddl"] if ddl else "").strip().rstrip(";").strip()
         if text:
@@ -240,7 +238,7 @@ def _ora_user_quotas(cursor, notes: list[str]) -> list[tuple[str, str]]:
 
 
 def _my_accounts(cursor) -> list[dict[str, Any]]:
-    excluded = ", ".join(_literal(name) for name in _MYSQL_SYSTEM_USERS)
+    excluded = ", ".join(sql_literal(name, "mysql") for name in _MYSQL_SYSTEM_USERS)
     return _rows(cursor, f"SELECT user, host FROM mysql.user WHERE user NOT IN ({excluded}) ORDER BY user, host",
                  "mysql")
 
@@ -308,7 +306,7 @@ _CREATES = {"postgresql": ("roles",), "oracle": ("roles", "users"), "mysql": ("u
 
 
 def render(artifact: str, engine: str, source: str, statements: list[tuple[str, str]]) -> str:
-    lines = [f"-- dbabrain instance metadata: {engine} {artifact}, from {source}",
+    lines = [f"-- dbabrain instance metadata: {engine} {artifact}, from {one_line(source)}",
              f"-- {len(statements)} statement(s), each after the login it is about and before a GO line.", ""]
     for principal, statement in statements:
         lines += [_PRINCIPAL + principal, statement, "GO", ""]
@@ -357,8 +355,8 @@ def export_principals(request: dict[str, Any], *, echo: Callable[[str], None] | 
         info = {"engine": engine, "version": version, "server_id": resolved.get("server_id") or ""}
         report.note("source", info)
         report.add("instance.identity", OK, f"{engine} {version}", blocking=False, data=info)
-        prefix = str(request.get("secret_prefix") or resolved.get("server_id") or engine)
-        out_root = Path(str(request.get("output_dir") or TOOL_ROOT / "runtime" / "instance_bundles" / prefix))
+        prefix = secret_prefix(request, resolved, engine)
+        out_root = bundle_folder(request, resolved, prefix, root=TOOL_ROOT)
         server_root = out_root / SERVER_DIR
         server_root.mkdir(parents=True, exist_ok=True)
         written: dict[str, str] = {}

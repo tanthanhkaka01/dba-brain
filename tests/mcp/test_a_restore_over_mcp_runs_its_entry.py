@@ -88,15 +88,14 @@ def test_check_instance_restore_takes_only_the_entry_and_its_moment(tmp_path):
     tools = {tool["name"]: tool for tool in S.tool_list(node)}
     assert "restore" in tools["check-instance"]["operations"]
     assert M.operation_read_only(M.TOOLS["check-instance"].operations["restore"], M.operation_commands(_catalogue()))
+    # Its own entry (2.7.0.27): the check it is, the entry and the moment - nothing a restore step took.
     entry = M.command_entries(shared_objects.load())[M.RESTORE_ENTRY_PLAN]
-    assert [field["field"] for field in entry["fields"]] == ["restore_id", "point_in_time"]
+    assert [field["field"] for field in entry["fields"]] == ["check", "restore_id", "point_in_time"]
 
 
 def test_the_steps_one_by_one_are_not_offered_over_mcp():
     placed = {operation.command for spec in M.TOOLS.values() for operation in spec.operations.values()}
     assert not placed & M.ENTRY_ONLY_OVER_MCP
-    grouped = {operation.command for spec in M.TOOLS_GROUPED.values() for operation in spec.operations.values()}
-    assert not grouped & M.ENTRY_ONLY_OVER_MCP
 
 
 def test_the_assistant_is_not_offered_the_entry_plan_it_could_not_run(tmp_path):
@@ -118,7 +117,7 @@ def test_a_plan_runs_the_entry_through_restore_workflow_dry_run_and_answers_its_
     (argv, kwargs), = started["wait"]
     assert argv[1:4] == ["-m", "dbabrain.backup_restore.cli", "restore-workflow"]
     assert argv[argv.index("--restore-id") + 1] == "LAB251_TO_252" and "--dry-run" in argv
-    assert argv[argv.index("--point-in-time") + 1] == "2026-12-14 08:00:00 +07:00"
+    assert argv[argv.index("--point-in-time") + 1] == "2026-12-14 01:00:00 +00:00", "the same moment, in UTC"
     assert kwargs["cwd"] == str(tmp_path) and started["start"] == [] and started["common"] == []
 
 
@@ -134,6 +133,27 @@ def test_a_restore_is_started_on_the_node_and_answers_how_to_follow_it(tmp_path,
     assert ("creationflags" in kwargs) if sys.platform == "win32" else kwargs["start_new_session"]
     assert (tmp_path / answer["log"]).read_text(encoding="utf-8").startswith("# restore-workflow --restore-id")
     assert started["wait"] == [] and started["common"] == []
+
+
+def test_a_started_restore_is_sent_as_its_started_answer_and_not_its_plan(tmp_path, monkeypatch, started):
+    """No live sample holds this answer - a call that starts a restore is not made to get one (2.7.0.27, ORD 566). So
+    the answer the node sends is held here to the one of its operation's two answers that ``dry_run`` false chose:
+    the restore started and how to follow it, never the plan an agent would read as nothing having run."""
+    from dbabrain.lib import mcp_answers, model_rules, models
+
+    S, node = _node(tmp_path)
+    _allowed(monkeypatch, node)
+    answer = _call(S, node, "run-restore", {"operation": "entry", "restore_id": "LAB251_TO_252", "dry_run": False})
+
+    assert models.MCP_ANSWERS["run-restore entry"] == ("output_mcp_run_restore_entry_plan",
+                                                       "output_mcp_run_restore_entry_started")
+    assert not model_rules.problems("output_mcp_run_restore_entry_started", answer), answer
+    assert model_rules.problems("output_mcp_run_restore_entry_plan", answer), "a started restore is not a plan"
+    assert answer["operation"] == M.RESTORE_ENTRY and answer["restore_id"] == "LAB251_TO_252"
+    assert {"started", "pid", "log", "follow"} <= set(answer) and "dry_run" not in answer and "output" not in answer
+    # And the tool's outputSchema holds it, as the SDK checks a structuredContent before it is sent.
+    assert mcp_answers.holds(mcp_answers.tool_answers("run-restore", M.TOOLS), answer)
+    assert len(started["start"]) == 1 and started["wait"] == []
 
 
 def test_a_restore_needs_the_key_and_starts_nothing_without_one(tmp_path, monkeypatch, started):
@@ -200,3 +220,12 @@ def test_a_plan_that_outlasts_the_call_is_stopped_and_says_nothing_was_restored(
                                    config_path=tmp_path / "config.json", timeout_seconds=5, wait=wait,
                                    now=lambda: datetime(2026, 12, 14, tzinfo=timezone.utc))
     assert ok is False and "nothing was copied or restored" in answer["error"]
+
+
+def test_a_moment_that_does_not_say_its_clock_starts_nothing(tmp_path, monkeypatch, started):
+    S, node = _node(tmp_path)
+    _allowed(monkeypatch, node)
+    answer = _call(S, node, "run-restore", {"operation": "entry", "restore_id": "LAB251_TO_252", "dry_run": False,
+                                            "point_in_time": "2026-12-14 08:00:00"})
+    assert answer["success"] is False and "which clock" in answer["error"] and "Nothing ran" in answer["error"]
+    assert started["start"] == [] and started["wait"] == []

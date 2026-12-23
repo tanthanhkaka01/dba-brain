@@ -1,0 +1,48 @@
+{
+ "operation": "read-store schema",
+ "samples": [
+  {
+   "called_on": "2026-12-21",
+   "call": {
+    "tool": "read-store",
+    "arguments": {
+     "view": "schema",
+     "table": "job_runs"
+    }
+   },
+   "answer": {
+    "table": "job_runs",
+    "columns": [
+     {
+      "name": "log_id",
+      "type": "bigint"
+     },
+     {
+      "name": "created_at",
+      "type": "timestamp with time zone"
+     },
+     {
+      "name": "metadata_json",
+      "type": "json"
+     }
+    ]
+   }
+  },
+  {
+   "called_on": "2026-12-21",
+   "call": {
+    "tool": "read-store",
+    "arguments": {
+     "view": "schema"
+    }
+   },
+   "answer": {
+    "tables": {
+     "job_runs": "log_id, created_at, started_at, finished_at, job_code, level, status",
+     "metric_runs": "run_id, started_at, finished_at, status, target_count",
+     "schema_meta": "schema_name, schema_version, updated_at"
+    }
+   }
+  }
+ ]
+}

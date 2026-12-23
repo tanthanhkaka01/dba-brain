@@ -49,6 +49,7 @@ travels on stdin; SQL Server's signs in as Windows and has no password at all.
 
 from __future__ import annotations
 
+import re
 import shlex
 import time
 import xml.etree.ElementTree as ElementTree
@@ -77,12 +78,13 @@ ORACLE_PAGESIZE = 50000
 PSQL_TEXT_LIMIT = {"winrm": 30000, "ssh": 100000, "local": 100000}
 
 #: The words a statement may open with in sqlplus - SQL and PL/SQL. Anything else is a SQL*Plus command
-#: (HOST, @, START, SPOOL, CONNECT, SET ...) and is refused.
+#: (HOST, @, START, SPOOL, CONNECT, SET ...) and is refused. Only words sqlplus itself knows: at one it does not know it
+#: says so, drops that line, and reads the next as a command of its own (the review of 2026-12-22, R-05: TABLE, VALUES).
 ORACLE_SQL_WORDS = frozenset((
     "SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "ALTER", "DROP", "TRUNCATE",
     "GRANT", "REVOKE", "BEGIN", "DECLARE", "CALL", "COMMENT", "ANALYZE", "EXPLAIN", "LOCK", "SAVEPOINT",
     "RENAME", "FLASHBACK", "PURGE", "AUDIT", "NOAUDIT", "ASSOCIATE", "DISASSOCIATE", "COMMIT", "ROLLBACK",
-    "ADMINISTER", "VALUES", "TABLE"))
+    "ADMINISTER"))
 #: The mysql client's own commands, by their long names - read at the start of a line.
 MYSQL_CLIENT_WORDS = frozenset((
     "SYSTEM", "SOURCE", "PAGER", "NOPAGER", "TEE", "NOTEE", "CONNECT", "DELIMITER", "EDIT", "EGO", "GO",
@@ -156,8 +158,9 @@ def _leading_comments_out(text: str) -> str:
             return rest
 
 
-def _outside_quotes(text: str, quotes: str = "'\"`") -> str:
-    """``text`` with every quoted string and comment blanked - what a client reads as its own syntax."""
+def _outside_quotes(text: str, quotes: str = "'\"`", *, escapes: bool = True) -> str:
+    """``text`` with every quoted string and comment blanked - what a client reads as its own syntax. ``escapes``: a
+    backslash in a string takes the next character with it (MySQL as shipped; not under NO_BACKSLASH_ESCAPES)."""
     kept: list[str] = []
     i, size = 0, len(text)
     while i < size:
@@ -165,7 +168,7 @@ def _outside_quotes(text: str, quotes: str = "'\"`") -> str:
         if char in quotes:
             end = i + 1
             while end < size:
-                if text[end] == "\\" and char != "`":
+                if escapes and text[end] == "\\" and char != "`":
                     end += 2
                     continue
                 if text[end] == char:
@@ -209,15 +212,41 @@ def check_client_text(engine: str, part: str) -> None:
                     "(a lone / or . ends it; # runs a SQL*Plus command). Write the statement without it.")
         return
     if engine == "mysql":
-        bare = _outside_quotes(part)
-        if "\\" in bare:
-            raise HostSqlError("through the host, the mysql client reads a backslash outside a string as its own "
-                               "command (\\! runs a shell): write the statement without it.")
-        for line in bare.splitlines():
-            words = line.split(None, 1)
-            if words and words[0].upper().rstrip(";") in MYSQL_CLIENT_WORDS:
-                raise HostSqlError(f"through the host, the mysql client would read {words[0]!r} as its own command, "
-                                   "not SQL: write the statement without it.")
+        # Read both ways: the client asks the server how it takes a backslash, and a statement before this one may have
+        # changed that (SET sql_mode = 'NO_BACKSLASH_ESCAPES') - what one reading takes for a string the other runs.
+        for escapes in (True, False):
+            bare = _outside_quotes(part, escapes=escapes)
+            if "\\" in bare:
+                raise HostSqlError("through the host, the mysql client may read a backslash outside a string as its own "
+                                   "command (\\! runs a shell): write the statement without it, and a quote inside a "
+                                   "string doubled ('') rather than after a backslash.")
+            for line in bare.splitlines():
+                words = line.split(None, 1)
+                if words and words[0].upper().rstrip(";") in MYSQL_CLIENT_WORDS:
+                    raise HostSqlError(f"through the host, the mysql client would read {words[0]!r} as its own command, "
+                                       "not SQL: write the statement without it.")
+
+
+#: A pluggable database's (or CDB$ROOT's) name, as ALTER SESSION SET CONTAINER takes it unquoted.
+ORACLE_CONTAINER = re.compile(r"[A-Za-z][A-Za-z0-9_$#]{0,127}")
+
+
+def oracle_container(name: str) -> str:
+    """``name`` when it is a container's name and nothing more - it is written into sqlplus's own script, where a line
+    break would start a command of the client's (R-02: ``HOST`` runs the operating system's)."""
+    if not ORACLE_CONTAINER.fullmatch(name):
+        raise HostSqlError(f"database_name {name[:60]!r} is not an Oracle container's name (a letter, then letters, digits, "
+                           "_ $ #, 128 at most).")
+    return name
+
+
+def libpq_database(name: str) -> str:
+    """psql's ``-d`` for this database, whatever its name: a connection string that states the name and nothing else.
+
+    psql reads ``-d`` as a connection string when it looks like one, and what one says goes before the other options: a
+    name ``host=elsewhere`` took the stored password to another machine (R-04)."""
+    quoted = name.replace("\\", "\\\\").replace("'", "\\'")
+    return f"dbname='{quoted}'"
 
 
 def _client_path(engine: str, path: str) -> str:
@@ -346,7 +375,7 @@ def _client(engine: str, resolved: dict[str, Any], options: dict[str, str], *,
         words = [path, "-X", "-q", "-v", "ON_ERROR_STOP=1", "--csv", "-P", f"null={NULL_MARK}"]
         if by_password:
             words += ["-h", "127.0.0.1", *(["-p", port] if port else []), "-U", username]
-        return [*words, "-d", name], {}
+        return [*words, "-d", libpq_database(name)], {}
     if engine == "mysql":
         name = database or str(resolved.get("database_name") or "")
         words = [path, "--xml", "--default-character-set=utf8mb4"]
@@ -402,7 +431,7 @@ def _script(engine: str, parts: list[str], resolved: dict[str, Any], options: di
     ]
     if options["login"] == "os" and database:
         # / AS SYSDBA lands in the root container; the request's database is the PDB to read.
-        lines.append(f"ALTER SESSION SET CONTAINER = {database};")
+        lines.append(f"ALTER SESSION SET CONTAINER = {oracle_container(database)};")
     lines += [
         "ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD\"T\"HH24:MI:SS';",
         "ALTER SESSION SET NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD\"T\"HH24:MI:SS.FF';",

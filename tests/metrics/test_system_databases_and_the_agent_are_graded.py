@@ -87,9 +87,11 @@ def test_sql_agent_service_is_emitted_as_a_metric_item(relative):
 
 @pytest.mark.parametrize("relative", VARIANTS)
 def test_agent_not_running_is_graded_critical(relative):
-    """When the Agent service is present and status_desc is not 'Running', status must be CRITICAL."""
+    """When the Agent service is present and status_desc is not 'Running', status must be CRITICAL - unless a node sets
+    @agent_not_automatic_is_down to 0 and nobody asked Windows to start it (2.7.0.50)."""
     code = _code(_text(relative))
-    assert re.search(r"WHEN\s+status_desc\s*=\s*''?Running''?\s+THEN\s+''?OK''?\s+ELSE\s+''?CRITICAL''?", code, re.IGNORECASE)
+    assert re.search(r"WHEN\s+status_desc\s*=\s*''?Running''?\s+THEN\s+''?OK''?\s+WHEN\s+@\w+_is_down\s*=\s*0\s+AND\s+[^']*"
+                     r"''?Manual''?, ''?Disabled''?\)\s+THEN\s+''?OK''?\s+ELSE\s+''?CRITICAL''?", code, re.IGNORECASE)
 
 
 @pytest.mark.parametrize("relative", VARIANTS)
@@ -108,7 +110,7 @@ def _linux_branch(code: str) -> str:
 def test_a_linux_instance_is_recognised_before_the_windows_rule_grades_its_agent():
     """@@VERSION names the OS on every build, so the branch needs no 2017-only DMV."""
     code = _code(_text(MODERN))
-    assert code.index("@@VERSION LIKE '%on Linux%'") < code.index("WHEN status_desc = 'Running' THEN 'OK' ELSE 'CRITICAL'")
+    assert code.index("@@VERSION LIKE '%on Linux%'") < code.index("WHEN status_desc = 'Running' THEN 'OK' WHEN @agent")
     assert "dm_os_host_info" not in code
 
 

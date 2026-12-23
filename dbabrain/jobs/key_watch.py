@@ -40,9 +40,7 @@ from dbabrain.jobs.key_gate import KeyGate
 from dbabrain.lib import node_registration as nr
 
 SAID_FILENAME = "node_certificate_said.json"
-#: The watch asks dbabrain.dev once every ``N // CONTACT_TRIES`` seconds: a check that fails has three more tries
-#: before the last signed answer is ``N`` old.
-CONTACT_TRIES = 4
+CONTACT_TRIES = nr.CONTACT_TRIES
 
 
 def said_file(data_dir: str | Path) -> Path:

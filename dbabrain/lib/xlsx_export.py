@@ -21,6 +21,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from dbabrain.lib.coerce import span_text
+
 
 # Excel's hard limit on the text of one cell. A longer string does not fail to write — Excel
 # opens the workbook, declares it damaged ("Repaired Records: String properties from
@@ -145,6 +147,8 @@ def _cell_xml(ref: str, value: Any) -> tuple[str, bool]:
         return f'<c r="{ref}"><v>{_number_text(value)}</v></c>', False
     if isinstance(value, (_datetime.datetime, _datetime.date, _datetime.time)):
         return _string_cell(ref, value.isoformat())
+    if isinstance(value, _datetime.timedelta):
+        return _string_cell(ref, span_text(value))
     if isinstance(value, (bytes, bytearray, memoryview)):
         return _string_cell(ref, bytes(value).hex())
     return _string_cell(ref, str(value))

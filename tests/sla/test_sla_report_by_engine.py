@@ -1,14 +1,16 @@
-"""The SLA page reads at three levels: the estate, each database engine, each instance.
+"""The SLA page still answers by database engine, inside a page read by system.
 
 The operator, 2026-10-02: the page was "extremely ugly, and above all not split by instance at
 all". Its per-question headings listed SLI codes and nothing else - "AVAILABILITY_SUCCESS_RATIO:
 STALE" sixteen times, with no way to tell which sixteen instances - and there was no answer to "is
-PostgreSQL fine while SQL Server is not". The layout now follows the SLO dashboards it was modelled
-on: the overall verdict, one card per engine, a status grid of instance x SLI area, the checks that
-did not pass with the instance they belong to, and each instance's detail.
+PostgreSQL fine while SQL Server is not". On 2026-12-21 (ORD 552) the page was regrouped by system
+(``test_the_sla_page_reads_by_system.py``); the engine question keeps its answer in the *By engine*
+table, every instance names its engine, and what did not pass names both its instance and its engine.
 """
 
 from __future__ import annotations
+
+import re
 
 from dbabrain.sla.models import SlaPolicyResult, SlaValidationSummary
 from dbabrain.sla.publish import render_html
@@ -54,32 +56,38 @@ def _page(results=ESTATE) -> str:
     return render_html(_summary(results), recent_runs=[])
 
 
-def test_every_engine_gets_a_card_in_the_engine_order():
+def _engine_table(page: str) -> str:
+    return page[page.index("<h2>By engine"):page.index('<section class="sys"')]
+
+
+def _row(table: str, label: str) -> str:
+    start = table.index(f"<b>{label}</b>")
+    return table[start:table.index("</tr>", start)]
+
+
+def test_the_engine_table_lists_the_engines_in_the_engine_order():
+    table = _engine_table(_page())
+    assert table.index("SQL Server") < table.index("Oracle") < table.index("PostgreSQL")
+
+
+def test_an_engine_row_counts_its_failures_and_what_is_bad_right_now():
+    sql_row = _row(_engine_table(_page()), "SQL Server")
+    assert "FAILED" in sql_row
+    assert '<span class="crit-text">1</span>' in sql_row, "one failed check, one bad right now"
+    assert '<td class="num-cell">2</td>' in sql_row, "two SQL Server instances"
+
+
+def test_an_engine_where_everything_passes_reads_passed():
+    oracle_row = _row(_engine_table(_page()), "Oracle")
+    assert "PASSED" in oracle_row and "FAILED" not in oracle_row
+
+
+def test_every_matrix_row_names_its_engine():
     page = _page()
-    cards = page[page.index("By database engine"):page.index("Instance matrix")]
-    assert cards.index("SQL Server") < cards.index("Oracle") < cards.index("PostgreSQL")
-
-
-def test_an_engine_card_names_the_instances_to_look_at_and_not_the_healthy_ones():
-    page = _page()
-    sql_card = page[page.index('<span class="ename">SQL Server'):page.index('<span class="ename">Oracle')]
-    assert "MS-1" in sql_card
-    assert "MS-2" not in sql_card, "a passing instance is not something to look at"
-    assert "1 bad right now" in sql_card
-
-
-def test_an_engine_where_everything_passes_says_so():
-    page = _page()
-    oracle_card = page[page.index('<span class="ename">Oracle'):page.index('<span class="ename">PostgreSQL')]
-    assert "Every instance passes every check." in oracle_card
-
-
-def test_the_matrix_groups_instances_under_their_engine():
-    page = _page()
-    matrix = page[page.index("Instance matrix"):page.index("Needs attention")]
-    assert matrix.index("SQL Server") < matrix.index("MS-1") < matrix.index("Oracle")
-    assert matrix.index("Oracle") < matrix.index("ORA-1") < matrix.index("PostgreSQL")
-    assert matrix.index("PostgreSQL") < matrix.index("PG-1")
+    matrix = page[page.index('<table class="matrix">'):]
+    for server, engine in (("MS-1", "SQL Server"), ("ORA-1", "Oracle"), ("PG-1", "PostgreSQL")):
+        row = matrix[matrix.index(f">{server}</a>"):]
+        assert row[:row.index("</tr>")].count(engine) == 1
 
 
 def test_the_matrix_has_a_column_only_for_the_areas_that_have_checks():
@@ -94,27 +102,27 @@ def test_a_matrix_cell_reads_the_measurement_not_the_float():
     assert "72.10000" not in page
 
 
-def test_needs_attention_names_the_instance_and_the_engine_of_every_check_that_did_not_pass():
+def test_what_did_not_pass_names_the_instance_and_the_engine_of_every_check():
     page = _page()
-    attention = page[page.index("Needs attention"):page.index("Instance detail")]
+    attention = page[page.index('<details class="fold attn">'):]
+    attention = attention[:attention.index("</details>")]
     assert "MS-1" in attention and "PG-1" in attention
     assert "SQL Server" in attention and "PostgreSQL" in attention
     assert "ORA-1" not in attention and "MS-2" not in attention
     assert attention.index("MS-1") < attention.index("PG-1"), "a failure sorts above a gap in data"
 
 
-def test_with_nothing_failing_needs_attention_says_so():
+def test_with_nothing_failing_the_not_passing_table_says_so():
     page = _page([_result("MS-2/sqlserver/HR")])
     assert "Nothing - every check passed." in page
 
 
-def test_instance_detail_is_grouped_by_engine_and_opens_only_what_needs_reading():
+def test_every_instance_block_is_closed_until_it_is_asked_for():
+    """"Open when anything did not pass" opened all 54 blocks of an estate where each had one
+    finding (2026-12-21): a rule that opens everything hides nothing."""
     page = _page()
-    detail = page[page.index("Instance detail"):page.index("Recent runs")]
-    assert detail.index("SQL Server") < detail.index('id="inst-ms-1"') < detail.index("Oracle")
-    assert 'id="inst-ms-1" open' in detail
-    assert 'id="inst-ms-2" open' not in detail
-    assert 'id="inst-pg-1" open' in detail, "no data is not a pass"
+    assert 'id="inst-ms-1"' in page and 'id="inst-pg-1"' in page
+    assert re.search(r'<details class="inst"[^>]*\sopen', page) is None
 
 
 def test_every_instance_link_points_at_its_detail_block():

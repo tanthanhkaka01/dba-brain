@@ -214,3 +214,39 @@ def test_a_request_naming_files_and_folder_both_or_neither_is_told_what_each_is(
         file_transfer.pack_files({"archive_path": str(tmp_path / "a.tar"), **given})
     text = str(refused.value)
     assert said in text and "whole paths" in text and "include" in text
+
+
+def _packed_with(monkeypatch, **request) -> str:
+    """The one line ``pack_files`` hands the host's shell to build the archive."""
+    from types import SimpleNamespace
+
+    lines: list[str] = []
+    target = SimpleNamespace(host="h", server_id="H", describe=lambda: "h", access={"platform": "linux"})
+    sizes = iter([None, 9])
+    monkeypatch.setattr(file_transfer, "_open", lambda _request, **_k: (target, _FakeSsh({})))
+    monkeypatch.setattr(file_transfer, "_shell_of", lambda _target: "bash")
+    monkeypatch.setattr(file_transfer, "_remote_size", lambda _s, _path: next(sizes))
+    monkeypatch.setattr(file_transfer, "_run_checked", lambda _s, command, **_k: lines.append(command) or "0" * 64)
+    file_transfer.pack_files({"server_id": "H", "folder": "/b/my set", "archive_path": "/b/out.a", **request})
+    return lines[0]
+
+
+@pytest.mark.parametrize("fmt", ["zip", "tar", "tar.gz"])
+@pytest.mark.parametrize("include", ["x; touch /tmp/p", "$(id)", "`id`", "a b.bak", "x' ; id ; '", "*.bak", "-T", "a\nid"])
+def test_the_glob_reaches_find_as_one_word_and_never_the_shell(monkeypatch, fmt, include):
+    """The zip branch put ``include`` into the line as it came: `x; <command>` ran the command as the host's login, at
+    a level that may not run one (ORD 572, N-02). Read as the shell reads it - words, and operators of their own."""
+    import shlex
+
+    line = _packed_with(monkeypatch, format=fmt, include=include)
+    reader = shlex.shlex(line, posix=True, punctuation_chars=True)
+    reader.whitespace_split = True
+    words = list(reader)
+
+    assert words[words.index("-name") + 1] == include
+    assert [word for word in words if set(word) <= set("();<>|&")] == ["&&", "|"], "the line's own two operators"
+    assert words[words.index("|") + 1] == ("zip" if fmt == "zip" else "tar")
+
+
+def test_a_folder_with_no_glob_is_packed_whole(monkeypatch):
+    assert _packed_with(monkeypatch, format="zip") == "cd '/b/my set' && zip -q -0 -r /b/out.a ."

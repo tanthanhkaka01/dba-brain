@@ -39,36 +39,41 @@ reads, and then prints the next steps. It **never overwrites** a file you edit â
 you edit immediately afterwards, so a second `init` cannot destroy your work (`AGENTS.md`, below, is
 the one it replaces).
 
-**The first thing to do: get this node a dbabrain key** (1.0.0) - free, an email sign-in on
-dbabrain.dev - **and register the node** (2.3). The key links the node to dbabrain.dev (`dbabrain mcp connect`);
-the node's admin then runs `dbabrain mcp register`, which gives the node its **registration certificate** - and
-reports, backup / restore, SRE, the MCP tools that change something and the AI assistant run on that certificate,
-not on the key (a node without one runs none of them, whatever key it holds). It lives 14 days at most: **register
-again before it ends** (the admin is warned on Telegram a few days before). A local `dbabrain mcp serve` starts
-without it: its read-only tools answer, a destructive one says how to register. Metrics, instant alerts, SLA and
-SQL tasks run without either. The assistant then answers **through dbabrain.dev**
-- no Anthropic key of yours, $1 of AI a month free (Claude Haiku 5.5) - and walks you through
-everything below: the passphrase, the clock, the first database, Telegram, backups. It only reads,
-and proposes each command for you to run. With the passphrase set (`DBABRAIN_SECRET_KEY`):
+**Register this node with dbabrain.dev** - free, with your own email. You can do it first or after the databases are in:
+collecting metrics, SQL tasks, SLA checks and the web console run without it. **Reports, the metric alerts, backup /
+restore, the SRE commands, the MCP tools that change something and the AI assistant do not**: they run on the
+registration certificate.
 
 ```bash
 export DBABRAIN_SECRET_KEY='<passphrase>'          # yours to choose and keep; PowerShell: $env:DBABRAIN_SECRET_KEY = '...'
 dbabrain key-request '{"server": "https://mcp.dbabrain.dev"}'   # dbabrain.dev's address, stated - no default;
                                                    # open the link it prints, sign in with your email, approve
-dbabrain mcp connect                               # link the node with that key (stop it once linked, or schedule it)
+                                                   # Telegram on, with a chat for the `critical` level (below): every
+                                                   # registration is said there, and is refused without one
+dbabrain mcp connect                               # links the node with that key, then ends
 dbabrain mcp register @admin.json                  # the node and its admin (the linked email): the certificate
+dbabrain ai-key                                    # optional: the assistant, on your own Anthropic key
 dbabrain telegram ai-ask "What do I set up next?"
 dbabrain db --config config.json timezone --set <Area/City>   # the clock, before anything is scheduled - init writes UTC
 ```
 
-`key-request` stores the key (14 days; `dbabrain key-renew` for the next) in
-`data/encrypted_secret_text.json`; `dbabrain key-status` says how long it has left. **dbabrain.dev collects none of your data**: the key only authenticates
-the node and relays its assistant's AI turns; no question, answer or database content is kept. **One key per
-email:** asking again on a second node replaces the first node's key at once (its reports and backups
-stop at its next daily check) - copy `DBABRAIN_KEY` to the other node with `secret-set` instead. `init` prints the
-same lines first. **With your own Anthropic key instead** - another model, another budget - run
-`dbabrain ai-key` (paste the key; it is not shown): it stores it and sets `provider: anthropic` in
-`data/ai_assist.json`. The node's registration certificate is still needed.
+- **Register again every 14 days**: nothing renews the certificate by itself (Telegram says so a few days before). The node
+  must also have reached dbabrain.dev within the last 6 hours.
+- **An AI app** (claude.ai, Claude Code, any MCP app) reaches this node at `https://mcp.dbabrain.dev/mcp`, signed in with
+  the same email, while `dbabrain mcp connect` runs here: [the MCP server](./16_mcp_app.md#the-remote-connector---httpsmcpdbabraindevmcp).
+  On this machine the app can start `dbabrain mcp serve` instead.
+- **The assistant** walks you through everything below. `dbabrain ai-key` takes your own Anthropic key (pasted, not shown).
+  It only reads and proposes each command for you to run. Set
+  `local_user_id` in `data/mcp_tools.json` to the admin you registered: local MCP calls and the assistant's reads run as
+  that user, and `null`, as shipped, refuses them. (The assistant through dbabrain.dev, with no key of yours, is offered
+  only to the accounts dbabrain.dev names.)
+
+`key-request` stores the key (14 days; `dbabrain key-renew` for the next) in `data/encrypted_secret_text.json`;
+`dbabrain key-status` says how long it has left. **What dbabrain.dev keeps**: your email, the key and the registration by
+their SHA-256 - and, if an AI app uses the connector, each request that app sends, the SQL included; never an answer
+([security](./security.md)). **One key and one linked node per email**: asking again on a second install replaces the first
+one's key, and linking it ends the first one's link. `init` prints the same
+lines first.
 
 One of them is **`AGENTS.md`, written into the tool root rather than into any repository**: an
 agent that has just run `init` is standing in that directory, and a guide in a repository it never

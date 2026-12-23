@@ -18,7 +18,9 @@ verdict):
   this run.
 * **What it wrote** is each file under the entry's folders that the catalog does not hold, of a type its script
   writes (:func:`types_written`), modified inside that window, and settled (older than
-  ``backfill_settle_seconds``).
+  ``backfill_settle_seconds``). **One such file not settled yet holds the dead run back whole** - ``waiting``, nothing
+  recorded, the next run looks again (2.7.0.17): a dead run is read once, so recorded with a file left out it lost that
+  file for good.
 * **A folder shared with another entry** (an Oracle database and archivelog entry, SQL Server's full / diff /
   log): only a type both write can be the other's. Another entry's run in the window **still running** - nothing
   is adopted now, the next run looks again; another **dead** run there - that type's files are given to neither,
@@ -178,7 +180,7 @@ def adopt_dead_runs(item: Any, *, entry_jobs: list[Any], sharing_jobs: list[Any]
                                      "folder then - looked at again on the next run")
             continue
         settled = now - timedelta(seconds=int(item.backfill_settle_seconds))
-        rows = []
+        rows, settling = [], []
         for folder in sorted({j.backup_dir for j in entry_jobs if j.backup_dir}):
             if folder not in listings:
                 listings[folder] = found_backup_files(item, engine=engine, folder=folder, host=host_block,
@@ -186,9 +188,21 @@ def adopt_dead_runs(item: Any, *, entry_jobs: list[Any], sharing_jobs: list[Any]
             for file_row, _relative in listings[folder]["rows"]:
                 written = _at(file_row.get("mtime_utc"))
                 if (file_row["file_type"] in types and written is not None and start <= written <= end
-                        and written <= settled and not file_row.get("_taken")):
-                    file_row["_taken"] = True
-                    rows.append(file_row)
+                        and not file_row.get("_taken")):
+                    (rows if written <= settled else settling).append(file_row)
+        if settling:
+            # A dead run is read once: recorded now with these left out, they were lost for good. RAC01's archivelog
+            # run 26064 (2026-12-17 03:47Z, ORD 531) died seconds after RMAN wrote two pieces; the next run began at
+            # 03:52, inside the entry's 600 s settle, recorded "nothing it wrote was found", and RMAN - counting them
+            # backed up - never took those logs again: a hole in the catalog for good (2.7.0.17).
+            answer["waiting"].append(
+                f"job run {row['log_id']}: {len(settling)} file(s) of its window written less than "
+                f"backfill_settle_seconds ({int(item.backfill_settle_seconds)} s) ago - "
+                f"{', '.join(sorted(str(f.get('file_name') or f.get('file_path')) for f in settling)[:6])} - "
+                "looked at again on the next run")
+            continue
+        for file_row in rows:
+            file_row["_taken"] = True
         answer["adopted"].append(_record(item, job, row, rows, catalog=catalog, engine=engine, host=host_block,
                                          data_dir=data_dir, secrets=logins, run_sql=run_sql, read_file=read_file,
                                          listed=[entry for f in listings.values() for entry in f["listed"]]))

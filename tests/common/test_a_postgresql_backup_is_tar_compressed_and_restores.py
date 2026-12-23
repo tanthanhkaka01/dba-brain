@@ -274,6 +274,62 @@ def test_a_tar_full_that_cannot_be_unpacked_whole_stops_by_name(tmp_path, damage
     assert words in done.stderr
 
 
+def _fake_combine(tmp_path: Path, *, links: bool = True, fails: bool = False) -> tuple[Path, Path]:
+    """A pg_combinebackup that records what it was given and makes the output - of PostgreSQL 18 (``links``) or 17."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake, seen = bin_dir / "pg_combinebackup", tmp_path / "seen.txt"
+    fake.write_text('#!/bin/sh\nif [ "$1" = --help ]; then echo "  -o, --output"; '
+                    + ('echo "  -k, --link  link files instead of copying"; ' if links else "") + 'exit 0; fi\n'
+                    'out=""\nfor a in "$@"; do printf "%s\\n" "$a" >> "' + _posix(seen) + '"; done\n'
+                    + ('echo "could not write file" >&2; exit 1\n' if fails else "")
+                    + 'while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done\n'
+                    'mkdir -p "$out" && echo 18 > "$out/PG_VERSION"\n', encoding="utf-8", newline="\n")
+    fake.chmod(0o755)
+    return bin_dir, seen
+
+
+@needs_sh
+@pytest.mark.parametrize("links, how", [(True, ["--link"]), (False, [])])
+def test_a_chain_unpacked_here_is_combined_by_link_where_the_program_can(tmp_path, links, how):
+    """A chain of four, 139 GB unpacked, was copied once more into its 90 GB cluster and filled the disk
+    (2026-12-23, run 26467, ORD 531)."""
+    chain = [_tar_backup(tmp_path / "base" / name, tag=name) for name in ("1_FULL", "2_INCR", "3_INCR")]
+    bin_dir, seen = _fake_combine(tmp_path, links=links)
+    staging = tmp_path / "staging"
+
+    done = _sh(step._combine_command([_posix(item) for item in chain], _posix(staging), _posix(bin_dir)))
+
+    assert done.returncode == 0, done.stderr
+    assert seen.read_text().split()[:len(how) + 1] == [*how, "-o"]
+    assert (staging / "PG_VERSION").exists() and not Path(str(staging) + "_unpacked").exists()
+
+
+@needs_sh
+def test_a_build_that_fails_leaves_none_of_the_folders_it_was_making(tmp_path):
+    chain = [_tar_backup(tmp_path / "base" / name, tag=name) for name in ("1_FULL", "2_INCR")]
+    bin_dir, _seen = _fake_combine(tmp_path, fails=True)
+    staging = tmp_path / "staging"
+
+    done = _sh(step._combine_command([_posix(item) for item in chain], _posix(staging), _posix(bin_dir)))
+
+    assert done.returncode == 1 and "could not write file" in done.stderr
+    assert not staging.exists() and not Path(str(staging) + "_unpacked").exists()
+    assert all((item / "base.tar.gz").exists() for item in chain), "the staged backups stay for the next run"
+
+
+@needs_sh
+def test_a_step_that_fails_after_the_build_leaves_no_cluster_in_the_staging(tmp_path):
+    """The WAL copied and the recovery written are in the same command: a disk that fills there fails it too."""
+    full = _tar_backup(tmp_path / "base" / "1_FULL", tag="full")
+    staging = tmp_path / "staging"
+
+    done = _sh(step._full_command(_posix(full), _posix(staging)) + " && sh -c 'exit 9'")
+
+    assert done.returncode == 9
+    assert not staging.exists()
+
+
 @needs_sh
 def test_a_chain_of_tar_and_plain_members_is_unpacked_with_its_manifests_then_combined(tmp_path):
     full = _tar_backup(tmp_path / "base" / "20261103T010000Z_FULL", tag="full")
@@ -282,15 +338,7 @@ def test_a_chain_of_tar_and_plain_members_is_unpacked_with_its_manifests_then_co
     plain.mkdir(parents=True)
     (plain / "PG_VERSION").write_text("18\n")
     (plain / "backup_manifest").write_text("{}")
-    # A pg_combinebackup that records what it was given and makes the output.
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    fake = bin_dir / "pg_combinebackup"
-    seen = tmp_path / "seen.txt"
-    fake.write_text('#!/bin/sh\nout=""\nfor a in "$@"; do printf "%s\\n" "$a" >> "' + _posix(seen) + '"; done\n'
-                    'while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done\n'
-                    'mkdir -p "$out" && echo 18 > "$out/PG_VERSION"\n', encoding="utf-8", newline="\n")
-    fake.chmod(0o755)
+    bin_dir, seen = _fake_combine(tmp_path)
     staging = tmp_path / "staging"
 
     done = _sh(step._combine_command([_posix(full), _posix(incr), _posix(plain)], _posix(staging), _posix(bin_dir)))
@@ -298,6 +346,7 @@ def test_a_chain_of_tar_and_plain_members_is_unpacked_with_its_manifests_then_co
     assert done.returncode == 0, done.stderr
     args = seen.read_text().split()
     unpacked = _posix(staging) + "_unpacked"
+    # Never by link with a plain member: that member is the staged backup itself.
     assert args == ["-o", _posix(staging), f"{unpacked}/0", f"{unpacked}/1", _posix(plain)]
     assert (staging / "PG_VERSION").exists()
     assert not Path(str(staging) + "_unpacked").exists(), "the work folder goes once combined"

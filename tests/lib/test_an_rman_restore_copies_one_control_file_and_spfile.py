@@ -19,11 +19,12 @@ import pytest
 
 from tests.conftest import sequenced
 
+from dbabrain.lib import chain_coordinates
 from dbabrain.lib.restore import position_chain as pc
 
 
 def _row(name, file_type, run, ended, **chain):
-    row = {"file_name": name, "file_type": file_type, "backup_run_id": run, "verdict": "ok",
+    row = {**dict.fromkeys(chain_coordinates.COLUMNS), "file_name": name, "file_type": file_type, "backup_run_id": run, "verdict": "ok",
            "offload_state": "verified", "state": "present", "backup_started_at": "", "backup_ended_at": ended}
     row.update({column: str(value) for column, value in chain.items()})
     return row

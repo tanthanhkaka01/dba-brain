@@ -25,7 +25,8 @@ const VERIFY_CLS = {passed:"ok", failed:"crit", not_run:""};
 const COPY_VERDICT_CLS = {match:"ok", copied:"ok", recopied:"warn", copying:"warn"};
 /* What happened to the file in the restore that used it last (0.39.0): restore done, restore fail
    with its reason - where the file stood in that run - skipped, running. Never the run's bare phase. */
-const OUTCOME_CLS = {done:"ok", fail:"crit", skipped:"", running:"warn"};
+/* copied (2.7.0.12): the restore copied it and never applied it - said as what it is, never as a restore. */
+const OUTCOME_CLS = {done:"ok", fail:"crit", skipped:"", running:"warn", copied:""};
 function outcomeLabel(m){
   const o = m.outcome || {state:"", label: m.result || ""};
   return `<span class="sev ${OUTCOME_CLS[o.state] ?? "warn"}">${esc(o.label)}</span>`;
@@ -36,7 +37,11 @@ const outcomeReason = (m, cut) => {
   const shown = cut && why.length > cut ? why.slice(0, cut - 1) + "…" : why;
   return `<div class="detail" title="${esc(why)}">${esc(shown)}</div>`;
 };
-const restoreTally = f => `used ${esc(f.usedCount)}× · restore done ${esc(f.restoreDone ?? 0)} · fail ${esc(f.restoreFail ?? 0)}`;
+/* copied: every restore or copy that copied it; done / fail: the restores that APPLIED it, by how they ended (2.7.0.12). */
+const restoreTally = f => `copied ${esc(f.usedCount)}× · restore done ${esc(f.restoreDone ?? 0)} · fail ${esc(f.restoreFail ?? 0)}`;
+/* No mark: never applied by a restore - never copied either, or copied and not restored (2.7.0.12). */
+const unmarked = f => f.usedCount ? `<span class="sev">copied, not restored</span><div class="detail">${restoreTally(f)}</div>`
+  : `<span class="sev">never used</span>`;
 const KIND_LABEL = {backup:"backup", restored_here:"restored here", restore_out:"copied out"};
 function virusCell(v){
   if (!v) return `<span class="sev">not scanned</span>`;
@@ -47,7 +52,7 @@ function virusCell(v){
 }
 /* Used for a restore: the file's mark, then the last copy's proof, then the tally. */
 function restoreUseCell(f){
-  if (!f.mark) return `<span class="sev">never used</span>`;
+  if (!f.mark) return unmarked(f);
   const m = f.mark, r = f.lastRestore;
   const copy = `<span class="sev ${COPY_VERDICT_CLS[m.verdict] || "crit"}">${esc(m.verdict || "")}</span>`;
   const proof = r ? `<div class="detail">target ${shaCell(r.sha256TargetAfter)} · ${
@@ -120,7 +125,7 @@ function bfOnServerCell(f){
 
 /* Used for restore, in the row: its result and when; the proof opens with the row. */
 function bfRestoreUseShort(f){
-  if (!f.mark) return `<span class="sev">never used</span>`;
+  if (!f.mark) return unmarked(f);
   const m = f.mark;
   // The target on a line of its own, broken only at its hyphens (0.41.0, 1.394): beside the time it
   // wrapped a character at a time and each row stood ~150 px high; unbroken, it pushed the table off
@@ -354,7 +359,7 @@ function backupFilesBlock(b, opts = {}){
   const summary = [`${b.shown} file(s)`, b.notOk ? `${b.notOk} not ok` : "",
     b.changed ? `${b.changed} changed` : "", b.missing ? `${b.missing} missing` : "",
     b.damaged ? `${b.damaged} damaged` : "", b.unsigned ? `${b.unsigned} not signed` : "",
-    b.infected ? `${b.infected} infected` : "", `${b.used} used for a restore`,
+    b.infected ? `${b.infected} infected` : "", `${b.used} copied for a restore`,
     `${b.restoredOk} with a restore done`, b.notProven ? `${b.notProven} copy not proven` : ""]
     .filter(Boolean).join(" · ");
   const typeOpts = (b.types || []).map(t=>`<option>${esc(t)}</option>`).join("");
@@ -398,7 +403,7 @@ function backupFilesBlock(b, opts = {}){
         <option value="">All</option>${typeOpts}</select></label>
       <label class="ffilter">Used for a restore <select class="ffsel" data-key="use">
         <option value="">All</option><option value="any">Used</option>
-        <option value="ok">Restore done</option><option value="used">Used, no restore done</option>
+        <option value="ok">Restore done</option><option value="used">Copied, no restore done</option>
         <option value="never">Never used</option></select></label>
       <label class="ffilter">Repository <select class="ffsel" data-key="repo">
         <option value="">All</option><option value="verified">On the repository</option>

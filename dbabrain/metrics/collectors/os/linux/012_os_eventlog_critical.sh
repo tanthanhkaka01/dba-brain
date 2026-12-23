@@ -11,6 +11,11 @@
 # - signal:hardware    machine checks, EDAC and "Hardware Error" lines;
 # - signal:hung_task   tasks blocked for more than 120 s - a storage or kernel hang the database
 #                      shows as frozen sessions.
+# - signal:app_crash   a program that ended on a fault: the kernel's segfault / trap lines (written at info,
+#                      which the read of its warnings above leaves out), systemd-coredump's "dumped core", and systemd's
+#                      "Main process exited" on SEGV, ABRT, BUS, ILL, FPE or SYS. One crash is written by up to all
+#                      three: the kernel's and the core dump's are one by process id, a unit's line has no id of
+#                      its process, so the value is the larger of the two counts, never their sum.
 # A damaged medium does not heal (2.5.0.2; ACME-192-0-2-53, 2026-12-18: 492 "has a bad block" events
 # in a day on a Windows host, SQL Server's read of a backup failing with OS error 23, and every hourly
 # run OK because the storm was more than an hour old). A LASTING signal - a medium error the disk could
@@ -181,6 +186,28 @@ signal hardware 'Hardware Error|Machine check|mce: |EDAC .*(CE|UE|error)' \
   "A memory, CPU or bus error reported by the hardware: tell whoever owns the host."
 signal hung_task 'blocked for more than [0-9]+ seconds' \
   "Tasks stuck in the kernel, mostly on I/O: the database shows them as frozen sessions."
+
+crash_lines=$(journalctl _TRANSPORT=kernel + SYSLOG_IDENTIFIER=systemd-coredump + _PID=1 --since "-${signal_window}s" --no-pager -o cat 2>/dev/null |
+  grep -E -- '\[[0-9]+\]:? (segfault at|general protection|trap )|^Process [0-9]+ \(.*dumped core|: Main process exited, code=(dumped|killed), status=[0-9]+/(ILL|TRAP|ABRT|BUS|FPE|SEGV|SYS)' |
+  tail -n "$max_events")
+crash_programs=$(printf '%s\n' "$crash_lines" | sed -nE \
+  -e 's/^(traps: )?(.+)\[([0-9]+)\]:? (segfault at|general protection|trap ).*/\3 \2/p' \
+  -e 's/^Process ([0-9]+) \((.+)\) of user .*dumped core.*/\1 \2/p' | sort -u -k1,1 | cut -d' ' -f2-)
+crash_units=$(printf '%s\n' "$crash_lines" | sed -nE 's/^(.+): Main process exited, code=.*status=[0-9]+\/([A-Z]+).*/\1 \2/p')
+# "mysqld x3; postgres x1", the five most frequent. No comma in it: a metric message is key=value pairs.
+crash_top() { printf '%s\n' "$1" | grep . | sort | uniq -c | sort -nr | head -n 5 | sed -E 's/^ *([0-9]+) (.*)$/\2 x\1/' | tr ',' ';' | awk '{ printf "%s%s", (n++ ? "; " : ""), $0 }'; }
+crash_count=$(printf '%s' "$crash_programs" | grep -c . || true)
+unit_count=$(printf '%s' "$crash_units" | grep -c . || true)
+[ "$unit_count" -gt "$crash_count" ] && crash_count=$unit_count
+if [ "$crash_count" -gt 0 ]; then
+  status=WARNING
+  [ "$crash_count" -ge "$signal_critical" ] && status=CRITICAL
+  crashed=$(crash_top "$crash_programs")
+  units=$(crash_top "$crash_units")
+  row signal:app_crash "$crash_count" "$status" "$crash_count crash(es) in the last ${signal_window}s, critical_from=$signal_critical, crashed=${crashed:-not named}, units=${units:-none}. Next: a program ended on a fault - when it keeps crashing read what changed on the host just before the first one (an update; a driver; a new build); coredumpctl list names each one."
+else
+  row signal:app_crash 0 OK "No app_crash signal in the journal over the last ${signal_window}s."
+fi
 
 lines=$(journalctl -p 3 --since "-${hours}h" -n "$max_events" --no-pager -o short-iso 2>/dev/null)
 count=$(printf '%s' "$lines" | grep -c . || true)

@@ -38,6 +38,8 @@ types, so text there; PostgreSQL must store a proper type, with a clear limit, f
 from __future__ import annotations
 
 from dbabrain.lib import errors
+import contextlib
+import contextvars
 import re
 import sqlite3
 from collections.abc import Mapping
@@ -525,11 +527,19 @@ class PostgresConnection:
     ``with`` block (there is not one ``.close()`` call in any of the four store classes; SQLite let
     garbage collection handle it), and PostgreSQL has a bounded ``max_connections``, so leaving them
     open would exhaust the server after a few hundred store calls.
+
+    Inside :func:`one_connection` a connection that only read is handed to the next call instead of closed.
     """
 
     def __init__(self, connection: Any, *, search_path: str = "") -> None:
         self.raw = connection
         self._closed = False
+        #: Where :func:`one_connection` keeps it between two calls; ``None`` outside such a stretch.
+        self._kept_in: dict[str, list["PostgresConnection"]] | None = None
+        self._kept_as = ""
+        #: Only SELECTs were sent. Anything else may leave something on the session - an inserted id that
+        #: ``lastval()`` would answer again, a lock, a temporary table, a setting - and is closed with it.
+        self._only_read = True
         register = getattr(connection, "register_in_adapter", None)
         if register is not None:
             for oid, reader in _POSTGRES_READS.items():
@@ -554,6 +564,7 @@ class PostgresConnection:
         if exc_type is None:
             self.commit()
         else:
+            self._only_read = False   # an error is never handed on: the next call opens its own
             self.rollback()
         self.close()
         return False
@@ -567,14 +578,27 @@ class PostgresConnection:
             # conn.execute("PRAGMA ...") inline and occasionally reads from the result.
             cursor._cursor.execute("SELECT 1 WHERE false")
             return cursor
+        if translated.lstrip()[:6].upper() != "SELECT":
+            self._only_read = False
         # pg8000 does len() on the parameter tuple, so an empty tuple is required where sqlite3
         # would also accept None.
         cursor._cursor.execute(translated, flags_as_booleans(translated, tuple(parameters)) if parameters else ())
         cursor._inserted = translated.lstrip()[:6].upper() == "INSERT"
         return cursor
 
+    def execute_one(self, sql: str) -> PostgresCursor:
+        """``sql`` as it is written, refused by the server when it is more than one statement - for a text a person or a
+        model wrote (``db.read_only_query``)."""
+        from dbabrain.lib.pg_one_statement import execute_one_statement
+
+        self._only_read = False
+        cursor = PostgresCursor(self.raw.cursor(), self)
+        execute_one_statement(cursor._cursor, sql)
+        return cursor
+
     def executemany(self, sql: str, seq_of_parameters: Sequence[Sequence[Any]]) -> PostgresCursor:
         translated = translate_statement(sql)
+        self._only_read = False
         cursor = PostgresCursor(self.raw.cursor(), self)
         if translated is not None:
             cursor._cursor.executemany(translated, [flags_as_booleans(translated, tuple(item))
@@ -587,6 +611,7 @@ class PostgresConnection:
         Statements are translated individually and PRAGMAs drop out, so the schema scripts the
         store already ships work unchanged.
         """
+        self._only_read = False
         cursor = self.raw.cursor()
         try:
             # The schema's CHECK constraints call json_valid(), so the compatibility functions have
@@ -604,6 +629,7 @@ class PostgresConnection:
         self.raw.commit()
 
     def cursor(self) -> PostgresCursor:
+        self._only_read = False   # what a bare cursor sends is not seen here
         return PostgresCursor(self.raw.cursor(), self)
 
     # -- transaction ------------------------------------------------------ #
@@ -616,9 +642,19 @@ class PostgresConnection:
             self.raw.rollback()
 
     def close(self) -> None:
-        if not self._closed:
-            self._closed = True
-            self.raw.close()
+        if self._closed:
+            return
+        self._closed = True
+        # Kept only while the stretch it was opened in is still open here: a dict nobody empties would hold it for ever.
+        if self._kept_in is not None and _KEPT.get() is self._kept_in and self._only_read:
+            try:
+                self.raw.rollback()   # a caller that closed without committing leaves no transaction open
+            except Exception:  # noqa: BLE001 - a connection that cannot answer is closed, as it always was
+                pass
+            else:
+                self._kept_in.setdefault(self._kept_as, []).append(self)
+                return
+        self.raw.close()
 
     # -- sqlite3 compatibility shims -------------------------------------- #
     @property
@@ -633,6 +669,40 @@ class PostgresConnection:
     @row_factory.setter
     def row_factory(self, value: Any) -> None:
         return None
+
+
+#: The idle connections of the stretch :func:`one_connection` has open, by store; ``None`` outside one.
+_KEPT: contextvars.ContextVar[dict[str, list[PostgresConnection]] | None] = contextvars.ContextVar(
+    "dbabrain_store_connection", default=None)
+
+
+@contextlib.contextmanager
+def one_connection() -> Iterator[None]:
+    """The store calls made inside, one after another, read over one connection - PostgreSQL only.
+
+    A store call opens a connection and closes it, and for PostgreSQL each one is a new server process and a
+    login. One pass of the backup workflow with nothing to do made 166 of them, and a pass starts as soon as an
+    earlier one ends: on 2026-12-23 the store took 59 new connections a second on a host with no CPU to spare.
+
+    For a **short** stretch of reads - a scan that asks the same few questions for every entry - and never around
+    the work it finds: a copy or a restore takes hours, and an idle connection would be held as long. Each call is
+    still its own transaction. A connection that sent anything but SELECT, or met an error, is closed as ever; a
+    call made while another is open gets its own, kept too - so there are as many as the calls are nested, two in the
+    offload's scan; another thread is not in the stretch."""
+    if _KEPT.get() is not None:   # inside another stretch: its connection is this one's
+        yield
+        return
+    kept: dict[str, list[PostgresConnection]] = {}
+    token = _KEPT.set(kept)
+    try:
+        yield
+    finally:
+        _KEPT.reset(token)
+        for connection in [one for idle in kept.values() for one in idle]:
+            try:
+                connection.raw.close()
+            except Exception:  # noqa: BLE001 - it was only read over, and it is not used again
+                pass
 
 
 # --------------------------------------------------------------------------- #
@@ -731,6 +801,7 @@ def acquire_schema_lock(conn: Any) -> None:
     failure alike, with no unlock path to forget.
     """
     if isinstance(conn, PostgresConnection):
+        conn._only_read = False   # the lock ends with the session, so the session ends with its block
         conn.execute("SELECT pg_advisory_lock(?)", (_SCHEMA_LOCK_KEY,))
         if postgres_store_is_untyped(conn):
             raise StoreBackendError(UNTYPED_STORE)
@@ -763,6 +834,11 @@ def remote_schema_is_current(target: "StoreTarget", owner: str, version: int) ->
     becomes one indexed SELECT instead of ~55 DDL statements - which matters because the daemon's
     processes are new every time and cannot use the in-process memo.
 
+    **A newer store is current** (2.7.0.58). Every step this DDL takes is additive, so a store another
+    process brought further holds all this code asks of it. Asked for equality, a worker one version
+    behind rebuilt the schema at the start of each of its processes - hundreds an hour, each re-basing
+    every identity sequence - from the moment a newer tree opened the store (2026-12-22, 85 minutes).
+
     Any failure here (no ``schema_meta`` yet on a fresh store, no database at all) answers "not
     current", which sends the caller down the full DDL path. A private connection is used so a failed
     probe cannot leave an aborted transaction behind for the DDL to trip over.
@@ -776,7 +852,7 @@ def remote_schema_is_current(target: "StoreTarget", owner: str, version: int) ->
             "SELECT schema_version FROM schema_meta WHERE schema_name = ?", (owner,)
         ).fetchone()
         # An untyped store is never current (1.504): the DDL path is where it is refused, by name.
-        return row is not None and int(row[0]) == int(version) and not postgres_store_is_untyped(conn)
+        return row is not None and int(row[0]) >= int(version) and not postgres_store_is_untyped(conn)
     except Exception:  # noqa: BLE001 - missing table/database: not current.
         return False
     finally:
@@ -839,6 +915,12 @@ def resync_identity_sequences(conn: Any) -> None:
     Sweeping the whole schema rather than the rebuilt tables specifically keeps this correct for any
     future path that inserts explicit ids. It is idempotent and cheap, and runs only when
     ``initialize()`` actually does work.
+
+    **Forwards only** (2.7.0.58). ``MAX(id)`` sees committed rows alone: beside a process that is
+    inserting, it is lower than the ids already handed out, and a sequence set back to it hands them out
+    again - *duplicate key value violates unique constraint "backup_files_pkey"*, a backup the catalog
+    was not written for (2026-12-22). A schema step runs beside a node that works, so a sequence is moved
+    only when it is behind the rows.
     """
     if not isinstance(conn, PostgresConnection):
         return
@@ -850,11 +932,11 @@ def resync_identity_sequences(conn: Any) -> None:
         table = str(row["table_name"])
         column = str(row["column_name"])
         conn.execute(
-            "SELECT setval("
-            "  pg_get_serial_sequence(?, ?),"
-            f"  COALESCE((SELECT MAX({quote_identifier(column)}) FROM {quote_identifier(table)}), 1),"
-            f"  (SELECT MAX({quote_identifier(column)}) IS NOT NULL FROM {quote_identifier(table)})"
-            ")",
+            "SELECT setval(CAST(behind.sequence_name AS regclass), behind.newest, true) FROM ("
+            "  SELECT pg_get_serial_sequence(?, ?) AS sequence_name,"
+            f"  (SELECT MAX({quote_identifier(column)}) FROM {quote_identifier(table)}) AS newest"
+            ") AS behind "
+            "WHERE behind.newest > COALESCE(pg_sequence_last_value(CAST(behind.sequence_name AS regclass)), 0)",
             (table, column),
         )
 
@@ -961,7 +1043,18 @@ class StoreTarget:
         return Path(self.store.sqlite.path)
 
     def connect(self) -> sqlite3.Connection | PostgresConnection:
-        return open_connection(self.store, key=self.key, password=self.password)
+        """A connection to the store: a new one, or inside :func:`one_connection` the one kept from the last call."""
+        kept = None if self.is_sqlite else _KEPT.get()
+        if kept is None:
+            return open_connection(self.store, key=self.key, password=self.password)
+        name = repr(self.store.postgresql)
+        idle = kept.get(name)
+        connection = idle.pop() if idle else None
+        if connection is None:
+            connection = open_connection(self.store, key=self.key, password=self.password)
+            connection._kept_in, connection._kept_as = kept, name
+        connection._closed = False
+        return connection
 
     def prepare(self) -> None:
         """Filesystem preparation before schema creation.

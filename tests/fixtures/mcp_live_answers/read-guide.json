@@ -1,0 +1,23 @@
+{
+ "operation": "read-guide",
+ "samples": [
+  {
+   "called_on": "2026-12-21",
+   "call": {
+    "tool": "read-guide",
+    "request": {}
+   },
+   "answer": {
+    "success": true,
+    "operation": "guide",
+    "message": "the operating guide for this build",
+    "error": null,
+    "error_kind": null,
+    "data": {
+     "guide": "# Running this toolkit for the first time\n\n**For AI agents (Codex, Claude, ...) and for people.** ..."
+    },
+    "metrics": {}
+   }
+  }
+ ]
+}

@@ -31,6 +31,7 @@ import base64
 import hashlib
 import json
 import os
+import shutil
 import time
 from pathlib import Path
 
@@ -110,6 +111,8 @@ class _Node:
         self.held = {"node_token": TOKEN, "account": OWNER, "server_record": server_record}
         self.node_id = NODE_ID  # the shared store's one-row node_id (db.mcp_requests.node_id), here a field
         self.data_dir, self.secrets_error = tmp_path, None
+        # The settings as shipped: they state no service of their own (service_skid null).
+        shutil.copy(Path(relay.__file__).resolve().parent / "catalogue" / "mcp_tools.json", tmp_path)
         self._secrets = self._redactor = None
         self.identity, self.recipient = vault_file.new_identity()
         self.keyring: dict[str, str] = {}

@@ -36,6 +36,8 @@ def _b64(data: bytes) -> str:
 
 
 NODE_ID = "11111111-1111-4111-8111-111111111111"
+#: The address this node is linked at - every pass names the one it came through (ORD 577).
+SERVER = "https://relay.example"
 #: dbabrain.dev's DBB_REQUESTS.request_id the frame was made for (oracle/0005) - every pass names one.
 RELAY_REQUEST = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f"
 
@@ -53,11 +55,17 @@ class _Worker:
               header_user=None, iat=NOW, prefix="dbbf1", **override) -> dict:
         payload = {"v": 1, "id": fid, "user": user, "account": user, "node": fp.sha256_hex(token),
                    "body": fp.sha256_hex(body), "iat": iat, "exp": iat + 120, "skid": self.skid, "node_id": NODE_ID,
-                   "request_id": RELAY_REQUEST, **override}
+                   "request_id": RELAY_REQUEST, "server": SERVER, **override}
         payload = {key: value for key, value in payload.items() if value is not None}
         head = f"{prefix}.{_b64(json.dumps(payload).encode())}"
         return {"id": fid, "headers": {"x-dbabrain-user": header_user if header_user is not None else user},
                 "body": body, "pass": f"{head}.{_b64(self.private.sign(head.encode()))}"}
+
+    def record(self, *, token="token-1", server=SERVER) -> str:
+        """The server record this dbabrain.dev answered the node's link with (``dbbu1``)."""
+        payload = {"v": 1, "skid": self.skid, "server": server, "node": fp.sha256_hex(token), "issued_at": NOW}
+        head = f"dbbu1.{_b64(json.dumps(payload).encode())}"
+        return f"{head}.{_b64(self.private.sign(head.encode()))}"
 
 
 @pytest.fixture
@@ -65,9 +73,10 @@ def worker() -> _Worker:
     return _Worker()
 
 
-def _check(worker, frame, *, token="token-1", account=USER1, now=NOW, seen=None, node_id=NODE_ID, slack=300):
+def _check(worker, frame, *, token="token-1", account=USER1, now=NOW, seen=None, node_id=NODE_ID, slack=300,
+           server=SERVER):
     return fp.check_pass(frame, node_token=token, account=account, now=now, seen=seen or fp.SeenIds(),
-                         public_keys=worker.keys, node_id=node_id, clock_slack_seconds=slack)
+                         public_keys=worker.keys, node_id=node_id, clock_slack_seconds=slack, server=server)
 
 
 def test_a_frame_signed_for_this_node_and_its_account_is_answered(worker):
@@ -260,7 +269,10 @@ def test_a_refused_frame_runs_no_tool_and_the_person_reads_why(worker, monkeypat
     from dbabrain.db.node_certificate import Held
 
     node = type("N", (), {"secrets": lambda self: {}, "data_dir": Path(tmp_path),
-                          "registration": lambda self: Held(node_id=NODE_ID, account=USER1)})()
+                          "registration": lambda self: Held(node_id=NODE_ID, account=USER1, node_token="token-1",
+                                                            server_record=worker.record())})()
+    monkeypatch.setattr(relay, "accepts", lambda _node, _account: True)
+    monkeypatch.setattr(relay, "frame_answered", lambda _node, _frame_id: False)
     now = int(time.time())
     call = '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"run-select","arguments":{}}}'
     socket = _Socket([json.dumps(worker.frame(fid="ok", iat=now)),

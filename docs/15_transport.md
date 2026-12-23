@@ -13,15 +13,9 @@ process. What is left is the part that cannot be pure: starting the process.
 
 ---
 
-## Why it exists (0.24.0, rules R07)
+## Why it exists
 
-Until 0.24.0 the two clients every app uses to reach another component - `lib/common_cli.py` (for
-`common.cli` and `db.cli`) and `lib/telegram_route.py` (for the Telegram app's routing) - started
-the process themselves. `lib` is the layer everything imports and it holds values and rules; a
-module there that starts processes is an operation hiding in it (R07). The operator's direction:
-*`lib` does not need to run a CLI - the app runs it, and imports `lib`.* And, on the same day:
-*a `dbabrain` CLI is not something to run casually - what components share goes into `lib` or
-`common`* (R41, R42). So `transport` starts exactly two things, the two CLIs every component is
+`lib` is the layer everything imports, and it holds values and rules: it starts no process (R07). So `transport` starts exactly two things, the two CLIs every component is
 meant to reach: `common.cli` (operations) and `db.cli` (the runtime store's commands).
 
 The places the launch could have gone, and why each was refused:
@@ -30,8 +24,8 @@ The places the launch could have gone, and why each was refused:
 | --- | --- |
 | `lib/process.py` | the same breach under another file name - `lib` would still start processes |
 | `common/command_runner.py` | every app would import `common` (R03), and `common` would start a process (R05) |
-| a copy in each app | the same function in six places (R11) - how six copies of one transport once drifted into three behaviours |
-| each call site calling `subprocess` itself | 24 call sites, each repeating the error handling a caller needs, and each one a chance to get the stdin/argv rule wrong |
+| a copy in each app | the same function in every app (R11), each free to drift |
+| each call site calling `subprocess` itself | every call site repeating the error handling a caller needs, and each one a chance to get the stdin/argv rule wrong |
 
 So the launch got a layer of its own, named for the one thing it does, with its own rules and
 guards. It is not an escape hatch: it starts `common.cli` and `db.cli` and nothing else, it imports
@@ -50,8 +44,8 @@ only `lib`, and nothing below it may import it.
 
 | Layer | May import | May not |
 | --- | --- | --- |
-| an app | `lib`, `transport`, `db` | `common` (R03), another app (R01) |
-| `db` | `lib`, `transport` | an app |
+| an app | `lib`, `transport`, `db`, `logging_ops` | `common` (R03), another app (R01) |
+| `db` | `lib` | `transport`, `common`, an app |
 | `transport` | `lib`, the standard library | `common`, `db`, any app (R39) |
 | `common` | `lib` | `transport`, `db`, any app (R04) |
 | `lib` | `lib` | anything else (R06), and it starts no process (R07) |
@@ -60,10 +54,10 @@ only `lib`, and nothing below it may import it.
 
 - **R38 - `common.cli` and `db.cli` are started only through `transport`.** No other code starts
   them - not an app, not `lib`, not `db`.
-- **R39 - `transport` imports only `lib`; `lib` and `common` never import `transport`.**
+- **R39 - `transport` imports only `lib`; no shared layer (`lib`, `common`, `db`, `logging_ops`) imports `transport`.**
 - **R40 - Inside `transport`, one function starts a process**: `transport/process.py::execute`. It
   is the only `subprocess` in the package, so there is one place to read to know how every
-  cross-component call behaves.
+  cross-component call behaves. A process that stays (below) is started by that same function.
 
 ## What is `transport`'s, and what is not
 
@@ -83,10 +77,81 @@ only `lib`, and nothing below it may import it.
 | Module | Holds |
 | --- | --- |
 | `transport/common_cli.pyi` | **generated** (`lib.request_types.render_transport_stub`): one overload per command, so `run("restore-full", ...)` is typed `RestoreStepAnswer` and a key read from it that the answer does not carry is a mypy error - the class of the 0.22.0 rename that left every script-driven restore RESTORING. Changes no behaviour; `tests/transport/test_answers_are_read_by_the_keys_they_carry.py` runs mypy over the package and fails on that error alone |
-| `lib/common_cli.py` | `CommandSpec` - the executable, the arguments, the stdin bytes, the deadline, whether stderr streams; `build_command()`; `read_answer()` and `CommonCliError` - the envelope read back. Pure. `read_answer` returns `(success, data, error)` as before, unpacked as three, with the answer's `error_kind` on `.kind`; `CommonCliError.kind` carries it into the app (`internal` when the command gave no answer at all) |
-| `transport/process.py` | `execute(spec)` -> `ProcessResult(returncode, stdout, stderr, error)`. The one `subprocess.run`. A process that could not start or ran past its deadline comes back with `error` set, never as an exception the caller has to know the type of |
-| `transport/common_cli.py` | `run()`, `run_allowing_failure()`, `spawn()` - the same names and behaviour the `lib` module had, so a caller changed one import line |
+| `lib/common_cli.py` | `CommandSpec` - the executable, the arguments, the stdin bytes, the deadline, whether stderr streams; `build_command()`; `read_answer()` and `CommonCliError` - the envelope read back. Pure. `read_answer` returns `(success, data, error)` as before, unpacked as three, with the answer's `error_kind` on `.kind`; `CommonCliError.kind` carries it into the app (`internal` when the command gave no answer at all). For a process that stays: `build_standing_command()` - the command line `<command> - --standing`, which carries no request |
+| `lib/standing_form.py` | What the two ends of a standing form spell the same way, and neither may import from the other (`common` never imports the client of its own CLI - `tests/tree/test_import_boundaries.py`): `FLAG` (`--standing`); `request_line()` - one request as one line of strict UTF-8; `state_line()` / `read_state()` - the line a standing process writes about itself, written and read. Pure |
+| `transport/process.py` | `execute(spec, *, stay=False)` -> `ProcessResult(returncode, stdout, stderr, error, process)`. The one `subprocess.Popen`. A one-shot is handed its request, waited for and read; a process that could not start or ran past its deadline comes back with `error` set, never as an exception the caller has to know the type of. `stay=True` returns the process running, in `process`, with nothing written to it and no deadline on it. `reap(process, seconds)` waits for one to end |
+| `transport/common_cli.py` | `run()`, `run_allowing_failure()`, `spawn()` - one request to one process of its own |
+| `transport/standing.py` | `keep(command, processes=, max_requests=, leave_seconds=)` -> `Standing`; `run()`, `run_allowing_failure()` - one request to one kept process; `kept(command)`; `NothingKept`. Processes that stay, below |
 | `lib/telegram_route.py` | `telegram_route()`, `telegram_groups()`, `chat_id_for_level()`, `clear_cache()` - routing read from the configuration in-process, cached for a minute. No process: nothing in it is `transport`'s any more |
+
+## Processes that stay
+
+A batch in a process of its own pays for an interpreter, the tool's imports and a driver, most of the time to run one
+statement. `transport.standing` keeps a few processes that take one request after another, for any command that has a
+standing form - today `metric-batch` alone (`common/cli_standing.py`, [13](./13_common.md)).
+
+```python
+with standing.keep("metric-batch", processes=16, max_requests=200,          # the owner: one collect pass,
+                   leave_seconds=5) as kept:                                 # with its node's three numbers
+    data = standing.run("metric-batch", request, timeout_seconds=132)        # any thread of that owner
+```
+
+**The owner keeps them over its three pipes and nothing else.** No socket, no file, no name another
+process could open: a kept process is a child of its owner, in its process group, and is reached by
+nobody else. `keep()` starts none. **The three numbers are the caller's - there is no default in this
+layer, and it holds no number of its own**: how many processes exist at once, how many requests one
+serves, and `leave_seconds` - how long a process that was asked to leave, or was ended, is waited for
+(and, at most, how long the last words of one that ended without an answer are). The pass reads them
+from its node's catalog ([04](./04_metrics_engine.md)). A request's deadline is its caller's, as a
+one-shot's is; what a process wrote on stderr since its request is kept whole until the next request,
+as a one-shot's is until it ends, and quoted in a failure's sentence by the one function that cuts a
+one-shot's (`lib.common_cli.quoted`).
+
+**The protocol** is the one-shot's, a line at a time. The process is started as
+`python -m dbabrain.common.cli <command> - --standing` and writes a line about itself when its imports
+are done (`{"standing": {"pid", "served", "retire", "detail"}}`, `lib.standing_form`). Then, for each request - one line of
+JSON on its stdin - it writes the response the one-shot would have printed, on one line, and a line
+about itself again. `read_answer` reads the response line exactly as it reads a one-shot's stdout. The
+end of its stdin is its end.
+
+**One request, one process, once.**
+
+- A process is free or held by one request; a caller that finds none free starts one - **one start
+  at a time**, and never more than `processes` exist. While one is starting, the other waiting
+  callers take whichever comes first: a process a caller gave back, or the turn to start the next.
+  So a burst of short requests is served by the few processes that were ready in time (on the
+  build PC, a pass of 25 short batches run 16 at once used 5), and a burst of slow ones still gets
+  one each.
+- The request's deadline runs from the moment it is handed a process - from the start, when it
+  started the process itself.
+- **A request that got no answer costs only itself, and is said as a one-shot's is**:
+  `ran past its deadline of Ns and was stopped`, `exited N without a JSON response: <stderr>`,
+  `could not run: <why>`; a process still running that wrote something else is
+  `answered without a JSON response and was stopped`. The process is ended **with everything it
+  started** (`lib.process_liveness.stop_process_and_children`, by the start marker read when it was
+  started) and the next caller that finds none free starts another.
+- **Nothing is sent twice.** A request that reached a process is never given to a second one,
+  whatever happened to the first: the command may have changed something. A process found dead
+  while free was sent nothing, so it is replaced and no request fails for it.
+- A process is ended after `max_requests` requests (its memory is bounded by that), and at once
+  when its state line says `retire` - it changed its environment, its working directory or its
+  socket default timeout, or left a thread running: what the end of a one-shot used to clean up.
+  The answer it gave is kept.
+
+**No way back to a process a request.** `run()` where nothing is kept raises `NothingKept` - not a
+`CommonCliError`, so no caller records it as a command's failure - and a standing process that cannot
+be started fails the request that needed it. Nothing here starts a one-shot in its place: a node
+would be running the old cost without anyone having decided it.
+
+**When the owner goes.** `close()` (also at interpreter exit) closes every free process's stdin, all
+at once, ends what has not left in `leave_seconds`, and ends the ones still at work with what they started.
+An owner that is killed closes nothing: each kept process reads the end of its stdin, and one in the
+middle of a request ends what it started and itself (exit 3) rather than finish for nobody. Killed
+with its tree or group - what the daemon does at a timeout, a stop or a deploy - they go with it as a
+one-shot child does.
+
+`report()` says what the processes did - started, requests answered, and why any was ended before
+the close - which the pass puts into its run message.
 
 ## Decisions carried over
 
@@ -106,6 +171,11 @@ Each was a finding before it was a rule, and each stays exactly where the reader
 ## Guards
 
 - `tests/transport/test_transport_is_the_only_client_of_common_and_db.py` - R38, R39, R40.
+- `tests/transport/test_one_function_starts_a_process_that_ends_or_one_that_stays.py` - the two
+  endings of `execute`.
+- `tests/transport/test_standing_processes_take_one_request_at_a_time.py` - processes that stay,
+  against real ones: one request one process once, the three failures and their wording, the limit,
+  one start at a time, the close, an owner that dies.
 - `tests/tree/test_no_app_runs_another_apps_cli.py` - R42.
 - `tests/lib/test_lib_is_pure.py::test_a_lib_module_does_not_run_a_cli` - R07, with no exception left.
 - `tests/tree/test_import_boundaries.py` - `transport` is a shared layer and imports no app (R02).

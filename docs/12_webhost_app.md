@@ -38,10 +38,12 @@ publishes them; it never renders.
 Other apps also drop pages into the same `runtime/reports` root and are served the same way.
 The **SLA/SLO app** (`validate --publish-web`, see [09_sla_slo_compliance_app.md](09_sla_slo_compliance_app.md))
 writes `sla.html` and a landing `index.html` hub, served at `http://<worker>:8080/report_dba/sla.html`
-and `/report_dba/`. Because `index.html` exists, hitting `/report_dba/` returns the hub instead of a
+and `/report_dba/`. The hub has a card for each published report, with what that page says of itself and when: the page's own
+sentence, carried on its stamp (`page_banner.render(state=)`, read back by `page_state`; 2.7.0.54), so the two cannot
+disagree. The SLA run writes it, so a card is as new as the page was then. Because `index.html` exists, hitting `/report_dba/` returns the hub instead of a
 directory listing; dated snapshots remain reachable by direct URL.
 
-**The listener's root opens the reports** (2.1, 1.523; the operator, 2026-12-09): `GET /` answers 302 to
+**The listener's root opens the reports** (2.1): `GET /` answers 302 to
 `/<mount>/` (the hub), where it was a 403; the reports' login guard applies there as on any page. A sign-in that
 names no `next` lands on the reports too (`/<mount>/`) when this listener serves them - the console stays at its own
 mount, one link away: a page written on a node whose web host is active carries a **Console** link (`../<console
@@ -84,7 +86,7 @@ in the running store (`web_users`); a change made from the console clears any re
 the CLI had written to the secret store. A store that already has accounts gets no `admin` by
 itself - `python -m dbabrain.webhost.cli bootstrap-admin` adds the same `admin` / `admin`, changed
 at its first sign-in, to such a store (a store that outlived its first node, whose only
-account belongs to someone who is not there; the 0.26 soak node, 2026-10-03). It never resets
+account belongs to someone who is not there; the 0.26 soak node). It never resets
 an active `admin`: that password is somebody's - `user-password` does that, deliberately.
 
 Accounts live in the runtime store (`web_users`), not in a file. A password is stored only as a
@@ -97,13 +99,14 @@ level unlocks is set in `data/webhost_config.json`:
 
 | Setting | Default | Gates |
 | --- | --- | --- |
-| `min_level_view` | 1 | Every console page (enforced since the 0.25.0 review; it was read and ignored). |
+| `min_level_view` | 1 | Every console page (enforced since the 0.25.0 review; it was read and ignored), and every report page and data file of this listener while `reports_require_login` is true (2.7.0.79: a session was asked for, not its level). |
 | `min_level_edit` | 50 | Changing config records. |
 | `min_level_run` | 50 | Running an app from the console. |
 | `min_level_admin` | 90 | **Reading logs**; and, together with the user's password typed again, any change to what runs or who may run it (below); and **managing accounts** - the Users page (below). |
 | `reports_require_login` | true | The report pages on the same listener need a console session; `false` only behind a proxy that authenticates. |
+| `proxy_address` | *not stated* | The one address a forwarded client address is believed from - the reverse proxy's own (*Behind a reverse proxy*, below). One IP address; no value in the code. |
 
-**Users - accounts managed in the console** (the operator, 2026-10-02). Until then an account could
+**Users - accounts managed in the console**. Until then an account could
 only be added, re-levelled, reset or disabled with `webhost.cli`; the console now has Grafana's
 *Users* page: Administration -> Users, shown to an admin only. Levels are named as roles - **Viewer**
 (from `min_level_view`), **Editor** (from the higher of `min_level_edit` / `min_level_run`), **Admin**
@@ -118,20 +121,31 @@ implementation. The sign-in and password pages follow Tabler's sign-in layout (t
 over a centred card, a show/hide toggle on every password field) in the report pages' palette, and
 still say one thing for every failed sign-in.
 
-**What runs, and who may run it** (0.25.0 review, F9.1). A change to `app_commands.command_text`
-(and `working_dir`, `env`, `node_role`), `db_instances.cmd_access`, a SQL task's script or input,
-a bot command's action, a metric's SQL variants, a restore's script/env - and any change at all to
-`telegram_users.json`, `users.json`, `emergency_operations.json`, `webhost_config.json`,
-`store_config.json` or `data_files.json` - needs `min_level_admin` **and** the password in the
-confirmation box. Before, an edit account (or a script running in its browser) could set
-`command_text` to any shell line, and the daemon ran it as the worker within a second. The list is
-`dbabrain/lib/config_exec_fields.py`.
+**What runs, who may run it, and where a stored secret goes** (0.25.0 review). Every file the console
+edits is in one of three lists of `dbabrain/lib/config_exec_fields.py`:
+
+- **a permission file** (`PRIVILEGE_FILES`): every change, retiring a record too, needs `min_level_admin` **and** the
+  password in the confirmation box - `telegram_users.json`, `users.json`, `emergency_operations.json`,
+  `webhost_config.json`, `store_config.json`, `data_files.json`, and since 2.7.0.60 `mcp_tools.json`,
+  `telegram_config.json`, `bot_telegram.json`, `telegram_groups.json`, `ai_assist.json`, `sre_config.json` and
+  `docker_db_connections.json`;
+- **a file with such fields** (`EXEC_FIELDS`): a change to one of the fields named needs the same, any other is an edit -
+  a scheduled command's line, a server's address and login (`ip`, `port`, `cmd_access`, `sql_access`,
+  `default_credential_name` ...), a SQL task's script and where it runs, a bot command's action and level, a metric's
+  statement, a backup or restore entry's script, target, copy and retention;
+- **an open file** (`OPEN_FILES`), each with why: thresholds, SLA objectives, what the pages show.
+
+A file in none of them is asked for like a permission file, and
+`tests/webhost/test_every_config_file_the_console_edits_is_judged.py` holds the lists to the catalogue and each field to
+the reference. Before 0.25.0 an edit account (or a script running in its browser) could set `command_text` to any shell
+line, and the daemon ran it as the worker within a second. Before 2.7.0.60 it could still point the bot's `api_url` at a
+machine of its own and be handed the bot's token, or move a server's `ip` so its stored login went elsewhere.
 
 The password is also written to `data/encrypted_secret_text.json` under
 `WEB_CONSOLE_<USERNAME>`, so an operator can look it up instead of resetting it:
 
 ```powershell
-python -m dbabrain.webhost.cli user-password-show --username thanh --key-base64 <KEY>
+python -m dbabrain.webhost.cli user-password-show --username alice --key-base64 <KEY>
 ```
 
 Pass `--no-remember` to keep only the hash. What the copy costs is worth saying plainly: the hash
@@ -150,8 +164,7 @@ attempts. Every attempt — success or failure, known username or not — is rec
 `web_login_attempts` with the IP and user agent.
 
 **One address cannot lock somebody else's account** (0.26.0). The per-account lock alone let anyone
-lock any account - the only admin's included - with eight wrong passwords, repeatably (review
-0.25.0, B3.3). An address is refused after `max_failed_logins_per_ip` failures (default 5, below the
+lock any account - the only admin's included - with eight wrong passwords, repeatably. An address is refused after `max_failed_logins_per_ip` failures (default 5, below the
 account's 8; `0` turns it off), before the account is looked at, so its attempts add nothing to the
 account's count; the page says "Too many failed attempts from this address". A refusal is not itself
 a failure: retrying while refused does not keep the address refused, and it is let in again once
@@ -160,6 +173,32 @@ failures inside `lockout_minutes`**, read from `web_login_attempts`: the account
 outlived the lock it caused, so one miss after the lock expired relocked it, and an address held
 below the limit could still lock an account a few misses per window. A locked account costs the same
 password check as any failure, so the response time does not say "exists and locked".
+
+**Behind a reverse proxy the limits count the person, not the proxy**. Behind a proxy
+every request's TCP peer is the proxy: the per-address limit would count the whole office as one
+address, and five wrong passwords from one person would refuse everybody. So the console reads the
+client's address from the proxy's `X-Forwarded-For` - **from the proxy's address alone**, and that
+address is the stated field `web.proxy_address` (`lib.web_proxy`):
+
+- **not stated** - the header is read from nobody; the client is the TCP peer, as it always was. No
+  address is believed by default, and nothing is guessed from the header being there;
+- **stated** - a request whose peer is exactly that address is counted under the **last** address
+  of the header, the one the proxy wrote from the connection it accepted. What a client put in
+  front of it is the client's claim and is not read. A header that ends in no address counts under
+  the proxy - never under a guess;
+- **a request from any other peer** - a colleague's PC reaching the node's own port, another
+  container on the network - is counted under its peer, whatever header it sends. Naming somebody
+  else's address in a header moves no failure onto them and takes none off the sender;
+- **one IP address, written as one.** A host name (believed for whatever it resolves to today), a
+  network (`172.30.240.0/24`: every container on it) or a list is refused at start, by the field's
+  name.
+
+The same address goes into `web_login_attempts.client_ip`, the session's row, the console's audit
+lines and the listener's request log; `serve` prints at start which of the two it runs with. The
+proxy the control app writes (`control proxy-compose`, [11_control_app.md](11_control_app.md)) sets
+the header from the connection and is pinned to this address; a proxy written by hand must
+**replace** the header, not append to it - behind one that appends, the last address is still the
+proxy's own word, which is why the last one is the one read.
 
 **The form tells the browser one thing for every failure**: "Wrong username or password." The
 store records *why* it actually failed, so an operator reading `web_login_attempts` can tell a
@@ -182,9 +221,17 @@ Signing in issues a random token, sets it as a cookie, and writes a `web_session
   session lasts months, so on any routed network the cookie crosses in clear**: put TLS in front
   of the console (a reverse proxy) and set `cookie_secure: true` in `webhost_config.json`. The
   default is `false` only so a first install on a private address can sign in at all.
+- **The sign-in form carries a token too**: the same value in the form and in a cookie of that browser
+  (`<cookie_name>_login`, for `/login` alone), so a page elsewhere cannot post its own author's login here and leave
+  whoever is reading it signed in as somebody else. A form without it - or a page left open from before - tries no password,
+  is counted against nobody, and is answered with a fresh form (403). Nothing is kept on the node: either node behind a
+  proxy answers a form the other gave. A script that signs in opens the page first and sends back `csrf` and the cookie.
+- **Every answer of the listener** - a page, a report, a data file, a redirect, an error - carries `X-Frame-Options: DENY` and
+  `X-Content-Type-Options: nosniff` (the console's own had them before). A browser then goes by the stated type
+  alone, so the listener states each report file's itself and does not ask the machine's table.
 - **Signing out is a form, not a link** (0.26.0): `/logout` acts only on a POST carrying the
   session's CSRF token. A GET goes to the dashboard - it used to sign out, so any page, an
-  `<img src>` on a wiki, could end a session (review 0.25.0, B6.3).
+  `<img src>` on a wiki, could end a session.
 - **Expiry is a property of the row, not of a job.** `resolve_session` retires any session it finds
   past its `expires_at`, so a stale session stops working whether or not a sweeper is running.
 - A session never outlives its account: disabling a user, or changing their password, revokes
@@ -220,13 +267,26 @@ the ones `report_base_url` builds:
   the two disagree, and a console linking at a path nothing answers on is worse than no link.
 
 A console that has not been told (a `WebApp` built directly, in a test) shows no Reports group
-rather than guessing the default. The per-server pages (`index-usage_<slug>.html`) are not listed:
-they are reached from the inventory and from the index report's own fleet picker, and naming one
+rather than guessing the default. The per-server pages (`index-usage_<slug>.html`) are not listed, their list
+is (`index-usage.html`): they are reached from it, the inventory and their own fleet picker, and naming one
 estate's servers in shipped code is what `check-identifiers` refuses.
 
 `/dbabrain/` opens on an **overview**: counts for the estate, then only what needs attention —
 failing, overdue, or queued. Deliberately not every app's detail at once, which is what made the
 two apps that were failing indistinguishable from the twelve that were fine.
+
+**The overview says which node schedules**. On an estate of two nodes each node serves
+its own console (`APP-WEBHOST` states `on_standby: true`), and the console of the node that stands
+by shows commands that are not started there: without a word it reads as a daemon that does
+nothing. So the first line under the counts is the sentence `db.cli scheduler-status` answers -
+*this node schedules*, or the node and host that do and that the commands listed run there. A
+lease that cannot be read costs the line its content, never the page. Two consequences of two
+consoles: **"Run now" is answered by the node that holds the lease** - the request waits in the
+store for it, whichever console wrote it - and **the report pages are each node's own files**
+(`runtime/reports`): the node that stands by serves what it built when it last scheduled. Sessions
+and the per-address login limit live in the store, so a session one console opened is known to the
+other. One address in front of both is not built yet ([11_control_app.md](11_control_app.md),
+*Two nodes*).
 
 ### An app's page
 
@@ -377,7 +437,7 @@ timeout reaper, and a console that spawned its own subprocess would have none of
 The same request can be queued from a shell:
 
 ```powershell
-python -m dbabrain.db.cli run-app '{"app_command_id": "APP-METRICS", "requested_by": "thanh"}'
+python -m dbabrain.db.cli run-app '{"app_command_id": "APP-METRICS", "requested_by": "alice"}'
 python -m dbabrain.db.cli run-app '{"list": true}'
 ```
 
@@ -385,15 +445,15 @@ python -m dbabrain.db.cli run-app '{"list": true}'
 
 ```powershell
 # the first account (the console says so when there are none)
-python -m dbabrain.webhost.cli user-add --username thanh --level 100 --password-stdin
+python -m dbabrain.webhost.cli user-add --username alice --level 100 --password-stdin
 
 python -m dbabrain.webhost.cli user-list
-python -m dbabrain.webhost.cli user-level    --username thanh --level 50
-python -m dbabrain.webhost.cli user-password --username thanh --password-stdin
-python -m dbabrain.webhost.cli user-password-show --username thanh --key-base64 <KEY>
+python -m dbabrain.webhost.cli user-level    --username alice --level 50
+python -m dbabrain.webhost.cli user-password --username alice --password-stdin
+python -m dbabrain.webhost.cli user-password-show --username alice --key-base64 <KEY>
 python -m dbabrain.webhost.cli user-disable  --username someone --note "left the team"
-python -m dbabrain.webhost.cli sessions --username thanh
-python -m dbabrain.webhost.cli sessions --username thanh --revoke
+python -m dbabrain.webhost.cli sessions --username alice
+python -m dbabrain.webhost.cli sessions --username alice --revoke
 ```
 
 **Prefer `--password-stdin`.** `--password` exists for convenience but argv is world-readable in
@@ -403,8 +463,7 @@ way on a shared host should be treated as disclosed.
 ### The AI assistant's page (0.35.0)
 
 `/dbabrain/ai`, under **Administration** beside *Users*: what the Telegram AI assistant was asked,
-what it answered and what it cost, from its five store tables (`docs/07_telegram_app.md`). petweb's
-admin page is the model (0.34.0, D-AI8):
+what it answered and what it cost, from its five store tables (`docs/07_telegram_app.md`). The page shows:
 
 - **Usage** over the last N days (default 30), by day, user or model - questions, refusals, errors,
   tokens, cache reads, tool calls, cost. It is `AiAssistStore.usage_since`, the same call
@@ -420,7 +479,7 @@ admin page is the model (0.34.0, D-AI8):
 the tools read on the estate's servers. It is read-only - nothing here changes the assistant. A
 console started without the store it lives in says so instead of failing.
 
-**The page carries the assistant's name** (0.38.0, 1.326): its heading, its title, the sidebar link
+**The page carries the assistant's name** (0.38.0): its heading, its title, the sidebar link
 on every page and the way back from one request read *`<name>` · AI assistant*, where the name is
 `assistant_name` in this node's `data/ai_assist.json` - the field the Telegram job answers under
 (`docs/07_telegram_app.md`). `WebApp.assistant_name` reads the file on each request, for an admin
@@ -429,18 +488,17 @@ every value on a page. Renaming the assistant is an edit of the field: no restar
 `ai_assist.json`, an unreadable one or one that states no name has not configured its assistant: the
 page then says only *AI assistant*. No name is written in the console's code.
 
-### The assistant's corner box on the report pages (2.1, 1.569)
+### The assistant's corner box on the report pages (2.1)
 
-The operator, 2026-12-11: *attach petweb's AI Q&A and feedback box to the dbabrain report pages; keep the
-name; give it the full set of tools, read-only; keep full logs like petweb.* The box is the site kit's own
+The box is the site kit's own
 (`k-assist`, kit 1.19.0 - the round button at the bottom right: ask the assistant, leave feedback, report a
 page's bug, get in touch), which the report pages carry already; nothing is drawn twice.
 
 **Added as a page is served, for its reader** - never written into the page on disk: the same pages are
 published on dbabrain.dev/reports/, where no console answers. `server.make_handler` asks the console
 (`WebApp.corner_box`) for the reader of each `.html` it serves; for a reader signed in, past the first-run
-password and at `web_min_level` or above (`data/ai_assist.json`, shipped 90 - admins: the assistant reads
-logs, config and the estate's servers), on a node whose assistant is `enabled`, it serves the page through
+password and at `web_min_level` or above (`data/ai_assist.json`, shipped 90; what is read for them is their MCP
+user's, which `web_users[]` of that file names - 2.7.0.75, [07](./07_telegram_app.md#the-tools-run-as-the-person-who-asks)), on a node whose assistant is `enabled`, it serves the page through
 `lib.corner_box.with_corner_box` with `Cache-Control: no-store`: `data-k-assist` on `<html>` naming
 `/<console>/api/assist/`, the kit's rules for the box (a report page carries only the rules of the classes it
 names), its icons as `<symbol>`s, its settings (`<script id="k-assist">`: a contact card for the console, and a
@@ -471,6 +529,7 @@ each with `error` saying why. `tests/webhost/test_the_report_pages_carry_the_ass
 
 | Route | Method | Needs a session | What it does |
 | --- | --- | --- | --- |
+| `/health` | GET, HEAD, POST | no | `200 holder` on the node that holds the scheduler lease, `503` on any other - for the reverse proxy (below). Outside the prefix. |
 | `/dbabrain/login` | GET, POST | no | The form; authenticates and sets the cookie. |
 | `/dbabrain/logout` | POST | no | Revokes the session and clears the cookie. |
 | `/dbabrain/password` | GET, POST | yes | Change one's own password - the only page open while a change is forced. |
@@ -500,6 +559,40 @@ each with `error` saying why. `tests/webhost/test_the_report_pages_carry_the_ass
 Anything else under the prefix is a 404. An unauthenticated page request redirects to the login
 form; an unauthenticated **`/api/`** request answers `401` with JSON, so a `fetch()` gets an error
 it can read rather than a login page it would parse as data.
+
+### The health path: does this node schedule?
+
+One path is outside the console's prefix and needs no session: **`/health`** (`lib.web_proxy.HEALTH_PATH`).
+It is what the reverse proxy in front of two nodes asks each of them every few seconds, and it sends
+people to the node that answers 200 ([11_control_app.md](11_control_app.md), *One address for people*).
+
+| The node | Status | Body |
+| --- | --- | --- |
+| holds the scheduler lease, and the lease has not ended on the store's clock | `200` | `holder` |
+| stands by - another node holds it, or nobody does | `503` | `standby` |
+| could not read the lease (the store did not answer), or was given no way to ask | `503` | `unknown` |
+
+- **No login, and nothing in the answer but that word.** It is asked before any session exists, so
+  by anybody who reaches the port: not the node's identity, a host name or a version, and not the
+  reason a store did not answer - an error's text names the store's address. Whoever is signed in
+  reads all of that on the console's first page. `HEAD` and `POST` get the same status.
+- **Read at every ask, never remembered.** The answer is one statement - the lease row and the
+  store's own clock together (`db.scheduler_commands.LeaseWatch`) - so it moves with the lease
+  without a restart, and a node whose daemon died stops answering `holder` when its lease ends. A
+  node that does not know is not the node to send people to: `unknown` is a 503 like `standby`.
+- **One line in the log when the answer changes**, not one every ask: at an ask every 2 s that is 43,000
+  lines a day on each node. The whole answer leaves in one write, because the proxy closes the connection
+  once it has read the status line.
+- **On one store connection that is kept.** A new connection was the whole cost of an ask: 91 ms of
+  CPU on the first run of two real containers (70 ms of it deriving the key that opens the store's
+  password again), against a millisecond for the read - at an ask every 2 s, a twentieth of a
+  processor on each node. The kept connection commits every statement where it ends (inside an open
+  transaction the store's clock stands still, and a lease would never be seen to end), is replaced
+  at the same ask when it broke, and is never waited for: an ask that finds it in use asks on a
+  connection of its own.
+- **A console cannot be mounted there**: `mount: "health"` is refused at start.
+
+It answers on a node with no proxy too, and costs nothing there: nothing asks it.
 
 ## CLI
 

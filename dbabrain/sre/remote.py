@@ -23,7 +23,7 @@ class RemoteHostError(errors.OperationFailed):
     """The login for a host could not be resolved from what the operator gave."""
 
 
-__all__ = ["RemoteHostError", "resolve_remote_ssh_password", "resolve_ssh_key", "resolve_ubuntu_login"]
+__all__ = ["RemoteHostError", "require_ref_of_host", "resolve_remote_ssh_password", "resolve_ssh_key", "resolve_ubuntu_login"]
 
 
 def resolve_remote_ssh_password(
@@ -45,6 +45,36 @@ def resolve_remote_ssh_password(
         )
     except SshError as exc:
         raise RemoteHostError(str(exc)) from exc
+
+
+def require_ref_of_host(host: str, password_ref: str | None, *, data_dir=None, by_key: bool = False) -> None:
+    """Refuse to send a stored login to a host it is not the login of (2.7.0.63, ORD 572 N-13).
+
+    ``create-db-docker`` signs in where it is told with the secret it is told - right for an operator at a shell, who
+    holds the store anyway. Over Telegram it is asked by anybody at the command's level: a host of their own and the
+    ref of the estate's most powerful login, and that password was sent to them. A password typed for the occasion
+    goes wherever it is meant to; a stored one goes to the host whose inventory record names its login."""
+    ref = str(password_ref or "").strip()
+    if by_key:
+        raise RemoteHostError("a stored SSH key is not used for a host named in a chat - run this on the master.")
+    if not ref:
+        return
+    from dbabrain.lib.cmd_access import resolve_cmd_access, resolve_cmd_credential, resolve_platform
+    from dbabrain.lib.data_sources import load_remote_credentials, resolve_target_instance
+
+    try:
+        instance = resolve_target_instance(str(host or "").strip(), data_dir=data_dir)
+        block = resolve_cmd_access(instance, platform=resolve_platform(instance), host=str(instance.get("ip") or ""))
+        credential = resolve_cmd_credential(block, load_remote_credentials(data_dir)) or {}
+    except Exception as exc:  # noqa: BLE001 - whatever the record lacks, the ref is not shown to be this host's
+        raise RemoteHostError(f"a stored password is sent only to a host of the inventory: {host} ({exc}). Type the "
+                              "password for a host that is not in it.") from None
+    address = str(block.get("host") or instance.get("ip") or "").strip().lower()
+    if str(host).strip().lower() not in {address, str(instance.get("ip") or "").strip().lower(),
+                                         str(instance.get("server_id") or "").strip().lower()}:
+        raise RemoteHostError(f"{host} is not the address the inventory reaches that host at ({address}).")
+    if ref not in {str(value) for name, value in credential.items() if name.endswith("password_ref")}:
+        raise RemoteHostError(f"the stored password named is not the login of {host} in the inventory - it is not sent there.")
 
 
 def resolve_ubuntu_login(target: str, *, data_dir=None) -> dict:

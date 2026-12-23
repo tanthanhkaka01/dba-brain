@@ -11,33 +11,35 @@ MCP: [mcpservers.org](https://mcpservers.org/servers/tanthanhkaka01/dba-brain) �
 [![tanthanhkaka01/dba-brain MCP server](https://glama.ai/mcp/servers/tanthanhkaka01/dba-brain/badges/score.svg)](https://glama.ai/mcp/servers/tanthanhkaka01/dba-brain)
 [![DBA Brain MCP connector on Glama](https://glama.ai/mcp/connectors/dev.dbabrain/dbabrain/badges/score.svg)](https://glama.ai/mcp/connectors/dev.dbabrain/dbabrain)
 
-**An open-source DBA tool for DBAs, SREs and DevOps engineers.** It collects health metrics from your
-SQL Server, Oracle, PostgreSQL and MySQL instances, grades them against policies you write, runs
-your scheduled SQL, takes backups and *proves them by restoring them*, checks objectives against
-real measurement history, and tells you about it — on a schedule, without an agent on any
-monitored machine.
+**Open-source multi-engine DBA ops & MCP control plane** - one multi-purpose tool for DBAs, SREs and
+DevOps engineers who run several database engines. It is the on-call DBA for SQL Server, Oracle,
+PostgreSQL and MySQL from one place: it watches their health and grades it against policies you write,
+runs each engine's own backup tools and *proves every backup by restoring it*, keeping the evidence
+signed. It also runs your scheduled SQL, reports, SLA checks against real measurement history, host
+commands, schema copies and lab databases, and alerts you in Telegram - on a schedule, without an
+agent on any monitored machine. An AI works through the same commands over MCP.
 
 **It sends nothing you did not switch on.** No telemetry, no usage reporting, no update check. It
-connects to the databases and hosts you list; with a dbabrain key, once a day to dbabrain.dev to check
-that key and the node's registration certificate (those alone, nothing about your databases); and only if you turn each on, to a chat
-service and to the AI - through dbabrain.dev, or a model's API on your own key. Nothing else.
-**What dbabrain.dev keeps** (from 2.3, in its own database): your email, your node's node_id and registration, each
+connects to the databases and hosts you list; once the node is linked and registered, to dbabrain.dev every hour or two to
+confirm that registration (its node_id, its version and the digest of its package - nothing about your databases); and only
+if you turn each on, to a chat service, to an AI app through the MCP connector, and to the assistant's model. Nothing else.
+**What dbabrain.dev keeps**, in its own database: your email, your node's node_id and registration, each
 key's and token's fingerprint (SHA-256) and term - never a key itself - and **every request that passes through it**:
 who, when, which node, which tool, the outcome, and the body of each MCP request a client sends to your node (the
 SQL or command it asks your node to run; fields that carry a secret are kept as their SHA-256). An AI turn is kept as
 its tokens, its cost and the SHA-256 and size of what was asked - never the question or the answer. What your node
 answers - the rows, the command output - is never kept.
 
-**Better with an AI, complete without one.** dbabrain is the harness an AI model works through: get
-a free dbabrain key (`dbabrain key-request`, an email sign-in on dbabrain.dev) and its assistant -
-answering through dbabrain.dev, no Anthropic key of yours needed - supports the DBA's and the DevOps engineer's
+**Better with an AI, complete without one.** dbabrain is the harness an AI model works through. **Its MCP address is open to
+everybody: `https://mcp.dbabrain.dev/mcp`.** Register your own node with your own email, and claude.ai or another AI app
+signed in with that email works with your databases through [45 tools](./docs/16_mcp_app.md#the-45-tools) - and reaches your
+node only. Its own assistant, on your Anthropic key, supports the DBA's and the DevOps engineer's
 daily work on databases and servers - it reads what is happening (alerts, backups, jobs, metrics, a
 read-only query on the server), explains it, and says the exact command for the next step, in
 Telegram or in a terminal; it also guides a new install. It only reads, through the same commands a
-person runs. An AI client can also drive it directly over MCP
-(`dbabrain mcp serve`). Switch the assistant off (`"enabled": false` in `data/ai_assist.json` - it
-ships on, and answers nothing until the node has a key) and every collection, backup, report and
-alert runs exactly the same.
+person runs, each call with the rights of the person who asks. Switch the assistant off (`"enabled": false` in
+`data/ai_assist.json` - it ships on, and answers nothing until the node is registered) and every collection, backup,
+report and alert runs exactly the same.
 
 **How a model reaches your estate - no public IP, no inbound port, no server of yours on the
 internet.** In every way below the connection is opened FROM your machine, outward; nothing on the
@@ -45,14 +47,20 @@ internet connects in, and the commands run on your machine with your credentials
 
 | Way | What runs where | What the network needs |
 | --- | --- | --- |
-| **The assistant** (`key-request`, then `dbabrain telegram ai-ask` or Telegram) | Your node sends the question to dbabrain.dev, which passes it to the model's API (or, with `ai-key`, straight to the API on your own Anthropic key); the model answers with the dbabrain tools it wants run; your node runs them (read-only) and sends the results in the next request, until the model answers | Outbound HTTPS to `mcp.dbabrain.dev:443` (with `ai-key`: `api.anthropic.com:443`; through `http_proxy` in `data/ai_assist.json` when you need one). Telegram is polled outbound (`getUpdates` to `api.telegram.org:443`) - no webhook |
+| **The assistant** (`dbabrain telegram ai-ask`, or Telegram) | Your node sends the question to the model's API on your own Anthropic key (`dbabrain ai-key`; for the accounts dbabrain.dev names, through dbabrain.dev instead); the model answers with the dbabrain tools it wants run; your node runs them (read-only) and sends the results in the next request, until the model answers | Outbound HTTPS to `api.anthropic.com:443` (or `mcp.dbabrain.dev:443`; through `http_proxy` in `data/ai_assist.json` when you need one). Telegram is polled outbound (`getUpdates` to `api.telegram.org:443`) - no webhook |
 | **An AI app on the same machine** (Claude Desktop, Claude Code, any MCP client) | The app starts `dbabrain mcp serve` as a child process and talks to it over stdin/stdout | Nothing from dbabrain; the app talks to its own model |
-| **claude.ai on the web or a phone** | `dbabrain mcp connect` links your node to the remote connector at `mcp.dbabrain.dev` and keeps one WebSocket open from your node; claude.ai's requests come down it | Outbound HTTPS/WebSocket to `mcp.dbabrain.dev:443`. The public endpoint is dbabrain.dev's, not yours |
+| **claude.ai on the web or a phone**, or any MCP app on another machine | The app connects to `https://mcp.dbabrain.dev/mcp`, open to everybody. Your registered node keeps one WebSocket open to it (`dbabrain mcp connect`), and the requests of whoever signed in with your email - or was invited by you - come down it. Your node checks each one again by itself | Outbound HTTPS/WebSocket to `mcp.dbabrain.dev:443`. The public endpoint is dbabrain.dev's, not yours |
 
 Only `dbabrain mcp serve --http` - serving MCP yourself - needs an address others can reach, and it
 is behind a bearer token. What leaves in each case, and what is redacted first:
-[`docs/security.md`](./docs/security.md), [`docs/07_telegram_app.md`](./docs/07_telegram_app.md),
-[`docs/16_mcp_app.md`](./docs/16_mcp_app.md).
+[`docs/security.md`](./docs/security.md), [`docs/07_telegram_app.md`](./docs/07_telegram_app.md).
+
+**The 45 MCP tools** cover servers and databases, files and hosts, SQL, sessions and emergency actions, backup and restore,
+moving and encrypting files, the inventory and its logins, and the node itself. 14 only read; 31 change something, and the
+AI app asks you before each of those. [One table](./docs/16_mcp_app.md#the-45-tools) says what each does, what it needs and
+who may call it; [dbabrain.dev](https://dbabrain.dev/en/mcp/docs/) has every input and answer.
+[How a call is secured](./docs/16_mcp_app.md#one-call-step-by-step), and
+[what that does not protect from](./docs/16_mcp_app.md#what-it-does-not-protect-from).
 
 | What it does | |
 | --- | --- |
@@ -65,7 +73,7 @@ is behind a bearer token. What leaves in each case, and what is redacted first:
 | **Alerts and chat commands** | Telegram delivery, one message at a time. Commands people send back are gated by the person's clearance *and* the chat's. |
 | **Configuration as code** | Every decision is a JSON file you keep in version control. A threshold change is a diff and a review, not an edit to somebody's script. |
 | **Secrets kept encrypted** | PBKDF2-HMAC-SHA256 and Fernet. The passphrase is supplied at run time and never written to disk, a log or the store. A password travels on stdin, never as a command-line word. |
-| **AI assistant (optional)** | Day-to-day support for the DBA and the DevOps engineer, on the databases and servers dbabrain watches. Ask in Telegram or at the terminal - *why is this alert firing*, *did last night's backups run*, *which jobs failed*, *what is slow on this server*, *which query regressed* - and it finds the answer itself: the metrics, runs, backups and restores in dbabrain's store, the configuration and the logs, a read-only query on the server. It analyses queries - the heaviest by CPU, reads and duration, ad-hoc and single-use plans, plan regressions and plan changes (Query Store) - and indexes (usage, unused, fragmented, invalid). It explains what it found and what to do, and gives the exact command for the next step (a CLI line or a `/spbot_` command) - running a backup or a restore by hand included. It also walks a new install through its setup. It only reads and proposes; a person runs anything that changes something. It answers once the node has a dbabrain key (`dbabrain key-request`), through dbabrain.dev, or on your own Anthropic key (`dbabrain ai-key`); every question, tool call, token and cost is kept, under limits you set. |
+| **AI assistant (optional)** | Day-to-day support for the DBA and the DevOps engineer, on the databases and servers dbabrain watches. Ask in Telegram or at the terminal - *why is this alert firing*, *did last night's backups run*, *which jobs failed*, *what is slow on this server*, *which query regressed* - and it finds the answer itself: the metrics, runs, backups and restores in dbabrain's store, the configuration and the logs, a read-only query on the server. It analyses queries - the heaviest by CPU, reads and duration, ad-hoc and single-use plans, plan regressions and plan changes (Query Store) - and indexes (usage, unused, fragmented, invalid). It explains what it found and what to do, and gives the exact command for the next step (a CLI line or a `/spbot_` command) - running a backup or a restore by hand included. It also walks a new install through its setup. It only reads and proposes; a person runs anything that changes something. It answers on a registered node, on your own Anthropic key (`dbabrain ai-key`), and reads with the rights of the person who asks; every question, tool call, token and cost is kept, under limits you set. |
 
 **Two ways to read what it is, and both are accurate:**
 
@@ -87,7 +95,7 @@ query as "what did the daemon do last night".
 
 ## Status
 
-**1.0 - in production.** The main functions are stable and run in production - on an estate of many SQL Server instances, with a few Oracle and PostgreSQL instances under modest workloads. MySQL and heavier workloads are supported, with less production mileage so far. Reports of how it behaves on other
+**In production.** The main functions are stable and run in production - on an estate of many SQL Server instances, with a few Oracle and PostgreSQL instances under modest workloads. MySQL and heavier workloads are supported, with less production mileage so far. Reports of how it behaves on other
 estates are welcome (GitHub issues).
 
 ## The goal
@@ -141,8 +149,8 @@ current priority; see [`docs/first_run.md`](./docs/first_run.md) for where it st
 
 - **It is not an AI that runs your estate on its own — it is the harness a model works through.**
   The scheduler, the grading, the backups and the alerts are code and reviewed SQL; no model decides
-  any of them, and none is needed for them. The optional assistant answers through dbabrain.dev once the
-  node is registered (or on your own Anthropic key), reads through read-only tools, and proposes commands for a person to run. Every
+  any of them, and none is needed for them. The optional assistant answers on a
+  registered node, on your own Anthropic key, reads through read-only tools, and proposes commands for a person to run. Every
   capability takes one JSON object and answers with one, and that shape is what lets a human, a
   shell script, a chat command and a model drive the same operation without a translation layer. The
   distinction is worth keeping: an operation that does not reason is one you can audit, and the
@@ -252,7 +260,7 @@ Ordered to match the reference docs; the **ORD** number links to each one.
 | [12](./docs/12_webhost_app.md) | Web host | app | `dbabrain/webhost`, `data/webhost_config.json` | Serves the rendered reports over HTTP and hosts the console. Publishes files; never generates them. |
 | [13](./docs/13_common.md) | **Common** — shared operations | shared layer | `dbabrain/common` | Reaching a host, running SQL, moving a file, rotating a password, confirming something dangerous. Every command takes one JSON object. **Invoked as a CLI, never imported.** |
 | [14](./docs/14_lib.md) | **Lib** — shared rules | shared layer | `dbabrain/lib` | Values and rules that are pure functions of their arguments: time windows, notify routing, severity, formatting. Imports nothing from the rest of the project. **Only ever imported, never run as a CLI.** |
-| [16](./docs/16_mcp_app.md) | MCP server | app | `dbabrain/mcp`, `data/mcp_tools.json` | dbabrain for Claude Desktop and Claude Code on your own machine: the `common.cli` commands and the runtime store as 49 MCP tools, one per object (`<verb>-<object>`, each command an operation of one), each command's own gate kept, every answer redacted and capped. |
+| [16](./docs/16_mcp_app.md) | MCP server | app | `dbabrain/mcp`, `data/mcp_tools.json` | dbabrain for Claude Desktop and Claude Code on your own machine: the `common.cli` commands and the runtime store as 45 MCP tools, one per object (`<verb>-<object>`, each command an operation of one), each command's own gate kept, every answer redacted and capped. |
 | [15](./docs/15_transport.md) | **Transport** — the one client | shared layer | `dbabrain/transport` | Starts `common.cli` and `db.cli` for every component: `lib` builds the command and reads the answer, this runs the process between them. Imports only `lib`. |
 
 **Sixteen components, and the list is closed.** Eleven apps and five shared layers, as the Kind column
@@ -426,30 +434,28 @@ dbabrain init           # config.json, data/*.json, secrets/, AGENTS.md, assets/
 collectors fall back to a local shell that cannot authenticate, and the run looks fine while proving
 nothing.
 
-`init` then says the first step: **a dbabrain key** for this node (free, an email sign-in on
-dbabrain.dev), which links the node to dbabrain.dev, then **the node's registration certificate**, and with it the
-assistant, which walks you through the rest of this list on this install - it only reads, and proposes each
-command for you to run:
+Then **register the node with dbabrain.dev** - free, with your own email. Reports, backup and restore, the SRE commands, the
+MCP tools that change something, the metric alerts and the assistant run only on a registered node; collecting metrics, SQL
+tasks, SLA checks and the console need no registration, so you can do this later:
 
 ```bash
 export DBABRAIN_SECRET_KEY='<passphrase>'          # yours to choose and keep; PowerShell: $env:DBABRAIN_SECRET_KEY = '...'
 dbabrain key-request '{"server": "https://mcp.dbabrain.dev"}'   # dbabrain.dev's address, stated - no default;
                                                    # open the link it prints, sign in, approve
-dbabrain mcp connect                               # link this node with that key (stop it once linked, or schedule it)
+                                                   # now switch Telegram on, with a chat for the `critical` level (step 6):
+                                                   # registering is said there, and is refused without one
+dbabrain mcp connect                               # links this node with that key, then ends
 dbabrain mcp register @admin.json                  # the node and its admin (the linked email): the certificate, 14 days
+dbabrain mcp connect                               # keep it running for the MCP connector (or schedule it)
+dbabrain ai-key                                    # optional: the assistant, on your own Anthropic key
 dbabrain telegram ai-ask "What do I set up next?"
 dbabrain db --config config.json timezone --set <Area/City>   # the clock, before anything is scheduled - init writes UTC
 ```
 
-**Since 2.3 the premium features run on the node's registration certificate, not on the key:** reports,
-backup / restore, the SRE commands, the MCP tools that change something and the assistant need it, whatever key
-the node holds; the key links the node (`dbabrain mcp connect`), and the node's admin gets the certificate with
-`dbabrain mcp register` - **and again before each one's term ends, 14 days at most** (warned on Telegram a few days
-before, `certificate_warn_days`) - and dbabrain.dev must have confirmed it within the window dbabrain.dev signs into
-the certificate (no window in it, nothing runs). Metrics, SLA and SQL tasks run without either; the metric
-alerts are reports and wait for the certificate (2.3: no exceptions). The backup, restore and
-report commands in steps 7 to 9 stop at the door, saying so, until it is there
-([docs/16](./docs/16_mcp_app.md#the-certificate-opens-the-premium-features-23)).
+**Run `dbabrain mcp register` again every 14 days**: nothing renews the certificate by itself (Telegram says so a few days
+before), and the node must have reached dbabrain.dev within the last 6 hours. Until it is there the metric alerts, and the
+backup, restore and report commands in steps 7 to 9, stop at the door and say so
+([docs/16](./docs/16_mcp_app.md#the-certificate-opens-the-premium-features)).
 
 ### 2. The store
 
@@ -499,9 +505,11 @@ Three fields fail in ways that do not name themselves:
   a gap is refused with every gap named - a restore reads the machine's facts from it.
 
 Adding it is all there is: `active` (the older spelling `enabled` is still read) defaults on and
-the flags cascade `active → metrics → reports → alerts`, so the instance is collected **and** appears on the fleet
+the flags cascade `active → metrics → reports`, so the instance is collected **and** appears on the fleet
 inventory, its own metrics page, the index report and SLA with no second switch. To keep one
-registered but off the reports, say `"reports": {"enabled": false}` — that keeps it collected.
+registered but off the reports, say `"reports": {"enabled": false}` — that keeps it collected. To keep its
+metrics out of the Telegram alerts only, list them in `"report_policy": {"disabled_metric_codes": [...]}` -
+`["*"]` for every metric - and it stays collected, on the pages and graded by the SLA.
 
 For an OS-only host (no database), add `cmd_access` with `method: "ssh"` or `"winrm"`, a
 `credential_name`, and `auth_type` **stated explicitly** — it defaults to `key`. `method: "local"`

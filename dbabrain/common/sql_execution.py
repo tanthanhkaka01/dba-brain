@@ -131,6 +131,12 @@ def open_sqlserver_odbc(
     """
     attempts: list[OdbcAttempt] = []
     errors: list[str] = []
+    # Closed means closed (2.7.0.34). pyodbc asks the driver manager to pool by default, and a pooled
+    # connection stays logged in after `close()` for its next user - on Windows always, on unixODBC
+    # when odbcinst.ini says so. A process that ended after one request never showed it; a standing
+    # `metric-batch` process would keep a login to every SQL Server it had asked, between batches.
+    # Read by pyodbc at the first connect of the process, so it is set before every one.
+    pyodbc_module.pooling = False
     candidates = sqlserver_driver_candidates(pyodbc_module, preferred_driver=driver)
     if tls_verify:
         candidates = [(name, "yes") for name in dict.fromkeys(name for name, _ in candidates)
@@ -499,16 +505,6 @@ def decode_timestampoffset(raw: Any) -> Any:
     )
 
 
-def make_json_safe(value: Any) -> Any:
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
-    if isinstance(value, (list, tuple)):
-        return [make_json_safe(item) for item in value]
-    if isinstance(value, dict):
-        return {str(key): make_json_safe(item) for key, item in value.items()}
-    return str(value)
-
-
 def choose_sqlserver_driver(pyodbc_module: Any) -> str:
     candidates = sqlserver_driver_candidates(pyodbc_module)
     if candidates:
@@ -522,14 +518,13 @@ def sqlserver_driver_candidates(pyodbc_module: Any, preferred_driver: str = "") 
     **A version-aware re-ordering was proposed, measured, and rejected on 2026-08-19.** The
     proposal was to put Driver 17 / ``Encrypt=no`` first for SQL Server 2008 R2 and older, on the
     premise that 10.50 offers TLS 1.0 only and Driver 18 refuses it — making the ODBC-18 attempt a
-    wasted handshake on those instances. The premise is false on this estate. All four 10.50
-    instances (`ACME-192-0-2-245`, `ACME-192-0-2-253`, `ACME-192-0-2-8`, `ACME-192-0-2-41`)
-    complete on **Driver 18 with ``Encrypt=optional``, first attempt, no fallback** — measured
-    through the ``tool.actual`` report added the same day.
+    wasted handshake on those instances. The premise is false: four instances of 10.50 completed on
+    **Driver 18 with ``Encrypt=optional``, first attempt, no fallback** — measured through the
+    ``tool.actual`` report.
 
     So the change would have bought nothing and cost something real: ``optional`` encrypts whenever
     the server offers a certificate, and ``Encrypt=no`` is plaintext. Re-ordering by version would
-    have quietly downgraded four production instances. The order below stays as it is because the
+    have quietly downgraded them. The order below stays as it is because the
     evidence says it is already right, not because nobody looked.
     """
     drivers = list(pyodbc_module.drivers())

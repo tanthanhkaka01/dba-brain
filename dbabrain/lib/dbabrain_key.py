@@ -108,6 +108,9 @@ SIGNING_PUBLIC_KEYS: dict[str, str] = {
     # secret KEY_SIGNING_JWK and an offline copy in the master's gitignored .secret/ - never a node's
     # secret store, which a deploy copies to the worker (the operator: dbabrain.dev's keys stay there).
     "787d82afaa9608f3": "FNLvesDgRbOtCxSG57RiNuylcRsYxawsW41DKRCOTCY",
+    # The second, made 2026-12-22 (2.7.0.62, ORD 577) for a service apart from the first, with nodes of its own. A node is
+    # bound to the one that signed its link and takes nothing signed by the other (``node_registration.bound_keys``).
+    "b4a2be9754195e65": "j_R5mlp8fNbtBzjDJVA7dn2lhUnNZCkPZWgzm49kNog",
 }
 
 #: dbabrain.dev's address is never a constant here (plan 0b.15, the operator 2026-12-17): it is what a record

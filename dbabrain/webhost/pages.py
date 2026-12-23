@@ -317,9 +317,9 @@ def json_script(payload: Any) -> str:
 # --------------------------------------------------------------------------- #
 # Login
 # --------------------------------------------------------------------------- #
-def login_page(*, prefix: str, next_url: str = "", has_users: bool = True,
+def login_page(*, prefix: str, csrf: str, next_url: str = "", has_users: bool = True,
                error: str = "", username: str = "", first_run: bool = False) -> str:
-    """The login form. ``has_users=False`` explains a store with no accounts yet.
+    """The login form. ``has_users=False`` explains a store with no accounts yet; ``csrf`` is the token its post carries.
 
     Without that branch a fresh deployment answers every attempt with "wrong username or
     password", which reads as a broken login rather than an empty one.
@@ -346,6 +346,7 @@ def login_page(*, prefix: str, next_url: str = "", has_users: bool = True,
            value="{escape(username)}" required>
     <label for="password">Password</label>
     {_password_input("password", autocomplete="current-password")}
+    <input type="hidden" name="csrf" value="{escape(csrf)}">
     <input type="hidden" name="next" value="{escape(next_url)}">
     <button class="primary" type="submit">Sign in</button>
   </form>
@@ -411,8 +412,8 @@ def _top_bar(prefix: str, session: dict[str, Any], *, back: str = "") -> str:
 
 
 #: The published pages, as they appear in the console sidebar. Stable file names only — the
-#: per-server pages (`index-usage_<slug>.html`) are reached from the inventory and from the index
-#: report's own fleet picker, and listing one estate's servers in shipped code is what
+#: per-server pages (`index-usage_<slug>.html`) are reached from the inventory and from their own
+#: list, and listing one estate's servers in shipped code is what
 #: `check-identifiers` refuses.
 REPORT_PAGES = (
     ("Fleet inventory", "database-inventory.html"),
@@ -420,6 +421,7 @@ REPORT_PAGES = (
     ("SLA", "sla.html"),
     ("Backups", "backup.html"),
     ("Restores", "restore.html"),
+    ("Index usage", "index-usage.html"),
 )
 
 
@@ -918,7 +920,8 @@ def _worst_dot(commands: list[dict[str, Any]]) -> str:
 
 def overview_page(*, prefix: str, session: dict[str, Any], blocks: list[dict[str, Any]],
                   report_links: list[tuple[str, str]] | tuple = (),
-                  can_edit: bool, can_run: bool, generated_at: str, notice: str = "") -> str:
+                  can_edit: bool, can_run: bool, generated_at: str, notice: str = "",
+                  scheduler: dict[str, Any] | None = None) -> str:
     """What the console opens on: how the estate is doing, and only what needs attention.
 
     Deliberately not "every app's detail at once" — that was the card grid, and it made the two
@@ -971,9 +974,23 @@ def overview_page(*, prefix: str, session: dict[str, Any], blocks: list[dict[str
     else:
         empty = ""
 
+    # Each node serves its own console (2.7.0.20). On the node that stands by, the schedule below is run
+    # by the other node - said first, or a page full of healthy commands reads as "this machine runs them".
+    # "Run now" still works from here: the request goes into the shared store and the lease holder answers.
+    if scheduler is None:
+        who_schedules = ""
+    elif scheduler.get("schedules_here"):
+        who_schedules = (f'<div class="alert ok" style="margin-bottom:16px"><b>Scheduler.</b> '
+                         f'{escape(scheduler.get("text"))}.</div>')
+    else:
+        who_schedules = (f'<div class="alert warn" style="margin-bottom:16px"><b>Scheduler.</b> '
+                         f'{escape(scheduler.get("text"))}. The commands on this page are started by the node '
+                         'that holds the scheduler lease; a run asked for here is answered by that node.</div>')
+
     detail = f"""
 {banner}
 {empty}
+{who_schedules}
 <h2>Overview</h2>
 <p class="lede">Every dbabrain app on this node. Pick one on the left for its schedule, its run
    history and the config it owns.</p>
@@ -1401,6 +1418,7 @@ def config_record_page(*, prefix: str, session: dict[str, Any], blocks: list[dic
     which a grid over an existing record cannot offer, and it is the escape hatch for a shape the
     grid renders awkwardly. Whichever one is submitted is what gets saved.
     """
+    from dbabrain.lib.config_exec_fields import retiring_needs_admin
     from dbabrain.lib.record_form import flatten
 
     csrf = escape(str(session.get("csrf_token") or ""))
@@ -1421,6 +1439,7 @@ def config_record_page(*, prefix: str, session: dict[str, Any], blocks: list[dic
 <form class="inline" method="post" action="{action}/delete"
       onsubmit="return confirm('Retire {escape(item_key)}? The row and its history are kept, and the key becomes free to reuse.');">
   <input type="hidden" name="csrf" value="{csrf}">
+  {_CONFIRM_PASSWORD if retiring_needs_admin(source_file) else ''}
   <button class="danger" type="submit">Retire this record</button>
 </form>"""
 
@@ -1431,8 +1450,6 @@ def config_record_page(*, prefix: str, session: dict[str, Any], blocks: list[dic
 <div class="row-actions">
   <button class="primary" type="submit" style="width:auto">Save</button>
   <a href="{back}"><button type="button">Cancel</button></a>
-  <span class="spacer"></span>
-  {delete}
 </div>""" if can_edit else '<p class="hint">You have read-only access to config.</p>'
 
     detail = f"""
@@ -1448,6 +1465,7 @@ def config_record_page(*, prefix: str, session: dict[str, Any], blocks: list[dic
     </table>
     {controls}
   </form>
+  {delete}
 
   <details class="raw">
     <summary>Edit as JSON &mdash; the only way to add or remove a key</summary>

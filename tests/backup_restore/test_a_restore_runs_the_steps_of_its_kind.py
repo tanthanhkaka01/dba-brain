@@ -99,6 +99,11 @@ def test_a_dry_run_is_step_0_alone(restore_from_the_store, monkeypatch):
               {"path": "APPDB/LOG/APPDB_LOG_20261218_060000Z.trn"}],
         "would_refuse": []})
     monkeypatch.setattr(R, "_where_it_lands", lambda *a, **k: [])
+    # Step 0 names the copy's files in the order the one choice applies them (2.7.0.11): that choice, stated.
+    from conftest import chain_read_by_position
+
+    chain_read_by_position(monkeypatch, ["APPDB/FULL/APPDB_FULL_20261218_010000Z.bak",
+                                         "APPDB/LOG/APPDB_LOG_20261218_060000Z.trn"])
 
     answer = restore_from_the_store(restore_entry(), plan=_sql_server(), request={"dry_run": True})
 

@@ -231,7 +231,9 @@ PRIVATE_PATHS: dict[str, str] = {
     # package; `dbabrain mcp serve --http` is the product half and ships in dbabrain/mcp.
     "connector": "the hosted MCP connector of one deployment (the Worker, its demo node and audit "
                  "reader); the package's own half is dbabrain/mcp, which ships",
-    "CLAUDE.md": "the maintainer's local working notes for this repository; never part of the product",
+    "AGENTS.md": "the maintainer's local working notes for this repository; never part of the product (the guide the product "
+                 "writes under that name is dbabrain/common/agents_guide.md, which ships)",
+    "CLAUDE.md": "one line that loads AGENTS.md; never part of the product",
     "docker-compose.runtime.yml": "the worker's compose: bind mounts and a pinned bridge subnet "
                                   "that describe this operator's host, not the product",
     ".vscode": "editor settings, of no use to anyone else",
@@ -339,6 +341,8 @@ PRIVATE_TESTS: dict[str, str] = {
         "checks tools/python32_legacy, a Win32 Python 2.7 payload that never ships",
     "test_the_master_compares_each_stated_build_with_pypi.py":
         "checks connector/compare_builds.py, dbabrain.dev's operator tool - connector never ships",
+    "test_dbabrain_devs_mcp_lists_the_released_tools.py":
+        "checks connector/tool_catalog.py and the Worker's tool catalogue - connector never ships",
 }
 
 
@@ -358,4 +362,4 @@ PRIVATE_TESTS: dict[str, str] = {
 #: version is immutable** — it cannot be re-uploaded after deletion, so the mistake is permanent.
 #: The public tree starts where a first release starts.
 PUBLIC_DISTRIBUTION_NAME = "dbabrain"
-PUBLIC_VERSION = "2.6.0"
+PUBLIC_VERSION = "2.7.0"

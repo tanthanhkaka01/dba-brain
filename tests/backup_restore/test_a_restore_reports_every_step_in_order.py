@@ -70,8 +70,10 @@ def _job(db_type="postgresql", *, remote=True, metadata=False):
         staging_copy_timeout_seconds=86400, hash_timeout_seconds=3600, staging_listing_timeout_seconds=600, staging_stall_seconds=300,
         copy_selection="chain", copy_recent_hours=24, staging_marker="",
         integrity=RestoreIntegrity(copy_retry_interval_seconds=0),
-        # What a SQL Server entry states it restores (1.362): every database of the folder.
-        landing=landing_of(),
+        # What a SQL Server entry states it restores (1.362): every database of the folder - or, where its metadata
+        # replays Agent jobs after the databases, the one database its plan lands, by name (2.7.0.9: the jobs follow
+        # the databases it lands, and every database is the one choice's to name).
+        landing=landing_of("APPDB") if metadata else landing_of(),
         server_metadata=ServerMetadataPlan(enabled=metadata, phases=("pre-database", "post-database")))
 
 
@@ -113,7 +115,7 @@ def drill(monkeypatch):
                 return {"ok": verify_ok, "checked": 2, "failed": 0 if verify_ok else 1}
             return {"ok": True}
 
-        def replay(job, *, phase, data_dir=None, on_phase=None):
+        def replay(job, *, phase, data_dir=None, on_phase=None, restored=None):
             state["calls"].append(("metadata", phase))
             return "", (metadata_report or {"ok": True, "target": "PG_LAB_B"})
 

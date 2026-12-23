@@ -22,6 +22,7 @@ Two rules the banner keeps, both learned the same week:
 
 from __future__ import annotations
 
+import html
 import re
 from collections.abc import Iterable
 
@@ -43,6 +44,9 @@ SIBLING_PAGES: tuple[tuple[str, str], ...] = (
     # 2.0.0 (backup-restore.html was one, and is now only a pointer to the first).
     ("Backups", "backup.html"),
     ("Restores", "restore.html"),
+    # The list of the per-server index reports (2.7.0.52). Until then this entry opened one of them - the first by name,
+    # which on 2026-12-22 was twelve days old: that server's index metric had stopped, and its page stayed.
+    ("Index usage", "index-usage.html"),
 )
 
 #: The mark beside the product name - dbabrain.dev's own (its favicon), so a report and the
@@ -72,6 +76,8 @@ CSS = """
 .dbo-alert{margin:0 0 12px;font-weight:600}
 .dbo-restarts ul{margin:6px 0 0;padding-left:20px;font-weight:400}
 .dbo-restarts li{margin:2px 0}
+.dbo-restarts summary{cursor:pointer;font-weight:400}
+.dbo-restarts-quiet{margin:0 0 12px;font-size:13px;color:var(--k-muted,var(--tblr-secondary))}
 @media (max-width:575.98px){.k-topbar .dbo-stamp{font-size:11px;white-space:normal;text-align:right}}
 @media print{.k-side,.k-topbar button{display:none!important}.k-app__main{margin:0!important}}
 @page{size:A4 landscape;margin:10mm}
@@ -91,51 +97,15 @@ def _icon(name: str, extra: str = "") -> str:
     return f'<svg class="{cls}" aria-hidden="true"><use href="#{name}"></use></svg>'
 
 
-#: The label the per-server index report is offered under. It has no entry in
-#: :data:`SIBLING_PAGES` for the reason stated there - its file name carries a `server_id`, and a
-#: real one in shipped code is what `check-identifiers` refuses - so the **href is the caller's**
-#: and only the word lives here.
-INDEX_USAGE_LABEL = "Index usage"
-
-#: The shape of a per-server index report's file name, as
-#: :func:`dbabrain.lib.webhost_endpoints.PER_SERVER_PAGES` states it, with the slug left open.
-_INDEX_USAGE_PREFIX = "index-usage_"
-
-
-def pick_index_usage(names) -> str:
-    """Which index report to offer as the way in, given the file names a report root holds.
-
-    There is one per server and no fleet-wide one, so a banner has to choose. The choice is the
-    **first in sorted order**, and it is a real choice rather than an arbitrary one: every index
-    page carries a picker over all the others, so any of them is an entry point to all of them,
-    and sorting makes the same root offer the same page every run instead of shuffling the link
-    under the reader.
-
-    Empty when the root holds none - a link that 404s is worse than no link.
-    """
-    candidates = sorted(str(name) for name in names
-                        if str(name).startswith(_INDEX_USAGE_PREFIX)
-                        and str(name).endswith((".html", ".htm")))
-    return candidates[0] if candidates else ""
-
-
-def siblings_present(exists, *, index_usage: str = "") -> tuple[tuple[str, str], ...]:
+def siblings_present(exists) -> tuple[tuple[str, str], ...]:
     """The sibling pages that are actually published, given a predicate over the file name.
 
     A predicate rather than a directory, because touching the filesystem is an operation and this
     module is pure. The filtering is not cosmetic: a report root that has never run the SLA app has
     no ``sla.html``, and offering it anyway produces the one thing every page rule here forbids —
     a link that 404s, which is worse than no link.
-
-    ``index_usage`` adds the per-server index report, which was missing from every page's head
-    until 2026-09-12: the estate had been publishing 14 of them nightly and the only way to reach
-    one was a per-row link on a fleet page that happened to list the server. A report nobody can
-    navigate to has not been published, it has been written.
     """
-    pages = tuple((label, href) for label, href in SIBLING_PAGES if exists(href))
-    if index_usage and exists(index_usage):
-        pages += ((INDEX_USAGE_LABEL, index_usage),)
-    return pages
+    return tuple((label, href) for label, href in SIBLING_PAGES if exists(href))
 
 
 def _escape(value: object) -> str:
@@ -151,22 +121,33 @@ def version_line() -> str:
     return f"dbabrain {__version__} · kit {site_kit_version()}"
 
 
-def restart_block(hours: float, lines: Iterable[str]) -> str:
-    """The red block of restarts: ``lines`` one per server, in the last ``hours``; "" when none. The
+def restart_block(hours: float, loud: Iterable[tuple[str, Iterable[str]]], quiet: Iterable[tuple[str, Iterable[str]]] = ()) -> str:
+    """The restarts of the last ``hours``, each server one line with its earlier ones folded under it; "" when none. The
     inventory page leads with every server's, the server page shows the one server picked (the
-    operator, 2026-12-11: *on the inventory and the server_id of that critical only*)."""
-    lines = [str(line) for line in (lines or ()) if str(line).strip()]
-    if not lines:
-        return ""
-    return ('<div class="dbo-alert dbo-restarts" role="alert">'
-            f'<b>Restarted in the last {_escape(f"{float(hours):g}")} h - {len(lines)} '
-            f'server{"" if len(lines) == 1 else "s"}</b><ul>'
-            + "".join(f"<li>{_escape(line)}</li>" for line in lines) + "</ul></div>")
+    operator, 2026-12-11: *on the inventory and the server_id of that critical only*).
+
+    ``loud`` is the red block. ``quiet`` - clean, asked for, of a quiet environment (``db.restart_notice``) - is one folded
+    line under it: they happened, and nobody has to act on them (2.7.0.53)."""
+    def listed(entries: list[tuple[str, tuple[str, ...]]]) -> str:
+        return "<ul>" + "".join(
+            f"<li>{_escape(line)}" + (
+                f"<details><summary>{len(earlier)} earlier</summary><ul>" + "".join(f"<li>{_escape(one)}</li>" for one in earlier)
+                + "</ul></details>" if earlier else "") + "</li>" for line, earlier in entries) + "</ul>"
+
+    def counted(entries: list) -> str:
+        return f"{len(entries)} server{'' if len(entries) == 1 else 's'}"
+
+    loud, quiet = ([(str(line), tuple(earlier)) for line, earlier in entries] for entries in (loud, quiet))
+    span = f'{_escape(f"{float(hours):g}")} h'
+    return ((f'<div class="dbo-alert dbo-restarts" role="alert"><b>Restarted in the last {span} - {counted(loud)}</b>'
+             f"{listed(loud)}</div>" if loud else "")
+            + (f'<details class="dbo-restarts dbo-restarts-quiet"><summary>{counted(quiet)} restarted cleanly, '
+               f"as asked, in the last {span}</summary>{listed(quiet)}</details>" if quiet else ""))
 
 
 def render(*, title: str, snapshot_at: str = "", scope: str = "",
            here: str = "", links: Iterable[tuple[str, str]] | None = None, alert: str = "",
-           console: str = "", restarts: tuple[float, Iterable[str]] = (0, ())) -> str:
+           console: str = "", restarts: tuple = (0,), state: tuple[str, str] = ("", "")) -> str:
     """The page's frame parts - side menu, top bar, alert - each between ``<!--dbo:NAME-->`` markers.
 
     ``lib.page_frame.wrap`` (through ``lib.page_kit.inline``, which every page passes) moves them out of wherever
@@ -186,9 +167,12 @@ def render(*, title: str, snapshot_at: str = "", scope: str = "",
     ``alert`` is a sentence every page must lead with while it holds - a lockdown (2.1.0, 1.509): lockdown
     3 held for 34 hours with nothing on any page. The caller reads it; empty prints nothing.
 
-    ``restarts`` is ``(hours, lines)`` - the hosts and instances that restarted in the last ``hours``, one
-    line per server (``db.restart_notice.page_restarts``, 1.557): a red block under the alert, so a page
-    read the day after a host's two Windows Update restarts still says so. No line prints nothing.
+    ``state`` is ``(level, sentence)`` - what the page says as a whole, ``CRITICAL`` / ``WARNING`` / ``OK`` or no level: the
+    landing page prints it on this page's card (:func:`page_state`), so it is on the stamp and not drawn here.
+
+    ``restarts`` is ``(hours, loud, quiet)`` - the hosts and instances that restarted in the last ``hours``, one
+    line per server (``db.restart_notice.page_restarts``, 1.557): :func:`restart_block` under the alert, so a page
+    read the day after a host's two Windows Update restarts still says so. No server prints nothing.
     """
     entries = SIBLING_PAGES if links is None else tuple(links)
     overview = next((href for label, href in entries if label == "Overview"), "")
@@ -216,7 +200,8 @@ def render(*, title: str, snapshot_at: str = "", scope: str = "",
                if console else "")
             + f'<span>dbabrain {_escape(__version__)}</span>'
             f'<span data-k-kit-version>kit {_escape(site_kit_version())}</span></div></aside>')
-    stamp = f'<span class="dbo-stamp">snapshot {_escape(snapshot_at)}</span>' if snapshot_at else ""
+    said = f' data-level="{_escape(state[0])}" data-state="{_escape(state[1])}"' if state[1] else ""
+    stamp = f'<span class="dbo-stamp"{said}>snapshot {_escape(snapshot_at)}</span>' if snapshot_at else ""
     top = ('<header class="k-topbar">'
            f'<button class="k-icon-btn" type="button" data-k-side-open aria-label="Menu">{_icon("list")}</button>'
            f'<button class="k-icon-btn" type="button" data-k-side-fold aria-label="Fold the menu">{_icon("sidebar-simple")}</button>'
@@ -230,8 +215,8 @@ def render(*, title: str, snapshot_at: str = "", scope: str = "",
            + '<button class="k-icon-btn k-theme" type="button" data-theme-toggle aria-label="Switch theme">'
            f'{_icon("moon", "k-icon--moon")}{_icon("sun", "k-icon--sun")}</button></header>')
     warn = (f'<div class="dbo-alert" role="alert">{_escape(alert)}</div>' if str(alert or "").strip() else "")
-    hours, lines = restarts if restarts else (0, ())
-    warn += restart_block(hours, lines)
+    if len(restarts) > 1:
+        warn += restart_block(*restarts)
     return ("<!--dbo:alert-->" + warn + "<!--/dbo:alert-->"
             "<!--dbo:side-->" + side + "<!--/dbo:side-->"
             "<!--dbo:top-->" + top + "<!--/dbo:top-->")
@@ -241,7 +226,14 @@ def render(*, title: str, snapshot_at: str = "", scope: str = "",
 #: because this module writes the markup it is matching: the span is one line, one class and no
 #: attributes, and a parser dependency to read back six words we ourselves emitted would be the
 #: heavier of the two lies.
-_STAMP_PATTERN = re.compile(r'<span class="dbo-stamp">snapshot ([^<]+)</span>')
+_STAMP_PATTERN = re.compile(r'<span class="dbo-stamp"(?: data-level="([^"]*)" data-state="([^"]*)")?>snapshot ([^<]+)</span>')
+
+
+def page_state(markup: str) -> tuple[str, str, str]:
+    """``(level, sentence, moment)`` a published page says of itself (:func:`render`'s ``state`` and ``snapshot_at``), each
+    empty where it says none: what the landing page's card of it prints. Read from the page, so the two cannot disagree."""
+    match = _STAMP_PATTERN.search(str(markup or ""))
+    return tuple(html.unescape(part or "").strip() for part in match.groups()) if match else ("", "", "")
 
 
 def snapshot_stamp(markup: str) -> str:
@@ -256,5 +248,4 @@ def snapshot_stamp(markup: str) -> str:
     the only honest answer, in the display zone with its offset, which
     :func:`dbabrain.lib.timezone.parse_display` turns back into an instant.
     """
-    match = _STAMP_PATTERN.search(str(markup or ""))
-    return match.group(1).strip() if match else ""
+    return page_state(markup)[2]

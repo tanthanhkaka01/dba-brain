@@ -12,6 +12,7 @@
     "'connection_string' wins when it is non-empty; the fields beside it build one when it is blank. The built form is the password-free string that is safe to log - the password is substituted only at the moment of connecting.",
     "Never put a password here. 'password_ref' names a key in data/encrypted_secret_text.json and fills the {password} placeholder at run time. A ref that is configured but missing from the store raises rather than connecting as nobody.",
     "'job_runs_archive_after_seconds' is how old a job_runs row is before the daemon moves it into job_runs_history - a move, every row kept. 1296000 is 15 days, what every node ran on before 2.3. Leave it out and nothing is moved (the daemon says so once).",
+    "'scheduler_lease' is how a daemon knows it is the one that schedules: it takes a lease in this store and renews it every renew_seconds. On one node that is all there is to it. A second node on the same store stands by, and takes the lease when the first stops or has not renewed for lease_seconds; a node that lost the lease lets its runs finish for handover_wait_seconds. Both nodes state the same block. Leave it out and the daemon starts nothing, naming it.",
     "Relative paths resolve against the tool root - the folder holding config.json.",
     "This is the one database every layer may reach directly, because the toolkit owns it and its connection is declared here rather than resolved from an inventory. Every OTHER database is reached only through the shared operations layer."
   ],
@@ -19,6 +20,12 @@
   "backend": "sqlite",
 
   "job_runs_archive_after_seconds": 1296000,
+
+  "scheduler_lease": {
+    "lease_seconds": 60,
+    "renew_seconds": 10,
+    "handover_wait_seconds": 1800
+  },
 
   "sqlite": {
     "note": "Created for you - the file and its parent folder, on first use. Nothing to provision.",

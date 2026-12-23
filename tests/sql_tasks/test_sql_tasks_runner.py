@@ -8,7 +8,7 @@ from dbabrain.lib.time_window import TimeWindow
 from dbabrain.common import sql_execution
 from dbabrain.lib import data_sources
 from dbabrain.sql_tasks import runner
-from dbabrain.lib import sql_task_catalog
+from dbabrain.lib import sql_target_logins
 from dbabrain.sql_tasks.runner import parse_args, run_sql_id_tasks
 
 from conftest import patch_sql_runner, whole
@@ -255,7 +255,7 @@ def test_a_target_that_skipped_instance_name_does_not_carry_the_string_None(tmp_
                        "alert_on_warning": {"enabled": True, "telegram_chat": "sql"}, "alert_on_error": {"enabled": True, "telegram_chat": "sql"}},
             "server_id": "ACME-192-0-2-248", "db_type": "sqlserver",
             "service_name": None, "instance_name": None,
-            "database_name": None, "credential_name": None,
+            "database_name": None, "credential_name": "sqlserver_2.248_dba",
             "time_window": {"repeat_interval": 300},
         }]}),
         encoding="utf-8",
@@ -273,10 +273,20 @@ def test_a_target_that_skipped_instance_name_does_not_carry_the_string_None(tmp_
     assert runner.find_database_inventory(target, servers) is not None
 
 
-def test_server_id_alone_finds_the_credential_of_a_single_instance_server(tmp_path):
-    """`/spbot_add_sql` no longer asks for the instance, so a target names only its server. The
-    credential index has to answer that, but only while the server runs one instance — guessing
-    on a two-instance server would run the SQL against the wrong database."""
+def _target_naming_no_login(**names):
+    return {"sql_id": 17, "target_no": 1,
+            "output": {"format": "plain", "telegram_chat": "sql", "chat_id": ""},
+            "notify": {"logging_on_run": {"enabled": True, "telegram_chat": "sql"},
+                       "alert_on_warning": {"enabled": True, "telegram_chat": "sql"},
+                       "alert_on_error": {"enabled": True, "telegram_chat": "sql"}},
+            "db_type": "sqlserver", "service_name": None, "instance_name": None,
+            "credential_name": None, "time_window": {"repeat_interval": 300}, **names}
+
+
+def test_a_target_that_names_no_login_never_runs_with_its_instances(tmp_path):
+    """2.7.0.28 (the operator, 2026-12-21: no fallback in dbabrain): a target that named no login used to run with
+    its instance's default_credential_name - a login nobody chose for the task, which moved when the default did.
+    Now the record is held to its model, which requires the login: it is left out and said, never run as another."""
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     (data_dir / "db_instances.json").write_text(
@@ -288,49 +298,59 @@ def test_server_id_alone_finds_the_credential_of_a_single_instance_server(tmp_pa
         encoding="utf-8",
     )
     (data_dir / "sql_targets.json").write_text(
-        json.dumps({"sql_targets": [{
-            "sql_id": 17, "target_no": 1,
-            "output": {"format": "plain", "telegram_chat": "sql", "chat_id": ""},
-            "notify": {"logging_on_run": {"enabled": True, "telegram_chat": "sql"},
-                       "alert_on_warning": {"enabled": True, "telegram_chat": "sql"}, "alert_on_error": {"enabled": True, "telegram_chat": "sql"}}, "server_id": "ACME-192-0-2-248",
-            "db_type": "sqlserver", "service_name": None, "instance_name": None,
-            "credential_name": None, "time_window": {"repeat_interval": 300},
-        }]}),
-        encoding="utf-8",
-    )
+        json.dumps({"sql_targets": [_target_naming_no_login(server_id="ACME-192-0-2-248")]}), encoding="utf-8")
 
-    target = runner.load_sql_targets(data_dir / "sql_targets.json")[0]
-
-    assert target.credential_name == "sqlserver_2.248_MSSQLSERVER_dba_user"
+    assert runner.load_sql_targets(data_dir / "sql_targets.json") == []
 
 
-def test_two_instances_on_one_server_refuse_to_guess_a_credential(tmp_path):
-    """The ambiguity is reported as ambiguity. Picking either instance would run the task
-    against a database the operator never named."""
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    (data_dir / "db_instances.json").write_text(
-        json.dumps({"db_instances": [
-            whole("db_instance", {"server_id": "ACME-10-0-0-9", "db_type": "sqlserver", "service_name": "PROD",
-                                  "instance_name": "MSSQLSERVER", "default_credential_name": "cred_prod"}),
-            whole("db_instance", {"server_id": "ACME-10-0-0-9", "db_type": "sqlserver", "service_name": "TEST",
-                                  "instance_name": "SQLEXPRESS", "default_credential_name": "cred_test"}),
-        ]}),
-        encoding="utf-8",
-    )
+def test_upgrade_writes_on_a_target_the_login_it_ran_with(tmp_path):
+    """What the target ran with until 2.7.0.28 - its single instance's default - is written on it once, by
+    upgrade-config, where it is read and can be changed; no target that ran before stops for want of it."""
+    instances = [whole("db_instance", {
+        "server_id": "ACME-192-0-2-248", "ip": "192.0.2.248", "db_type": "sqlserver",
+        "service_name": "GLOBEX", "instance_name": "SQLEXPRESS",
+        "default_credential_name": "sqlserver_2.248_MSSQLSERVER_dba_user"})]
+    document = {"sql_targets": [_target_naming_no_login(server_id="ACME-192-0-2-248"),
+                                _target_naming_no_login(server_id="ACME-192-0-2-248", target_no=2,
+                                                        credential_name="chosen")]}
 
-    # Takes the records, not the path: db_instances.json has exactly one reader
-    # (common.data_sources) since 2026-08-15.
-    defaults = runner.load_default_credential_names(data_sources.load_db_instances(data_dir))
+    changes, conflicts = sql_target_logins.state_target_logins(document, instances)
 
-    loose = sql_task_catalog._target_default_key(
-        server_id="ACME-10-0-0-9", db_type="sqlserver", service_name="", instance_name="")
-    assert defaults[loose] == runner._AMBIGUOUS_CREDENTIAL
-    # The named instances still resolve exactly.
-    named = sql_task_catalog._target_default_key(
-        server_id="ACME-10-0-0-9", db_type="sqlserver", service_name="prod",
-        instance_name="mssqlserver")
-    assert defaults[named] == "cred_prod"
+    assert conflicts == []
+    assert [t["credential_name"] for t in document["sql_targets"]] == [
+        "sqlserver_2.248_MSSQLSERVER_dba_user", "chosen"]
+    assert [c["where"] for c in changes] == ["sql_targets sql_id=17 target_no=1"]
+
+
+def test_two_instances_on_one_server_leave_the_login_to_the_operator(tmp_path):
+    """Picking either instance's login would run the task against a database the operator never named: the
+    upgrade names the target as a conflict and writes nothing for it; a target naming its instance gets that one's."""
+    instances = [
+        whole("db_instance", {"server_id": "ACME-10-0-0-9", "db_type": "sqlserver", "service_name": "PROD",
+                              "instance_name": "MSSQLSERVER", "default_credential_name": "cred_prod"}),
+        whole("db_instance", {"server_id": "ACME-10-0-0-9", "db_type": "sqlserver", "service_name": "TEST",
+                              "instance_name": "SQLEXPRESS", "default_credential_name": "cred_test"}),
+    ]
+    document = {"sql_targets": [
+        _target_naming_no_login(server_id="ACME-10-0-0-9"),
+        _target_naming_no_login(server_id="ACME-10-0-0-9", target_no=2, service_name="prod",
+                                instance_name="mssqlserver"),
+    ]}
+
+    changes, conflicts = sql_target_logins.state_target_logins(document, instances)
+
+    assert len(conflicts) == 1 and "target_no=1" in conflicts[0] and "more than one" in conflicts[0]
+    assert document["sql_targets"][0]["credential_name"] is None
+    assert document["sql_targets"][1]["credential_name"] == "cred_prod"
+    assert len(changes) == 1
+
+
+def test_a_target_whose_instance_names_no_login_is_a_conflict():
+    document = {"sql_targets": [_target_naming_no_login(server_id="ACME-10-0-0-7")]}
+
+    changes, conflicts = sql_target_logins.state_target_logins(document, [])
+
+    assert changes == [] and "names no credential_name" in conflicts[0]
 
 
 def _command(*, autocommit=False, db_type="sqlserver"):

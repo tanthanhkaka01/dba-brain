@@ -12,11 +12,10 @@ import threading
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
-from types import SimpleNamespace
 
 import pytest
 
-from dbabrain.webhost.app import WebSettings, safe_next
+from dbabrain.webhost.app import WebApp, WebSettings, safe_next
 from dbabrain.webhost.server import make_handler
 
 
@@ -39,8 +38,10 @@ def test_reports_require_a_login_by_default_and_it_can_be_switched_off():
 class _Console:
     prefix = "/dbabrain"
 
-    def __init__(self, *, require=True, session=None):
-        self.settings = SimpleNamespace(reports_require_login=require)
+    def __init__(self, *, require=True, session=None, needs=1):
+        self._app = WebApp(auth_store=None, config_store=None,
+                           settings=WebSettings(reports_require_login=require, min_level_view=needs))
+        self.settings, self.report_refusal = self._app.settings, self._app.report_refusal
         self._session = session
 
     def owns(self, path):
@@ -81,10 +82,48 @@ def test_an_anonymous_report_request_is_sent_to_the_login(tmp_path):
     assert headers["Location"] == "/dbabrain/login?next=/report_dba/page.html"
 
 
+SIGNED_IN = {"web_user_id": 1, "username": "viewer", "user_level": 1}
+
+
 def test_a_logged_in_user_gets_the_report(tmp_path):
-    status, _, body = _get(tmp_path, _Console(session={"web_user_id": 1}), "/report_dba/page.html")
+    status, _, body = _get(tmp_path, _Console(session=SIGNED_IN), "/report_dba/page.html")
 
     assert status == 200 and b"report" in body
+
+
+@pytest.mark.parametrize("path", ["/report_dba/page.html", "/report_dba/series.json", "/report_dba/page.html?date=2026-10-01"])
+def test_a_report_asks_the_level_the_console_asks_of_its_viewers(tmp_path, path):
+    """An account the console refuses by its level read every server's name, address and health in the reports (ORD 572 N-14)."""
+    status, _, body = _get(tmp_path, _Console(session=SIGNED_IN, needs=10), path)
+    assert status == 403 and b"report" not in body
+
+    console = _Console(session=SIGNED_IN, needs=10)
+    said = console.report_refusal(SIGNED_IN).body.decode("utf-8")
+    assert "Reading the reports needs level 10; viewer is level 1." in said
+    assert _get(tmp_path, _Console(session={**SIGNED_IN, "user_level": 10}, needs=10), "/report_dba/page.html")[0] == 200
+
+
+@pytest.mark.parametrize("path, console", [
+    ("/report_dba/page.html", {"session": SIGNED_IN}), ("/report_dba/nothing.html", {"session": SIGNED_IN}),
+    ("/report_dba/", {"session": SIGNED_IN}), ("/report_dba/page.html", {}), ("/", {}),
+    ("/report_dba/page.html", {"session": SIGNED_IN, "needs": 10}), ("/report_dba/page.html", None),
+], ids=["a report", "no such report", "a folder", "sent to the login", "the root", "below the level", "without a console"])
+def test_every_answer_of_the_listener_refuses_a_frame_and_a_guessed_type(tmp_path, path, console):
+    _status, headers, _ = _get(tmp_path, None if console is None else _Console(**console), path)
+
+    assert (headers["X-Frame-Options"], headers["X-Content-Type-Options"]) == ("DENY", "nosniff")
+
+
+@pytest.mark.parametrize("name, said", [("a.js", "text/javascript"), ("a.css", "text/css"), ("a.json", "application/json"),
+                                        ("a.svg", "image/svg+xml"), ("a.html", "text/html"), ("a.woff2", "font/woff2")])
+def test_a_file_is_what_the_listener_says_not_what_the_machines_table_does(tmp_path, monkeypatch, name, said):
+    """`nosniff` makes a browser believe the type: a Windows registry that calls a script plain text would stop every page's."""
+    monkeypatch.setattr("mimetypes.guess_type", lambda *_a, **_k: ("text/plain", None))
+    monkeypatch.setattr("mimetypes.guess_file_type", lambda *_a, **_k: ("text/plain", None), raising=False)
+    (tmp_path / "report_dba").mkdir()
+    (tmp_path / "report_dba" / name).write_text("x", encoding="utf-8")
+
+    assert _get(tmp_path, None, f"/report_dba/{name}")[1]["Content-type"].split(";")[0] == said
 
 
 def test_switched_off_the_reports_are_open_as_before(tmp_path):

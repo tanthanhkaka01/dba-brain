@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import landing_of
+from conftest import landing_of, listing_of
 from dbabrain.lib import integrity as I
 
 FULL = {"path": "/b/SALESDB/FULL/SALESDB_FULL_1.bak", "first_lsn": 900, "last_lsn": 1000, "checkpoint_lsn": 950}
@@ -67,15 +67,13 @@ def test_the_restore_plan_refuses_a_broken_chain_before_any_step(monkeypatch):
 
     listings = {"full": [FULL], "diff": [], "log": [_log(1, 980, 1100), _log(3, 1200, 1300)]}
 
-    def listed(request):
-        files = listings[request["kinds"][0]]
-        return {"files": files, "newest_finished_at": "2026-11-01 01:00:00" if files else None}
-
-    monkeypatch.setattr(restore_by_id, "_list_backup_files", listed)
+    monkeypatch.setattr(restore_by_id, "_list_backup_files", listing_of(listings, database="SALESDB"))
     monkeypatch.setattr(restore_by_id, "_visible_dir", lambda job: "/b")
     monkeypatch.setattr(restore_by_id, "_sqlserver_port", lambda job, data_dir=None: 1433)
     job = SimpleNamespace(restore_id="SALES_DRILL", env={"MSSQL_USER": "dba"}, landing=landing_of("SALESDB"),
                           env_secrets={}, overwrite_existing=False)
+    # Refused by the one choice the copy makes too (2.7.0.11), in its words: the planner no longer reads a chain.
     with pytest.raises(restore_by_id.RestoreByIdError,
-                       match="SALESDB: the backup chain is broken - a log backup is missing before SALESDB_LOG_3.trn"):
+                       match=r"SALESDB: the logs have a hole after SALESDB_LOG_1.trn - the next one begins later "
+                             r"\(SALESDB_LOG_3.trn\)"):
         restore_by_id._plan_sqlserver(job, {}, point_in_time="", host={"host": "192.0.2.40"}, data_dir=None)

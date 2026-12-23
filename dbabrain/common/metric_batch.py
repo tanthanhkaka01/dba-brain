@@ -31,9 +31,8 @@ from pathlib import Path
 from typing import Any
 
 from dbabrain.common import db_catalog, db_connect, oracle_bridge, remote_exec, sql_run
-from dbabrain.common.sql_execution import make_json_safe
 from dbabrain.lib import sql_access as sql_access_rules
-from dbabrain.lib.coerce import as_text
+from dbabrain.lib.coerce import as_text, json_safe
 from dbabrain.lib.event_policy import PHASE_CONNECT, PHASE_EXECUTE
 from dbabrain.lib.sql_text import MAX_RESULT_ROWS
 
@@ -237,7 +236,7 @@ def _execute(target: dict[str, Any], database: str, sql_text: str, *, timeout: i
     first = result_sets[0]
     columns = [str(column).lower() for column in first["columns"]]
     # JSON-safe here, as it always was: the answer goes back to the metrics app on stdout.
-    return ([dict(zip(columns, make_json_safe(row))) for row in first["rows"]],
+    return ([dict(zip(columns, json_safe(row))) for row in first["rows"]],
             bool(first["truncated"]))
 
 

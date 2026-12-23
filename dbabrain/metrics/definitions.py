@@ -4,7 +4,7 @@ from dbabrain.lib import errors as error_kinds
 import json
 import warnings
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from dbabrain.lib import data_sources
 from dbabrain.lib import integrity, metric_status
@@ -76,7 +76,14 @@ STORE_READS_COLUMNS = ("metric_value", "metric_unit", "status")
 #: ``backup_run_id`` always travels: it is the id a row names in its ``source_ids``. A level groups what the
 #: policy judges, not what was written: an Oracle ``full`` is an RMAN level 0 or an ``exp`` dump, and only the
 #: first is a FULL a chain restores from - ``file_types`` is what the collector tells them apart by.
-STORE_READS_CATALOG_FIELDS = ("database_name", "level", "file_types", "backup_id", "started_at", "ended_at")
+#: Where the backup's copy stands (2.7.0.39), four more, all of this run's files of this database: ``offload_state``
+#: - ``verified`` only when every file is, else the worst of them (``failed``, ``quarantined``, ``expired``, ``pending``
+#: - its offload still to end, neither failed nor verified), and null when its entry has no offload at all;
+#: ``unverified_files`` - how many of them have no verified copy; ``offload_server_id`` - the repository; and, of the
+#: database and level, ``newest_verified_at`` - the end of the newest backup whose every file is verified. The
+#: oldest backup an entry offloads that still has no verified copy is handed beside the newest ``reads``.
+STORE_READS_CATALOG_FIELDS = ("database_name", "level", "file_types", "backup_id", "started_at", "ended_at",
+                              "offload_state", "unverified_files", "offload_server_id", "newest_verified_at")
 #: A ``backup_catalog`` read's ``items`` are backup levels, and its ``statuses`` a run's.
 STORE_READS_CATALOG_LEVELS = integrity.BACKUP_LEVELS
 STORE_READS_CATALOG_STATUSES = integrity.BACKUP_RUN_STATUSES
@@ -252,6 +259,55 @@ def load_max_parallel_servers(path: str | Path = DEFAULT_DEFINITIONS_PATH) -> in
     except (TypeError, ValueError):
         return 1
     return max(1, value)
+
+
+class BatchWorkers(NamedTuple):
+    """The ``metric-batch`` processes a collect pass keeps (2.7.0.34): the most it has at once, how many
+    batches one of them serves before it is ended, and how many seconds one that was asked to leave, or
+    was ended, is waited for."""
+
+    processes: int
+    max_batches: int
+    leave_seconds: int
+
+
+#: The ``collection`` fields :class:`BatchWorkers` is read from, in its order.
+BATCH_WORKER_FIELDS = ("batch_workers", "batch_worker_max_batches", "batch_worker_leave_seconds")
+
+
+def load_batch_workers(path: str | Path = DEFAULT_DEFINITIONS_PATH) -> BatchWorkers:
+    """``collection.batch_workers``, ``collection.batch_worker_max_batches`` and
+    ``collection.batch_worker_leave_seconds`` - all three stated, or the pass does not run.
+
+    Until 2.7.0.34 every batch was a process of its own; a pass now keeps a few and hands them its
+    batches one after another (``transport.standing``). How many, how long one may live and how long
+    one is waited for on its way out are properties of the node - its CPUs, its memory, how slow a
+    process is to end there - so they are in its catalog and **have no default in code**: a node that
+    does not state them is not run on a number somebody else chose, and it is not run the old way
+    either. ``upgrade-config`` step ``batch-workers`` writes them: the first at what the node ran on,
+    the other two as the shipped catalog states them. The file's reader does not require them
+    (reports, SLA and the console read this file too); only a pass with a batch to run comes here.
+    """
+    data = load_json_file(Path(path))
+    settings = data.get("collection")
+    settings = settings if isinstance(settings, dict) else {}
+    missing = [name for name in BATCH_WORKER_FIELDS if settings.get(name) is None]
+    if missing:
+        raise error_kinds.NotConfigured(
+            f"{Path(path).name} does not state collection.{' or collection.'.join(missing)}: how many "
+            "metric-batch processes a collect pass keeps for its batches, how many batches one serves "
+            "before it is ended, and how many seconds one is waited for when it is asked to leave. There "
+            "is no default, and no batch is run without them - nothing was collected and nothing was "
+            "written. `python -m dbabrain.common.cli upgrade-config '{\"steps\": [\"batch-workers\"]}'` "
+            "writes them.")
+    values = []
+    for name in BATCH_WORKER_FIELDS:
+        value = settings[name]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise error_kinds.InvalidConfig(
+                f"{Path(path).name}: collection.{name} must be a whole number, 1 or more; it is {value!r}.")
+        values.append(value)
+    return BatchWorkers(*values)
 
 
 

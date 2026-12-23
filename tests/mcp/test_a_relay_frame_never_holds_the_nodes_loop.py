@@ -22,6 +22,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from answer_samples import command_answer
 from test_claude_reaches_dbabrain_through_mcp import REPO, RELAY_NODE_ID, _frame, _relayed_node
 
 pytest.importorskip("mcp.server")
@@ -74,6 +75,7 @@ def node(tmp_path, monkeypatch):
     monkeypatch.setattr(relay, "node_id_of", lambda _node: RELAY_NODE_ID)
     monkeypatch.setattr(relay, "registration_why", lambda _node, **_k: "")
     monkeypatch.setattr(relay, "stored_account", lambda _node: "person@example.com")
+    monkeypatch.setattr(relay, "bound_keys", lambda _node, *, public_keys=None: public_keys)
     found = _relayed_node(tmp_path)
     found.users().accounts_answered([{"account": "person@example.com", "tunnel_key_seconds": 1209600}])
     return found
@@ -175,7 +177,7 @@ def test_the_frames_of_a_dropped_socket_end_with_it_and_the_next_connection_answ
     def spawn(command, request, *, timeout_seconds=None, **_k):
         time.sleep(2.0)
         finished.append(time.monotonic())
-        return SimpleNamespace(stdout=json.dumps({"success": True, "data": {}}), stderr="", returncode=0), ""
+        return SimpleNamespace(stdout=json.dumps(command_answer(command)), stderr="", returncode=0), ""
 
     monkeypatch.setattr(S.common_cli, "spawn", spawn)
     call = {"jsonrpc": "2.0", "id": 9, "method": "tools/call",

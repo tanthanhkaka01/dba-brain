@@ -12,10 +12,10 @@ They lived as ``_as_bool`` / ``_as_int`` inside ``common/remote_exec.py`` until 
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-__all__ = ["as_bool", "as_float", "as_int", "as_optional_int", "as_text", "as_utc_datetime"]
+__all__ = ["as_bool", "as_float", "as_int", "as_optional_int", "as_text", "as_utc_datetime", "json_safe", "span_text"]
 
 #: The spellings of "yes" that appear in this project's config and in shell-set environment
 #: variables. Anything else is false — a config that says "maybe" is not a config that says yes.
@@ -126,3 +126,35 @@ def as_utc_datetime(value: Any) -> "datetime | None":
     except ValueError:
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def span_text(value: timedelta) -> str:
+    """A time span as PostgreSQL prints an interval: ``1 day 02:03:04.5``, ``-03:00:00``.
+
+    ``str()`` of a :class:`timedelta` writes three hours back as ``-1 day, 21:00:00``.
+    """
+    sign, span = ("-", -value) if value < timedelta(0) else ("", value)
+    minutes, seconds = divmod(span.seconds, 60)
+    clock = f"{sign}{minutes // 60:02d}:{minutes % 60:02d}:{seconds:02d}"
+    if span.microseconds:
+        clock += f".{span.microseconds:06d}".rstrip("0")
+    if not span.days:
+        return clock
+    days = f"{sign}{span.days} day" + ("" if f"{sign}{span.days}" == "1" else "s")
+    return days if clock.lstrip("-") == "00:00:00" else f"{days} {clock}"
+
+
+def json_safe(value: Any) -> Any:
+    """A driver's value as JSON holds it: a number, a flag and a text as they are, a list and an object item by item,
+    a time span as :func:`span_text`, anything else (a date, a ``Decimal``, a ``uuid``) as its text.
+
+    One reader for every answer that carries rows (2.7.0.61): ``read-store`` handed its rows over as the driver gave
+    them, so ``max(ended_at - started_at)`` ran and its answer was refused as no JSON value.
+    """
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if isinstance(value, (list, tuple)):
+        return [json_safe(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): json_safe(item) for key, item in value.items()}
+    return span_text(value) if isinstance(value, timedelta) else str(value)

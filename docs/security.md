@@ -2,10 +2,10 @@
 
 **The toolkit sends nothing you did not switch on.** There is no telemetry, no usage reporting, no
 update check, no crash upload. It connects to the databases and hosts *you* list in
-`data/db_instances.json`; with a dbabrain key (1.0.0), once a day to `mcp.dbabrain.dev` to check that
-key - the key alone, nothing about the estate - and when it is asked for or renewed; only if you
-enable it and give it a bot token, to the Telegram API; and only if the assistant is used, to the AI
-through dbabrain.dev (or a model's API on your own key). Nothing else.
+`data/db_instances.json`; once linked and registered, to `mcp.dbabrain.dev` every hour or two to confirm that
+registration - its node_id, version and package digest, nothing about the estate; only if you enable it and give it a
+bot token, to the Telegram API; only if you connect an AI app through the MCP connector, for that app's calls; and
+only if the assistant is used, to its model (on your own key, or through dbabrain.dev). Nothing else.
 
 **What makes that true is the absence of a bot token, not a setting.** With no token in the
 encrypted secret store there is nothing to authenticate with and no message can leave; the sender
@@ -177,10 +177,10 @@ Configuration never carries a secret value. It carries a **reference** — `pass
 and the reference is resolved at use time:
 
 1. for a database login the apps read from `users.json`: an environment variable of that name, if
-   set, then the encrypted store - the operator's own configuration names these refs;
+   set, then the encrypted store - your own configuration names these refs;
 2. for anything a **request** names - an SSH or WinRM login, an SRE config's password, a
-   `run-sql` connection: the secrets the caller hands over only, **never the environment**
-   (0.26.0, owner decision G3.5). A request could name any variable, the node's passphrase
+   `run-sql` connection: the secrets the caller hands over only, **never the environment**.
+   A request could name any variable, the node's passphrase
    included, and have it sent to a host of its choosing. No reference may name one of the node's
    own keys (`DBABRAIN_SECRET_KEY`, `DBABRAIN_KEY_BASE64`, a bot token) anywhere.
 
@@ -219,23 +219,22 @@ certificates sealed with it in the runtime store, so neither the encrypted backu
 offline recovery key, docs/08) nor the certificate-protected SQL Server backups restore. Treat it as
 the root password it effectively is: hold it where you hold root passwords.
 
-### Changing the passphrase (1.0.0)
+### Changing the passphrase
 
-**Everything the passphrase opens moves together, or nothing does**: the secret store(s) and every
-active row of `repository_keys` and `backup_certificates` - and, since 2.3, the node's registration
-(`mcp_node_registration`) and, since 2.4.0.1, its data identity (`mcp_node_data_identity`). `control rotate-passphrase` does it for a
-master and its worker (plan first, then `--apply` - docs/11): each active row is copied into a new row
-sealed with the new passphrase, and the old row is **kept, retired** (`retired_at`, `replaced_by`) - never
-rewritten, so the trace stays; a file encrypted under a retired key id is opened through the active row.
-Afterwards the old passphrase opens only the retired rows and copies taken before (git history, VM
-snapshots) - rotate the secrets themselves too if those copies are a concern.
+**Everything the passphrase opens moves together, or nothing does**: the secret stores, and every active sealed row of the
+runtime store - the repository's age keys, the backup certificates, the node's registration (`mcp_node_registration`) and
+its data identity (`mcp_node_data_identity`). `control rotate-passphrase` does it for a master and its worker - a plan
+first, then `--apply` ([11](./11_control_app.md)). Each row is sealed again as a new one and the old row is **kept,
+retired**; afterwards the old passphrase opens only the retired rows and copies taken before (version control, VM
+snapshots). Rotate the secrets themselves too if those copies are a concern.
 
-**Do not re-encrypt the secret store alone** (`encrypt-secret` with a new passphrase): the age keys and
-certificates in the runtime store stay sealed with the old one, and the next offload, restore or proof
-cannot open them. **On a single node there is no command for this yet** - keep its passphrase, or move
-the node under a master (`control rotate-passphrase`).
+- **It is built for one worker node, and refused where `config.json` names more**: it would reach one of them, and the
+  others would go on with the old passphrase and open nothing the store holds.
+- **On a single node there is no command for it.** Do not re-encrypt the secret store alone (`encrypt-secret` with a new
+  passphrase): the keys and certificates in the runtime store stay sealed with the old one, and the next offload, restore
+  or proof cannot open them. Keep that node's passphrase, or move the node under a master.
 
-### The worker's passphrase (1.0.0)
+### The worker's passphrase
 
 A login on the worker's machine must not yield the passphrase:
 
@@ -252,13 +251,13 @@ A login on the worker's machine must not yield the passphrase:
   passwords.
 - `control worker-status` ends with the **secret hygiene** checks (docs/11) - names and modes, never
   a value.
-- **dbabrain.dev collects none of your data** (1.0.0). A dbabrain key has two jobs only: to
-  authenticate the node, and to relay its assistant's AI turns. dbabrain.dev keeps what those need -
-  the email, the key's SHA-256, its term and state, and per AI turn the model, tokens and cost - and
-  **never a question, an answer, or anything from the databases**; a question and what the assistant
-  read to answer it pass through to Anthropic and are not stored. The databases, their logins and
-  their data never leave the node except inside such a question, when the assistant is used.
-- **dbabrain.dev's secrets are never on a node** (1.0.0): the AI relay's Anthropic key and the key
+- **What dbabrain.dev keeps.** Your email, and your keys, links and registration by their SHA-256; per AI turn the
+  model and the tokens, the turn's text only as its SHA-256 and size. **If an AI app reaches your node through the MCP
+  connector, also every request it sends, with its body**, for security and for the development of dbabrain: the tool's arguments, the SQL text or the command included,
+  a field named like a secret as its SHA-256. **Never an answer**: rows, command output and files pass through and are
+  not stored. Your databases' logins stay on the node, and no request carries one. The full table, and what it does not
+  protect from: [the MCP server](./16_mcp_app.md#what-is-kept-and-where).
+- **dbabrain.dev's secrets are never on a node**: the AI relay's Anthropic key and the key
   that signs dbabrain keys live only on dbabrain.dev. A node holds its own dbabrain key, in its
   encrypted store.
 
@@ -298,7 +297,9 @@ query.
 | `job_runs` | Every scheduled command: when it started, how it ended, and what it said. |
 | `metric_results` | Every measurement, with its target, metric, status and value. Archived rather than deleted. |
 | `sla_runs`, `sla_results` | Every objective evaluation and its verdict. |
-| `backup_restore_history` | Every backup and every restore, with what was verified and when. |
+| `backup_runs`, `backup_files`, `restore_runs` | Every backup, each file with its checksum, and every restore, with what was verified and when. |
+| `mcp_requests` | Every call of an AI app or of the assistant, refused ones too: who asked, from which app and address, the tool, the servers named, the request with its secrets redacted, the decision, and the answer sent. Written before the call runs: one that cannot be written does not run. |
+| `mcp_user_changes` | Every change of the MCP users, roles, ties and keys, and who made it. |
 | `telegram_send_messages` | Every message queued and its delivery state. |
 | `config_items` | The mirror of your configuration files, so a change made through the console is a row with a history. |
 
@@ -312,10 +313,12 @@ account for afterwards is a worse problem than an operation nobody was allowed t
 
 ## 5. Running with no outbound network access
 
-Every capability except message delivery and the AI assistant works with no route off the machines
-you monitor - the ones that need a dbabrain key given one copied in (the last paragraph below).
+Collecting metrics, SQL tasks, SLA validation and the console work with no route off the machines you monitor. **Reports,
+metric alerts, backup / restore, the SRE commands, the MCP tools that change something and the assistant do not**: they
+need the node's registration certificate, confirmed by dbabrain.dev within the last 6 hours, over outbound HTTPS to
+`mcp.dbabrain.dev:443`.
 
-- **Metrics, reports, SLA validation, backup and restore** connect only to the targets in
+- **Metrics, reports, SLA validation, backup and restore** connect to no database or host but the targets in
   `db_instances.json`.
 - **Delivery** sends nothing until a bot token is stored and a chat has a level (`"enabled"` in
   `data/telegram_config.json` ships `true`, and is a routing switch - see the top of this page).
@@ -326,47 +329,31 @@ you monitor - the ones that need a dbabrain key given one copied in (the last pa
 - **The test suite is offline** — no database, no network, no delivery. That is what lets it run
   anywhere, and it is checked rather than promised.
 
-- **The AI assistant** (0.34.0, `data/ai_assist.json`) ships switched on since 1.0.0 and answers
-  nothing until the node has a dbabrain key; `"enabled": false` turns it off. It reaches
-  `mcp.dbabrain.dev` (`provider: dbabrain`, the relay to the model's API), or `api.anthropic.com`
-  on your own key (`provider: anthropic`, set by `ai-key`), **outward only**: tools run on the node
-  and their results go up in the next request, so nothing on the internet ever connects in. What leaves is the question, its
-  context, the conversation so far and what the read-only tools returned - **redacted of every value
-  in the encrypted secret store** and of password/token shapes. Its tools are the MCP server's that only
-  read (2.6.0.5), held to `mcp_tools.json`: tables on `store_blocked_tables` are never read, and below the
-  admin level only its open tables. Rows `read-store` or `read-instance` returns do leave: that is the tool's
-  purpose, and `mcp_read_tools_enabled` switches them all off.
-- **No public IP, no inbound port, no server** for any way a model reaches the estate (0.39.0 - the
-  operator, 2026-11-14: *say clearly in the docs which path, whether a public IP or a server is
-  needed*). The assistant: outbound HTTPS to `mcp.dbabrain.dev:443`, or `api.anthropic.com:443` on
-  your own key (either through `http_proxy` in `ai_assist.json`). Telegram: polled outbound (`getUpdates`), no webhook. An MCP app on the same
-  machine: stdin/stdout of a child process, no network from dbabrain. claude.ai through
-  `mcp.dbabrain.dev`: one WebSocket the node opens outward (`dbabrain mcp connect`). Only
-  `dbabrain mcp serve --http` listens, behind a bearer token, for whoever chooses to serve MCP
-  themselves (`docs/16_mcp_app.md`).
-- **No secret enters through MCP, and none leaves** (R52, 0.39.0). A request written by a model that
+- **The AI assistant** (`data/ai_assist.json`) ships switched on and answers nothing until the node is registered;
+  `"enabled": false` turns it off. It reaches `api.anthropic.com` on your own key (`provider: anthropic`, set by
+  `ai-key`), or `mcp.dbabrain.dev` for the accounts dbabrain.dev offers it to (`provider: dbabrain`), **outward only**. What
+  leaves is the question, its context, the conversation so far and what the read-only tools returned - **redacted of every
+  value in the encrypted secret store** and of password and token shapes. Rows that `read-store` or `read-instance` return
+  do leave: that is the tool's purpose, and `mcp_read_tools_enabled` switches them all off. Its tools are the MCP tools
+  that only read, and each call runs **as the MCP user the asker is**, named in `ai_assist.json`, decided by that user's
+  level and grants and recorded in `mcp_requests`; a person named as nobody is answered without tools.
+- **No public IP, no inbound port, no server of yours** for any way a model reaches the estate. The assistant: outbound
+  HTTPS (through `http_proxy` of `ai_assist.json` if you need one). Telegram: polled outbound, no webhook. An MCP app on the
+  same machine: stdin and stdout of a child process. An app through `https://mcp.dbabrain.dev/mcp`: one WebSocket your node
+  opens outward. Only `dbabrain mcp serve --http` listens, behind a bearer token, for whoever chooses to serve MCP
+  themselves ([16](./16_mcp_app.md#commands)).
+- **No secret enters through MCP, and none leaves.** A request written by a model that
   carries a password, a key or a token is refused before it runs; the person types the secret on the
   node (`secret-set`, `ai-key`) and the model names it by its reference. Every answer is redacted.
 
-**A node without a network** (1.0.0): metrics and their grading, scheduled SQL, the SLA checks and
-the console run with no network at all, and so do the read-only tools of a local `dbabrain mcp serve`
-(1.1.0). Reports, backup / restore, the SRE commands, the MCP server's destructive tools and the assistant need
-the node's **registration certificate** (2.3), and `dbabrain mcp connect` a dbabrain key; both come from
-dbabrain.dev - `key-request` (an email sign-in), `dbabrain mcp register` every 14 days at most - and need the
-network for that. The certificate is then checked on the node (`lib/node_registration.py`: its signature, this
-node's node_id and token, its term, its admin an active admin of the store) **and must have been confirmed by
-dbabrain.dev within N seconds** (2.3, the operator 2026-12-17: *no exceptions, no fallback*): the node keeps
-dbabrain.dev's signed `GET /node/status` answer (`dbbs1`, sealed in the node's row of the runtime store), about this certificate,
-`active`, made no more than N seconds ago - N dbabrain.dev's, signed into the certificate (`contact_seconds`; a
-certificate without it is invalid, and nothing runs). Until plan item 16 (2026-12-17) N was the node admin's word,
-set with the `mcp contact-set` command - removed: an admin who could set N could make the check mean nothing; a new N
-comes only in a new certificate (`dbabrain mcp register`). A check that cannot reach dbabrain.dev keeps nothing and is never "the last answer": the
-kept proof ages out at N and the premium features stop, said. A node with no network therefore runs none of them
-beyond N seconds after its last contact; metrics, the alerts' grading, scheduled SQL and the SLA checks go on. Telegram and the assistant need the network by their nature.
+**A node without a network** collects metrics, runs SQL tasks and SLA checks, serves the console and answers the reading
+tools of a local `dbabrain mcp serve`. It cannot get, renew or confirm the registration certificate, so 6 hours after its
+last contact the features above stop, saying why. The last good confirmation is never kept past its window, and nothing on
+the node can lengthen it ([how the certificate is judged](./16_mcp_app.md#the-certificate-opens-the-premium-features)).
 
 ---
 
-## 5a. What this tool does and does not defend (0.25.0 review)
+## 5a. What this tool does and does not defend
 
 **Secrets never travel as an argument.** The passphrase reaches the daemon and its children in
 `DBABRAIN_SECRET_KEY` only; SQL Server logins reach `sqlcmd` in `SQLCMDPASSWORD`; batches that carry
@@ -376,8 +363,9 @@ logged. A password typed to the bot is redacted in the store and deleted from th
 needs "delete messages" rights in a group). The secret stores are written atomically, under a
 lock, and created `0600`.
 
-**The console.** Report pages need a console session (`reports_require_login`), with no directory
-listing. Changes to what runs on the worker, or to who may do what, need admin level and the
+**The console.** Report pages need a console session (`reports_require_login`) of the level the console
+asks of its viewers (`min_level_view`), with no directory listing; no page is shown in a frame, and every form carries a
+token, the sign-in's too. Changes to what runs on the worker, or to who may do what, need admin level and the
 password typed again. Logs are admin-only. Estate data embedded in a report cannot close its
 `<script>` block, and the login sends a user only to a path on this site.
 
@@ -388,63 +376,48 @@ node's data and passphrase can do what the tool can do. The boundary is who can 
 accounts on the node, the console's levels, the bot's levels (free-SQL bot actions are level 50
 and 100).
 
-**Transport: the defaults trust whatever answers; a switch per hop verifies it** (0.26.0, review
-notes B5.5). The defaults stay because a lab estate connects with them - the worker's own store, for
-one, refuses TLS today - but nothing about production is a lab:
+**Transport: the defaults trust whatever answers; a switch per hop verifies it.** The defaults are what a lab
+connects with; for production turn the switches on:
 
 | Hop | Default | To verify the machine |
 | --- | --- | --- |
 | SQL Server (metrics, `run-sql`) | `Encrypt=optional`, then plaintext; any certificate trusted; pymssql as a last resort | `"sqlserver_tls_verify": true` on the instance in `db_instances.json`: `Encrypt=yes;TrustServerCertificate=no`, ODBC Driver 17/18 only, no fallback. Restore and backup steps connect as before. |
-| PostgreSQL store | `sslmode=prefer`, which connects without TLS (the setting was read and never passed to pg8000 until 0.26.0) | `"sslmode": "verify-full"` (or `verify-ca`, `require`) in the `postgresql` block of `data/store_config.json`; the system trust store, or `SSL_CERT_FILE` |
+| PostgreSQL store | `sslmode=prefer`, which goes on without TLS where the server offers none | `"sslmode": "verify-full"` (or `verify-ca`, `require`) in the `postgresql` block of `data/store_config.json`; the system trust store, or `SSL_CERT_FILE` |
 | WinRM | HTTP on 5985; with `ssl`, any certificate | `"ssl": true, "cert_validation": true` in the target's `cmd_access` |
 | Vault certificate fetch | TLS verified | `certificate_api_verify_tls: false` turns it off, and says so on every fetch |
 
 The session cookie of the console crosses the network in clear while the listener is plain HTTP:
 put TLS in front of the console and set `cookie_secure: true` in `webhost_config.json` (`docs/12`).
 
-**Not yet defended - know these before production** (review notes B5.1, F10.2):
-- SSH host keys are verified only when `DBABRAIN_SSH_KNOWN_HOSTS` names a file (0.35.0): pinned at
+**Not yet defended - know these before production:**
+- SSH host keys are verified only when `DBABRAIN_SSH_KNOWN_HOSTS` names a file: pinned at
   first use, a changed key refuses (`SshHostKeyChanged`). Unset, every hop accepts whatever key
   answers. Two shell-out hops in the SRE app (`ssh -o StrictHostKeyChecking=no`) are outside it.
 - Backup directories are made world-readable (`chmod -R a+rX`) so the copy can read them as the SSH
   user. Restrict the hosts' local accounts accordingly until this changes.
 
-### A changed build and the data key (2.4.0.1)
+### A changed build and the data key
 
-The premium features (reports, backup / restore, SRE, the MCP tools that change something, the assistant) run only
-on a registered node. dbabrain is open source, so a copy with the check taken out is a few lines away; two layers
-make that **costly and visible, not impossible** (the operator, 2026-12-18; `docs/16`):
+dbabrain is open source, so a copy with the registration check taken out is a few lines away. Two things make that
+**visible and costly, not impossible**:
 
-- **The build is recorded.** A node states the digest of its package files (`lib.build_digest`) when it registers
-  and at each status ask; dbabrain.dev records it as stated, and its operator compares it on the master with the
-  wheel PyPI publishes for that version - the wheel held to PyPI's sha256 - and records `release`, `changed` (naming
-  the files) or `unknown_version` back. Until then it is `stated`. Nothing is refused because of it. What it does not
-  see: a copy changed to *state* the published digest states it, since the digest is the node's own word; and a
-  `.pyc` inside `__pycache__` is not measured (Python writes those), so a changed one beside an unchanged source
-  goes unseen.
-- **The data key.** Each certificate hands the node a fresh key, wrapped with age to the node's own data identity,
-  which is sealed in its store with the passphrase. The catalog facts a restore, a prune or a release acts on are
-  signed with it as they are written (`db.data_signing`, since 2.4.0.1 phase 2.3: a backup file's row and hash, a late
-  checksum, a repository copy and the source's release, a proven copy, an RMAN chain, a correction, a restore's plan),
-  so a catalog written by a copy that never registered does not verify on a registered node, and a row copied from
-  another node does not verify here. A node that cannot sign writes nothing - the backup/restore door refuses first.
-  Whoever holds the node's store and passphrase holds its keys - the same boundary as the rest of this section.
-- **The rows written before, and what reads them.** The rows a node wrote before 2.4.0.1 carry no signature; they are
-  signed once (`backup_restore catalog-sign-existing`), on the admin's word - **the migration trusts the catalog as it
-  is at the node's first key**, and records how much it trusted: every count, and each row refused (a broken hash
-  chain) for ever. Then a restore, a copy, a prune and a release act on a row only when it verifies (rule R61): the
-  copy gate refuses the run before it touches a file, a delete keeps the file and says why. The backup files
-  themselves are never touched - a row that does not verify leaves its file restorable with the engine's own tools.
-- **Where the comparison runs.** Measuring a published wheel (about 4.7 MB, 1,000 files) takes several hundred
-  milliseconds of CPU - more than the 10 ms a request of the free Cloudflare Workers plan dbabrain.dev runs on - so
-  the Worker only records what a node states, and the operator's master compares (`connector/compare_builds.py`,
-  with the operator's token). A verdict is therefore as fresh as the master's last run: between runs a new build
-  stays `stated`, and nothing about it is judged.
+- **The build is recorded.** A node states the digest of its package files when it registers and at each contact;
+  dbabrain.dev records it, and it is compared afterwards with the wheel PyPI publishes for that version: `release`,
+  `changed` or `unknown_version`. Nothing is refused because of it. A copy changed to *state* the published digest states
+  it, and a changed `.pyc` beside an unchanged source is not seen.
+- **The data key.** Each certificate brings the node a key of its own, sealed in its store. The facts of the backup catalog
+  that a restore, a copy, a prune or a release acts on are signed with it as they are written, so a catalog written by a
+  copy that never registered, or a row copied from another node, does not verify. A node that cannot sign writes nothing.
+  Whoever holds the node's store **and** its passphrase holds its keys.
 
-## 5b. Rebuilding after the worker is lost or untrusted (0.35.0)
+Rows written before the node had its first key are signed once, on the admin's word (`backup_restore
+catalog-sign-existing`): that step trusts the catalog as it is then, and records what it trusted and what it refused. After
+it, a restore, a copy, a prune and a release act on a row only when it verifies. The backup files themselves are never
+touched: one whose row does not verify can still be restored with the engine's own tools.
 
-The runbook for an attack that took the worker, or left it in doubt (1.226, the plan of
-2026-10-29, A3.8). The old node is never repaired in place: a new node is built from what was kept
+## 5b. Rebuilding after the worker is lost or untrusted
+
+The runbook for an attack that took the worker, or left it in doubt. The old node is never repaired in place: a new node is built from what was kept
 off it, and the old one is read only as evidence.
 
 **What has to exist before the day it is needed.** The rebuild uses these three things and nothing
@@ -473,10 +446,8 @@ else:
    store. The bundle carried them, and so did the old node.
 7. Turn the lockdown off only when the hosts are clean: `off` asks for a note saying how you know.
 
-**Not yet:** a vault no node can delete from (V-1, decision D2). Until it exists, "off the estate"
-is wherever the operator keeps it by hand. The daily copy of each catalog chain's head into the
-vault, which makes step 5 hold even against an attacker who rewrote the whole store, waits on the
-vault too.
+**Not built:** a store no node can delete from. "Off the estate" is wherever you keep it by hand, and step 5 does not
+hold against an attacker who rewrote the whole store.
 
 ## 6. Reporting a vulnerability
 

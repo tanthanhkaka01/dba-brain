@@ -4,7 +4,7 @@ The operator, 2026-12-17: *users and roles live in the store*, each tied to an e
 person redeems; *nothing hard-coded*. ``lib.mcp_users`` holds the rules of a set and ``db.mcp_requests`` keeps the
 rows; this module is the node's runtime view of them (plan ``audits/20261217_plan_mcp_users_levels_grants.md``, 0b, 3):
 
-* **The set as the node runs it** (:meth:`NodeUsers.snapshot`): the store's users and roles, ``data/mcp_tools.json``'s
+* **The set as the node runs it** (``db.node_users.UsersOfNode.snapshot``, which the AI assistant reads too): the store's users and roles, ``data/mcp_tools.json``'s
   relay settings, the inventory and the tool-level table, read through ``parse_mcp_users``. Kept, and built again only
   when something it was read from moved: ``users_version`` - **one** ``COUNT(*)`` of ``mcp_user_changes`` per relayed
   call, the only query a call costs here - and the three files' (mtime, size). So a user switched off or removed is
@@ -23,8 +23,8 @@ rows; this module is the node's runtime view of them (plan ``audits/20261217_pla
   side says, and **no key is accepted before dbabrain.dev's term for that account is held** - until 2.3 the node's
   own word stood alone until dbabrain.dev answered.
 
-Every change is said on the operator's Telegram (:meth:`NodeUsers.notice`) - the critical level's chat - **in the
-change's own store transaction**: the change and its message are written together or not at all, and a node with no
+Every change is said on the operator's Telegram (:meth:`NodeUsers.notice`) - the chat of the level ``notice_level`` of
+``mcp_tools.json`` names (2.7.0.84; ``critical`` was fixed here until then) - **in the change's own store transaction**: the change and its message are written together or not at all, and a node with no
 route for that level refuses the change, naming the setting (the operator, 2026-12-17: no fallback - until 2.3 a
 change stood when its message could not be queued).
 """
@@ -32,26 +32,23 @@ change stood when its message could not be queued).
 from __future__ import annotations
 
 import socket
-import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from dbabrain.db import mcp_requests as R
+# The half the AI assistant reads too (2.7.0.75): the names stay importable from here.
+from dbabrain.db.node_users import (  # noqa: F401 - re-exported
+    SET_REFUSED, Snapshot, UsersOfNode, inventory_document, relay_document, set_document)
 from dbabrain.lib import mcp_tools as M
-from dbabrain.lib.mcp_users import McpUsers, McpUsersError, RelaySettings, check_admins, normalise_account, \
-    parse_mcp_users, parse_relay_settings
+from dbabrain.lib.mcp_users import McpUsersError, RelaySettings, check_admins, normalise_account
 
-#: The level whose chat hears who may run what - the operator's (plan 1.4).
-NOTICE_LEVEL = "critical"
-#: The fields of a user the store answers that are not the set's model: the tie's id.
-STORE_ONLY_USER_FIELDS = ("binding_id",)
-#: What a refusal names when the set does not hold - never the set's own why, which names other users (T13).
-SET_REFUSED = "this node's MCP users do not hold together - no relayed call runs until its admin puts them right"
-#: Where the notice route is set - named when a change is refused for want of it.
-NOTICE_SETTING = (f"telegram.enabled and a chat for the {NOTICE_LEVEL} level (telegram's level_chat_map in the tool "
-                  "root's config.json)")
+
+def notice_setting(level: str) -> str:
+    """Where the notice route is set - named when a change is refused for want of it."""
+    return (f"telegram.enabled and a chat for the {level} level (telegram's level_chat_map in the tool root's "
+            f"config.json), or another level as notice_level in data/{M.FILE_NAME}")
 
 
 class NoticeRouteMissing(McpUsersError):
@@ -60,14 +57,6 @@ class NoticeRouteMissing(McpUsersError):
 
 class KeyTermNotHeld(McpUsersError):
     """A tunnel key refused because dbabrain.dev has not stated its term for the account to this node yet."""
-
-
-def _stamp(path: Path) -> tuple[int, int] | None:
-    try:
-        stat = path.stat()
-    except OSError:
-        return None
-    return stat.st_mtime_ns, stat.st_size
 
 
 def _unix(value: Any) -> int:
@@ -79,43 +68,6 @@ def _unix(value: Any) -> int:
         moment = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
         moment = moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
     return int(moment.timestamp())
-
-
-def relay_document(data_dir: Path) -> Any:
-    """The node's own ``mcp_tools.json`` - where the relay settings live. :class:`McpUsersError` naming the file when
-    the node has none: never the shipped file in its place (the operator, 2026-12-17: no fallback)."""
-    from dbabrain.lib.json_io import load_json_file
-
-    path = Path(data_dir) / M.FILE_NAME
-    if not path.is_file():
-        raise McpUsersError(f"this node has no {path} - its relay settings are stated there; `dbabrain common "
-                            "upgrade-config` writes the shipped file, then the admin states its values.")
-    return load_json_file(path)
-
-
-def inventory_document(data_dir: Path) -> dict[str, Any]:
-    """The whole ``db_instances.json`` - the list and the node's own block - each record under both field spellings,
-    so a selector on ``environment`` reads a record that still writes ``env``. No file: an inventory of nothing."""
-    from dbabrain.lib.data_sources import db_instances_path
-    from dbabrain.lib.field_names import with_both_names
-    from dbabrain.lib.json_io import load_json_file
-
-    path = db_instances_path(data_dir)
-    if not path.is_file():
-        return {"db_instances": []}
-    document = load_json_file(path)
-    if not isinstance(document, dict):
-        return document
-    records = [with_both_names(item, "db_instance") if isinstance(item, dict) else item
-               for item in document.get("db_instances") or []]
-    return {**document, "db_instances": records}
-
-
-def set_document(raw: dict[str, Any]) -> dict[str, Any]:
-    """The store's users and roles as the set's model reads them (the tie's id is the store's, not the set's)."""
-    return {"roles": [dict(role) for role in raw.get("roles") or []],
-            "users": [{k: v for k, v in user.items() if k not in STORE_ONLY_USER_FIELDS}
-                      for user in raw.get("users") or []]}
 
 
 def by_whom() -> str:
@@ -133,14 +85,14 @@ def by_whom() -> str:
     return f"{user}@{socket.gethostname()}"
 
 
-def _operator_chat() -> tuple[str, str]:
-    """``(chat_id, why_none)`` - the critical level's chat, or why there is none (Telegram off, no chat): a change of
-    the users is refused then (:meth:`NodeUsers.notice`)."""
+def _operator_chat(level: str) -> tuple[str, str]:
+    """``(chat_id, why_none)`` - the chat of ``level``, or why there is none (Telegram off, no chat): a change of the
+    users is refused then (:meth:`NodeUsers.notice`)."""
     try:
         from dbabrain.lib.notify_route import chat_from_route
         from dbabrain.lib.telegram_route import telegram_route
 
-        route = telegram_route(NOTICE_LEVEL)
+        route = telegram_route(level)
     except Exception as exc:  # noqa: BLE001 - routing that cannot be read is "not configured", said
         return "", f"Telegram routing cannot be read ({type(exc).__name__})"
     chat = chat_from_route(route)
@@ -148,31 +100,14 @@ def _operator_chat() -> tuple[str, str]:
         return chat, ""
     if not route.get("enabled"):
         return "", "Telegram is not configured on this node (telegram.enabled is false)"
-    return "", f"no Telegram chat is set for the {NOTICE_LEVEL} level"
+    return "", f"no Telegram chat is set for the {level} level"
 
 
 @dataclass
-class Snapshot:
-    """What one decision is read against. ``users`` None when the set is refused - ``error`` says why."""
+class NodeUsers(UsersOfNode):
+    """The users of one node, as its server and its admin commands read them: ``db.node_users.UsersOfNode`` and the
+    relay's half."""
 
-    key: tuple[Any, ...]
-    raw: dict[str, Any]
-    settings: RelaySettings | None
-    inventory: dict[str, Any]
-    levels: Any
-    users: McpUsers | None
-    error: str = ""
-
-
-@dataclass
-class NodeUsers:
-    """The users of one node, as its server and its admin commands read them. ``store``: the node's runtime store
-    (``DbaBrainStore.from_config`` of the node's config when not given)."""
-
-    node: Any
-    store_: Any = None
-    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
-    _snapshot: Snapshot | None = field(default=None, repr=False)
     _started: bool = field(default=False, repr=False)
     #: account -> the tunnel key seconds dbabrain.dev last answered it routes (``accounts-ok``), in this process.
     effective: dict[str, int] = field(default_factory=dict)
@@ -182,13 +117,6 @@ class NodeUsers:
     # ----------------------------------------------------------------------- #
     # Reading
     # ----------------------------------------------------------------------- #
-    def store(self) -> Any:
-        if self.store_ is None:
-            from dbabrain.db.store import DbaBrainStore
-
-            self.store_ = DbaBrainStore.from_config(self.node.config())
-        return self.store_
-
     def server_started(self) -> int:
         """Close what a crash of this host left open (``received`` / ``running`` -> ``interrupted``), once per server
         process and before its first request row - never from an admin command, which may run beside a live server on
@@ -199,59 +127,6 @@ class NodeUsers:
                 self._started = True
         return self.interrupted_closed
 
-    def settings(self) -> RelaySettings:
-        return parse_relay_settings(relay_document(self.node.data_dir))
-
-    def levels(self) -> Any:
-        from dbabrain.lib.mcp_rights import load_tool_levels
-
-        return load_tool_levels(data_dir=Path(self.node.data_dir))
-
-    def _key(self) -> tuple[Any, ...]:
-        from dbabrain.lib.data_sources import db_instances_path
-        from dbabrain.lib.mcp_rights import FILE_NAME as LEVELS_FILE
-
-        data = Path(self.node.data_dir)
-        return (R.users_version(self.store()), _stamp(db_instances_path(data)), _stamp(data / M.FILE_NAME),
-                _stamp(data / LEVELS_FILE))
-
-    def snapshot(self) -> Snapshot:
-        """The set as it is now - rebuilt only when the store's changes or one of the files moved. Raises only when
-        the store cannot be read at all; a set that breaks a rule is a snapshot with ``users`` None."""
-        key = self._key()
-        with self._lock:
-            if self._snapshot is not None and self._snapshot.key == key:
-                return self._snapshot
-            raw = R.users_and_roles(self.store())
-            inventory: dict[str, Any] = {"db_instances": []}
-            settings, levels, users, error = None, None, None, ""
-            try:
-                settings = self.settings()
-                inventory = inventory_document(Path(self.node.data_dir))
-                levels = self.levels()
-                users = self.proposed(set_document(raw), settings=settings, inventory=inventory, levels=levels)
-            except Exception as exc:  # noqa: BLE001 - any way the set fails, no relayed call runs on it (T08)
-                users, error = None, f"{type(exc).__name__}: {exc}" if not isinstance(exc, McpUsersError) else str(exc)
-            self._snapshot = Snapshot(key=key, raw=raw, settings=settings, inventory=inventory, levels=levels,
-                                      users=users, error=error)
-            return self._snapshot
-
-    def proposed(self, document: dict[str, Any], *, settings: RelaySettings | None = None,
-                 inventory: dict[str, Any] | None = None, levels: Any = None) -> McpUsers:
-        """``document`` (``{"roles", "users"}``) held to every rule against this node - what a set would be after a
-        change, before the change is written. :class:`McpUsersError` on the first rule it breaks."""
-        return parse_mcp_users(
-            document, settings=settings or self.settings(),
-            inventory_document=inventory if inventory is not None else inventory_document(Path(self.node.data_dir)),
-            levels=levels or self.levels(), reference=self.node.reference, operations=set(self.node.operations))
-
-    def current(self) -> McpUsers:
-        """The set, or :class:`McpUsersError` saying why none runs."""
-        snapshot = self.snapshot()
-        if snapshot.users is None:
-            raise McpUsersError(snapshot.error or SET_REFUSED)
-        return snapshot.users
-
     def raw_user_of(self, account: Any) -> dict[str, Any] | None:
         """The store's user tied to ``account`` now - read even when the set is refused, so the refusal is stored
         under its user."""
@@ -260,16 +135,6 @@ class NodeUsers:
         except McpUsersError:
             return None
         return next((user for user in self.snapshot().raw.get("users") or [] if user.get("account") == wanted), None)
-
-    def local_user_id(self) -> str:
-        """The user a local stdio call runs as (``mcp_tools.json`` ``local_user_id``) - :class:`McpUsersError` naming
-        the field when it is null, and the file's own why when the settings cannot be read (the operator, 2026-12-17:
-        a local call is checked and stored as a relayed one; until 2.3 it ran as the machine's owner, unrecorded)."""
-        stated = self.settings().local_user_id
-        if not stated:
-            raise McpUsersError(f"{M.FILE_NAME} states local_user_id null - no call from this machine runs until it "
-                                "names the admin user it runs as")
-        return stated
 
     # ----------------------------------------------------------------------- #
     # The tunnel key's lifetime
@@ -331,8 +196,10 @@ class NodeUsers:
     # ----------------------------------------------------------------------- #
     def accounts_of(self) -> list[dict[str, Any]]:
         """Every active user tied to an email, with their key's lifetime and apps - what dbabrain.dev routes here.
-        A set that does not hold raises: the relay says it and states nothing (never a guess)."""
-        return self.current().routed_accounts()
+        A set that does not hold raises: the relay says it and states nothing (never a guess). Where the node states
+        its own list (``accepted_accounts``), an account outside it is not stated: no way to this node is opened for it."""
+        settings = self.settings()
+        return [entry for entry in self.current().routed_accounts() if settings.accepts(entry["account"])]
 
     def check_linked_admin(self, linked_account: Any) -> None:
         """A7: the relay starts only when the node's linked account is an admin of the set and every other admin was
@@ -396,13 +263,14 @@ class NodeUsers:
     # Telegram
     # ----------------------------------------------------------------------- #
     def notice(self, text_of: Any) -> R.Notice:
-        """The Telegram notice a change is written with (``db.mcp_requests.Notice``), to the operator's chat - the
-        critical level's. :class:`NoticeRouteMissing`, naming the setting, when there is no such chat: the change is
-        then not made (the operator, 2026-12-17: no fallback)."""
-        chat, why = _operator_chat()
+        """The Telegram notice a change is written with (``db.mcp_requests.Notice``), to the chat of the node's
+        ``notice_level``. :class:`NoticeRouteMissing`, naming the setting, when there is no such chat: the change is
+        then not made (the operator, 2026-12-17: no fallback) - never said in another level's chat instead."""
+        level = self.settings().notice_level
+        chat, why = _operator_chat(level)
         if not chat:
             raise NoticeRouteMissing(f"{why} - every change of this node's MCP users is said on Telegram, and this one "
-                                     f"cannot be: nothing is written. Set {NOTICE_SETTING}.")
+                                     f"cannot be: nothing is written. Set {notice_setting(level)}.")
         host = socket.gethostname()
 
         def said(result: Any) -> str | None:
@@ -412,5 +280,5 @@ class NodeUsers:
         return R.Notice(chat_id=chat, text_of=said)
 
 
-__all__ = ["KeyTermNotHeld", "NOTICE_LEVEL", "NOTICE_SETTING", "NodeUsers", "NoticeRouteMissing", "SET_REFUSED",
-           "Snapshot", "by_whom", "inventory_document", "relay_document", "set_document"]
+__all__ = ["KeyTermNotHeld", "NodeUsers", "NoticeRouteMissing", "SET_REFUSED", "Snapshot", "by_whom",
+           "inventory_document", "notice_setting", "relay_document", "set_document"]

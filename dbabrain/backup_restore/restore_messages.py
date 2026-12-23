@@ -185,6 +185,8 @@ def metadata_step(restore_id: str, row: dict[str, Any], *, report: dict[str, Any
     warnings = [str(w) for w in report.get("warnings") or []]
     # What was replayed, artifact by artifact, and where the whole report is (1.5.0, 1.488).
     replayed = [f"- {item}" for item in report.get("replayed") or []]
+    # What it left out on purpose and why (2.7.0.9): the Agent jobs of databases the restore did not land.
+    replayed += [f"- left out: {item}" for item in report.get("left_out") or []]
     evidence = [f"- evidence: {report['evidence_file']}"] if report.get("evidence_file") else []
     if report.get("ok", True) and status != "SKIPPED":
         return flow(restore_id, f"{_head(row)} done",
@@ -225,6 +227,9 @@ def _chain_said(facts: dict[str, Any]) -> str:
         said += f", stopped at {facts['stopat']}"
     if landing:
         said += " - recovered, the database is open" if facts.get("recovered") else " - left restoring for the next step"
+    if facts.get("no_log"):
+        # Why no log follows (2.90.09): the logs after it are empty, or the moment needs none.
+        said += f" ({facts['no_log']})"
     return said
 
 

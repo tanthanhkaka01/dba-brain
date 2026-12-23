@@ -1,6 +1,6 @@
 """A person at a console reads the answer, not which config file was read (ORD 535 P06).
 
-The tanthanhkaka02 install saw `[dbabrain.config] app=telegram source=shared_fallback config=...` mixed into every
+A new install saw `[dbabrain.config] app=telegram source=shared_fallback config=...` mixed into every
 `ai-ask`, `ai-show` and `db timezone` answer. The line is for the logs - a run the daemon starts, output kept in a
 file - so it is still written there, and a terminal is not told.
 """

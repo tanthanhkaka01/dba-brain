@@ -36,6 +36,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.telegram.asker_case import ADMIN, person
+
 REPO = Path(__file__).resolve().parents[2]
 LIVE = os.environ.get("DBABRAIN_LIVE_AI", "").strip() == "1"
 pytestmark = pytest.mark.skipif(not LIVE, reason="the live AI scenario spends tokens: DBABRAIN_LIVE_AI=1 runs it")
@@ -97,11 +99,18 @@ def fresh_root(tmp_path_factory):
     from dbabrain.lib import ai_assist as A
 
     settings.update({"cooldown_seconds": 0, "require_mention": False, "max_message_age_seconds": 10 ** 9,
-                     "users": [A.shipped_user(ASKER, "Live tester", active=True)]})
+                     "users": [{**A.shipped_user(ASKER, "Live tester", active=True), "mcp_user_id": ADMIN}]})
     (root / "data" / "ai_assist.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    from dbabrain.db import mcp_requests
     from dbabrain.db.store import DbaBrainStore
 
-    DbaBrainStore(str(_store(root))).initialize()
+    # Registered, as a node whose assistant answers is: its admin, who the chat's user and the command line are
+    # (2.7.0.75) - the inventory stays empty, which is what makes it a new install.
+    store = DbaBrainStore(str(_store(root)))
+    store.initialize()
+    mcp_requests.user_upsert_tied(store, person(ADMIN, 100), f"{ADMIN}@example.org", by="test")
+    mcp = root / "data" / "mcp_tools.json"
+    mcp.write_text(json.dumps({**json.loads(mcp.read_text(encoding="utf-8")), "local_user_id": ADMIN}), encoding="utf-8")
     return root
 
 

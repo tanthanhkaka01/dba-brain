@@ -4,7 +4,7 @@ The operator, 2026-11-11 (translated): *let MCP run every common cli, SQL includ
 dbabrain store.* So the server (``dbabrain mcp serve``) runs the ``common.cli`` commands - each request
 checked against its command's ``input_`` entry in the reference (``shared_config_objects.json``) - and
 reads the runtime store itself (``read-store``: one SELECT, read-only, rolled back). Since ORD 516
-(2026-12-08) the tools are :data:`TOOLS`: 49 tools named ``<verb>-<object>``, the add / remove / set
+(2026-12-08) the tools are :data:`TOOLS`: 45 tools (49 until 2.7.0.59) named ``<verb>-<object>``, the add / remove / set
 of one object as one tool's operations, each operation one command. That replaced the sheet's first
 plan (read-only tools only, 1.315); what keeps it safe is unchanged from the CLI:
 
@@ -30,8 +30,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from dbabrain.lib import errors
-from dbabrain.lib.mcp_tool_text import GROUPED_TEXT, TOOL_TEXT
-from dbabrain.lib.read_only_sql import ReadOnlyRefusal, read_only_batch, read_only_sql
+from dbabrain.lib.mcp_tool_text import TOOL_TEXT
+from dbabrain.lib.read_only_sql import ReadOnlyRefusal, read_only_sql
+from dbabrain.lib.sql_reading import one_select
 from dbabrain.lib.request_check import readable
 from dbabrain.lib.sql_text import expand_sqlplus_defines
 
@@ -67,7 +68,6 @@ DEFAULTS: dict[str, Any] = {
         {"table": "job_runs_history", "column": "job_code", "prefix": "mcp."},
     ],
     "disabled_tools": [],
-    "tool_set": "by-object",
 }
 
 #: How a call's user is proved (2.3, item 2.3.0.1): fields of this file read and held by ``lib.mcp_users``
@@ -79,15 +79,23 @@ DEFAULTS: dict[str, Any] = {
 #: read (``lib.frame_pass``) - a stated field since 2.3, a constant of 300 before.
 #: ``redirect_hosts`` / ``redirect_host_required`` (2.90.07, ORD 568): where a tunnel key's sign-in may have sent its
 #: code (the pass's ``redirect_host``), and whether a pass naming none is refused (``mcp.server``).
+#: ``unsigned_tools`` / ``signed_call_seconds`` (2.7.0.31): at ``security_level`` ``signed``, the changing tools that need
+#: no signature, and how far off a signed call's deadline may be.
+#: ``accepted_accounts`` (2.7.0.62, ORD 577): the only accounts the relay answers, before who they are here is asked;
+#: null - no such list. ``service_skid`` (2.7.0.67): the one dbabrain.dev signing key the node may be linked by; null - any.
+#: ``tools_listed`` (2.7.0.68): what ``tools/list`` shows a user - what they may call somewhere, or all.
+#: ``notice_level`` (2.7.0.84): the notify level whose Telegram chat hears every change of the users - ``critical`` was
+#: written in the code until then, so who may call a tool was said among the estate's alarms and nowhere else.
 RELAY_FIELDS = ("security_level", "tunnel_key_seconds", "invite_seconds", "local_user_id", "certificate_warn_days",
-                "pass_clock_slack_seconds", "redirect_hosts", "redirect_host_required")
+                "pass_clock_slack_seconds", "redirect_hosts", "redirect_host_required", "unsigned_tools",
+                "signed_call_seconds", "accepted_accounts", "service_skid", "tools_listed", "notice_level")
 
-#: Which catalogue the server offers (ORD 516, Phase 3): ``by-object`` - the 49 tools, one per object - or
-#: ``grouped`` - the same 109 operations in 22 tools, one per area a DBA thinks in, split where a risk differs
-#: (``audits/20261208_mcp_tools_49_to_18_table.md``). The operator, 2026-12-08: *grouping under 20 is reasonable, but
-#: watch that an AI agent may not know how to run it right* - so both stay offered until the Claude bench has
-#: measured them on the same scenarios, and a node chooses.
-TOOL_SET_NAMES = ("by-object", "grouped")
+#: Fields a node's ``mcp_tools.json`` stated in an earlier version and this one no longer reads - refused by name, and
+#: removed by ``upgrade-config`` (``common.config_upgrade``). ``tool_set`` chose between the tools and the same
+#: operations in 22 (``grouped``, ORD 516 Phase 3); the operator, 2026-12-21: *drop that set altogether* - one
+#: catalogue, each operation's request and answer declared once (2.7.0.27).
+RETIRED_FIELDS: dict[str, str] = {
+    "tool_set": "the grouped tool set is gone since 2.7.0.27; a node offers its one set of tools"}
 
 #: A command whose name starts so takes something away: it is marked destructive, whatever the
 #: emergency-operations catalogue says. The catalogue names the rest (``host-restart``, ``kill-spid``...).
@@ -115,7 +123,7 @@ READ_ONLY_PREFIXES = ("list-", "check-", "probe-", "db-status", "host-facts", "f
 #: it here by its reference (``password_ref``). A login the node completes from its own store is not
 #: one: the model never sees it.
 SECRET_KEYS = frozenset({"password", "sudo_password", "encryption_password", "passwords", "secrets", "identity",
-                         "passphrase", "api_key", "token", "keystore_password"})
+                         "passphrase", "key_passphrase", "api_key", "token", "keystore_password"})
 
 #: The secret store's passphrase, as a request field (``list-databases``, ``trace-session``, ``copy-schema`` ...: "the
 #: secret-store passphrase, when not in the environment"). Top-level only - a ``key`` deeper in a request is some
@@ -126,33 +134,26 @@ PASSPHRASE_FIELDS = ("key", "key_base64")
 #: Commands whose purpose is a secret the caller gives - ``value`` is it.
 SECRET_VALUE_COMMANDS = frozenset({"secret-set", "secret-remove", "ai-key"})
 
-#: Fields an MCP request states for a command, where the command alone would take a default (ORD 526, D1, the operator
-#: 2026-12-12): the ``delete-*`` commands deleted when ``dry_run`` was left out, while the tools that remove a record
-#: answer a plan unless told otherwise - so an agent read one default from the other. Stated, there is none to read.
-STATED_OVER_MCP: dict[str, tuple[str, ...]] = {
-    "delete-file": ("dry_run",), "delete-verified-files": ("dry_run",), "delete-empty-folders": ("dry_run",)}
-
-#: Fields a tool's schema leaves out because the operation never reads them over MCP: ``read-guide`` prints the guide,
-#: and ``root`` is only where ``write`` would put it (ORD 526, M1: the schema said "where to write it" on a tool that
-#: never writes); ``run-select`` never commits - ``commit`` / ``autocommit`` are run-sql-write's, and are refused by
-#: name (:func:`read_only_request`).
-NOT_OFFERED_FIELDS: dict[str, tuple[str, ...]] = {"guide": ("root",), "run-sql": ("commit", "autocommit")}
-
-#: How ``confirm`` is described over MCP (ORD 526, D1): the gate (``common.confirm``) reads ``true`` as intent and
-#: the text ``"yes"`` as the answer, and over MCP there is no terminal to ask the rest on - so the schema said
-#: boolean while only "yes" passed.
-CONFIRM_FIELD = {"type": "string", "enum": ["yes"],
-                 "description": 'The answer "yes", sent once the person has agreed to this operation on this target '
-                                "(with `reason`); without it nothing runs."}
-
-#: Commands whose answer carries text the estate holds - rows, log lines, other sessions' SQL, command output, file
-#: bytes, what a host reports. Anyone who can write to a server can write that text (a login name in an errorlog, a
-#: value in a table), so the answer says so (ORD 526, I1). The store's reads are marked by the server that runs them.
-UNTRUSTED_OUTPUT_COMMANDS = frozenset({
-    "run-sql", "run-sql-write", "run-sqlcmd", "run-cmd", "db-activity", "db-status",
-    "trace-session", "table-info", "object-source", "query-plan", "read-file", "host-facts", "list-files", "smb-list",
-    "list-databases", "list-schemas", "list-jobs", "metric-batch", "list-backup-files", "compare-databases",
-    "store-query"})
+#: Every answer is taken to carry text the estate holds - rows, log lines, other sessions' SQL, command output, file
+#: bytes, what a host reports, what its driver said when it failed. Anyone who can write to a server can write that text
+#: (a login name in an errorlog, a value in a table, a job's name), so the answer says so (ORD 526, I1).
+#:
+#: **These say only dbabrain's own words**, each with why - and nothing else is left unmarked. Until 2.7.0.78 the list was
+#: the other way round, the 19 commands somebody had thought of: a backup's output, a job's name in a refusal, a driver's
+#: error on any other command read as dbabrain speaking (the review of 2026-12-22, M-08). A command added tomorrow is
+#: marked until someone has read what it answers. None of them is completed with a login: that is what reaches a server.
+OWN_WORDS_COMMANDS: dict[str, str] = {
+    "describe-object": "the reference this build ships",
+    "guide": "the guide this build ships",
+    "init": "the files of this build it wrote into an empty folder, and what to do next",
+    "list-targets": "the node's inventory, which its admin alone writes; no server is asked",
+    "instance-add": "the record it wrote, as the request stated it, and what to do next; no server is asked",
+    "remote-credential-add": "the login it registered, as the request stated it, and what to do next; no host is asked",
+    "sql-command-add": "the task it registered, as the request stated it, and what to do next",
+    "sql-target-add": "the task's target it registered, as the request stated it, and what to do next",
+    "restore-entry": "a restore it started: the entry, the process, its log and how to follow it - its plan is "
+                     "restore-entry-plan's answer, and marked",
+}
 
 #: The marker's words - one field, first in the answer.
 UNTRUSTED_FIELD = "untrusted"
@@ -179,8 +180,14 @@ TERMINAL_TOOLS = frozenset({"ask", "authorize"})
 #: the node states to dbabrain.dev by itself, and an operator runs on an image before it is switched to.
 NODE_ONLY_TOOLS = frozenset({"sealed-file", "build-digest"})
 
-#: Taken off MCP (ORD 516, the operator 2026-12-08: *looks superfluous*) - run at the node.
-OFF_MCP_TOOLS = frozenset({"due-check"})
+#: Taken off MCP - run at the node. ``due-check``: ORD 516, the operator 2026-12-08: *looks superfluous*. The rest in 2.7.0.59
+#: (the operator, 2026-12-22: *these tools have no meaning*): nobody had called one over MCP in the six weeks of its
+#: record, and each reached the node's own machine at level 50 - started a program, wrote or read a file there (ORD 572).
+#: The commands stay: the metrics app runs ``metric-batch``, the bot loads a spreadsheet, a backup packs and pulls.
+OFF_MCP_TOOLS = frozenset({"due-check", "metric-batch", "fetch-file", "pull-file", "smb-get", "pack-files", "pack-backup",
+                           "create-table-from-xlsx"})
+#: The two of them whose tool had a name of its own, and the command it ran.
+OFF_MCP_NAMES = {"run-metric-batch": "metric-batch", "load-table": "create-table-from-xlsx"}
 
 #: A restore's steps one by one (2.2, 1.593): each took the host, the Oracle home and SID and the backup path from the
 #: request (rules R09). Over MCP a restore runs its entry (``run-restore`` ``entry``); these run at the node's CLI.
@@ -220,25 +227,6 @@ ENTRY_COMMANDS = frozenset({RESTORE_ENTRY, RESTORE_ENTRY_PLAN})
 #: The operations the restore steps were offered under: called, they are answered with ``run-restore entry``.
 RESTORE_STEPS_RETIRED = ("full", "diff", "log", "key", "metadata")
 
-_ENTRY_FIELDS = [
-    {"field": "restore_id", "type": "string", "required": True,
-     "purpose": "The restore entry of restore_config.json - what is restored, from where, onto which target, under "
-                "which names; list-restores lists them. An incident restore is an entry of its own."},
-    {"field": "point_in_time", "type": "string", "required": False,
-     "purpose": "Restore to this moment, 'YYYY-MM-DD HH:MM:SS +HH:MM'. Absent: the latest the chain reaches."},
-]
-#: Their requests, shaped as the reference shapes a command's (``request_schema`` reads them alike).
-ENTRY_INPUT: dict[str, dict[str, Any]] = {
-    RESTORE_ENTRY: {"object": "input_restore_entry", "kind": "input", "commands": [RESTORE_ENTRY], "fields": [
-        *_ENTRY_FIELDS,
-        {"field": "dry_run", "type": "boolean", "required": True,
-         "purpose": "true: the plan only - nothing copied or restored; false: start the restore on the node, as the "
-                    "schedule starts it, and answer at once with how to follow it."}]},
-    RESTORE_ENTRY_PLAN: {"object": "input_restore_entry_plan", "kind": "input", "commands": [RESTORE_ENTRY_PLAN],
-                         "fields": list(_ENTRY_FIELDS)},
-}
-
-
 def _op(command: str, *former: str, sets: dict[str, Any] | None = None, reads: bool = False) -> Operation:
     return Operation(command, tuple((sets or {}).items()), tuple(former), reads)
 
@@ -249,6 +237,7 @@ def _one(command: str, *former: str) -> Tool:
 
 #: The pseudo-commands of the store reads: not common.cli commands, the server's own (``read-store``).
 STORE_TOOLS = ("store-schema", "store-query")
+
 
 #: **Every MCP tool and what it runs** (ORD 516, the operator 2026-12-08). The operator, reading the 94 tools one by
 #: one: *merge the ones that do the same thing, and the add / remove / ... operations on one object*, named the way
@@ -316,7 +305,6 @@ TOOLS: dict[str, Tool] = {
     "run-restore": Tool("operation", {"entry": _op(RESTORE_ENTRY, "restore", "restore-full", "restore-diff", "restore-log",
                                                    "restore-key", "restore-metadata")},
                         former_field="step"),
-    "run-metric-batch": _one("metric-batch"),
     "manage-staging": Tool("operation", {"finish": _op("finish-staging"), "prepare": _op("prepare-staging")}),
     "manage-instance": Tool("operation", {
         "remove": _op("instance-remove"), "remove-from-report": _op("report-server-remove"),
@@ -349,15 +337,11 @@ TOOLS: dict[str, Tool] = {
     "copy-instance-metadata": Tool("operation", {"replay": _op("sqlserver-replay-instance"),
                                                  "export": _op("sqlserver-export-instance")}),
     "copy-files": Tool("operation", {"direct": _op("copy-files"), "relay": _op("relay-file")}),
-    "fetch-file": Tool("operation", {"file": _op("fetch-file"), "archive": _op("pull-file"),
-                                     "share-file": _op("smb-get")}),
     "send-file": Tool("operation", {"file": _op("send-file"), "archive": _op("push-file")}),
     "delete-files": Tool("operation", {
         "stray-file": _op("delete-file"), "verified": _op("delete-verified-files"),
         "empty-folders": _op("delete-empty-folders"), "share-file": _op("smb-delete")}),
-    "pack-files": Tool("operation", {"files": _op("pack-files"), "backup-folder": _op("pack-backup")}),
     "encrypt-file": _one("encrypt-file"),
-    "load-table": _one("create-table-from-xlsx"),
     "request-key": _one("key-request"),
     "create-tool-root": _one("init"),
     "export-config": _one("export-data"),
@@ -375,89 +359,11 @@ def _held(tool: str, value: str = "") -> Operation:
     return TOOLS[tool].operations[value]
 
 
-#: **The same 109 operations in 22 tools** (ORD 516, Phase 3; ``tool_set`` ``grouped``). Grouped by the object a DBA
-#: thinks in - the instance, one object in it, files, a host, the backup, the inventory, the node's config, the node -
-#: with the verb in the value. What held for the 49 holds here: each value runs its own command with its own fields,
-#: price and refusal; no tool mixes a read with a write; a node switches values off one at a time; every name of the
-#: 94 and of the 49 is answered with its tool and value, and nothing runs.
-#:
-#: **Grouped by risk as well as by object: 18 -> 22** (the operator, 2026-12-09, Table C of
-#: ``audits/20261208_mcp_tools_by_object_table.md``). An MCP client approves a call per TOOL - an *allow always*
-#: cannot see ``operation`` - so a harmless value beside a dangerous one let the first's approval through for the
-#: second. Four tools held such a pair and are split on the line the 49 drew: ``run-select`` / ``run-sql-write``
-#: (a SELECT beside a committed write), ``run-cmd`` out of ``manage-host`` (any shell command beside a service
-#: restart), ``run-restore`` out of ``manage-backup`` (a restore over a database beside taking a backup),
-#: ``delete-files`` out of ``manage-files`` (a delete beside packing).
-TOOLS_GROUPED: dict[str, Tool] = {
-    # --- read: no key, readOnlyHint ------------------------------------------------------------------------------
-    "list-targets": TOOLS["list-targets"],
-    "read-instance": Tool("view", {
-        **TOOLS["read-instance"].operations,
-        **TOOLS["list-objects"].operations,
-        "check-restore": _held("check-instance", "restore"), "check-metadata": _held("check-instance", "metadata"),
-        "patch-precheck": _held("check-instance", "patch-precheck"),
-        "patch-build": _held("check-instance", "patch-build"),
-        "compare-databases": _held("check-instance", "compare-databases")}),
-    "read-object": Tool("view", {**TOOLS["read-object"].operations, "query-plan": _held("read-query-plan")}),
-    "read-files": Tool("view", {**TOOLS["list-files"].operations, **TOOLS["read-file"].operations}),
-    "read-host": TOOLS["read-host"],
-    "read-node": Tool("view", {
-        **TOOLS["read-node"].operations,
-        **{f"check-{value}": operation for value, operation in TOOLS["check-config"].operations.items()},
-        "config-reference": _held("read-config-reference"), "guide": _held("read-guide")}),
-    "read-store": TOOLS["read-store"],
+#: Each operation and the name its own request and answers are declared under (:func:`operation_key`).
+_OPERATION_KEYS: dict[Operation, str] = {operation: f"{name} {value}" if spec.field else name
+                                         for name, spec in TOOLS.items() for value, operation in spec.operations.items()}
 
-    # --- write: need the key, destructiveHint --------------------------------------------------------------------
-    "run-select": TOOLS["run-select"],
-    "run-sql-write": Tool("operation", {"write": _held("run-sql-write"), "script": _held("run-sql-script")}),
-    "manage-instance": Tool("operation", {
-        "kill-session": _held("kill-session"), "shrink-log": _held("shrink-log"),
-        "disable-job": _held("manage-job", "disable"), "start-job": _held("manage-job", "start"),
-        "apply-patch": _held("apply-patch")}),
-    "copy-database": Tool("operation", {
-        "schema": _held("copy-schema"), "export-metadata": _held("copy-instance-metadata", "export"),
-        "replay-metadata": _held("copy-instance-metadata", "replay"), "spreadsheet": _held("load-table")}),
-    "manage-backup": Tool("operation", {
-        "start": _held("run-backup", "start"), "stop": _held("run-backup", "stop"),
-        "pack": _held("pack-files", "backup-folder")}),
-    "run-restore": Tool("operation", {
-        "prepare-staging": _held("manage-staging", "prepare"), "entry": _held("run-restore", "entry"),
-        "finish-staging": _held("manage-staging", "finish")},
-        former_field=TOOLS["run-restore"].former_field),
-    "run-cmd": TOOLS["run-cmd"],
-    "manage-host": Tool("operation", {
-        **TOOLS["manage-host"].operations,
-        "create-db-container": _held("manage-lab-database", "create"),
-        "move-db-to-container": _held("manage-lab-database", "move")}),
-    "copy-files": Tool("operation", {
-        "host-to-host": _held("copy-files", "direct"), "relay": _held("copy-files", "relay"),
-        "fetch": _held("fetch-file", "file"), "fetch-archive": _held("fetch-file", "archive"),
-        "fetch-share-file": _held("fetch-file", "share-file"),
-        "send": _held("send-file", "file"), "send-archive": _held("send-file", "archive")}),
-    "delete-files": TOOLS["delete-files"],
-    "manage-files": Tool("operation", {"pack": _held("pack-files", "files"), "encrypt": _held("encrypt-file")}),
-    "manage-inventory": Tool("operation", {
-        "add-instance": _held("manage-instance", "add"), "remove-instance": _held("manage-instance", "remove"),
-        "set-instance-active": _held("manage-instance", "set-active"),
-        "remove-from-report": _held("manage-instance", "remove-from-report"),
-        "rotate-password": _held("manage-credential", "rotate-password"),
-        "remove-credential": _held("manage-credential", "remove"),
-        "add-host-login": _held("manage-credential", "add-host-login"),
-        "add-share-login": _held("manage-credential", "add-share-login"),
-        "seal-ssh-key": _held("manage-credential", "seal-ssh-key")}),
-    "manage-metric": Tool("operation", {**TOOLS["manage-metric"].operations, "run-batch": _held("run-metric-batch")}),
-    "manage-config": Tool("operation", {
-        "add-sql-command": _held("manage-sql-task", "add-command"),
-        "add-sql-target": _held("manage-sql-task", "add-target"),
-        "set-app-command": _held("manage-app-command", "set"), **TOOLS["manage-config"].operations,
-        "export": _held("export-config"), "import": _held("import-config")}),
-    "manage-node": Tool("operation", {
-        "request-key": _held("request-key"), "create-tool-root": _held("create-tool-root"),
-        "build-showcase": _held("build-showcase"), "build-inventory-summary": _held("build-inventory-summary")}),
-}
 
-#: The catalogues a node may offer, by ``tool_set``.
-TOOL_SETS: dict[str, dict[str, Tool]] = {"by-object": TOOLS, "grouped": TOOLS_GROUPED}
 
 
 def _names_of(operation: Operation) -> tuple[str, ...]:
@@ -470,16 +376,10 @@ def operations_named_by(operation: Operation) -> tuple[str, ...]:
 
 
 def operations_named(name: str, tools: dict[str, Tool] | None = None) -> list[tuple[str, str]]:
-    """``(tool, value)`` of every operation a command or a former tool name is - ``restore`` is three. In the grouped
-    set a by-object tool's name is the operations it held (D27)."""
+    """``(tool, value)`` of every operation a command or a former tool name is - ``restore`` is three."""
     tools = TOOLS if tools is None else tools
-    found = [(tool, value) for tool, spec in tools.items() for value, operation in spec.operations.items()
-             if name in _names_of(operation)]
-    if not found and tools is not TOOLS and name in TOOLS:
-        held = list(TOOLS[name].operations.values())
-        found = [(tool, value) for tool, spec in tools.items() for value, operation in spec.operations.items()
-                 if operation in held]
-    return found
+    return [(tool, value) for tool, spec in tools.items() for value, operation in spec.operations.items()
+            if name in _names_of(operation)]
 
 
 def member_command(tool: str, tools: dict[str, Tool] | None = None) -> str:
@@ -497,7 +397,7 @@ def _choice(tool: str, values: list[str], tools: dict[str, Tool] | None = None) 
     return f"the MCP tool {tool} with {field} {said}"
 
 
-#: What :data:`COVERED_TOOLS` say, as the commands that do it - for the grouped set, whose tool names differ.
+#: What :data:`COVERED_TOOLS` say, as the commands that do it.
 COVERED_COMMANDS = {"delete-verified-file": ("delete-verified-files",), "delete-empty-folder": ("delete-empty-folders",),
                     "key-renew": ("key-request",), "add-sql": ("sql-command-add", "sql-target-add")}
 
@@ -508,19 +408,15 @@ def not_an_mcp_tool(tool: str, tools: dict[str, Tool] | None = None) -> str:
     if tool in tools:
         return ""
     if tool in COVERED_TOOLS:
-        if tools is TOOLS:
-            return f"{tool} is not an MCP tool - {COVERED_TOOLS[tool]} does the same."
-        named = [found for command in COVERED_COMMANDS[tool] for found in operations_named(command, tools)]
-        return f"{tool} is not an MCP tool - " + ", then ".join(
-            _choice(name, [value], tools) for name, value in named) + " does the same."
+        return f"{tool} is not an MCP tool - {COVERED_TOOLS[tool]} does the same."
     if tool in TERMINAL_TOOLS:
         return (f"{tool} asks a person at the node's terminal, and an MCP call has none - not an MCP tool. Your "
                 "client's own approval prompt is that person.")
     if tool in NODE_ONLY_TOOLS:
         return (f"{tool} seals and opens the node's own files at rest - run at the node (dbabrain common.cli {tool}), "
                 "not an MCP tool.")
-    if tool in OFF_MCP_TOOLS:
-        return f"{tool} is not an MCP tool - run it at the node (dbabrain common {tool})."
+    if tool in OFF_MCP_TOOLS or tool in OFF_MCP_NAMES:
+        return f"{tool} is not an MCP tool - run it at the node (dbabrain common {OFF_MCP_NAMES.get(tool, tool)})."
     named = operations_named(tool, tools)
     if named:
         owners = list(dict.fromkeys(name for name, _value in named))
@@ -538,8 +434,7 @@ READ_ONLY_COMMANDS = frozenset({RESTORE_ENTRY_PLAN, "due-check", "key-status", "
                                 "sqlserver-precheck", "sqlserver-verify-build", "sqlserver-verify-instance",
                                 # 2.1, G-06: catalog reads and COUNT(*) on two databases, nothing written.
                                 "compare-databases"})
-# Not among them since 1.1.0 (1.415): `metric-batch` starts a program on the node or ships a script to a host,
-# `guide` writes AGENTS.md when its request says so, `inventory-summary` writes its file and may merge an overlay
+# Not among them since 1.1.0 (1.415): `guide` writes AGENTS.md when its request says so, `inventory-summary` writes its file and may merge an overlay
 # into the inventory. Each stays a tool; the client is told it changes something.
 
 #: ``run-sql`` is two tools (the directory refuses one tool that both reads and writes): a read-only one
@@ -547,8 +442,8 @@ READ_ONLY_COMMANDS = frozenset({RESTORE_ENTRY_PLAN, "due-check", "key-status", "
 #: :data:`SQL_WRITE_TOOL`, which runs SQL that changes data, kept only when its request says ``commit``.
 #: ``run-sql``'s paragraph on whose rights it runs with - not ``run-sql-write``'s, which says it changes data.
 RUN_SQL_RIGHTS = ("Runs with the rights of the login this node stores for the server (users.json: the instance's "
-                  "default_credential_name, or credential_name): what that login may do, this may do - DML and DDL "
-                  "included. The statement is checked to be one SELECT (DECLARE @x ...; SET @x = ...; SET NOCOUNT ON; may come before it, each ended by ';') and the batch is rolled back, but the check reads "
+                  "default_credential_name, never one the caller names): what that login may do, this may do - DML and DDL "
+                  "included. The statement is checked to be one SELECT - its first word, with no DECLARE and no WITH query - and is rolled back, but the check reads "
                   "text and does not bound what the login can do; a login with read rights only is what keeps it to "
                   "reading. ")
 #: How long one statement should be given - advice, not a limit (the operator, 2026-12-12: *a SQL should be 300 seconds
@@ -591,18 +486,26 @@ SQL_ACCESS_ROUTES = frozenset({"launcher", "tool_dir", "python_exe", "bridge_url
 #: Where a tool that only reads may put the file its request asks for, under the node's own root.
 OUTPUT_FOLDERS = ("runtime/output/", "runtime/instance_bundles/")
 OUTPUT_FIELDS = ("output_path", "output_dir")
+#: The second of them: a folder for each server's metadata bundle, named by its server_id (``lib.instance_bundle``).
+BUNDLE_FOLDER = "runtime/instance_bundles/"
+
+#: The reference's mark on an input field that reaches the machine the command itself runs on - over MCP, the node
+#: (2.7.0.59): a file or a folder read or written there, a program started there, or the secret store a check opens to
+#: compare against - a secret file by its name, so no ``file``: its values never leave the check, and it is the admin's.
+ON_NODE = "on_node"
+NODE_FILE = "file"
+NODE_PROGRAM = "program"
+NODE_SECRET_STORE = "secret_store"
+ON_NODE_VALUES = (NODE_FILE, NODE_PROGRAM, NODE_SECRET_STORE)
 
 #: The node's own secret files: never read through ``read-file``, whichever host it is asked of.
-SECRET_FILES = re.compile(r"(^|/)(ssh_keys|secrets)/|(^|/)[^/]*secret_text[^/]*\.json$|(^|/)[^/]*\.env$", re.IGNORECASE)
-
-#: ``prelude`` over MCP: what ``lib.sql_text.build_parameter_prelude`` writes - variables declared, their values
-#: bound - and nothing else, because it is put in front of the checked statement.
-DECLARE_PRELUDE = re.compile(
-    r"(?:\s*DECLARE\s+@[A-Za-z_][A-Za-z0-9_]{0,63}\s+[A-Za-z0-9_]+(?:\(\s*(?:\d+|max)\s*(?:,\s*\d+\s*)?\))?"
-    r"(?:\s*=\s*\?)?\s*;)+\s*", re.IGNORECASE)
-
-#: How often a substitution may bring another one before it is refused.
-_DEFINE_ROUNDS = 10
+#: And a host's or a person's own: private SSH keys, password files, a signer's folder (the review of 2026-12-22 read
+#: ``~/.ssh/id_ed25519`` through it).
+SECRET_FILES = re.compile(
+    r"(^|/)(ssh_keys|secrets|\.ssh|\.gnupg|\.aws|\.kube)/|(^|/)[^/]*secret_text[^/]*\.json$|(^|/)([^/]*\.env|\.env\.[^/]*)$|"
+    r"(^|/)(signer(_\w+)?\.json|id_(rsa|dsa|ecdsa|ed25519)\w*|ssh_host_\w+_key|g?shadow-?|\.pgpass|pgpass\.conf|\.my\.cnf|"
+    r"\.netrc|_netrc|\.git-credentials|SAM|NTDS\.dit|cwallet\.sso|ewallet\.p12|orapw[^/]*)$|"
+    r"\.(pem|key|pfx|p12|ppk|kdbx|jks)$", re.IGNORECASE)
 
 
 class McpToolsError(errors.ConfigError):
@@ -619,7 +522,6 @@ class McpSettings:
     store_query_timeout_seconds: int
     store_blocked_tables: tuple[str, ...]
     disabled_tools: tuple[str, ...]
-    tool_set: str = "by-object"
     #: 2.6.0.2: ``((group, tables), ...)`` read below the admin level, and the rows of them held back.
     store_open_tables: tuple[tuple[str, tuple[str, ...]], ...] = ()
     store_rows_held_back: tuple[Any, ...] = ()
@@ -633,8 +535,8 @@ class McpSettings:
 
     @property
     def tools(self) -> dict[str, Tool]:
-        """The catalogue this node offers (:data:`TOOL_SETS`)."""
-        return TOOL_SETS[self.tool_set]
+        """The catalogue this node offers (:data:`TOOLS`)."""
+        return TOOLS
 
     def offers_operation(self, tool: str, value: str) -> bool:
         """One operation of a tool (D12, ORD 516): off when the tool's own name, the operation's command or a
@@ -645,11 +547,6 @@ class McpSettings:
             return False
         operation = spec.operations[value]
         names = {*_whole_name(tool, spec), *_names_of(operation)}
-        if self.tools is not TOOLS:
-            # Grouped: a by-object tool's name in a node's file still switches off what that tool held - unless the
-            # grouped set uses the same name for its own tool (manage-instance, read-instance ...), which wins.
-            names |= {name for name, _value in _by_object_homes(operation) if name not in self.tools
-                      for _ in _whole_name(name, TOOLS[name])}
         return not (names & set(self.disabled_tools))
 
     def offers(self, tool: str) -> bool:
@@ -664,8 +561,8 @@ class McpSettings:
 
 
 def _whole_name(tool: str, spec: Tool) -> tuple[str, ...]:
-    # A tool named as one of its commands (fetch-file, read-file, list-files ...): the name in a node's file means
-    # that command, as it was written before ORD 516 - so `fetch-file` off leaves pull-file's `archive` as the node
+    # A tool named as one of its commands (send-file, read-file, list-files ...): the name in a node's file means
+    # that command, as it was written before ORD 516 - so `send-file` off leaves push-file's `archive` as the node
     # had it. Any other tool name switches the whole tool off.
     return () if any(operation.command == tool for operation in spec.operations.values()) else (tool,)
 
@@ -690,6 +587,16 @@ def _names(document: dict[str, Any], field: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in value)
 
 
+def refuse_retired(document: Any) -> None:
+    """:class:`McpToolsError` naming each retired field ``document`` states, why it went and what removes it - said
+    before the file is held to its model, which would only call it an extra input."""
+    retired = sorted(set(document) & set(RETIRED_FIELDS)) if isinstance(document, dict) else []
+    if retired:
+        raise McpToolsError(f"{FILE_NAME} states {', '.join(retired)}, which this version no longer reads "
+                            f"({'; '.join(RETIRED_FIELDS[name] for name in retired)}) - "
+                            "`dbabrain common upgrade-config` removes it.")
+
+
 def parse_mcp_tools(document: Any) -> McpSettings:
     """The file's settings - every field stated (R50), each of its kind."""
     if not isinstance(document, dict):
@@ -698,6 +605,7 @@ def parse_mcp_tools(document: Any) -> McpSettings:
     if missing:
         raise McpToolsError(f"{FILE_NAME} does not state {', '.join(missing)} - every field is stated; "
                             "`dbabrain common upgrade-config` writes the shipped value.")
+    refuse_retired(document)
     unknown = sorted(set(document) - set(DEFAULTS) - set(RELAY_FIELDS))
     if unknown:
         raise McpToolsError(f"{FILE_NAME}: unknown field(s) {', '.join(unknown)}.")
@@ -710,7 +618,7 @@ def parse_mcp_tools(document: Any) -> McpSettings:
         store_query_max_rows=_int(document, "store_query_max_rows", low=1),
         store_query_timeout_seconds=_int(document, "store_query_timeout_seconds", low=1),
         store_blocked_tables=_names(document, "store_blocked_tables"),
-        disabled_tools=_names(document, "disabled_tools"), tool_set=_tool_set(document),
+        disabled_tools=_names(document, "disabled_tools"),
         **_store_reading(document))
 
 
@@ -729,13 +637,6 @@ def _store_reading(document: dict[str, Any]) -> dict[str, Any]:
     except StoreReadingError as exc:
         raise McpToolsError(str(exc)) from exc
     return {"store_open_tables": groups, "store_rows_held_back": held}
-
-
-def _tool_set(document: dict[str, Any]) -> str:
-    value = document["tool_set"]
-    if value not in TOOL_SET_NAMES:
-        raise McpToolsError(f"{FILE_NAME}: tool_set is one of {', '.join(TOOL_SET_NAMES)}; got {value!r}.")
-    return str(value)
 
 
 def state_mcp_tools(document: dict[str, Any]) -> list[str]:
@@ -760,8 +661,21 @@ def command_entries(reference: list[dict[str, Any]]) -> dict[str, dict[str, Any]
             for command in item.get("commands") or []:
                 if str(command) not in refused:
                     entries[str(command)] = item
-    entries.update(ENTRY_INPUT)
+    # The restore entry operations run no common.cli command: their request is their operation's own entry.
+    own = tool_entries(reference)
+    for tool, spec in TOOLS.items():
+        for value, operation in spec.operations.items():
+            if operation.command in ENTRY_COMMANDS:
+                entries[operation.command] = own[operation_key(tool, value)]
     return dict(sorted(entries.items()))
+
+
+def tool_entries(reference: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Each MCP tool operation's own request entry, by :func:`operation_key` - the entry's ``mcp_tools`` (2.7.0.25:
+    run-select; 2.7.0.27: every operation). Its fields are the command's it takes (``narrows`` / ``takes``, read in
+    by ``lib.shared_objects.narrowed``) and its own: the choosing field, the server it names."""
+    return {str(tool): item for item in reference if item.get("kind") == "input"
+            for tool in item.get("mcp_tools") or []}
 
 
 def is_destructive(command: str, operations: set[str]) -> bool:
@@ -834,14 +748,11 @@ def routes_stated(request: Any) -> list[str]:
     return found
 
 
-def unstated(command: str, request: dict[str, Any]) -> list[str]:
-    """The :data:`STATED_OVER_MCP` fields ``request`` leaves out (or states as something not true / false)."""
-    return [name for name in STATED_OVER_MCP.get(command, ()) if not isinstance(request.get(name), bool)]
-
 
 def marked_untrusted(command: str, envelope: dict[str, Any]) -> dict[str, Any]:
-    """``envelope`` with :data:`UNTRUSTED_FIELD` first when ``command``'s answer carries the estate's text."""
-    if command not in UNTRUSTED_OUTPUT_COMMANDS:
+    """``envelope`` with :data:`UNTRUSTED_FIELD` first - a success, a failure and an answer that could not be read alike -
+    unless ``command`` is one of :data:`OWN_WORDS_COMMANDS`."""
+    if command in OWN_WORDS_COMMANDS:
         return envelope
     return {UNTRUSTED_FIELD: UNTRUSTED_NOTE, **{k: v for k, v in envelope.items() if k != UNTRUSTED_FIELD}}
 
@@ -853,16 +764,173 @@ def written_outside(request: dict[str, Any]) -> list[str]:
         value = request.get(field)
         if value in (None, ""):
             continue
-        path = str(value).replace("\\", "/")
-        inside = any(path.startswith(folder) and len(path) > len(folder) for folder in OUTPUT_FOLDERS)
-        if not inside or ":" in path or any(part in ("", ".", "..") for part in path.rstrip("/").split("/")):
+        if not in_output_folder(value):
             bad.append(field)
     return bad
 
 
+def in_output_folder(value: Any) -> bool:
+    """Whether ``value`` is a relative path under one of :data:`OUTPUT_FOLDERS` of the node's root - no drive, no
+    ``..``, no empty part: what it names is read off the text, so nothing that could mean another place passes."""
+    path = str(value).replace("\\", "/")
+    inside = any(path.startswith(folder) and len(path) > len(folder) for folder in OUTPUT_FOLDERS)
+    # A part that ends with a dot or a space is another name to Windows (:func:`as_windows_opens`), `.` and `..` with it.
+    return inside and ":" not in path and not any(not part or part[-1] in ". " for part in path.rstrip("/").split("/"))
+
+
+def anothers_bundle(value: Any, server_ids: Any) -> bool:
+    """Whether ``value`` names the metadata bundle of a server this call does not name: a restore replays a server's
+    bundle with the node's login, so who may export one server must not write another's (the review of 2026-12-22, R-01)."""
+    path = str(value).replace("\\", "/")
+    if not path.startswith(BUNDLE_FOLDER):
+        return False
+    return path[len(BUNDLE_FOLDER):].split("/", 1)[0] not in {str(item) for item in server_ids}
+
+
+def node_files_named(entry: dict[str, Any] | None, request: Any) -> list[tuple[str, str]]:
+    """``(field, value)`` of each file of the node ``request`` names, by ``entry``'s :data:`ON_NODE` marks - a list
+    names each. ``true`` for a folder (*the usual one*) names none."""
+    marked = [str(field.get("field")) for field in (entry or {}).get("fields") or [] if field.get(ON_NODE) == NODE_FILE]
+    found = []
+    for name in marked:
+        value = request.get(name) if isinstance(request, dict) else None
+        for one in value if isinstance(value, list) else [value]:
+            if one not in (None, "") and not isinstance(one, bool):
+                found.append((name, str(one)))
+    return found
+
+
+#: Where the names of a path begin: after a drive, and after the prefix that asks Windows for the path as it is.
+_DRIVE = re.compile(r"(?://[?.]/)?(?:[A-Za-z]:)?")
+#: The 8.3 name Windows gives a longer one (``ID_ED2~1``, ``ENCRYP~1.JSO``) - eight characters at most, three after the dot.
+_SHORT_NAME = re.compile(r"(?=[^.]{3,8}(?:\.|$))[^.~]+~[0-9]+(?:\.[^.]{0,3})?")
+
+
+def as_windows_opens(path: str) -> str:
+    """``path`` with each name as Windows opens it, ``/`` between them: ``id_rsa.``, ``id_rsa `` and ``id_rsa::$DATA`` are
+    the file ``id_rsa`` there, and a rule that compared the spelling let each through (the review of 2026-12-22, N-11)."""
+    text = str(path or "").replace("\\", "/")
+    drive = _DRIVE.match(text).group(0)
+    names = text[len(drive):].split("/")
+    return drive + "/".join(name.split(":", 1)[0].rstrip(". ") or name for name in names)
+
+
 def is_secret_file(path: str) -> bool:
-    """One of the node's own secret files - its store, its keys, an environment file."""
-    return bool(SECRET_FILES.search(str(path or "").replace("\\", "/")))
+    """One of the node's own secret files - its store, its keys, an environment file - as ``path`` is spelled, and as
+    Windows opens it. Asked whatever the machine: a name that ends so on Linux is a copy of the same file at best."""
+    spelled = str(path or "").replace("\\", "/")
+    # After the drive: `C:id_rsa` is a file of that drive's current folder.
+    return any(SECRET_FILES.search(name[len(_DRIVE.match(name).group(0)):])
+               for name in (spelled, as_windows_opens(spelled)))
+
+
+def is_secret_folder(path: str) -> bool:
+    """A folder whose every file is a secret one: ``.ssh``, a node's ``ssh_keys``."""
+    return is_secret_file(str(path or "").rstrip("/\\") + "/")
+
+
+def short_name(path: str, *, windows: bool = False) -> str:
+    """The first part of a Windows path that is an 8.3 short name, or "": which file it is only the disk knows.
+    ``windows``: the path is Windows' whatever it looks like; else one with a drive or a backslash is. On another system
+    ``notes~1`` is a name like any other."""
+    text = str(path or "")
+    if not (windows or "\\" in text or text.startswith("//") or re.match(r"[A-Za-z]:", text)):
+        return ""
+    names = as_windows_opens(text).split("/")
+    return next((name for name in names if _SHORT_NAME.fullmatch(name)), "")
+
+
+#: The commands that carry a file from one machine to another, on any host: moved under another name, a private key would
+#: be an ordinary file to ``read-file`` (the review of 2026-12-22, R-03).
+FILE_MOVERS = frozenset({"copy-files", "relay-file", "send-file"})
+#: How a private key's own text begins: OpenSSH, PEM, PuTTY, age.
+_PRIVATE_KEY = re.compile(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----|PuTTY-User-Key-File-\d|AGE-SECRET-KEY-1")
+
+
+def secret_files_moved(command: str, request: Any) -> list[str]:
+    """The secret files a file-moving command names, wherever in its request - one text line that is a path or a name."""
+    if command not in FILE_MOVERS:
+        return []
+    found: list[str] = []
+
+    def walk(held: Any) -> None:
+        if isinstance(held, dict):
+            for item in held.values():
+                walk(item)
+        elif isinstance(held, list):
+            for item in held:
+                walk(item)
+        elif isinstance(held, str) and len(held) <= 4096 and "\n" not in held and is_secret_file(held):
+            found.append(held)
+
+    walk(request)
+    return sorted(set(found))
+
+
+#: The commands that name files they were not told of, and what of their request is the place looked in - a secret file in
+#: their answer is left out below the admin level (:func:`without_secret_files`).
+LISTING_COMMANDS: dict[str, tuple[str, ...]] = {
+    "list-files": ("folder",), "smb-list": ("share", "path"), "list-backup-files": ("path",),
+    "prune-backup-files": ("path",), "file-checksum": ("folder",)}
+#: The keys an entry of such an answer names its file by.
+_FILE_KEYS = ("path", "name", "file_name")
+SECRET_FILES_LEFT_OUT = ("{count} secret file(s) there - a private key, a password file - left out: below the admin level "
+                         "no name, size or hash of one is answered.")
+
+
+#: A word of a sentence that may be a file's name, its quotes and the punctuation after it aside.
+_SPOKEN_NAME = re.compile(r"[^\s'\"]+")
+
+
+def _unless_secret(found: re.Match) -> str:
+    return "<a secret file>" if is_secret_file(found.group(0).rstrip(":;,)")) else found.group(0)
+
+
+def without_secret_files(command: str, envelope: dict[str, Any]) -> dict[str, Any]:
+    """``envelope`` of a :data:`LISTING_COMMANDS` command without the secret files it names, and how many were left out as
+    its ``warning`` - never a shorter list that looks whole. The counts beside them are said again from what is left:
+    a total over all of them still gave the size of the one not shown. A failure names the file it stopped at: that name
+    goes too."""
+    if command not in LISTING_COMMANDS:
+        return envelope
+    envelope = {key: _SPOKEN_NAME.sub(_unless_secret, value) if key in ("error", "output", "stderr") and isinstance(value, str)
+                else value for key, value in envelope.items()}
+    if not isinstance(envelope.get("data"), dict):
+        return envelope
+    left_out: set[str] = set()
+
+    def secret(item: Any) -> bool:
+        names = [item] if isinstance(item, str) else (
+            [item[key] for key in _FILE_KEYS if isinstance(item.get(key), str)] if isinstance(item, dict) else [])
+        found = next((name for name in names if is_secret_file(name)), None)
+        if found is not None:
+            left_out.add(found)
+        return found is not None
+
+    def kept(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {key: kept(item) for key, item in value.items()}
+        return [kept(item) for item in value if not secret(item)] if isinstance(value, list) else value
+
+    data = kept(envelope["data"])
+    if not left_out:
+        return envelope
+    files = [item for item in data.get("files") or [] if isinstance(item, dict)]
+    for name in ("listed", "count", "file_count"):
+        if isinstance(data.get(name), int):
+            data[name] = max(data[name] - len(left_out), len(files)) if name == "listed" else len(files)
+    for name in ("bytes_total", "reclaimable_bytes"):
+        if isinstance(data.get(name), int):
+            data[name] = sum(int(item.get("size_bytes") or 0)
+                             for item in (files if name == "bytes_total" else data.get("obsolete") or []))
+    said = SECRET_FILES_LEFT_OUT.format(count=len(left_out))
+    kept_envelope = {key: value for key, value in envelope.items() if key != "metrics"}
+    return {**kept_envelope, "data": data, "message": said, "warning": said}
+
+
+def holds_a_private_key(data: bytes) -> bool:
+    """A private key in a file's bytes, by how one begins - whatever the file is called."""
+    return bool(_PRIVATE_KEY.search(data) or _PRIVATE_KEY.search(data.replace(b"\x00", b"")))
 
 
 def holds_a_secret(data: bytes, secrets: dict[str, str]) -> bool:
@@ -872,42 +940,29 @@ def holds_a_secret(data: bytes, secrets: dict[str, str]) -> bool:
     return any(value.encode(coding) in data for value in values for coding in ("utf-8", "utf-16-le"))
 
 
-def read_only_request(request: dict[str, Any]) -> dict[str, Any]:
-    """``run-sql``'s checked half (:data:`SQL_WRITE_TOOL` is the other): every field stays, and whatever becomes
-    part of the SQL is held to the check the statement is (1.1.0, 1.415).
+def read_only_request(request: dict[str, Any], db_type: str) -> dict[str, Any]:
+    """``run-sql``'s checked half (:data:`SQL_WRITE_TOOL` is the other): the statement held to one SELECT as ``db_type``,
+    the engine that will run it, reads it (``lib.sql_reading.one_select``). Never committed.
 
-    ``define`` values are put into the text **before** it is checked: they were substituted after, so a value
-    was SQL nothing had read. ``prelude`` is the declarations of bound values and nothing more. Never committed.
+    **Nothing else in the request is SQL** (2.7.0.33, the operator 2026-12-22: *no DECLARE, no WITH - ban it*).
+    ``prelude`` was DECLARE lines put before the statement and ``define`` text pasted into it; run-select's model takes
+    neither now, and a DEFINE line in the text is refused, because run-sql would paste its value in after this check.
     A check of text, not a boundary: what the statement may do is what the stored login may do (:func:`is_read_only`)."""
     if request.get("sql_file"):
         raise ReadOnlyRefusal("run-select takes the statement as `sql_text` - a `sql_file` is read (and checked) only "
                               "where this node offers read-file, and never beside sql_text.")
-    kept = [name for name in ("commit", "autocommit") if request.get(name)]
-    if kept:
-        # Said by name (ORD 526, D3): dropped quietly, an agent that sent commit read "committed": false and could
-        # not tell whether its request had been read at all.
-        raise ReadOnlyRefusal(f"run-select never commits - {', '.join(kept)} is run-sql-write's: it rolls back here.")
-    checked = dict(request)
-    text = str(checked.pop("sql_text", None) or checked.get("sql") or "")
-    for field in ("sql", "commit", "autocommit"):
-        checked.pop(field, None)
-    defines = checked.pop("define", None) or checked.pop("defines", None)
-    checked.pop("defines", None)
-    if defines is not None and not isinstance(defines, dict):
-        raise ReadOnlyRefusal("`define` is an object: {name: value}.")
-    for _round in range(_DEFINE_ROUNDS):
-        expanded = expand_sqlplus_defines(text, defines)
-        # A DEFINE line a value brought in would be read again by run-sql, after the check.
-        if expanded == text:
-            break
-        text = expanded
-    else:
-        raise ReadOnlyRefusal("the substitutions do not end - a `define` value names itself.")
-    checked["sql_text"] = read_only_batch(text)
-    prelude = str(checked.get("prelude") or "")
-    if prelude.strip() and not DECLARE_PRELUDE.fullmatch(prelude):
-        raise ReadOnlyRefusal("`prelude` only declares bound values here: DECLARE @name type = ?; - one per value "
-                              "in `params`.")
+    pasted = [name for name in ("prelude", "define", "defines") if request.get(name)]
+    if pasted:
+        raise ReadOnlyRefusal(f"{', '.join(pasted)} is not taken - run-select runs the one SELECT it is given, as it is "
+                              "written.")
+    # commit / autocommit are refused before this, by run-select's model (lib.mcp_select, 2.7.0.25): its request does
+    # not declare them, so naming one is refused by name - an agent never reads "committed": false and wonders.
+    checked = {key: value for key, value in request.items()
+               if key not in ("sql_text", "sql", "commit", "autocommit", "prelude", "define", "defines")}
+    text = one_select(str(request.get("sql_text") or request.get("sql") or ""), db_type)
+    if expand_sqlplus_defines(text) != text:
+        raise ReadOnlyRefusal("a DEFINE line is not allowed - write the value where it is used.")
+    checked["sql_text"] = text
     if any(mark in str(checked.get("driver") or "") for mark in "/\\"):
         raise ReadOnlyRefusal("`driver` is a driver's name, not a file.")
     return checked
@@ -954,88 +1009,105 @@ def operation_commands(catalogue: dict[str, Any]) -> set[str]:
 FILLED_FIELDS: dict[str, tuple[str, ...]] = {
     "connection": ("connection",), "access": ("access",), "policy": ("policy",), "instance_policy": ("policy",),
     "rules": ("rules",), "secrets": ("secrets",), "bridge_secrets": ("secrets",)}
-#: Commands whose fills reach two servers (``source`` / ``destination``), not one ``server_id``. ``metric-batch`` is
-#: not one: its ``target`` object of connection facts is what a ``server_id`` replaces (1.1.0, 1.415), and offering
-#: that object as required would lead an agent to write a login into it.
-FILLED_PER_SIDE = frozenset({"relay-file", "copy-schema", "compare-databases"})
-_JSON_TYPES = frozenset({"string", "boolean", "object", "integer", "array", "number"})
 
 
-def request_schema(command: str, entry: dict[str, Any], *, fills: tuple[str, ...] = (),
-                   max_field_chars: int = 300) -> dict[str, Any]:
-    """The JSON schema of a command's ``request``, from its reference entry: each field's type, its allowed values
-    and bounds, what it is for, and which are required.
-
-    A tool took one ``request`` object with no properties, its fields listed only as prose: Glama's score of the
-    server (2026-11-26) read that as parameters left undocumented, and an agent had to parse a paragraph to build a
-    call. The fields the node fills are left out, and ``server_id`` leads instead - the agent names the server and
-    never sees, or sends, its login. So are the fields an MCP request is refused for carrying - a secret
-    (:data:`SECRET_KEYS`) and how a server is reached (``sql_access``, :data:`SQL_ACCESS_ROUTES`): a schema must not
-    offer what the call would refuse."""
-    hidden = ({name for kind in fills for name in FILLED_FIELDS.get(kind, ())} | SECRET_KEYS | {"sql_access"}
-              | set(ROUTE_FILLED.get(command, ())) | set(PASSPHRASE_FIELDS) | set(NOT_OFFERED_FIELDS.get(command, ())))
-    stated = STATED_OVER_MCP.get(command, ())
-    properties: dict[str, Any] = {}
-    required: list[str] = []
-    names_a_server = bool(fills) and command not in FILLED_PER_SIDE
-    if names_a_server:
-        properties["server_id"] = {
-            "type": "string",
-            "description": "The server, as list-targets names it (or `target`); its login is completed from this "
-                           "node's inventory and encrypted secret store."}
-    for field in entry.get("fields") or []:
-        name = str(field.get("field") or "")
-        if not name or name in hidden or name in properties:
-            continue
-        kind = str(field.get("type") or "")
-        constraint = field.get("constraint") or {}
-        prop: dict[str, Any] = {"type": kind} if kind in _JSON_TYPES else {}
-        if constraint.get("enum"):
-            prop["enum"] = list(constraint["enum"])
-        if kind in ("integer", "number"):
-            for key, word in (("min", "minimum"), ("max", "maximum")):
-                if isinstance(constraint.get(key), (int, float)) and not isinstance(constraint.get(key), bool):
-                    prop[word] = constraint[key]
-        if kind == "array" and constraint.get("item_kind") in _JSON_TYPES:
-            prop["items"] = {"type": constraint["item_kind"]}
-        # The reference's own marks - a work item, an ORD, a rule - are left out: the reader is an agent (ORD 526).
-        purpose = " ".join(readable(str(field.get("purpose") or "")).split())
-        if len(purpose) > max_field_chars:
-            purpose = purpose[: max_field_chars - 3] + "..."
-        if purpose:
-            prop["description"] = purpose
-        if name == "confirm":
-            prop = dict(CONFIRM_FIELD)
-        properties[name] = prop
-        # `target` and `server_id` name the same server: either one is enough.
-        if (field.get("required") or name in stated) and not (names_a_server and name == "target"):
-            required.append(name)
-    schema: dict[str, Any] = {"type": "object", "properties": properties}
-    if required:
-        schema["required"] = required
-    return schema
+#: A reference purpose opens on the commands it is for when its entry serves several: ``kill-spid: the session``,
+#: ``db-activity view errorlog: which error log``.
+_OWN_PREFIX = re.compile(r"^\s*[a-z0-9-]+(?:\s*/\s*[a-z0-9-]+)*(?:\s+view\s+[a-z_]+(?:\s*/\s*[a-z_]+)*)?\s*:\s+")
+#: Words that open on a value to send as it is written - ``fail | skip``, ``json (default) | txt``, ``dbabrain.dev's
+#: address`` - and never as a sentence does: ``Fail`` is refused where ``fail`` is taken.
+_OPENS_ON_A_VALUE = re.compile(r"[\w.-]+(?: \([^)]*\))? \||[a-z]+\.[a-z]")
+#: Where the code is named: a file of it, a dotted module, the CLI layer, a rule - as a parenthesis or a tail.
+_CODE_PAREN = re.compile(r"\s*\((?:[^()]*?\b(?:[a-z_]+/[a-z_/]+\.py|dbabrain\.[a-z_.]+|rules R\d{2}|R\d{2}|"
+                         r"common\.cli)\b[^()]*)\)")
+_CODE_TAIL = re.compile(r"\s+-\s+(?:[a-z_]+/)+[a-z_]+\.py\b")
+_SPEAKS_OF_THE_CODE = re.compile(r"\bcommon\.cli\b|\brequest_fill\b|\bThe app (?:that calls|or MCP that)\b|"
+                                 r"\bR\d{2}\b|\b[a-z_]+/[a-z_]+\.py\b")
+_SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z`{(\"'])")
+#: Which of its entry's commands a field is for, said as a sentence: the reference's, not the tool's.
+_ENTRY_SCOPE = re.compile(r"^Every command (?:but|except)\b")
 
 
-#: A field of an input entry several commands share, whose purpose names the commands it is for: ``"kill-spid: the
-#: session."``, ``"start-job / disable-job: the Agent job."`` - the reference's own convention.
-_FOR_COMMANDS = re.compile(r"^\s*([a-z0-9-]+(?:\s*/\s*[a-z0-9-]+)*)\s*:\s")
+def mcp_names() -> dict[str, str]:
+    """Each ``common.cli`` command an operation runs, and each name a tool had before ORD 516, as an agent calls it:
+    ``tool operation`` (``smb-credential`` -> ``manage-credential add-share-login``), or the tool alone."""
+    names: dict[str, str] = {}
+    for tool, spec in TOOLS.items():
+        for value, operation in spec.operations.items():
+            said = f"{tool} {value}" if value else tool
+            for name in (operation.command, *operation.former):
+                names.setdefault(name, said)
+    names.setdefault("run-sql", "run-select / run-sql-write")
+    for name, covered in COVERED_COMMANDS.items():
+        if covered and covered[0] in names:
+            names.setdefault(name, names[covered[0]])
+    return names
 
 
-def fields_for(command: str, entry: dict[str, Any]) -> dict[str, Any]:
-    """``entry`` with only ``command``'s own fields (ORD 516, F6). Commands that share one input entry offered each
-    other's fields: ``table-info`` took ``db-activity``'s ``view`` enum, ``disable-job`` ``kill-spid``'s ``spid``. A
-    field whose purpose names other commands of the entry, and not this one, is left out."""
-    commands = {str(name) for name in entry.get("commands") or []}
-    if len(commands) < 2:
-        return entry
-    kept = []
-    for field in entry.get("fields") or []:
-        match = _FOR_COMMANDS.match(str(field.get("purpose") or ""))
-        names = {name.strip() for name in match.group(1).split("/")} if match else set()
-        if names and names <= commands and command not in names:
-            continue
-        kept.append(field)
-    return {**entry, "fields": kept}
+def for_an_agent(purpose: str, entry: dict[str, Any]) -> str:
+    """A reference purpose, said to an agent calling the tool (2.7.0.23, ORD 566). Written for a person at
+    ``common.cli``, it opened on the commands of its entry (``kill-spid: the session``), named the file that reads
+    it and who fills it - ``common.cli reads no configuration`` - and other commands by their CLI names. Here: the
+    work-sheet marks gone (:func:`readable`), the command prefix gone (the field is this command's), what names the
+    code gone, and each command named as an MCP tool and operation - or, with none, as the node's CLI command."""
+    text = " ".join(readable(purpose).split())
+    if len(entry.get("commands") or []) > 1:
+        text = _OWN_PREFIX.sub("", text, count=1)
+        if not _OPENS_ON_A_VALUE.match(text):
+            text = text[:1].upper() + text[1:]
+    text = _CODE_TAIL.sub("", _CODE_PAREN.sub("", text))
+    kept = [part for part in _SENTENCE.split(text)
+            if not _SPEAKS_OF_THE_CODE.search(part) and not _ENTRY_SCOPE.match(part)]
+    text = " ".join(kept).strip()
+    names = mcp_names()
+    # A command's name holds a hyphen; a plain word (restore, guide) is English where a purpose says it.
+    commands = sorted((name for name in set(names) | _cli_commands() if "-" in name), key=len, reverse=True)
+    pattern = re.compile(r"(?<![\w`./-])(" + "|".join(re.escape(name) for name in commands) + r")(?![\w-])")
+
+    def say(found: re.Match) -> str:
+        name = found.group(1)
+        return names.get(name) or f"`dbabrain common {name}`"
+
+    return pattern.sub(say, text)
+
+
+_CLI_COMMANDS: set[str] = set()
+
+
+def _cli_commands() -> set[str]:
+    """Every ``common.cli`` command of the packaged reference - one an operation does not run is said as the node's
+    CLI command, which a person runs there."""
+    if not _CLI_COMMANDS:
+        from dbabrain.lib.request_check import reference
+
+        _CLI_COMMANDS.update(name for entry in reference() if entry.get("kind") == "input"
+                             for name in entry.get("commands") or [])
+    return _CLI_COMMANDS
+
+
+def whole_sentences(text: str, limit: int) -> str:
+    """``text``, or as many of its first sentences as fit in ``limit`` characters - the first always whole. Until
+    2.7.0.23 a purpose over 300 characters was cut at 297 with ``...``, often in mid-word."""
+    if len(text) <= limit:
+        return text
+    sentences = _SENTENCE.split(text)
+    kept = sentences[0]
+    for sentence in sentences[1:]:
+        if len(kept) + 1 + len(sentence) > limit:
+            break
+        kept = f"{kept} {sentence}"
+    return kept
+
+
+def said_to_an_agent(field: dict[str, Any], entry: dict[str, Any], *, max_chars: int = 300) -> str:
+    """A field's purpose as an MCP tool's schema carries it - the ``description`` its model is rendered with
+    (``lib.request_types.render_models``, 2.7.0.38). ``entry``: whose commands the purpose speaks of
+    (:func:`for_an_agent`). A field that takes any key says why its keys are not listed."""
+    said = whole_sentences(for_an_agent(str(field.get("purpose") or ""), entry), max_chars)
+    constraint = field.get("constraint") or {}
+    if constraint.get("value_constraint") or constraint.get("map_of"):
+        said = f"{said} Any key: {constraint['free_form_reason']}.".strip()
+    return said
 
 
 def operation_read_only(operation: Operation, operations: set[str]) -> bool:
@@ -1047,52 +1119,15 @@ def operation_needs_key(operation: Operation, operations: set[str]) -> bool:
     return operation.command not in STORE_TOOLS and not operation_read_only(operation, operations)
 
 
-def operation_schema(operation: Operation, entry: dict[str, Any], *, fills: tuple[str, ...] = ()) -> dict[str, Any]:
-    """One operation's request: its command's own fields, without the ones the operation states itself."""
-    schema = request_schema(operation.command, fields_for(operation.command, entry), fills=fills)
-    stated = {name for name, _value in operation.sets}
-    properties = {name: prop for name, prop in schema["properties"].items() if name not in stated}
-    required = [name for name in schema.get("required") or [] if name not in stated]
-    return {"type": "object", "properties": properties, **({"required": required} if required else {})}
+def operation_key(tool: str, value: str, tools: dict[str, Tool] | None = None) -> str:
+    """The name an operation's own request and answers are declared under (the reference's ``mcp_tools``, 2.7.0.27):
+    its tool's, or ``"<tool> <value>"`` for a tool of several operations - as its description names it."""
+    return _OPERATION_KEYS[(TOOLS if tools is None else tools)[tool].operations[value]]
 
 
-def tool_schema(tool: str, schemas: dict[str, dict[str, Any]], tools: dict[str, Tool] | None = None) -> dict[str, Any]:
-    """A tool's request (D16): one operation's schema as it is; several operations' as one flat object - the choosing
-    field first and required, each other field once, its description naming the operations it belongs to when not
-    all of them. What an operation alone requires is said in the choosing field; the server checks it per call."""
-    spec = (TOOLS if tools is None else tools)[tool]
-    if not spec.field:
-        return next(iter(schemas.values()))
-    values = list(schemas)
-    gathered: dict[str, list[tuple[str, dict[str, Any]]]] = {}
-    for value, schema in schemas.items():
-        for name, prop in schema["properties"].items():
-            gathered.setdefault(name, []).append((value, prop))
-    required_by_all = [name for name in schemas[values[0]].get("required") or []
-                       if all(name in (schema.get("required") or []) for schema in schemas.values())]
-    alone = {value: [name for name in schema.get("required") or [] if name not in required_by_all]
-             for value, schema in schemas.items()}
-    said = "; ".join(f"{value} needs {', '.join(names)}" for value, names in alone.items() if names)
-    properties: dict[str, Any] = {spec.field: {
-        "type": "string", "enum": values,
-        "description": "Which operation - each is one line of this tool's description." + (f" {said}." if said else "")}}
-    for name, uses in gathered.items():
-        props = [prop for _value, prop in uses]
-        merged = {key: item for key, item in props[0].items()
-                  if key != "description" and all(prop.get(key) == item for prop in props)}
-        texts = list(dict.fromkeys(str(prop.get("description")) for prop in props if prop.get("description")))
-        text = " | ".join(texts)
-        if len(uses) < len(values):
-            text = f"({', '.join(value for value, _prop in uses)}) {text}".strip()
-        # Said on the field itself, where an agent filling it looks (ORD 526): a JSON schema's `required` is one list
-        # for the whole request, so a field one operation alone requires was named only in the choosing field.
-        needed_by = [value for value, names in alone.items() if name in names]
-        if needed_by:
-            text = f"Required for {', '.join(needed_by)}. {text}".strip()
-        if text:
-            merged["description"] = text
-        properties[name] = merged
-    return {"type": "object", "properties": properties, "required": [spec.field, *required_by_all]}
+def operation_key_of(operation: Operation) -> str:
+    """:func:`operation_key` of an operation already chosen."""
+    return _OPERATION_KEYS[operation]
 
 
 class McpCallRefused(errors.RequestError):
@@ -1151,8 +1186,6 @@ def describe(tool: str, tools: dict[str, Tool] | None = None) -> str:
     What every tool has in common - a server named by ``server_id`` with its login completed by the node, and an
     emergency operation's ``confirm`` + ``reason`` - is said once, in the server's instructions. Said again in each
     tool it was two of a tool's three sentences, so ``disable-job`` and ``start-job`` read 97% alike."""
-    if tools is not None and tools is not TOOLS:
-        return _describe_grouped(tool)
     lines = [TOOL_TEXT[tool].strip()]
     if tool == "run-select":
         lines.append(RUN_SQL_RIGHTS + SQL_TIMEOUT_NOTE + f"The SQL is the target engine's: {SQL_REFERENCES}.")
@@ -1161,18 +1194,6 @@ def describe(tool: str, tools: dict[str, Tool] | None = None) -> str:
     if tool == "read-query-plan":
         lines.append('The answer is the plan\'s summary (cost, top operators, missing indexes); "plan_xml": true in the '
                      "request adds the plan document itself, often tens of thousands of characters.")
-    return "\n".join(lines)
-
-
-def _describe_grouped(tool: str) -> str:
-    lines = [GROUPED_TEXT[tool].strip()]
-    if tool == "run-select":
-        lines.append(RUN_SQL_RIGHTS + SQL_TIMEOUT_NOTE + f"The SQL is the target engine's: {SQL_REFERENCES}.")
-    if tool == SQL_WRITE_TOOL:
-        lines.append(RUN_SQL_RIGHTS + SQL_TIMEOUT_NOTE + f"The SQL is the target engine's: {SQL_REFERENCES}.")
-    if tool == "read-object":
-        lines.append('query-plan answers the plan\'s summary (cost, top operators, missing indexes); "plan_xml": true '
-                     "adds the plan document itself, often tens of thousands of characters.")
     return "\n".join(lines)
 
 

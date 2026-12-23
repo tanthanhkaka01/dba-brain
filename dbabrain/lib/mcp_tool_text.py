@@ -71,8 +71,9 @@ TOOL_TEXT: dict[str, str] = {
     "read-file": "Read files on a host, their bytes proven. `view`:\n"
                  "- content: one small file's bytes, proven by size and sha256 (a node's own secret files are "
                  "refused);\n"
-                 "- sha256: hash files on the host that holds them (or on this node), one sha256 each.\n"
-                 "To list a folder: list-files. To copy a file here: fetch-file.",
+                 "- sha256: hash files on the host that holds them (or on this node), one sha256 each (below the admin level "
+                 "no secret file).\n"
+                 "To list a folder: list-files.",
     "read-host": "Read one host's state; changes nothing. `view`:\n"
                  "- facts: OS, uptime, CPU, memory, disks, and the state of the services named - over the host's OS "
                  "login;\n"
@@ -103,10 +104,13 @@ TOOL_TEXT: dict[str, str] = {
                     "authenticate;\n"
                     "- secret-literals: a folder tree scanned for this node's secret values written in plain text;\n"
                     "- identifiers: a folder tree scanned for this estate's real identifiers (addresses, server_ids, "
-                    "credentials, people) before files are shared.",
+                    "credentials, people) before files are shared.\n"
+                    "Below the admin level credentials and secrets answer for the servers you reach, and secret-literals is the "
+                    "admin's.",
     "check-instance": "Check one instance against what it should be, read-only; a verdict and what differs. `check`:\n"
                       "- restore: a restore entry's plan, read only - the backup chain it would restore, where it "
-                      "lands, the room on the target, the steps (restore_id; its host and names are the entry's);\n"
+                      "lands, the room on the target, the steps (restore_id; its host and names are the entry's, and below the "
+                      "admin level both its servers must be granted to you);\n"
                       "- metadata: the instance compared with an exported metadata bundle (copy-instance-metadata) - every "
                       "login of the bundle there, no orphaned user (SQL Server) or orphaned definer (MySQL);\n"
                       "- patch-precheck: whether it is safe to apply a SQL Server cumulative update now (host, "
@@ -136,8 +140,6 @@ TOOL_TEXT: dict[str, str] = {
                    "and the check, each from the entry in restore_config.json; true answers the plan, false starts "
                    "the restore on the node and answers how to follow it in read-store.\n"
                    "Its plan alone: check-instance check restore; a staging folder by hand: manage-staging.",
-    "run-metric-batch": "Run one target's metric items one after another and return each raw answer - the metrics "
-                        "app's own execution step. Metric settings: manage-metric.",
 
     # --- write: one object, several operations --------------------------------------------------------------------
     "manage-staging": "Get a restore's staging folder ready on its target. `operation`:\n"
@@ -163,7 +165,7 @@ TOOL_TEXT: dict[str, str] = {
                          "- add-share-login: stores the login Windows uses for a host's share paths (cmdkey);\n"
                          "- seal-ssh-key: seals an SSH private key (or generates and seals one), its passphrase kept "
                          "as a secret ref.\n"
-                         "A password itself never travels through MCP: it is typed at the node (secret-set).",
+                         "A password itself never travels through MCP: it is typed at the node (`dbabrain secret-set`).",
     "manage-sql-task": "Register a scheduled SQL task. `operation`:\n"
                        "- add-command: its script - what it runs - by name;\n"
                        "- add-target: a server for a registered script to run on, when, and where its output and "
@@ -174,8 +176,7 @@ TOOL_TEXT: dict[str, str] = {
                      "- set-severity: remaps how one metric's statuses are graded (warning -> ok ...), one remap or a "
                      "list;\n"
                      "- set-env: sets or removes the inputs a collector script reads (a folder, a service list, a "
-                     "port).\n"
-                     "To run the items now: run-metric-batch.",
+                     "port).",
     "manage-app-command": "Change one scheduled app command. `operation`:\n"
                           "- set: its schedule or state, field by field.",
     "manage-config": "Change this node's config files as a whole; connects nowhere. `operation`:\n"
@@ -207,7 +208,7 @@ TOOL_TEXT: dict[str, str] = {
                   "in pg_cron's database; MySQL ALTER DEFINER = <its definer> EVENT <db>.<event> ENABLE (a bare "
                   "ALTER EVENT makes the login running it the definer);\n"
                   "- start: hands it to the scheduler now, on top of the load already there - started, not finished "
-                  "(SQL Server Agent, Oracle's scheduler; pg_cron and MySQL events have no run-now).\n"
+                  "(SQL Server Agent, Oracle's scheduler; pg_cron and MySQL events cannot be started now).\n"
                   "The jobs and their state: list-objects view jobs.",
     "manage-lab-database": "Build or move a lab database instance in Docker (PostgreSQL, MySQL, SQL Server, Oracle). "
                            "`operation`:\n"
@@ -240,16 +241,11 @@ TOOL_TEXT: dict[str, str] = {
                   "- direct: named files host to host directly - the backup repository copy, optionally encrypted on "
                   "the way;\n"
                   "- relay: one file through this node, its SHA-256 checked at both ends.\n"
-                  "To this node: fetch-file; from this node: send-file.",
-    "fetch-file": "Copy one file from elsewhere to this node. `operation`:\n"
-                  "- file: one named file from a host;\n"
-                  "- archive: one packed backup archive from a host, hashed on both sides - a mismatch is refused;\n"
-                  "- share-file: one file from a Windows share to a local path.\n"
-                  "From this node: send-file; host to host: copy-files.",
+                  "From this node: send-file.",
     "send-file": "Copy one file from this node to a host. `operation`:\n"
                  "- file: one named file;\n"
                  "- archive: one packed backup archive, hashed on both sides - a mismatch is refused.\n"
-                 "To this node: fetch-file; host to host: copy-files.",
+                 "Host to host: copy-files.",
     "delete-files": "Delete files or folders on a host or a share, each by its own guard. `operation`:\n"
                     "- stray-file: one file by force, inside a folder it must be under (`must_be_under`);\n"
                     "- verified: a list of files, each only if its name, size and sha256 on the host match the "
@@ -260,15 +256,8 @@ TOOL_TEXT: dict[str, str] = {
                     "stray-file, verified and empty-folders take `dry_run` stated, true or false - true answers what "
                     "would go and deletes nothing; there is no default. share-file deletes when called. To see what is "
                     "there first: list-files.",
-    "pack-files": "Pack files on the host that holds them into one archive, hashed there. `operation`:\n"
-                  "- files: named files, one by one, into one archive with its SHA-256;\n"
-                  "- backup-folder: a backup folder (or a list of its files) into one tar or zip, so a backup set "
-                  "travels as one file.\n"
-                  "Then fetch-file or send-file with operation archive.",
     "encrypt-file": "Encrypt one file with age where it lies on the repository host, for a key's public half; its "
                     "size and sha256 must match the request first.",
-    "load-table": "Load a spreadsheet or CSV into a new table on one server - the table created from its header, "
-                  "every row loaded.",
     "request-key": "Get or renew this node's dbabrain key: an email sign-in on dbabrain.dev, at the https address "
                    "the request states (server - no default), approved in a browser; the new key is kept in the "
                    "encrypted store, replacing any old one. To read it: read-node view key.",
@@ -284,195 +273,3 @@ TOOL_TEXT: dict[str, str] = {
                                "optionally merging a health overlay into the inventory JSON first.",
 }
 
-
-# --------------------------------------------------------------------------- #
-# The grouped set (ORD 516, Phase 3; mcp_tools.json tool_set "grouped")
-# --------------------------------------------------------------------------- #
-#: The 22 tools' texts. A tool of many values reads long, and the operator's worry (2026-12-08) was that an agent then
-#: picks the wrong one or leaves out what a value needs. So every value is one line that starts with the value, says
-#: its effect (the destructive ones with their guard), and a sibling is named as ``tool value``, never by a by-object
-#: name the agent cannot call. What a value alone requires is said by the schema's choosing field.
-GROUPED_TEXT: dict[str, str] = {
-    # --- read ---------------------------------------------------------------------------------------------------
-    "list-targets": TOOL_TEXT["list-targets"],
-    "read-instance": "Read one database instance by asking its engine; changes nothing. `view`:\n"
-                     "- status: reachable, and each database queryable at the depth asked - a real statement is run;\n"
-                     "- requests / blocking / waits: what runs now, who blocks whom, what it waits on;\n"
-                     "- top-queries: the top queries since their plans were cached;\n"
-                     "- transactions: every open transaction, oldest first - its age, locks, whom it blocks and the "
-                     "application user behind it;\n"
-                     "- deadlocks: the last deadlocks the engine keeps (SQL Server system_health; MySQL InnoDB's latest);\n"
-                     "- errorlog: the engine's error log, newest line first - log_number 0 is the current log, search "
-                     "filters the lines;\n"
-                     "- databases: the instance's databases and their state (online, restoring, read-only ...);\n"
-                     "- schemas: one database's schemas (database_name);\n"
-                     "- jobs: the jobs of its own scheduler (SQL Server Agent, Oracle's scheduler, pg_cron, MySQL "
-                     "events) and whether each is enabled;\n"
-                     "- check-restore: restored databases are really usable - not left RESTORING, MOUNTED or in recovery;\n"
-                     "- check-metadata: the instance against an exported metadata bundle (copy-database "
-                     "export-metadata) - every login there, no orphaned user or definer;\n"
-                     "- patch-precheck: SQL Server only - whether a cumulative update can be applied now;\n"
-                     "- patch-build: SQL Server only - whether it reached the build the update should give;\n"
-                     "- compare-databases: two databases side by side, on one instance or two - their tables, each one's rows (counted with exact), and what one has that the other lacks; read only.\n"
-                     "An engine without a view answers so, naming the engine. One table, a module's source or a "
-                     "statement's plan: read-object. To act on the instance: manage-instance.",
-    "read-object": "Read one object in a database; changes nothing. `view`:\n"
-                   "- table: its columns (type, length, nullable, identity, computed, default), its indexes, row count "
-                   "and reserved MB;\n"
-                   "- source: the definition of a procedure, function, view or trigger by name (on Oracle also a "
-                   "package or type);\n"
-                   "- query-plan: one statement's estimated plan, never run - SQL Server SHOWPLAN_XML, PostgreSQL and "
-                   "MySQL EXPLAIN without ANALYZE, Oracle EXPLAIN PLAN rolled back.\n"
-                   "The databases and schemas themselves: read-instance.",
-    "read-files": "List or read files where they lie; changes nothing. `view`:\n"
-                  "- folder: every entry under a folder on a host - kind, bytes, modified time;\n"
-                  "- share-folder: every file under a folder of a Windows share, with size and modified time;\n"
-                  "- backup-sets: the backup files a directory holds, by database and kind (full, diff, log);\n"
-                  "- prune-plan: which of those backup files a retention rule would remove - a plan, nothing deleted;\n"
-                  "- content: one small file's bytes, proven by size and sha256 (a node's own secret files refused);\n"
-                  "- sha256: hash files on the host that holds them, one sha256 each.\n"
-                  "To copy: copy-files. To delete, pack or encrypt: manage-files.",
-    "read-host": "Read one host's state; changes nothing. `view`:\n"
-                 "- facts: OS, uptime, CPU, memory, disks, and the state of the services named - over the host's OS "
-                 "login;\n"
-                 "- ports: which management ports (SSH, WinRM, RDP ...) answer - no login used.\n"
-                 "To run a command, restart it or change a service: manage-host.",
-    "read-node": "Read this dbabrain node - its state, its key, its configuration and the verdicts on it, the "
-                 "reference and the guide; changes nothing. `view`:\n"
-                 "- status: version, host, role, CPU, memory, disk and the app commands it schedules;\n"
-                 "- key: this node's dbabrain key (holder, expiry), and whether dbabrain.dev still takes it;\n"
-                 "- check-objects: required fields and values against the reference this version ships;\n"
-                 "- check-references: pointers from one config file into another that land nowhere;\n"
-                 "- check-credentials: every target resolves a login (config alone);\n"
-                 "- check-secrets: LOGS IN to the host or database each stored secret belongs to, and reports which "
-                 "authenticate;\n"
-                 "- check-secret-literals: a folder tree scanned for this node's secret values in plain text;\n"
-                 "- check-identifiers: a folder tree scanned for this estate's real identifiers before files are "
-                 "shared;\n"
-                 "- config-reference: what a config object's fields mean (time_window, notify, cmd_access, "
-                 "db_instance ...);\n"
-                 "- guide: this build's operating guide for agents and operators - printed only.\n"
-                 "To change the configuration: manage-config. To get the key: manage-node request-key.",
-    "read-store": "Read dbabrain's own runtime store (job runs, metrics, the backup catalog, SLA). `view`:\n"
-                  "- schema: its tables and their columns, or one table's columns with types (`table`);\n"
-                  "- query: one read-only SELECT (`sql`), rows capped at `max_rows`, always rolled back.\n"
-                  "Below the admin level only the open tables are read - schema lists them - and the MCP calls' rows "
-                  "of job_runs are the admin's.\n"
-                  "A live server is read by the tools that read a server, where you have them.",
-
-    # --- write ----------------------------------------------------------------------------------------------------
-    "run-select": TOOL_TEXT["run-select"].replace("run-sql-script", "run-sql-write script"),
-    "run-sql-write": "Change something with SQL on one server. `operation` is required - there is no default:\n"
-               "- write: one statement that changes data or schema (INSERT, UPDATE, DELETE, DDL), kept only when "
-               "`commit` (or `autocommit`) is true - otherwise rolled back;\n"
-               "- script: one script run whole by the engine's own client where the server runs (sqlcmd, psql, "
-               "mysql, sqlplus), stopping at the first error - it cannot be rolled back.\n" + HOST_ROUTE_TEXT,
-    "manage-instance": "Act on a running database instance - each an emergency action, shown first, confirmed and "
-                       "with a reason. `operation`:\n"
-                       "- kill-session: ends one session by session_id (spid, pid, SID, connection id); its open "
-                       "transaction rolls back, the engine's own sessions are refused;\n"
-                       "- shrink-log: SQL Server only - shrinks one database's transaction log file;\n"
-                       "- disable-job: its schedule stops firing; a run in progress is NOT stopped. Re-enabling is "
-                       "run-sql-write write with commit: SQL Server EXEC msdb.dbo.sp_update_job @job_name = N'<job>', "
-                       "@enabled = 1; Oracle BEGIN DBMS_SCHEDULER.ENABLE('<owner>.<job>'); END; pg_cron SELECT "
-                       "cron.alter_job(<jobid>, active := true); MySQL ALTER DEFINER = <its definer> EVENT "
-                       "<db>.<event> ENABLE;\n"
-                       "- start-job: hands it to the scheduler now - started, not finished (SQL Server Agent, "
-                       "Oracle's scheduler; pg_cron and MySQL events have no run-now);\n"
-                       "- apply-patch: SQL Server only - stops the instance and applies a staged cumulative update, "
-                       "which cannot be uninstalled; read-instance patch-precheck first, patch-build after.\n"
-                       "Who holds what: read-instance transactions or blocking; the jobs: read-instance jobs. The "
-                       "inventory record is manage-inventory.",
-    "copy-database": "Bring into a database what comes from elsewhere. `operation`:\n"
-                     "- schema: one schema reproduced from one instance on another of the same engine - tables, "
-                     "indexes, constraints, modules, the data of the tables named - a plan unless plan is false;\n"
-                     "- export-metadata: an instance's logins and what they are granted, written as SQL files and a "
-                     "manifest;\n"
-                     "- replay-metadata: an exported bundle applied to a target instance in dependency order; a login "
-                     "already there is left as it is;\n"
-                     "- spreadsheet: a spreadsheet or CSV loaded into a new table, created from its header.\n"
-                     "To compare an instance with a bundle: read-instance check-metadata.",
-    "manage-backup": "A backup and what is done with it, on the host the database runs on. `operation`:\n"
-                     "- start: runs one backup (full, diff or log) and reports whether it really completed;\n"
-                     "- stop: stops a running backup - its process tree first, then its database sessions;\n"
-                     "- pack: a backup folder (or a list of its files) into one tar or zip, so it travels as one file.\n"
-                     "To restore one: run-restore. The files there: read-files backup-sets.",
-    "run-restore": "Restore one configured entry, as the schedule runs it - a restore replaces what it lands on. "
-                   "`operation`:\n"
-                   "- prepare-staging: makes the restore target's folder ready and says which files still have to "
-                   "travel there; copies and removes nothing;\n"
-                   "- entry: restore_id and dry_run (and point_in_time): the key, the backup chain, the metadata "
-                   "and the check, each from the entry in restore_config.json; true answers the plan, false starts "
-                   "the restore on the node and answers how to follow it in read-store;\n"
-                   "- finish-staging: gives each file that travelled its source's times and opens the folder to "
-                   "the engine.\n"
-                   "Its plan alone: read-instance check-restore.",
-    "manage-host": "Act on one host over its OS login (SSH, or WinRM on Windows). `operation`:\n"
-                   "- restart-host: restarts the whole machine and proves it came back with its named services "
-                   "running - an emergency action;\n"
-                   "- install-updates: installs the OS updates the host is waiting for (dry_run: true lists them), "
-                   "says what is left and whether a reboot is needed - an emergency action;\n"
-                   "- stop-service / restart-service / start-service: the named services, waiting for the state - "
-                   "an emergency action;\n"
-                   "- create-db-container: builds a lab database instance in Docker, here or on an Ubuntu host;\n"
-                   "- move-db-to-container: moves one lab instance, data included, to another host.\n"
-                   "To only read the host: read-host; to run a shell command on it: run-cmd.",
-    "run-cmd": TOOL_TEXT["run-cmd"],
-    "copy-files": "Copy a file from one place to another - the direction is in the value; nothing is removed. "
-                  "`operation`:\n"
-                  "- host-to-host: named files directly between two hosts (the backup repository copy), optionally "
-                  "encrypted on the way;\n"
-                  "- relay: one file between two hosts through this node, its SHA-256 checked at both ends;\n"
-                  "- fetch: one named file from a host to this node;\n"
-                  "- fetch-archive: one packed backup archive from a host to this node, hashed on both sides;\n"
-                  "- fetch-share-file: one file from a Windows share to a local path;\n"
-                  "- send: one named file from this node to a host;\n"
-                  "- send-archive: one packed backup archive from this node to a host, hashed on both sides.\n"
-                  "To pack first: manage-files pack or manage-backup pack.",
-    "delete-files": TOOL_TEXT["delete-files"].replace("list-files", "read-files"),
-    "manage-files": "Change files where they lie, nothing removed. `operation`:\n"
-                    "- pack: named files, one by one, into one archive with its SHA-256;\n"
-                    "- encrypt: one file with age for a key's public half, its size and sha256 matched first.\n"
-                    "To see what is there first: read-files; to delete: delete-files.",
-    "manage-inventory": "Change what this node knows of the estate - its instances and the logins that reach them. "
-                        "`operation`:\n"
-                        "- add-instance: registers a new instance and its login (db_instances.json, users.json);\n"
-                        "- remove-instance: removes its record and clears what points at it - a plan unless apply;\n"
-                        "- set-instance-active: switches it on or off for every app at once; nothing removed;\n"
-                        "- remove-from-report: takes it off the report's inventory only - a plan unless apply;\n"
-                        "- rotate-password: CHANGES the login's password ON THE SERVER, proves it, then stores it;\n"
-                        "- remove-credential: removes one login from users.json - a plan unless apply;\n"
-                        "- add-host-login: registers an OS login (SSH or WinRM) for a host, and its cmd_access;\n"
-                        "- add-share-login: stores the login Windows uses for a host's share paths;\n"
-                        "- seal-ssh-key: seals an SSH private key (or generates one), its passphrase a secret ref.\n"
-                        "A password never travels through MCP: it is typed at the node (secret-set).",
-    "manage-metric": "Metrics of one instance: switch, grade and run them. `operation`:\n"
-                     "- switch: a metric, a collector type or all metrics on or off;\n"
-                     "- set-severity: remaps how one metric's statuses are graded (warning -> ok ...);\n"
-                     "- set-env: sets or removes the inputs a collector script reads;\n"
-                     "- run-batch: runs one target's metric items now, one after another, and returns each raw "
-                     "answer.",
-    "manage-config": "Change this node's config files; connects to no server. `operation`:\n"
-                     "- add-sql-command: registers a scheduled SQL task's script by name;\n"
-                     "- add-sql-target: a server for a registered script, when it runs and where its output goes;\n"
-                     "- set-app-command: one scheduled app command's schedule or state, field by field;\n"
-                     "- remove-entry: removes one record from a list that has no tool of its own - a plan unless "
-                     "apply (an instance or a login: manage-inventory remove-instance / remove-credential);\n"
-                     "- upgrade: moves the files to this version's shapes - a plan unless dry_run is false;\n"
-                     "- standardize-names: rewrites data/*.json to the standard field names - a plan unless dry_run "
-                     "is false;\n"
-                     "- lift-example: copies one config file into its *.example.json, this estate's values replaced;\n"
-                     "- encrypt-secrets: encrypts the plaintext secret file into the encrypted store;\n"
-                     "- export: writes the whole configuration (optionally secrets and assets) to one bundle file;\n"
-                     "- import: applies such a bundle to a tool root - a plan when plan_only.\n"
-                     "To check it: read-node check-objects / check-references.",
-    "manage-node": "This dbabrain node itself and what it builds. `operation`:\n"
-                   "- request-key: gets or renews its dbabrain key - an email sign-in on dbabrain.dev approved in a "
-                   "browser;\n"
-                   "- create-tool-root: creates a new tool root (config, a store, an empty inventory); nothing "
-                   "overwritten without force;\n"
-                   "- build-showcase: a copy of the published HTML reports with every estate identifier replaced;\n"
-                   "- build-inventory-summary: the inventory's dated *-summary.md, optionally merging a health "
-                   "overlay first.\n"
-                   "To read the node: read-node.",
-}

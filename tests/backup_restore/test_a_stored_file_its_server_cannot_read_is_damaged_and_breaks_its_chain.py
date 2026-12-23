@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 from conftest import sequenced, step_row
 
 from dbabrain.backup_restore import backup as backup_module
@@ -337,3 +338,20 @@ def test_the_catalog_keeps_the_damage_with_its_reason_and_its_moment(catalog):
     [held] = catalog.backup_history(server_id="ACME-192-0-2-250")
     assert (held["state"], held["damaged_why"]) == ("damaged", CRC)
     assert catalog.files_to_check(backup_id="DAMAGE") == []
+
+
+@pytest.mark.parametrize("found, code", [
+    ({}, 0), ({"damaged": [{"file": "a.trn"}]}, 1), ({"mismatch": [{"file": "a.trn"}]}, 1),
+    ({"missing": [{"file": "a.trn"}]}, 1), ({"unreadable": [{"file": "a.trn", "why": "no answer"}]}, 0)])
+def test_verify_backup_files_exits_1_for_a_damaged_file_as_for_a_changed_one(monkeypatch, tmp_path, found, code):
+    """It exited 0 with damaged files in its answer, so whoever read the exit code alone was told all was well
+    (2.7.0.83). A server that did not answer says nothing about its files: that stays 0, and in the answer."""
+    from dbabrain.backup_restore import cli
+
+    summary = {"checked": 1, "match": 0, "mismatch": [], "missing": [], "skipped": [], "pruned": [], "unreadable": [],
+               "unhashed": [], "hashed_late": [], "discarded": [], "damaged": [], **found}
+    monkeypatch.setattr(backup_module, "verify_backup_files", lambda **_kwargs: summary)
+    monkeypatch.setattr(cli, "patch_stdout", lambda *_a, **_k: None)
+    monkeypatch.setattr(cli, "load_config", lambda *_a, **_k: SimpleNamespace(log_dir=tmp_path))
+
+    assert cli.main(["verify-backup-files", "--config", str(tmp_path / "config.json")]) == code

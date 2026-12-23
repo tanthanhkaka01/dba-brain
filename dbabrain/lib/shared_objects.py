@@ -54,7 +54,50 @@ def load(data_dir: str | Path | None = None) -> list[dict[str, Any]]:
     objects = payload.get("shared_config_objects")
     if not isinstance(objects, list) or not objects:
         raise SharedObjectError(f"{path} describes no shared_config_objects.")
-    return [item for item in objects if isinstance(item, dict)]
+    return narrowed([item for item in objects if isinstance(item, dict)], where=str(path))
+
+
+def narrowed(objects: list[dict[str, Any]], *, where: str = "the reference") -> list[dict[str, Any]]:
+    """``objects`` with each entry that ``narrows`` another given the fields it ``takes`` from it (2.7.0.27).
+
+    An MCP tool's request is a part of its command's: run-select takes ten of run-sql's 26 fields. Copied, the two
+    descriptions drift (the reference's rule for ``extends``: named, never its fields copied). So such an entry names
+    the object and the fields it takes, and its own ``fields`` add one or replace one taken (``server_id`` made
+    required) - its own first, then those taken, in the order ``takes`` names them. Read here, where every reader
+    loads the reference, so a model, ``check_record`` and a schema all see one list. A name the object does not
+    declare, an object not described, or an entry that both narrows and extends is no reference."""
+    by_name = {str(item.get("object") or ""): item for item in objects}
+    result = []
+    for item in objects:
+        parent_name = item.get("narrows")
+        if not parent_name:
+            result.append(item)
+            continue
+        parent = by_name.get(str(parent_name))
+        if parent is None or parent.get("narrows") or item.get("extends"):
+            raise SharedObjectError(f"{where}: {item.get('object')} narrows {parent_name!r} - "
+                                    + ("an object not described" if parent is None else
+                                       "an entry that narrows another" if parent.get("narrows") else
+                                       "and extends another; it does one or the other") + ".")
+        declared = {str(field.get("field")): field for field in parent.get("fields") or []}
+        own = list(item.get("fields") or [])
+        mine = {str(field.get("field")) for field in own}
+        missing = [str(name) for name in item.get("takes") or [] if str(name) not in declared]
+        if missing:
+            raise SharedObjectError(f"{where}: {item.get('object')} takes {', '.join(missing)}, which "
+                                    f"{parent_name} does not declare.")
+        # ``requires``: a field taken as it is, but required here - delete-file's dry_run has a default on the
+        # command line and none over MCP, where an agent states what it means (STATED_OVER_MCP until 2.7.0.27).
+        required = {str(name) for name in item.get("requires") or []}
+        unknown = sorted(required - {str(name) for name in item.get("takes") or []})
+        if unknown:
+            raise SharedObjectError(f"{where}: {item.get('object')} requires {', '.join(unknown)}, which it does not take.")
+        taken = [({**declared[str(name)], "required": True, "default": "required",
+                   "constraint": {**(declared[str(name)].get("constraint") or {}), "nullable": False}}
+                  if str(name) in required
+                  else declared[str(name)]) for name in item.get("takes") or [] if str(name) not in mine]
+        result.append({**item, "fields": own + taken})
+    return result
 
 
 def names(data_dir: str | Path | None = None) -> list[str]:
@@ -157,6 +200,14 @@ def _as_int(value: Any) -> int | None:
         return None
 
 
+def _is_json(value: Any) -> bool:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return True
+    if isinstance(value, list):
+        return all(_is_json(item) for item in value)
+    return isinstance(value, dict) and all(isinstance(k, str) and _is_json(v) for k, v in value.items())
+
+
 def check_value(constraint: dict[str, Any], value: Any, *, where: str, field: str,
                 record: dict[str, Any] | None = None,
                 in_config: bool = True,
@@ -224,6 +275,12 @@ def check_value(constraint: dict[str, Any], value: Any, *, where: str, field: st
             findings.append(_finding("value", where, field, f"must be <= {high}; got {number}"))
         return findings
 
+    if kind == "json":
+        # Any JSON value (a cell of a row, 2.7.0.25): what JSON can carry passes; a Python object it cannot is wrong.
+        if not _is_json(value):
+            findings.append(_finding("value", where, field, f"must be a JSON value; got {type(value).__name__}"))
+        return findings
+
     if kind == "boolean":
         if isinstance(value, bool):
             return findings
@@ -237,7 +294,10 @@ def check_value(constraint: dict[str, Any], value: Any, *, where: str, field: st
         if isinstance(value, list) and "array" in (constraint.get("also_accepts") or []):
             # A field that takes one value or a list of them (ai_assist.json telegram_chat): each
             # item is held to the string's own rules.
-            single = {key: item for key, item in constraint.items() if key != "also_accepts"}
+            # item_constraint: the list form's items are not the single value's (copy-schema's partition_boundaries:
+            # "all", "none", or the boundary values themselves, 2.7.0.38).
+            single = constraint.get("item_constraint") or {
+                key: item for key, item in constraint.items() if key != "also_accepts"}
             for index, item in enumerate(value):
                 findings += check_value(single, item, where=where, field=f"{field}[{index}]", record=record,
                                         in_config=in_config, reference=reference)
@@ -288,8 +348,15 @@ def check_value(constraint: dict[str, Any], value: Any, *, where: str, field: st
         item_enum = constraint.get("item_enum")
         item_kind = str(constraint.get("item_kind") or "")
         item_object = str(constraint.get("item_object") or "")
+        item_constraint = constraint.get("item_constraint")
         seen: list[Any] = []
         for index, item in enumerate(value):
+            if isinstance(item_constraint, dict):
+                # An item with a constraint of its own - a row that is itself a list of cells (2.7.0.25).
+                findings += check_value({"nullable": False, **item_constraint}, item, where=where,
+                                        field=f"{field}[{index}]", record=record, in_config=in_config,
+                                        reference=reference, typed=typed)
+                continue
             # Each item is its declared kind (2.2, 1.616): an array was checked for being an array, and a
             # list of objects nobody described - or of strings where objects were meant - passed.
             if item_object:
@@ -354,7 +421,12 @@ def check_value(constraint: dict[str, Any], value: Any, *, where: str, field: st
         # `env`, a restore's `target`, `server_metadata` - all maps whose names come from the
         # estate rather than from dbabrain. Without this they fell through to `check_record(None)` and
         # the whole reference stopped validating.
+        # Its values may still be described (``value_constraint``, 2.7.0.38): {NAME: text} is a map of texts.
         if constraint.get("free_form"):
+            of_values = constraint.get("value_constraint")
+            for key, item in value.items() if isinstance(of_values, dict) else ():
+                findings += check_value({"nullable": False, **of_values}, item, where=where, field=f"{field}.{key}",
+                                        record=record, in_config=in_config, reference=reference, typed=typed)
             return findings
         # The same reference the outer record was checked against - without it the nested object
         # was looked up in the default data dir's copy, whichever one was being checked.

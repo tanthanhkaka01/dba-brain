@@ -1,6 +1,6 @@
 """The assistant walks a new install through the same steps `init` prints (ORD 535 P04, P05, P11, P12).
 
-A brand-new session (tanthanhkaka02, 2026-12-14) asked the assistant what to set up next and how to add PostgreSQL,
+A brand-new session (2026-12-14) asked the assistant what to set up next and how to add PostgreSQL,
 and followed what it said:
 
 * P04 - on a node still on init's UTC it skipped the clock: "timezone UTC" read as a choice. It is said now as what

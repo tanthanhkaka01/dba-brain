@@ -78,7 +78,6 @@
     }
   ],
   "disabled_tools": [],
-  "tool_set": "by-object",
   "security_level": "account",
   "tunnel_key_seconds": 1209600,
   "invite_seconds": 86400,
@@ -89,5 +88,13 @@
     "claude.com"
   ],
   "redirect_host_required": true,
+  "unsigned_tools": [
+    "run-select"
+  ],
+  "signed_call_seconds": 120,
+  "accepted_accounts": null,
+  "service_skid": null,
+  "tools_listed": "callable",
+  "notice_level": "critical",
   "local_user_id": null
 }

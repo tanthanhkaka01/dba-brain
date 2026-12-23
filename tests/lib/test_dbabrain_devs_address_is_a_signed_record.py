@@ -136,7 +136,7 @@ def test_a_server_record_is_read_as_no_other_signed_text(signer):
     with pytest.raises(frame_pass.PassRefused, match="no pass"):
         frame_pass.check_pass({"id": "f", "body": "", "pass": text, "headers": {"x-dbabrain-user": "a@example.com"}},
                               node_token=TOKEN, account="a@example.com", now=1797494500,
-                              seen=frame_pass.SeenIds(), node_id=NODE_ID, clock_slack_seconds=0,
+                              seen=frame_pass.SeenIds(), node_id=NODE_ID, clock_slack_seconds=0, server=SERVER,
                               public_keys=signer.keys)
 
 

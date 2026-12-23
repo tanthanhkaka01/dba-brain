@@ -9,12 +9,12 @@ Windows administrator, so SALESDB_STG was restored by hand with ``sqlcmd -E`` ov
 
 ``sql_runs_as`` is one object, and every SQL statement of the restore runs as what it says:
 
-* ``{"login": "sql", "username": "tanthanh_dba", "password_ref": "MSSQL_..."}`` - the SQL Server login,
+* ``{"login": "sql", "username": "dba_user", "password_ref": "MSSQL_..."}`` - the SQL Server login,
   over TCP from the node to the instance's port (what every entry ran as before; ``upgrade-config``
   writes it from ``env.MSSQL_USER`` / ``env_secrets.MSSQL_PASSWORD``, and the two must agree with it);
 * ``{"login": "os", "username": "Administrator", "credential_name": "remote_winos_..."}`` - the target
   host's OS account, by Windows authentication: each statement is run on the host itself, through a
-  session opened as that account (``cmd_access`` of the target - WinRM or Windows OpenSSH), by .NET's
+  session opened as that account (``cmd_access`` of the target - WinRM), by .NET's
   SqlClient. ``credential_name`` names the remote credential the session logs in with, and ``username``
   says its user in the entry - the two are held to each other where the credential is read.
 

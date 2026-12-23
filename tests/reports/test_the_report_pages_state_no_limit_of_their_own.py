@@ -59,13 +59,12 @@ def _entry(*, last):
 def test_a_window_made_longer_is_read_graded_and_named_so(rules):
     hour = report_windows.rejudge("PERFORMANCE_IO_LATENCY", _slow_first_hour(), rules=rules)
     assert hour["value"] == 2.0
-    assert hour["summary"].startswith("Graded on the last hour, the slower of read and write with at least 20 I/Os "
-                                      "(WARN ≥ 20 ms · CRITICAL ≥ 50 ms).")
+    assert hour["summary"].startswith("The slower of read and write over the last hour, with at least 20 I/Os.")
 
     rules["windows"][1].update(label="last 2 hours", short="2 h", seconds=7200)
     two = report_windows.rejudge("PERFORMANCE_IO_LATENCY", _slow_first_hour(), rules=rules)
     assert two["value"] == 31.0, "the slow hour is inside the window now"
-    assert two["summary"].startswith("Graded on the last 2 hours,")
+    assert two["summary"].startswith("The slower of read and write over the last 2 hours,")
     assert "2 h 31.0" in two["line"]
     assert page_texts.area_text("cpu", "threshold").endswith("held for half of the last 2 hours; the value is its average")
 
@@ -73,7 +72,7 @@ def test_a_window_made_longer_is_read_graded_and_named_so(rules):
 def test_the_graded_window_is_the_one_stated(rules):
     rules["graded_window"] = "now"
     judged = report_windows.rejudge("PERFORMANCE_IO_LATENCY", _slow_first_hour(), rules=rules)
-    assert judged["summary"].startswith("Graded on the latest interval,")
+    assert judged["summary"].startswith("The slower of read and write over the latest interval,")
 
 
 def test_a_fourth_window_is_drawn_with_no_code(rules):
@@ -180,7 +179,8 @@ def test_a_file_that_states_none_stops_the_page_naming_the_step(tmp_path):
     (lambda r: r["windows"][0].pop("newest_only"), "states no min_fraction"),
     (lambda r: (r["windows"][1].update(newest_only=True), r["windows"][1].pop("min_fraction")), "exactly one window"),
     (lambda r: r.update(graded_window="week"), "graded_window must be one of"),
-    (lambda r: r["judged_metrics"][0].update(critical=10), "critical must be above warning"),
+    (lambda r: r["meters"]["query_store_storage"].update(critical=0.1), "critical must be above warning"),
+    (lambda r: r["judged_metrics"][0].update(critical=50), "critical is not a field of it"),
     (lambda r: r["judged_metrics"][1].update(critical=9000), "critical must be below warning"),
     (lambda r: r["judged_metrics"][0].update(how="guess"), "how must be one of"),
     (lambda r: r["read_back_seconds"].update(probe=0), "must be a number above 0"),

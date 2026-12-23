@@ -211,7 +211,7 @@ def test_read_store_reads_the_requests_and_marks_them_untrusted(store):
     answer = store_query(store.target, "SELECT user_id, request_json FROM mcp_requests", max_rows=10,
                          timeout_seconds=5, blocked_tables=blocked)
     assert answer["rows"][0][0] == "lan"
-    assert "store-query" in mcp_tools.UNTRUSTED_OUTPUT_COMMANDS, "the estate's text in request_json is marked"
+    assert "store-query" not in mcp_tools.OWN_WORDS_COMMANDS, "the estate's text in request_json is marked"
 
 
 # --------------------------------------------------------------------------- #
@@ -268,6 +268,25 @@ def test_schema_10_adds_dbabrain_devs_request_id_to_a_schema_9_store_and_rebuild
 
     backend.reset_schema_ready()
     store.initialize(force=True)  # again: nothing is added twice
+
+
+def test_an_invite_from_before_schema_14_is_kept_as_one_made_for_no_email(tmp_path):
+    path = tmp_path / "schema13.sqlite"
+    conn = sqlite3.connect(path)
+    conn.executescript(mcp_schema_sql("sqlite"))  # the script alone: mcp_user_invites without expected_account
+    conn.execute("INSERT INTO mcp_users (user_id, level, roles_json, grants_json, allowed_apps_json, active, added_by, "
+                 "note, created_at, updated_at) VALUES ('lan', 50, '[]', '[]', '[]', TRUE, 'owner', 'n', ?, ?)", (DAY, DAY))
+    conn.execute("INSERT INTO mcp_user_invites (invite_id, user_id, token_sha256, created_by, created_at, expires_at) "
+                 "VALUES ('kept-1', 'lan', ?, 'owner', '2026-12-17T08:00:00Z', '2026-12-18T08:00:00Z')", ("a" * 64,))
+    conn.commit()
+    conn.close()
+
+    store = DbaBrainStore(path)
+    store.initialize()
+
+    with store.connect() as opened:
+        kept = [dict(row) for row in opened.execute("SELECT invite_id, expected_account FROM mcp_user_invites")]
+    assert kept == [{"invite_id": "kept-1", "expected_account": None}]
 
 
 def test_the_relay_request_column_is_one_add_column_on_postgresql_too():

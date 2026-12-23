@@ -66,21 +66,26 @@ The worker host is read from `config.json`'s `worker` array, so most commands ne
 run time via the `DBABRAIN_NODE_ROLE` env, the same mechanism on both sides:
 
 ```bash
-# worker (the deploy/start-daemon default)
-docker compose run -e DBABRAIN_NODE_ROLE=worker -d --name dbabrain_daemon dbabrain daemon <key>
+# worker (what deploy / start-daemon run: no passphrase - the daemon starts locked, unlock-worker hands it over)
+docker compose run -e DBABRAIN_NODE_ROLE=worker -d --service-ports --name dbabrain dbabrain daemon
 # master, run the identical way with the role flipped
-docker compose run -e DBABRAIN_NODE_ROLE=master -d --name dbabrain_daemon dbabrain daemon <key>
+docker compose run -e DBABRAIN_NODE_ROLE=master -d --service-ports --name dbabrain dbabrain daemon
 ```
 
 There is **no host autodetection** and **no role baked into `config.json`** — a config copied
-between nodes can never mislabel one. **Unset means `master`** (the operator, 2026-12-02: *if it is
-not declared, master as before*): a single PC needs nothing, and a worker declares `worker` in its
+between nodes can never mislabel one. **Unset means `master`**: a single PC needs nothing, and a worker declares `worker` in its
 compose file - the worker's does (`DBABRAIN_NODE_ROLE: worker`). A word that is neither is refused,
 so a typo cannot turn a worker into the master. The Telegram processor reads the same rule; it
 used to assume `worker` when unset. The `master`/`worker` arrays in
 `config.json` are cluster-definition metadata (e.g. where the worker host lives for the
 control app) — they do **not** decide this node's role. Each daemon tick logs the resolved
 `node_role` and the count of active commands it will run.
+
+**Which worker node a command acts on - `--node <node_id>`.** An estate may have two
+worker nodes that are two containers on one host. `--node` names the `worker[]` entry: its host,
+its SSH login, its container and its tool root. Without it the host decides, and a host that holds
+two nodes decides nothing - the command is refused, naming them. See
+[Two nodes: two containers on one host](#two-nodes-two-containers-on-one-host).
 
 ### Commands
 
@@ -92,22 +97,28 @@ control app) — they do **not** decide this node's role. Each daemon tick logs 
 | `copy [--host --user --password --remote-dir]` | Upload the bundle to the worker (small files as one tar, the image tar on its own, each hash-checked) (overwrites config/data/assets/image; keeps `logs/` and `runtime/dbabrain.sqlite`). The bundle also carries the canonical `data/database-inventory.json` (the master's copy, where static blocks like `sqlserver_resources`/`deployment` are edited) into the worker's `runtime/reports/database-inventory.json` — the worker-side canonical the reports app merges health into. Health blocks are rebuilt from the runtime store on the next `inventory-workflow` run, so the overwrite loses nothing durable. After the upload it also **moves aside any top-level directory under `data/` or `assets/` that the bundle no longer carries** — see [Directories the bundle owns](#directories-the-bundle-owns). |
 | `start-daemon [... --key-base64/--key --container --node-role]` | `docker load`, replace the container, start the daemon with `DBABRAIN_NODE_ROLE` (default `worker`), set `restart=unless-stopped`, hand the new daemon its passphrase (`unlock-worker`), verify the version, then **`worker-prune`** (see below). |
 | `deploy [... all of the above ...] [--merge]` | `build-image` → `copy` → `start-daemon` in one shot. **Master → worker**: the master's `data/` and `assets/` overwrite the worker's, so anything registered through the bot since the last deploy is deleted. `--merge` prepends **merge worker secrets** → **merge worker config** → pull `*.sql`, which pulls what the bot created on the worker (SQL tasks/targets, Telegram groups/users, new secret refs) into the master first; a secret ref that differs on both sides then aborts the deploy before anything is built. See [Syncing worker-side config](#syncing-worker-side-config-back-to-the-master). |
-| `deploy-code [--apply] [--apply-store-steps] [--skip-build] [--image-tar TAR --image-id ID] [--remote-dir --container --platform]` | **Ship the code only** (0.29.0): build `dbabrain:<version>` here (or take one built elsewhere: `--image-tar`, its load held to `--image-id`), send it as a tar, `docker load` it and compare its id, keep the worker's compose file and a tar of `data/`, `assets/` and `config.json` under `runtime/pre_deploy_<version>_<stamp>/`, point the compose file's tool image at it - with the environment names and container paths the 0.29.0 rename moved (`lib.package_rename`) and nothing else - plan `upgrade-config` in the new image **beside the running container** (1.517: a plan that fails puts the compose file back and stops nothing - on 2026-12-09 it ran after the container was removed and left the worker down 2.5 min), read the store's own steps there too (`db store-steps`, 2.5: any left puts the compose file back, stops nothing and exits 3; `--apply-store-steps` takes them), stop and remove the running container, apply `upgrade-config` and run `sync-config` in the new image, start, read it back, then remove every other image and that way back (`worker-prune`). The worker's own `data/`, `assets/` and `config.json` are never replaced. **Without `--apply` it reads the worker's compose file and prints the plan; nothing is built.** See [Shipping the code only](#shipping-the-code-only). |
-| `deploy --type <what> [--file-name NAME ...] [--dry-run]` | **Push only what changed.** Uploads the named files into the worker's `data/`/`assets/` bind mounts and stops there - no image build, no bundle, no container restart. `--type config` is the catalogued `data/*.json`, `--type assets` (or `assets/tasks`, `assets\tasks`, `data/ssh_keys`) is a directory; `--file-name` narrows it by filename, path or glob and may be repeated. The config-drift gate still runs, scoped to the files being pushed. See [Pushing one file instead of deploying](#pushing-one-file-instead-of-deploying). |
-| `worker-status [--host --user --key... --container --json --no-metrics]` | Read-only health check: is the daemon container up?, which dbabrain version it runs, and — via the in-container `python -m dbabrain.db.cli node-status` (the shared `db` layer's report since 1.0.0 - it was `jobs.status`, another app's CLI, R42) — every app command on that node (active?, last run time/status, due now?, last error) plus metric freshness per target. If the deployed image predates the status module the command **says so and exits** — it does not fall back to an inline query. The old fallback hard-coded a SQLite path, so against a PostgreSQL node it reported "no data" for a healthy worker; see the note in `dbabrain/control/worker_status.py`. It closes with **container network reservations** — see below. It opens with the daemon's **lock** state (`locked` says how to unlock); the passphrase it gives the in-container status reaches it on stdin - it used to be `--key_base64 <value>` on the host's argv, which `ps` shows every login (1.409). |
+| `deploy-code [--apply] [--rolling \| --node] [--apply-store-steps] [--skip-build] [--image-tar TAR --image-id ID] [--remote-dir --container --platform]` | **Ship the code only** (0.29.0): build `dbabrain:<version>` here (or take one built elsewhere: `--image-tar`, its load held to `--image-id`), send it as a tar, `docker load` it and compare its id, keep the worker's compose file and a tar of `data/`, `assets/` and `config.json` under `runtime/pre_deploy_<version>_<stamp>/`, point the compose file's tool image at it - with the environment names and container paths the 0.29.0 rename moved (`lib.package_rename`) and nothing else - plan `upgrade-config` in the new image **beside the running container** (1.517: a plan that fails puts the compose file back and stops nothing - on 2026-12-09 it ran after the container was removed and left the worker down 2.5 min), read the store's own steps there too (`db store-steps`, 2.5: any left puts the compose file back, stops nothing and ends the command with exit 1; `--apply-store-steps` takes them), stop and remove the running container, apply `upgrade-config` and run `sync-config` in the new image, start, read it back, then remove every other image and that way back (`worker-prune`). The worker's own `data/`, `assets/` and `config.json` are never replaced. **Without `--apply` it reads the worker's compose file and prints the plan; nothing is built.** See [Shipping the code only](#shipping-the-code-only). |
+| `deploy --type <what> [--file-name NAME ...] [--node ID] [--dry-run]` | **Push only what changed** - with two nodes once for each, one after the other. Uploads the named files into the worker's `data/`/`assets/` bind mounts and stops there - no image build, no bundle, no container restart. `--type config` is the catalogued `data/*.json`, `--type config.json` the tool root's own file, `--type assets` (or `assets/tasks`, `assets\tasks`, `data/ssh_keys`) is a directory; `--file-name` narrows it by filename, path or glob and may be repeated. The config-drift gate still runs, scoped to the files being pushed. See [Pushing one file instead of deploying](#pushing-one-file-instead-of-deploying). |
+| `worker-status [--host --user --key... --container --json --no-metrics]` | Read-only health check: is the daemon container up?, which dbabrain version it runs, and — via the in-container `python -m dbabrain.db.cli node-status` (the shared `db` layer's report since 1.0.0 - it was `jobs.status`, another app's CLI, R42) — every app command on that node (active?, last run time/status, due now?, last error) plus metric freshness per target. If the deployed image predates the status module the command **says so and exits** — it does not fall back to an inline query. The old fallback hard-coded a SQLite path, so against a PostgreSQL node it reported "no data" for a healthy worker; see the note in `dbabrain/control/worker_status.py`. It closes with **container network reservations** — see below. It opens with the daemon's **lock** state (`locked` says how to unlock); the passphrase it gives the in-container status reaches it on stdin - it used to be `--key_base64 <value>` on the host's argv, which `ps` shows every login. |
 | `worker-run [--host --user --key... --container --on-host --sudo] -- <command...>` | Run an **arbitrary command inside the worker container** from the master. The command after `--` is passed through verbatim (each token shell-quoted), so any `python -m dbabrain.<app>.cli ...` can be triggered on the worker without hard-coding. Exit code + stdout/stderr are returned. **`--on-host`** runs it on the worker **host** instead (compose file, `docker pull`, the bind mounts) with the same login; one quoted argument is a shell line. **`--sudo`** runs that under sudo, fed the SSH password. An image upgrade is `worker-run --on-host -- 'cd /opt/dbabrain && docker compose pull && docker compose up -d'`. The line it echoes (`[remote] $ ...`) and the one a failure names are shown with every passphrase hidden - the value after `--key` / `--key-base64` / `--key_base64` and an assigned `DBABRAIN_SECRET_KEY=` / `DBABRAIN_KEY_BASE64=`, quoted values whole (`lib.secret_text.redact_key_arguments`); the line run on the host is unchanged. In the container a command gets the passphrase given to `worker-run` on stdin, in its own environment (1.409: the container's configuration no longer holds it). |
 | `worker-create-db-docker [--host --user --key...] --name --engine --version --mode --replicas --host-port --password-ref [--password-text --overwrite-secret --worker-host --containers-dir --network-subnet --install-docker --no-register --force --dry-run]` | Builds a lab database **on the worker's host**: `common.cli create-db-docker` with the worker's SSH login as `remote`, the login and the database password on stdin (see `docs/10_sre_app.md` for what gets built). The password (`--password-text`, stored only after the build succeeds) and the connection record are written **here, on this node**, with `created_by: dbabrain.control.worker-create-db-docker`; the worker has them after the next deploy. Since 0.24.0 - it used to run `sre.cli create-db-docker` inside the worker container (one app driving another's CLI, rules R42, with the passphrase on that command line), so `--container` and `--pull-config` are accepted and do nothing. The SSH user runs `docker` itself; `--install-docker` prepares a host where it cannot (sudo, with the SSH password). |
 | `pull-node-config --from <node>/data [--merge-secrets --key... --dry-run]` | **Carry back what a LOCAL node created.** The sibling of `worker-pull-data-config` for a node that is an ordinary directory on a PC rather than the worker container - which is what the estate is since it moved off the container. Same merge rules, because it is the same function underneath: union by key with the master winning a shared key, named leaves only for field-merged files, and a secret ref that differs on both sides refuses and writes nothing. `store_config.json` and `telegram_config.json` are never carried back - a node's own store declaration and its `getUpdates` cursor are per-node state, and copying either back breaks the node it came from or the one it lands on. |
-| `worker-pull-data-config [--host --user --key... --from-worker-path --to-master-path --files --all-json --include-secrets --merge-secrets --plaintext-secret-path --overwrite --root-config [TO_PATH] --dry-run]` | Copy updated `data/` config files from the worker back to the master over SFTP (the worker's `data/` is bind-mounted on the host at `<remote-dir>/data`). Defaults to just `docker_db_connections.json`; `--all-json` widens to every `*.json` (still excluding the encrypted secret store unless `--include-secrets`). Existing master files are skipped unless `--overwrite`; `--dry-run` prints the plan. `--root-config` (2.1, G-17) pulls only the worker's tool-root `config.json` - the pull side of `deploy --type config.json`, opened here on a sealed worker with the passphrase - to `runtime/worker_config.json` or the path given, and refuses the master's own `config.json` as the destination: the two name different stores and paths. |
-| `rotate-passphrase --new-key-base64 <new> [--apply]` | **Change the secret store's passphrase** on the master and the worker (1.0.0, 1.411): the runtime store's age keys, backup certificates and (2.3) the node's registration with dbabrain.dev re-sealed as new rows (the old ones retired, kept), both secret stores sealed again, the worker stopped, started and unlocked with the new one. A plan unless `--apply`. See [Changing the passphrase](#changing-the-passphrase-rotate-passphrase-0420). |
-| `seal-worker --recovery-recipient age1... [--apply] [--remote-dir --container]` | **Seal a clear worker's files at rest, once** (2.0.0, 1.500): every file sealed and proven in a one-off container, the clear tree moved to `archive/` for the operator to delete, the compose file switched, the container started and unlocked. A plan unless `--apply`. See [A sealed worker, from the master](#a-sealed-worker-from-the-master-seal-worker-200). |
-| `unlock-worker [--force --wait-seconds N --container]` | **Hand the worker's daemon its passphrase** (1.0.0, 1.409). The worker's daemon starts **locked** after every start, restart and reboot and runs nothing until then; this writes the passphrase into its tmpfs unlock file through `docker exec -i` (a script on stdin, never an argv), waits for the daemon to take it and say `unlocked`, and removes a file it did not take. A daemon already unlocked is left alone unless `--force`. See [The worker starts locked](#the-worker-starts-locked-unlock-worker). |
-| `capture-reports --username NAME [--url http://host:port --output DIR --key-base64]` | **The worker's report pages, copied down signed in** (2.1, 1.523): signs in to the web host as a console account - its password the secret store's `WEB_CONSOLE_<USERNAME>`, decrypted here, never printed - and copies every page and data file reachable under the report root into `runtime/reports_capture/` (the `source` of `data/showcase.json`, which `common.cli build-showcase` reads). A link outside the root (the console, another host) is named, never fetched; an earlier capture is moved to `runtime/archive/`. `control.capture_reports` |
-| `worker-prune [--apply] [--remote-dir --container]` | **The worker holds one dbabrain** (2026-11-20): list, or with `--apply` remove, every `dbabrain` image other than the one the running container uses, and what deploys left behind (`runtime/pre_deploy_*`, `pre_soak_*`, `config_upgrade/`, `images/`, `dbabrain_image.tar`). Refuses when the container is not running. `deploy` and `deploy-code` end with it. See [The worker holds one dbabrain](#the-worker-holds-one-dbabrain-worker-prune). |
-| `inventory-health [--host --user --password --days --date --container ...]` | **(legacy — moving to reports app)** Trigger the reports app's `build-inventory-health` inside the worker container, copy the dated overlay into `runtime/reports/`, and merge its health blocks into `data/database-inventory.json` (servers without metrics — e.g. lab VMs — are left untouched). |
+| `worker-pull-data-config [--host --user --key... --from-worker-path --to-master-path --files --all-json --include-secrets --merge-secrets --plaintext-secret-path --overwrite --writeback-config --include-sql --root-config [TO_PATH] --dry-run]` | Copy updated `data/` config files from the worker back to the master over SFTP (the worker's `data/` is bind-mounted on the host at `<remote-dir>/data`). Defaults to just `docker_db_connections.json`; `--all-json` widens to every `*.json` (still excluding the encrypted secret store unless `--include-secrets`). Existing master files are skipped unless `--overwrite`; `--dry-run` prints the plan. `--root-config` (2.1) pulls only the worker's tool-root `config.json` - the pull side of `deploy --type config.json`, opened here on a sealed worker with the passphrase - to `runtime/worker_config.json` or the path given, and refuses the master's own `config.json` as the destination: the two name different stores and paths. |
+| `rotate-passphrase --new-key-base64 <new> [--apply]` | **Change the secret store's passphrase** on the master and its one worker node (**refused with two nodes**): the runtime store's age keys, backup certificates, the node's registration and its data identity re-sealed as new rows (the old ones retired, kept), both secret stores sealed again, the worker stopped, started and unlocked with the new one. A plan unless `--apply`. See [Changing the passphrase](#changing-the-passphrase-rotate-passphrase). |
+| `seal-worker --recovery-recipient age1... [--apply] [--remote-dir --container]` | **Seal a clear worker's files at rest, once** (2.0.0): every file sealed and proven in a one-off container, the clear tree moved to `archive/` for the operator to delete, the compose file switched, the container started and unlocked. A plan unless `--apply`. See [A sealed worker, from the master](#a-sealed-worker-from-the-master-seal-worker-200). |
+| `unlock-worker [--force --wait-seconds N --container]` | **Hand the worker's daemon its passphrase** (1.0.0). The worker's daemon starts **locked** after every start, restart and reboot and runs nothing until then; this writes the passphrase into its tmpfs unlock file through `docker exec -i` (a script on stdin, never an argv), waits for the daemon to take it and say `unlocked`, and removes a file it did not take. A daemon already unlocked is left alone unless `--force`. See [The worker starts locked](#the-worker-starts-locked-unlock-worker). |
+| `capture-reports --username NAME [--url http://host:port --output DIR --key-base64]` | **The worker's report pages, copied down signed in** (2.1): signs in to the web host as a console account - its password the secret store's `WEB_CONSOLE_<USERNAME>`, decrypted here, never printed - and copies every page and data file reachable under the report root into `runtime/reports_capture/` (the `source` of `data/showcase.json`, which `common.cli build-showcase` reads). A link outside the root (the console, another host) is named, never fetched; an earlier capture is moved to `runtime/archive/`. `control.capture_reports` |
+| `node-compose --node <node_id> [--template FILE] [--output FILE]` | **A node's compose file, written from what the node states**: the runtime compose file (`docker-compose.runtime.yml` of this tree unless `--template`) with exactly the node's own lines set from its `worker[]` entry - `container_name:`, the host side of the console's port, the host folder of the unlock mount, the network's name, and its `ipam` block (the node's subnet, or `external: true`). Printed, or written to `--output`; nothing is sent to a host or started. Refused, naming it, when the node leaves a field out or two nodes of a host state the same value. |
+| `proxy-compose --host <host> [--output-dir DIR]` | **The reverse proxy in front of two nodes' consoles**: `haproxy.cfg` and its `docker-compose.yml`, from the host's `worker_proxy[]` entry, its nodes' `web_address` and `web.proxy_address`. Printed, or written into `--output-dir`; nothing is sent or started. See [One address for people](#one-address-for-people-the-reverse-proxy). |
+| `scheduler-handover (--away [--wait] \| --take \| --to-node <identity> \| --cancel) [--node --host --container --key...]` | **Move the scheduler lease between two nodes without a stop**: runs `db.cli scheduler-handover` in the container of the node reached. `--away`: that node gives the lease to the one other node that reports; `--wait` follows it until the lease has moved and the node left has no run in flight (up to its `handover_wait_seconds`). `--take`: the node reached takes it. `deploy-code` does this by itself before it stops a node that schedules. |
+| `worker-prune [--apply] [--remote-dir --container]` | **The worker holds one dbabrain**: list, or with `--apply` remove, every `dbabrain` image other than the one the running container uses, and what deploys left behind (`runtime/pre_deploy_*`, `pre_soak_*`, `config_upgrade/`, `images/`, `dbabrain_image.tar`). Refuses when the container is not running. `deploy` and `deploy-code` end with it. See [The worker holds one dbabrain](#the-worker-holds-one-dbabrain-worker-prune). |
+| `lockdown status \| on --reason TEXT --confirm yes \| off --note TEXT --confirm yes` | Stop every prune, delete and overwrite on every node, or end that. See [Lockdown](#lockdown---when-an-attack-shows-stop-deleting). |
+| `encrypt-secret-text` | Seal the master's plaintext source (`secrets/secret_text.json`) into `data/encrypted_secret_text.json`. |
+| `worker-config-compare [--node ID]` | Say, file by file, how the worker's `data/` differs from the master's. Reads only. |
+| `inventory-health [--host --user --password --days --date --container ...]` | Runs the reports app's `build-inventory-health` in the worker container, copies the dated overlay into `runtime/reports/` and merges its health blocks into `data/database-inventory.json` (servers without metrics are left untouched). |
 | `export-public TARGET [--plan-only --force --allow-binary PATH --allow-inside-git --skip-scan]` | Write the filtered public tree into an empty `TARGET` (`--force` empties it first): what the public distribution receives (`lib.distribution`), then `check-identifiers` over the result unless `--skip-scan`. A target inside a repository that has a remote is refused without `--allow-inside-git`; `--plan-only` reports what would be written and changes nothing. |
 
-**The secret store is not an ordinary file.** `--include-secrets` copies it like any other, which is last-writer-wins: a ref the master added *after* the last deploy exists only on the master, and the worker's file would silently delete it. Use **`--merge-secrets`** whenever the worker created a secret (the Telegram `spbot_create_db_docker` command does): it decrypts and unions the worker encrypted store, the master encrypted store, and the master plaintext source (`secrets/secret_text.json`). Both master stores are synchronized to that union. If one ref holds different values in any participating store, it reports a conflict and writes nothing rather than guessing which password is current. It needs `--key`/`--key-base64`, implies `--include-secrets`, and accepts `--plaintext-secret-path` when the plaintext source is not at its repository default. The plaintext file remains local and gitignored; it is never copied to the worker. Both master stores are written through `secret_text.write_secret_file` (0.26.0): replaced whole, and created `0600` - the merge wrote them truncate-then-write, and a new plaintext source came out world-readable (review 0.25.0, F6.2).
+**The secret store is not an ordinary file.** `--include-secrets` copies it like any other, which is last-writer-wins: a ref the master added *after* the last deploy exists only on the master, and the worker's file would silently delete it. Use **`--merge-secrets`** whenever the worker created a secret (the Telegram `spbot_create_db_docker` command does): it decrypts and unions the worker encrypted store, the master encrypted store, and the master plaintext source (`secrets/secret_text.json`). Both master stores are synchronized to that union. If one ref holds different values in any participating store, it reports a conflict and writes nothing rather than guessing which password is current. It needs `--key`/`--key-base64`, implies `--include-secrets`, and accepts `--plaintext-secret-path` when the plaintext source is not at its repository default. The plaintext file remains local and gitignored; it is never copied to the worker. Both master stores are written through `secret_text.write_secret_file` (0.26.0): replaced whole, and created `0600` - the merge wrote them truncate-then-write, and a new plaintext source came out world-readable.
 
 ```powershell
 # after the bot created a lab database on the worker
@@ -117,13 +128,8 @@ python -m dbabrain.control.cli worker-pull-data-config `
 
 ### The worker holds one dbabrain (`worker-prune`)
 
-**The operator, 2026-11-20** (translated): *clean every old version off the worker; from now on a
-deploy keeps no backup and no old version - the worker holds a single dbabrain*. Read on the host
-that day: 54 superseded images, 70 image tars under `runtime/images/` (24 GB), 66
-`runtime/pre_deploy_*` folders and `runtime/pre_soak_0_28_0` - each a `data.tgz` of `data/`, so one
-more copy of the encrypted secret store and of `data/ssh_keys/*.key`, readable by any login on the
-host - and 36 folders of `upgrade-config` copies under `runtime/config_upgrade/`. All of it went
-that day with `worker-prune --apply`.
+Every deploy loads one more image, and leaves a tar and a copy of `data/` - one more copy of the encrypted secret store -
+on the host. So a deploy ends by removing them:
 
 `control.worker_prune.prune_worker` is the last step of `start-daemon` (so of `deploy`) and of
 `deploy-code --apply`, and `worker-prune [--apply]` runs it by hand (a list unless `--apply`):
@@ -136,33 +142,15 @@ that day with `worker-prune --apply`.
   way back, and which image is "the one" is not known.
 - Under `sudo` (the container writes as root), never `check`: a deploy that worked is not reported
   as failed over its tidying.
-- **It closes what it keeps** (1.0.0 item 1.408): `data/`, `runtime/`, `logs/` 750,
-  `data/ssh_keys/` 700, every private key and `encrypted_secret_text.json` 600 - read 2026-11-20 the
-  unencrypted SSH keys were 644/664 in a 755 folder, open to any login on the host. Directories, not
-  their trees. A plan lists the modes and every key wider than 600.
+- **It closes what it keeps**: `data/`, `runtime/`, `logs/` 750, `data/ssh_keys/` 700, every private key and
+  `encrypted_secret_text.json` 600. Directories, not their trees. A plan lists the modes and every key wider than 600.
 - **Rolling back is a rebuild** of the previous tag (`git archive` on the build host,
   `deploy-code --image-tar --image-id`), not a pile on the production host.
 
-Until 2026-11-20 the step was `_prune_old_images`, keeping the newest five version tags; the
-history below is why a prune exists at all.
-
-Every deploy ends in `docker load`, which adds `dbabrain:<version>` and repoints `dbabrain:latest`.
-Nothing removed the version it superseded, so the pile grew once per deploy. Measured on the worker
-on 2026-08-18: **383 `dbabrain` tags and 526 dangling images**, on a host whose root volume had
-already been extended once from 293 GB to 589 GB. Deploy frequency is what made this a *daily*
-cost rather than a one-off — 2.85.32 through 2.85.49 is seventeen versions in two days — because
-each build changes the layer holding the project source, so every version carries its own delta
-even where the base layers are shared.
-
-
 ### The worker starts locked (`unlock-worker`)
 
-**The operator, 2026-11-20** (translated): *anyone who reaches the worker's OS can still get the key
-and decrypt my secrets*; then *after a reboot the master unlocks*. Read on the host that day: the
-container was started with `DBABRAIN_SECRET_KEY` in its environment, Docker keeps that in the
-container's configuration, so `docker inspect` printed it to the `docker` group and the container's
-`config.v2.json` held it **in clear on the host's disk** - through reboots, in every backup or
-snapshot of the VM (plan `audits/20261120_plan_worker_secret_exposure.md`, F1/F2; item 1.409).
+A passphrase in the container's environment is a passphrase on the host's disk: Docker keeps that environment in the
+container's configuration, in clear, through reboots and in every backup of the machine. So it is not there:
 
 - **The compose file names an unlock file, not the passphrase**: `DBABRAIN_UNLOCK_FILE:
   /run/dbabrain/unlock`, with the host's `/run/dbabrain` mounted at the same path. The host's
@@ -185,15 +173,14 @@ snapshot of the VM (plan `audits/20261120_plan_worker_secret_exposure.md`, F1/F2
   cannot open. `worker-status` shows the lock first. After a reboot or a restart of the container,
   run `unlock-worker --key-base64 <key>`.
 - **A container only.** `unlock-worker` writes through `docker exec`; a worker that runs the daemon
-  natively - on Windows, with no Docker - has no unlock from the master (2.2.0, the operator
-  2026-12-14: *document it, no new mechanism*). Such a node is started with `--key` /
+  natively - on Windows, with no Docker - has no unlock from the master (2.2.0). Such a node is started with `--key` /
   `DBABRAIN_SECRET_KEY`, by hand after each boot - or from a file whose ACL only its owner reads,
   which is a passphrase at rest and the operator's choice. Windows has no tmpfs, so
   `DBABRAIN_UNLOCK_FILE` there would be a file on disk until the daemon takes it.
 - **One-off containers and `docker exec`** get the passphrase on stdin too: `deploy-code`'s
   `upgrade-config` / `sync-config` runs (`-e DBABRAIN_SECRET_KEY` would put it in that container's
   configuration while it runs), `worker-run` and `worker-status` in the container.
-- **The passphrase is in no script** (2.0.0, item 1.501). Over SSH a script is a file in the
+- **The passphrase is in no script** (2.0.0). Over SSH a script is a file in the
   login's home on the worker host while it runs; until 2.0.0 these scripts carried the passphrase,
   base64, inside it. Now each script's first lines read it off the run's stdin
   (`worker_unlock.key_stdin`) into an unexported shell variable, and `printf`, a builtin, hands it
@@ -206,12 +193,11 @@ snapshot of the VM (plan `audits/20261120_plan_worker_secret_exposure.md`, F1/F2
 - A node that does not set `DBABRAIN_UNLOCK_FILE` is unchanged: `--key` / `--key-base64` or
   `DBABRAIN_SECRET_KEY` as before.
 
-### Changing the passphrase (`rotate-passphrase`, 1.0.0)
+### Changing the passphrase (`rotate-passphrase`)
 
-The operator, 2026-11-21 (translated): *change the worker's key; the secrets need not change*; *do not
-update the important data and lose its trace - set the old one inactive, then make the new one active*;
-*keep no old copy of the secret store*. One command moves everything the passphrase opens, or nothing
-(`control.passphrase_rotation`, item 1.411):
+One command moves everything the passphrase opens, or nothing. **It is built for one worker node**: where `config.json`
+names more, it is refused before anything is read - it would reach one of them, and the others would go on with the old
+passphrase and open nothing the store holds.
 
 ```bash
 python -m dbabrain.control.cli rotate-passphrase --key-base64 "<old>" --new-key-base64 "<new>"           # plan
@@ -220,7 +206,7 @@ python -m dbabrain.control.cli rotate-passphrase --key-base64 "<old>" --new-key-
 
 1. **Plan** (all a run without `--apply` does): the master's and the worker's secret stores open with the
    old passphrase, and every active envelope of the runtime store - `repository_keys` (age keys),
-   `backup_certificates` and (2.3) `mcp_node_registration`, the node's registration with dbabrain.dev - opens with it. Anything that does not stops the run before a change.
+   `backup_certificates`, `mcp_node_registration` and `mcp_node_data_identity` - opens with it. Anything that does not stops the run before a change.
 2. The worker's container is stopped (`docker compose stop -t 120`).
 3. **The runtime store, one transaction**: each active row copied into a new row sealed with the new
    passphrase; the old row keeps its envelope byte for byte and gets `retired_at`, `replaced_by`,
@@ -233,23 +219,21 @@ python -m dbabrain.control.cli rotate-passphrase --key-base64 "<old>" --new-key-
 7. The runtime store planned again with the new passphrase: every active envelope opens.
 
 A failed step says which, and what is done; nothing is retried. The plaintext source
-(`secrets/secret_text.json`) holds no passphrase. After it: every place that holds the passphrase - this
-repository's `CLAUDE.md`, the operator's start scripts - takes the new one; the old one opens only the
-retired rows and the old copies already outside (git history, VM snapshots), which is why the secrets
-themselves were the operator's call (not rotated, 2026-11-21).
+(`secrets/secret_text.json`) holds no passphrase. Afterwards give the new one to every place that holds it (your notes, your
+start scripts). The old one opens only the retired rows and copies already outside (version control, VM snapshots): rotate
+the secrets themselves too if those are a concern.
 
-### The master logs into the worker with a sealed key (1.0.0)
+### The master logs into the worker with a sealed key
 
 A worker node in `config.json` with **`key_file`** (a name in `data/ssh_keys/`) is reached with that
 key: `control._support.ssh_connect` finds the node by host, resolves the key and - sealed, as every
-key is from 1.410 - its passphrase through `passphrases.json`, opened with the store passphrase the
+key is - its passphrase through `passphrases.json`, opened with the store passphrase the
 command was given. The node's `password_ref` stays: it is what `sudo -S` is fed. With a key the
-login, the worker's sshd can refuse passwords (1.413, the operator 2026-11-20: *turn it all off*).
+login, the worker's sshd can refuse passwords.
 
-### `worker-status` ends with the worker's secret hygiene (1.0.0)
+### `worker-status` ends with the worker's secret hygiene
 
-Seven checks, read on the host by name, mode and count - never a value
-(`worker_status.secret_hygiene_script`): `DBABRAIN_SECRET_KEY` in the container's configuration
+Read on the host by name, mode and count - never a value - and one line each (a sealed worker has a list of its own): `DBABRAIN_SECRET_KEY` in the container's configuration
 (`docker inspect`, so `config.v2.json` on disk), a `*.key` wider than 600, a key that opens with no
 passphrase (`ssh-keygen -y -P ''`, its output dropped), `data/` readable by any login, `pre_deploy_*`
 / `pre_soak_*` copies of `data/`, more than one `dbabrain` image, sshd password logins. Each line is
@@ -325,15 +309,15 @@ the first line).
 ### `worker-status` checks the host's container network reservations
 
 `worker-status` ends by reading the worker's own `docker network` subnets and checking them against
-[`data/network_reservations.json`](../data/network_reservations.json), via
+[`data/network_reservations.json`](../data/network_reservations.example.json), via
 [`dbabrain.lib.network_policy`](./14_lib.md). It answers a question no other check on this worker can:
 **can this host still reach the databases it monitors?**
 
-Docker's default address pool is `172.17.0.0/16`–`172.31.0.0/16`, and this estate routes real
+Docker's default address pool is `172.17.0.0/16`–`172.31.0.0/16`, and a company network may route real
 databases inside it. A bridge that claims one of those ranges changes the *host route table*, and
 the database disappears from that host alone — healthy, reachable from everywhere else, and
 reported by the collector as an ordinary connect timeout. It has happened three times to the same
-SQL Server (2026-08-05, 2026-08-14, 2026-08-26) and was diagnosed by hand every time.
+SQL Server and was diagnosed by hand every time.
 
 ```
 ===== container network reservations =====
@@ -361,7 +345,7 @@ from `data/encrypted_secret_text.json` with the `--key-base64`/`--key` you alrea
 SSH command needs neither `--user` nor `--password` — just the key. Resolution order:
 explicit `--password` > secret store (`password_ref` + key) > interactive prompt. A worker node
 with a `key_file` logs in with that key instead, and the password is then what `sudo -S` is fed
-(see [the sealed key](#the-master-logs-into-the-worker-with-a-sealed-key-0420) above).
+(see [the sealed key](#the-master-logs-into-the-worker-with-a-sealed-key) above).
 
 ### Typical flows
 
@@ -396,7 +380,7 @@ python -m dbabrain.control.cli worker-create-db-docker `
 
 - Secrets travel **encrypted** in the bundle (`data/encrypted_secret_text.json`); the
   passphrase reaches the worker's daemon through its tmpfs unlock file after it starts
-  (`unlock-worker`, 1.409) - never bundled, never an argument (as `--key_base64` it sat in the
+  (`unlock-worker`) - never bundled, never an argument (as `--key_base64` it sat in the
   container's command for its whole life, readable with `docker inspect` and `ps` - review 0.25.0,
   B2.4/F6.1), and since 1.0.0 never in the container's environment (`-e DBABRAIN_SECRET_KEY` put it
   in `docker inspect` and in `config.v2.json` on the host's disk). The `--key-base64` you pass to the control
@@ -407,22 +391,22 @@ python -m dbabrain.control.cli worker-create-db-docker `
 
 ---
 
-## Lockdown - when an attack shows, stop deleting (0.35.0)
+## Lockdown - when an attack shows, stop deleting
 
 ```bash
 python -m dbabrain.control.cli lockdown status
-python -m dbabrain.control.cli lockdown on  --reason "canary changed on 100.250" --confirm yes
+python -m dbabrain.control.cli lockdown on  --reason "canary changed on db-01" --confirm yes
 python -m dbabrain.control.cli lockdown off --note "files checked against the repository" --confirm yes
 ```
 
-1.220 (the plan of 2026-10-29, A3.5). While a lockdown is on: `prune-backups --apply` is
+1.220 (the plan of 2026-10-29). While a lockdown is on: `prune-backups --apply` is
 refused, the offload copies but deletes nothing at the source, a SQL Server
 restore loses `overwrite_existing` (so it refuses a database that is ONLINE), and `run-sql-adhoc`
 refuses SQL that writes. Backups, the scrub, metrics and alerts keep running - the evidence keeps
 accumulating.
 
 - **On** by hand, or by a backup run: its scrub finding three or more stored files changed or gone
-  (decision D6), or ransomware's marks in its backup folder (1.219), engages it and says
+  (decision D6), or ransomware's marks in its backup folder, engages it and says
   `LOCKDOWN ON` in its CRITICAL alert.
 - **Off** by hand only, with a note saying why it is safe - nothing that was attacked decides the
   attack is over. Both ask one typed yes at a terminal, or take `--confirm yes`.
@@ -430,9 +414,9 @@ accumulating.
   cannot be read counts as **on**: an unknown state never allows a delete.
 - **From Telegram**: `/spbot_lockdown` (private, clearance 50) runs the same three actions; `on`
   and `off` ask why and one `yes`, and record the person as `telegram:<user id>`.
-- Not yet: a canary file's hit as a further automatic trigger (1.219).
+- Not yet: a canary file's hit as a further automatic trigger.
 
-**Said until it is off (2.1.0, 1.509).** Lockdown 3 (2026-12-03 17:29Z) held for 34 hours and the operator
+**Said until it is off (2.1.0).** Lockdown 3 (2026-12-03 17:29Z) held for 34 hours and the operator
 never knew: the backup step that engaged it said *gone: 3* and not the word lockdown, every control summary
 said *all 10 app(s) OK*, and no page said anything. Now, while one is on:
 
@@ -445,13 +429,13 @@ said *all 10 app(s) OK*, and no page said anything. Now, while one is on:
   (`lockdown_store.page_notice`, read once per report run). Once it is off, the next build of each page
   shows nothing again.
 
-**A scheduler that never ran is a state (2.2, ORD 535 P08 / P18).** On a new root, `ops-status` answered a raw
+**A scheduler that never ran is a state.** On a new root, `ops-status` answered a raw
 `no such table: job_runs`, and once a collect by hand had made the table, "8 overdue" for apps nothing had been asked
 to run. With no run of any app command in the store (`_scheduler_has_run`; a hand collect or an MCP call is not one),
 the answer is `scheduler_not_started` and names `dbabrain daemon`; nothing is overdue. Once any app has run, one that
 never did is overdue as before - that is still the one worth naming.
 
-**A metrics stop is said the same way (2.1, G-12).** On 2026-12-08 04:41-04:56Z every metric stopped for
+**A metrics stop is said the same way (2.1).** On 2026-12-08 04:41-04:56Z every metric stopped for
 15 minutes and the control summary said all OK: the four passes were held, not failing, so no run failed and
 none was overdue. `ops-status` now reads the newest `metric_results.collected_at` (one indexed read, ~3 s
 with the whole watcher on the estate's 18 GB table) and, when it is older than
@@ -480,17 +464,20 @@ python -m dbabrain.control.cli deploy-code --key-base64 "<key>" --apply    # bui
 - **The way back is written first, and lives for the switch only**:
   `runtime/pre_deploy_<version>_<stamp>/docker-compose.yml.before` and `data.tgz` (`data/`,
   `assets/`, `config.json`). Once the new container runs, `worker_prune` removes it with the loaded
-  tar, `upgrade-config`'s copies and every other image (2026-11-20); a failed switch keeps them,
+  tar, `upgrade-config`'s copies and every other image; a failed switch keeps them,
   and the answer names the backup only then.
 - **The passphrase** is never in the host shell's environment or a container's configuration
-  (1.409): each one-off `docker compose run --rm` reads it base64 on stdin inside the container, and
+ : each one-off `docker compose run --rm` reads it base64 on stdin inside the container, and
   the new daemon starts locked and is handed it by `unlock-worker` once `up -d` has started it - the
   run fails, naming `unlock-worker`, if it stays locked. Never on an argv, never on the line the
   remote gate echoes. **The first `deploy-code` of 1.0.0 rewrites the compose file's
   `DBABRAIN_SECRET_KEY` entry** into `DBABRAIN_UNLOCK_FILE` and mounts `/run/dbabrain` (shown in the
   plan); a host whose `/run` is not a tmpfs is refused.
-- **The estate is without a scheduler** from the stop until `up -d`: the `upgrade-config` plan and
-  apply and a `sync-config` run in between (76 s on 0.28.0's hand run).
+- **An estate of one node is without a scheduler** from the stop until `up -d`: the `upgrade-config`
+  apply and a `sync-config` run in between (76 s on 0.28.0's hand run). **On two nodes the schedule
+  does not stop**: the node that stands by is switched while the other schedules, and a
+  node that schedules first has the other take the lease -
+  [Two nodes: two containers on one host](#two-nodes-two-containers-on-one-host).
 
 - **The store's steps come before the stop** (2.5). A version whose start would refuse a table
   (`StoreTableNotAsBuilt`) is asked in the new image while the old container still runs. With steps left the
@@ -499,6 +486,256 @@ python -m dbabrain.control.cli deploy-code --key-base64 "<key>" --apply    # bui
   rule (a CHECK's list, a NOT NULL, a UNIQUE) or rewrite status words an older version wrote. The switch goes on only
   when none is left.
 
+## Two nodes: two containers on one host
+
+Every deploy used to stop the one scheduler there was. Since 2.7.0.20 two nodes on one store keep
+one **scheduler lease** between them ([03_app_command_daemon.md](03_app_command_daemon.md), *Two
+nodes, one scheduler*): one schedules, the other stands by and takes over within `lease_seconds`
+when the first stops or goes silent - and an upgrade goes node by node, with no stop of the
+schedule. The estate's two nodes are **two containers on the worker's host**, so this covers a container or a daemon that dies and every upgrade; it does not cover
+the host, its Docker or the store going down. An estate of one node needs none of what follows and
+runs as it did: its one node takes the lease.
+
+**What each node has of its own.** Nothing below may be shared, and the control app refuses two
+nodes of one host that state the same value (`node_compose.collisions`) before a command acts on
+either:
+
+| `worker[]` field | What it is | Shared, it would |
+| --- | --- | --- |
+| `node_id` | how `--node` names the entry | - |
+| `container` | the container's name | be one container to Docker |
+| `remote_dir` | the node's tool root on the host: its `config.json`, `data/`, `assets/`, `logs/`, `runtime/` and compose file | be one `runtime/node_identity` - two daemons that close each other's runs; refused at the second daemon's start, naming the file |
+| `web_publish` | the host side of the console's port: `8080`, or `127.0.0.1:8081` | fail at `up` - a host port is published once |
+| `unlock_dir` | the host folder mounted at `/run/dbabrain` (on a tmpfs): the unlock file and the secret broker's socket | hand one daemon's passphrase file and broker socket to the other |
+| `network`, `network_external`, `network_subnet` | the Docker network: `network_external: false` creates it with `network_subnet`; `true` joins one that exists (the first node's) | fail at `up` when both files create one subnet |
+| `web_address` | the console as the host's proxy reaches it, on that network: `172.30.240.11:8080`. The container is pinned to it. Needed behind a proxy and by `deploy-code --rolling` | be one address for two containers |
+
+**The one thing two nodes may share is the built pages** - `reports_dir` and `sla_dir`, the host
+folders mounted as each node's `runtime/reports` and `runtime/sla`. The node that schedules builds
+them and either may serve them, so behind one address both nodes state the same two folders (two
+sets of pages behind one address are refused). A pages folder that is, holds or lies inside a node's
+tool root is refused, except that root's own `runtime/reports` and `runtime/sla`.
+
+A sealed node's pages open on the other node only when the two trees have **one identity**, or the
+pages are sealed for both: with an identity each, the new lease holder cannot open what the old one
+sealed (`tests/lib/test_two_nodes_open_each_others_sealed_pages_only_with_one_identity.py`).
+
+**None of these has a value in the code**: a node that leaves one out gets no compose file, and a
+host with two nodes where one states no `container`, `remote_dir`, `web_publish` or `unlock_dir` is
+refused by that field's name (behind a proxy `web_publish` may be left out: the node then publishes no
+host port, and `web_address`, `reports_dir` and `sla_dir` are asked for instead). `host`, `user`, `password_ref` and `port` are the entry's as before;
+two entries on one host state the same login. A host with one node is asked for none of them, and
+`config.example.json` ships without them.
+
+```json
+"worker": [
+  {"node_id": "worker-a", "host": "192.0.2.115", "user": "dba_user", "password_ref": "REMOTE_192_0_2_115_DEV",
+   "container": "dbabrain", "remote_dir": "/opt/dbabrain", "web_publish": "8080",
+   "unlock_dir": "/run/dbabrain", "network": "db_ops_default", "network_external": false,
+   "network_subnet": "172.30.240.0/24"},
+  {"node_id": "worker-b", "host": "192.0.2.115", "user": "dba_user", "password_ref": "REMOTE_192_0_2_115_DEV",
+   "container": "dbabrain_b", "remote_dir": "/opt/dbabrain_b", "web_publish": "8081",
+   "unlock_dir": "/run/dbabrain_b", "network": "db_ops_default", "network_external": true}
+]
+```
+
+`control node-compose --node worker-b --output <file>` writes that node's compose file from the
+runtime compose file, changing those lines and no other. **Beside a sealed node, give it that node's own
+file** (`--template`, a copy of `<remote_dir>/docker-compose.yml`): the second node is then sealed the same
+way, with the same tmpfs folders; a file whose network is already `external: true` is taken for a node that
+joins one. Neither container states a `hostname:` -
+Docker gives each its own, and two nodes that report one host name are refused at the second
+daemon's start (a run's pid would be looked up in the wrong container).
+
+**Commands built for a second node** take `--node`: `deploy-code`, `unlock-worker`, `worker-status`,
+`worker-run`, `worker-prune`, `scheduler-handover`, and the push (`deploy --type ...`). **Every
+other command that reaches the worker is refused for a node whose container or tool root is not the
+first node's**, saying so - it reads `/opt/dbabrain` or the container `dbabrain` somewhere by
+itself, and acting on the first node under the second's name is the mistake this prevents. **The full
+`deploy` (and its `--merge`) and `start-daemon` are refused on either node of a host with two**: they stop the
+container they replace, and `deploy-code --rolling` stops nothing. Not built for a second node today: `copy`,
+`seal-worker`, `worker-pull-data-config`, `worker-config-compare`,
+`worker-create-db-docker`, `inventory-health`. (`capture-reports` reaches a console by its
+`--url`, so it reads whichever node that address is.) **`rotate-passphrase` is refused wherever `config.json` names
+more than one worker node**, whichever is named and on whatever host: it re-keys the store they all read.
+
+**`deploy-code` on two nodes** (`control/scheduler_handover.py`; a node's compose file is
+`control/node_compose.py`). It asks the running container who schedules (`db.cli scheduler-status`)
+and prints the answer in the plan:
+
+| The node being deployed | What `--apply` does first |
+| --- | --- |
+| stands by (or is locked, or not running) | nothing: it is switched at once, nothing scheduled is stopped. **Refused while a run it started under the lease is still in flight** |
+| schedules, and nobody stands by - every estate of one node | nothing: stopped for the switch as before |
+| schedules, and one other node reports **on this version** | **checks, then the hand-over** (below) |
+| schedules, and the other node runs another version | refused: the lease does not go to a node on another version - deploy that node first, or both with `--rolling` |
+| schedules, and two or more other nodes report | refused: say which takes the lease (`scheduler-handover --to-node`), then deploy |
+| runs and is unlocked, but its lease cannot be read | refused before anything is built |
+| runs a version from before the lease | stopped for the switch as before - the one upgrade that still stops |
+
+With another node running on the store, three things happen **before the lease moves**, and each
+refusal puts the compose file back with the running container never stopped:
+
+1. `upgrade-config`'s plan in the new image;
+2. `db store-steps` in the new image - **read, never taken**: a version that takes store
+   steps is not rolled, because the other node would have the store changed under it. It is
+   deployed with a stop - stop the other node's container, run `deploy-code --apply-store-steps`,
+   then deploy that node - and its release note says so;
+3. the hand-over: the other node is asked to take the lease, `deploy-code` waits until it has (one
+   lease at most; an ask nobody takes is withdrawn and nothing is stopped), then waits for this
+   node's runs in flight, up to the node's own `handover_wait_seconds`. **A run still open then is not
+   cut**: the deploy stops there and names it, the compose file is put back, and the same command run
+   again goes on when it has ended. The node's own daemon ends a run that
+   outlives that field - it is the longest a run may take to finish after the lease has left.
+
+Every wait in it is the node's own stated number (`lease_seconds`, `renew_seconds`,
+`handover_wait_seconds`, as `scheduler-status` answers them); none is the control app's.
+
+Also on a host with two nodes: the unlock folder held to a tmpfs is the one **this node's compose
+file mounts**; two tool roots that are one Compose project (folders with the same base name and no
+`name:`) are refused before anything is built, because `docker compose stop` in one would stop
+both; and the prune at the end keeps the image the other container runs.
+
+**A rolling upgrade is one command** - `deploy-code --rolling` (`control/rolling_deploy.py`), both
+nodes of a host in the one order that stops nothing:
+
+```bash
+python -m dbabrain.control.cli deploy-code --rolling --key-base64 "<key>"            # who schedules, and the next step
+python -m dbabrain.control.cli deploy-code --rolling --key-base64 "<key>" --apply
+```
+
+1. The node that stands by is switched; the holder goes on working. **Between its stop and its start it
+   takes the holder's configuration** - `config.json`, `data/`, `assets/`, the secret store with them - and
+   the new image upgrades that (`control/node_config.py`). What is registered over MCP, on the console or by
+   the bot is written by the node that schedules, in its copy alone; without this the lease would move to
+   an older configuration and nobody would be told. The node's own files go to the way back. Two sealed trees
+   that are not one identity are refused before anything stops.
+2. The new container is **held to a list** before anything moves: it runs the image being deployed, says
+   that version, is unlocked, reports to the store under it, its console answers `/health` as a standby,
+   and `common.cli self-status` - what an MCP `read-node` runs - answers in it. It has one lease to meet
+   it; a line not met stops the deploy, and the holder was not asked for anything.
+3. A configuration file the holder changed since step 1 is found, and the configuration taken once more; one
+   that is still being changed then stops the deploy with the lease where it is. Then the lease moves, and
+   the new holder is held to its list: `/health` says `holder`, and every service
+   of the lease holder (`timeout: 0`, `on_standby: false`; `services` of `scheduler-status`) runs on it.
+4. The old holder's runs in flight end by themselves, up to its `handover_wait_seconds`; one still open
+   stops the deploy.
+5. Only then the second container, held to the standby's list; then the prune.
+
+**Every stop is a stop**: no retry, no hand-back, no step skipped. It says what was not met and what
+state the two nodes are in, and **run again it goes on from what it reads** - a node already on the
+image is not switched twice, a lease already moved is not moved again. It takes no `--node`, and not
+`--apply-store-steps`: a version that takes store steps is deployed with a stop (above).
+
+**What a lease move does to the link to dbabrain.dev**: the service that holds it runs on the lease
+holder only, so it is stopped on the old holder and started on the new one - some seconds without it. An MCP call in that time is refused at
+once and one in flight loses its answer; asked again, it is answered.
+
+The same by hand, the standby first:
+
+```bash
+python -m dbabrain.control.cli deploy-code --node worker-b --key-base64 "<key>" --apply   # the node that stands by
+python -m dbabrain.control.cli worker-status --node worker-b --key-base64 "<key>"         # read it: version, "stands by"
+python -m dbabrain.control.cli deploy-code --node worker-a --key-base64 "<key>" --apply   # the node that schedules
+```
+
+The second hands the lease to the upgraded node before it stops anything; afterwards `worker-a`
+stands by on the new version. **By hand no configuration is taken from the other node**: only `--rolling` does
+that. Which node schedules is in the `scheduler:` lines of `worker-status`, in
+`db.cli scheduler-status` and on each console's first page.
+
+### When the node that schedules stops
+
+- **Stopped cleanly**, it gives the lease up and the other node takes it at once. **Silent** - killed, cut off, frozen - it
+  loses the lease when `lease_seconds` have passed on the store's clock (60 as shipped), and the other node schedules.
+- **Its open runs stay open.** Nothing proves that their processes ended, so the same entries are not started elsewhere, and a
+  warning names them. They close when that node's daemon starts again - or when you say the node is gone:
+  `dbabrain db scheduler-node-gone '{"node": "<node>", "reason": "...", "confirm": "yes"}'`.
+- **A container that starts again comes back locked** and runs nothing until it has its passphrase. After a reboot of the
+  host both do: `unlock-worker --node <node_id>`, once for each.
+- **A command that is not built for a second node acts on the first alone** (`seal-worker`, `copy`, `worker-pull-data-config`):
+  it says so when the second is named.
+- **Push a configuration file to each node, one after the other**: `deploy --type config --file-name <file> --node <node_id>`.
+
+### One address for people: the reverse proxy
+
+Each node serves its own console. People keep **one address**: a small HAProxy container holds the
+host's port and sends every request to the node whose `/health` answers `200` - the one that holds the
+scheduler lease ([12_webhost_app.md](12_webhost_app.md), *The health path*). Never to a node that stands
+by: there is no backup server, and while nobody holds the lease it answers `503` with one sentence.
+
+It is written from one `worker_proxy[]` entry of `config.json`, each node's `web_address`, and
+`web.proxy_address` of `webhost_config.json` - the address the proxy is pinned to and the only one whose
+word for a client's address the consoles believe:
+
+```json
+"worker_proxy": [
+  {"host": "192.0.2.115", "container": "dbabrain_proxy", "remote_dir": "/opt/dbabrain_proxy",
+   "image": "haproxy:3.2.29-alpine", "image_digest": "sha256:<64 hex>", "publish": "8080",
+   "check_seconds": 2, "check_fall": 2, "check_rise": 1,
+   "connect_timeout_seconds": 3, "idle_timeout_seconds": 120}
+]
+```
+
+```bash
+python -m dbabrain.control.cli proxy-compose --host 192.0.2.115 --output-dir <folder>   # haproxy.cfg + docker-compose.yml
+```
+
+**Every field is stated**: one left out, an image without a full version or its digest, a proxy address
+outside the nodes' network or equal to a node's own is refused by name, and no file is written. The
+command sends nothing to a host and starts nothing: the two files go to the proxy's `remote_dir`, and
+`docker compose up -d` there. Put the nodes up first - they make the network - and take `8080` off the
+first node before the proxy asks for it.
+
+A person stays signed in when the proxy moves to the other node: sessions are in the store. For about
+`check_seconds` x `check_fall` after a lease moves both nodes are still in the proxy's list, and a
+request may reach either; both serve the same pages. The proxy is one more thing on the host that
+everything goes through.
+
+**Standing the second node up, the first time** (nothing here is done by a command yet but the
+steps named):
+
+1. The first node runs a version with the lease, deployed by an ordinary `deploy-code` (it stops
+   once, see below), and `worker-status` says it schedules.
+2. On the host: the second tool root (`remote_dir`) with its own `config.json`, `data/`, `assets/`,
+   `logs/` and an **empty** `runtime/` - never a copy of the first node's `runtime/` - and its own
+   unlock folder on the tmpfs. **Beside a sealed node: a copy of its `sealed/` folder as it is**, nothing
+   opened - the same manifest is what lets each node open the pages and the configuration of the other. Its `data/store_config.json` names the same store and states the
+   same `scheduler_lease` block; its secret store and certificate vault are the first node's,
+   kept in step afterwards by the push (`deploy --type ... --node`).
+3. Here: both `worker[]` entries as above, then `node-compose --node <second> --output <file>`, and
+   the file put at `<remote_dir>/docker-compose.yml` with the image the first node runs.
+4. `docker compose up -d` in that folder, then `control unlock-worker --node <second>`.
+5. `worker-status --node <second>`: "stands by", and the first node still schedules. A hand-over
+   and back (`scheduler-handover --node <first> --away --wait`) proves the pair before the first
+   upgrade depends on it. **`--wait`, and read that nothing is left open, before the first node's container is
+   made again** (to take its port off for the proxy): a container made again cuts what it still runs.
+
+**Between two deploys the two copies are kept in step by whoever changes them.** A push goes to each node
+(`deploy --type ... --node <each>`); an edit on the console, over MCP or by the bot is on the holder only until
+the next `--rolling`. So a holder that dies, and a hand-over by hand, put the other node's copy in force: push
+or deploy first when it matters.
+
+**The first upgrade to a version with the lease - code first, configuration after.** A version from
+before 2.7 refuses a configuration that states what it does not know (`scheduler_lease` in
+`store_config.json`, `on_standby` / `beside_another_node` in `app_commands.json`: *Extra inputs are
+not permitted*), and a version with the lease refuses to schedule without them. So:
+
+1. `deploy-code --apply` to the node. Its switch runs `upgrade-config` **in the new image, after
+   the old container is stopped**: the block and the two fields are written into the node's own
+   `data/` there, and the old version never reads them. This one deploy stops the schedule - the
+   old version knows no lease to hand over.
+2. Only then anything that carries this tree's `data/` to the node (`deploy --type config`, a full
+   `deploy`): never while the node still runs a version from before the lease.
+3. A second node is started only on a version with the lease. A daemon from before it does not look
+   at the lease; a node that knows the lease does not take it beside one (docs/03), which is a
+   guard for a mistake, not a way to run the two versions together.
+
+Going back to a version from before the lease is the reverse: the node's `data/` from before the
+deploy (`runtime/pre_deploy_*/data.tgz`, kept while a switch fails) goes back with the image.
+
+**Not built:** a link to dbabrain.dev with no gap at a lease move (above).
+
 ## Pushing one file instead of deploying
 
 A full `deploy` builds a ~700 MB image, ships the whole bundle and replaces the container. That is
@@ -506,7 +743,7 @@ the right shape for a **code** change and pure cost for the change that happens 
 threshold in a `data/*.json`, one new `.sql` under `assets/tasks`.
 
 Neither of those needs any of it. On the worker `data/` and `assets/` are **bind mounts**
-(`docker-compose.runtime.yml`), the scheduler re-reads `app_commands.json` on every scan, and every
+(your compose file), the scheduler re-reads `app_commands.json` on every scan, and every
 app command runs as a fresh process - so a file written into those directories is what the next run
 reads. `--type` uploads exactly what is named and stops:
 
@@ -602,7 +839,7 @@ python -m dbabrain.control.cli deploy --key-base64 <K> --on-config-drift keep
 With **no terminal and no `--on-config-drift`** the deploy aborts with exit code 3. Guessing which
 side is right is the one thing this gate must not do — both alternatives destroy somebody's change.
 
-**Whose edit it is (2.89.54).** Each drifted file is also compared with the file as committed
+**Whose edit it is.** Each drifted file is also compared with the file as committed
 (`git show HEAD:data/<file>`), in meaning, and the report says which case it is:
 
 | Line under the file | Means | `keep` |
@@ -615,7 +852,7 @@ side is right is the one thing this gate must not do — both alternatives destr
 otherwise, changing nothing - the unattended answer for shipping a master-side config edit. Two
 sessions wrote the comparison by hand before it was here (2026-12-10 and 12-11).
 
-**Is the worker's config the master's? (2.89.58)** `control worker-config-compare --key-base64 <K>` reads every
+**Is the worker's config the master's?** `control worker-config-compare --key-base64 <K>` reads every
 `data/*.json` the manifest lets travel from both sides - on a sealed worker its opened copy - and prints each as `same`,
 `same-content` (formatting only), `DIFFERS` with the records that differ, or `MASTER-ONLY` / `WORKER-ONLY`; it changes
 nothing and exits 1 when anything differs. The secret store is left out (encrypted per write, its bytes never match).
@@ -671,17 +908,16 @@ write, and rewriting it would only move the mtime.
 
 ## Part B — Docker Deployment (manual mechanism)
 
-> **The recommended worker runs the published image, not a locally built one (2026-09-16).** It runs the
+> **The recommended worker runs the published image, not a locally built one.** It runs the
 > published one — `ghcr.io/<owner>/dbabrain:<version>`, built by `release.yml` from this project's
 > own `Dockerfile` at the release tag — from `/opt/dbabrain` under `docker compose`, container
 > `dbabrain`. **Upgrading is one line: change the tag, `docker compose up -d`.**
 >
 > `DEFAULT_REMOTE_DIR` and `DEFAULT_CONTAINER` in `control/_support.py` moved with it, so
 > `worker-status`, `worker-run`, `worker-pull-data-config` and `deploy --type` reach the live node
-> with no flags. The retired pair (`/opt/db_ops`, `dbabrain_daemon`) is still reachable through
-> `--remote-dir` / `--container`, and the stopped container is the rollback.
+> with no flags; another pair is given with `--remote-dir` / `--container`.
 >
-> Every name from these flags reaches the worker's shell quoted (0.26.0, review 0.25.0 F6.3): a
+> Every name from these flags reaches the worker's shell quoted (0.26.0): a
 > `--remote-dir` with a space in it broke the deploy half way, after the worker had been half
 > prepared.
 >
@@ -827,10 +1063,11 @@ not stored anywhere; if you lose it, re-encrypt with a new one.
 
 ### B3. Build + package on Windows
 
-From the repository root:
+> `build-image` and `node-compose` read a compose file for the worker, `docker-compose.runtime.yml` at the repository root. It is
+> **yours to write** - the public tree carries `docker-compose.yml` only: name another with `node-compose --template FILE`.
 
 ```powershell
-.\docker\build_and_package.ps1
+python -m dbabrain.control.cli build-image
 ```
 
 It will:
@@ -850,10 +1087,8 @@ deploy\dbabrain_deploy\
 └── runtime\                  (empty; dbabrain.sqlite is created here on first run)
 ```
 
-The script aborts if `data\encrypted_secret_text.json` is missing (step B2 not
-done). Note: the **encrypted** secret file is included; the **passphrase** is not.
-
-> The control app's `build-image` performs this same build + bundle step.
+It stops before anything is built if `data\encrypted_secret_text.json` (step B2) or
+`docker-compose.runtime.yml` is missing. Note: the **encrypted** secret file is included; the **passphrase** is not.
 
 #### Manual equivalent (no script)
 
@@ -862,7 +1097,7 @@ done). Note: the **encrypted** secret file is included; the **passphrase** is no
 docker build --platform linux/amd64 -t dbabrain:latest .
 docker save dbabrain:latest -o dbabrain_image.tar
 # then copy dbabrain_image.tar + docker-compose.runtime.yml (as docker-compose.yml)
-#   + config.json + data\ + sql\ to a folder
+#   + config.json + data\ + assets\ to a folder
 ```
 
 ### B4. Copy the bundle to Ubuntu
@@ -872,14 +1107,14 @@ sudo (`/opt` is root-owned by default). Replace `user`/`ubuntu-host` accordingly
 
 ```bash
 # on the Ubuntu host (or: ssh user@ubuntu-host '<cmd>')
-sudo mkdir -p /opt/db_ops && sudo chown "$USER:$USER" /opt/db_ops
+sudo mkdir -p /opt/dbabrain && sudo chown "$USER:$USER" /opt/dbabrain
 ```
 
 Then copy the bundle contents from Windows. (The control app's `copy` automates this.)
 
 - **SSH key auth** — OpenSSH `scp` works:
   ```powershell
-  scp -r .\deploy\dbabrain_deploy\*  user@ubuntu-host:/opt/db_ops/
+  scp -r .\deploy\dbabrain_deploy\*  user@ubuntu-host:/opt/dbabrain/
   ```
 
 - **Password auth on Windows** — OpenSSH `scp` cannot take a password
@@ -887,18 +1122,18 @@ Then copy the bundle contents from Windows. (The control app's `copy` automates 
   `winget install PuTTY.PuTTY`):
   ```powershell
   & "C:\Program Files\PuTTY\pscp.exe" -pw "<password>" -r `
-      .\deploy\dbabrain_deploy\*  user@ubuntu-host:/opt/db_ops/
+      .\deploy\dbabrain_deploy\*  user@ubuntu-host:/opt/dbabrain/
   ```
   On the first connection accept the host key (pscp prompts once; PuTTY caches it).
 
-Result on Ubuntu: `/opt/db_ops/` holds the compose file, image tar, configs, and
-sql. The encrypted secret file is already inside `data/`. **No separate secrets
+Result on Ubuntu: `/opt/dbabrain/` holds the compose file, image tar, configs, and
+assets. The encrypted secret file is already inside `data/`. **No separate secrets
 copy is needed** — and the passphrase is never sent in a file.
 
 ### B5. Load the image and start the daemon (with your key)
 
 ```bash
-cd /opt/db_ops
+cd /opt/dbabrain
 
 # 1. import the image built on Windows
 docker load -i dbabrain_image.tar
@@ -910,23 +1145,22 @@ docker compose run --rm dbabrain \
   python -m dbabrain.metrics.cli --config config.json collect --dry-run --key_base64 "<base64-passphrase>"
 
 # 3. start the daemon - LOCKED: the compose file names an unlock file (DBABRAIN_UNLOCK_FILE), not the key
-docker compose run -d --service-ports --name dbabrain_daemon -e DBABRAIN_NODE_ROLE=worker dbabrain daemon
+docker compose run -d --service-ports --name dbabrain -e DBABRAIN_NODE_ROLE=worker dbabrain daemon
 
 # 3b. hand it the passphrase (from the master; read once and removed by the daemon)
-#     python -m dbabrain.control.cli unlock-worker --container dbabrain_daemon --key-base64 "<base64-passphrase>"
+#     python -m dbabrain.control.cli unlock-worker --key-base64 "<base64-passphrase>"
 
 # 4. confirm it is running
-docker ps | grep dbabrain_daemon
+docker ps | grep dbabrain
 ```
 
-The passphrase is given in the environment only (0.25.0 review, B2.4/F6.1). On a command line
-(`daemon --key_base64 …`) it was readable by every user on the host for the container's whole
-life (`ps`, `/proc/<pid>/cmdline`, `docker inspect`), and the daemon used to copy it onto every
-child's command line too; it now hands it to children in `DBABRAIN_SECRET_KEY` only. `daemon --key`
-/ `--key_base64` still work for a one-off by hand. Since 1.0.0 (1.409) the container is not given
-it at all - `-e DBABRAIN_SECRET_KEY` put it in `docker inspect` and in clear in the container's
-`config.v2.json` on disk: the daemon starts locked and `unlock-worker` hands it over (steps 3 and
-3b; `control deploy` does both). See [The worker starts locked](#the-worker-starts-locked-unlock-worker).
+The container is given no passphrase. On a command line it is readable by every user of the host for the
+container's whole life (`ps`, `docker inspect`); in the container's environment Docker keeps it in clear in
+`config.v2.json` on disk. So the daemon starts locked and `unlock-worker` hands it over (steps 3 and 3b;
+`control deploy` does both). Its children ask the daemon's broker socket (`DBABRAIN_SECRET_SOCKET`) to open what
+they need, or inherit the passphrase in `DBABRAIN_SECRET_KEY` where no socket is named - never on their command
+line. `daemon --key` / `--key_base64` still work for a one-off by hand. See
+[The worker starts locked](#the-worker-starts-locked-unlock-worker).
 
 `DBABRAIN_NODE_ROLE=worker` makes the daemon run only `app_commands.json` entries with
 `node_role` of `worker` or `all`. The control app's `start-daemon` sets this for you
@@ -942,20 +1176,20 @@ it at all - `-e DBABRAIN_SECRET_KEY` put it in `docker inspect` and in clear in 
 
 ```bash
 docker ps                                       # Up / Exited?
-docker logs -f dbabrain_daemon                     # live stdout/stderr of the daemon
-docker logs --tail=100 dbabrain_daemon             # last 100 lines
-docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' dbabrain_daemon
+docker logs -f dbabrain                     # live stdout/stderr of the daemon
+docker logs --tail=100 dbabrain             # last 100 lines
+docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' dbabrain
 ```
 
 **Application logs** (written to the mounted `logs/` folder — readable directly
 on the host, no need to enter the container):
 
 ```bash
-ls -la /opt/db_ops/logs/
-tail -f /opt/db_ops/logs/errors.log
-tail -f /opt/db_ops/logs/metrics.log
-tail -f /opt/db_ops/logs/restore_workflow.log
-tail -f /opt/db_ops/logs/telegram.log
+ls -la /opt/dbabrain/logs/
+tail -f /opt/dbabrain/logs/errors.log
+tail -f /opt/dbabrain/logs/metrics.log
+tail -f /opt/dbabrain/logs/restore_workflow.log
+tail -f /opt/dbabrain/logs/telegram.log
 ```
 
 Confirm the node role the daemon resolved — each tick logs `node_role` and the
@@ -965,7 +1199,7 @@ read `worker`.
 **Runtime history** (the runtime store; the paths below apply when the backend is `sqlite`):
 
 ```bash
-ls -la /opt/db_ops/runtime/dbabrain.sqlite
+ls -la /opt/dbabrain/runtime/dbabrain.sqlite
 ```
 
 **Get a shell inside the container** to debug interactively:
@@ -994,25 +1228,25 @@ docker compose run --rm dbabrain \
 ### B8. Updating later
 
 **Changed config only** (threshold, target, routing): edit the file under
-`/opt/db_ops/{config.json,data/...}`, then stop and re-run the daemon:
+`/opt/dbabrain/{config.json,data/...}`, then stop and re-run the daemon:
 
 ```bash
-docker rm -f dbabrain_daemon
-docker compose run -d --service-ports --name dbabrain_daemon -e DBABRAIN_NODE_ROLE=worker dbabrain daemon
-# then, from the master: control.cli unlock-worker --container dbabrain_daemon --key-base64 "<base64-passphrase>"
+docker rm -f dbabrain
+docker compose run -d --service-ports --name dbabrain -e DBABRAIN_NODE_ROLE=worker dbabrain daemon
+# then, from the master: control.cli unlock-worker --key-base64 "<base64-passphrase>"
 ```
 
 **Changed a secret value**: re-run the encrypt step on Windows, re-copy
-`data/encrypted_secret_text.json` to `/opt/db_ops/data/`, then restart the daemon
+`data/encrypted_secret_text.json` to `/opt/dbabrain/data/`, then restart the daemon
 (same commands).
 
 **Changed code/dependencies**: rebuild on Windows, re-copy the tar, then on Ubuntu:
 
 ```bash
 docker load -i dbabrain_image.tar
-docker rm -f dbabrain_daemon
-docker compose run -d --service-ports --name dbabrain_daemon -e DBABRAIN_NODE_ROLE=worker dbabrain daemon
-# then, from the master: control.cli unlock-worker --container dbabrain_daemon --key-base64 "<base64-passphrase>"
+docker rm -f dbabrain
+docker compose run -d --service-ports --name dbabrain -e DBABRAIN_NODE_ROLE=worker dbabrain daemon
+# then, from the master: control.cli unlock-worker --key-base64 "<base64-passphrase>"
 ```
 
 > From the master PC, all three updates are a single `python -m dbabrain.control.cli deploy --user <user>`.
@@ -1031,7 +1265,7 @@ docker compose run -d --service-ports --name dbabrain_daemon -e DBABRAIN_NODE_RO
 | `Can't open lib 'ODBC Driver 18 for SQL Server'` | ran host Python, not the image | use the container: `docker compose run --rm dbabrain odbcinst -q -d` |
 | `working_dir not found: tools/dbabrain` | layout mismatch | use the provided compose; the image expects `/app/tools/dbabrain` |
 | Legacy SQL Server (e.g. 2008 R2) fails with `SSL routines::unsupported protocol` | the server only offers TLS 1.0, which OpenSSL 3 blocks by default | the image enables legacy TLS (openssl.cnf `MinProtocol=TLSv1.0`, `CipherString=DEFAULT@SECLEVEL=0`); set that target's `sqlserver_driver` to `ODBC Driver 17 for SQL Server` in `db_instances.json`. Note `pymssql`/FreeTDS does **not** honor this OpenSSL setting, so for TLS-1.0-only hosts use an ODBC driver, not pymssql |
-| Permission denied writing `logs/`/`runtime/` | host dir owned by root | `sudo chown -R $USER:$USER /opt/db_ops/logs /opt/db_ops/runtime` |
+| Permission denied writing `logs/`/`runtime/` | host dir owned by root | `sudo chown -R $USER:$USER /opt/dbabrain/logs /opt/dbabrain/runtime` |
 
 ### B10. Reference
 
@@ -1064,7 +1298,7 @@ with `dbabrain/` at its root). Keeping the alias fixed is what lets the same
 | --- | --- | --- |
 | `DBABRAIN_CONFIG` | `config.json` | Config path handed to the daemon. |
 | `DBABRAIN_DAEMON_DELAY` | `2` | Daemon scan delay (seconds). |
-| `DBABRAIN_NODE_ROLE` | `master` | This node's role (`master`/`worker`) — the *only* thing that decides it. Set `worker` on the deployed container (`start-daemon`/`deploy` do this by default); the operator's machine needs nothing. **Unset → `master`** (the operator, 2026-12-02: *if it is not declared, master as before*), in the Telegram processor too; **another word → the process stops and names it**, so a typo cannot make a worker the master. No host autodetection; the shared `config.json` never sets the role. |
+| `DBABRAIN_NODE_ROLE` | `master` | This node's role (`master`/`worker`) — the *only* thing that decides it. Set `worker` on the deployed container (`start-daemon`/`deploy` do this by default); the operator's machine needs nothing. **Unset → `master`**, in the Telegram processor too; **another word → the process stops and names it**, so a typo cannot make a worker the master. No host autodetection; the shared `config.json` never sets the role. |
 | `DBABRAIN_SECRET_KEY` | _(unset)_ | Decryption passphrase. On the worker the daemon takes it from its unlock file and exports it for child app commands; set it directly only for a node without an unlock file or a non-daemon one-off. |
 | `DBABRAIN_UNLOCK_FILE` | _(unset)_ | The file, in a tmpfs, the daemon waits for and takes its passphrase from (read once, removed); the compose file sets `/run/dbabrain/unlock`. Unset, the daemon starts unlocked as before. |
 | `DBABRAIN_POWERSHELL` | _(auto)_ | Force a PowerShell executable; otherwise `pwsh` is auto-detected. |
@@ -1101,12 +1335,12 @@ If you would rather skip the `save`/`load` step, copy the **source** and build o
 the server:
 
 ```bash
-# copy the repository (code + Dockerfile + config + data + sql) to /opt/db_ops-src
-cd /opt/db_ops-src
+# copy the repository (code + Dockerfile + config + data + assets) to /opt/dbabrain-src
+cd /opt/dbabrain-src
 docker compose build                                   # uses docker-compose.yml (with build:)
 read -rs DBABRAIN_SECRET_KEY && export DBABRAIN_SECRET_KEY     # the passphrase, typed, never an argument
-docker compose run -d --name dbabrain_daemon -e DBABRAIN_NODE_ROLE=worker -e DBABRAIN_SECRET_KEY dbabrain daemon
-docker logs -f dbabrain_daemon
+docker compose run -d --name dbabrain -e DBABRAIN_NODE_ROLE=worker -e DBABRAIN_SECRET_KEY dbabrain daemon
+docker logs -f dbabrain
 ```
 
 `data/encrypted_secret_text.json` must already exist (run the encrypt step first).
@@ -1198,7 +1432,7 @@ is a connection that used to work.
 - It writes **both** master stores — the encrypted one *and* the plaintext source — or the next
   deploy's refresh would drop the merged refs again.
 
-**No ref is the node's own** (2.3, the operator 2026-12-17: *one place, not two*). The node's registration with
+**No ref is the node's own** (2.3). The node's registration with
 dbabrain.dev - its node token, linked account, server record, certificate and signed status - is one
 row of the runtime store the master and the worker share (`mcp_node_registration`, [01](./01_runtime_store.md)), so
 neither the refresh nor the merge carries anything of it. Earlier 2.3 candidates kept them as refs of the secret file
@@ -1229,6 +1463,7 @@ base and the worker's value is overlaid at **exactly the paths the toggle writes
 metrics.enabled
 metrics.disabled_collector_types
 metrics.metric_overrides
+metrics.off_notes
 report_policy.disabled_metric_codes
 ```
 
@@ -1300,7 +1535,7 @@ one it is about to run:
 
 | Without `--merge` (default) | With `--merge` |
 | --- | --- |
-| Anything registered or toggled through the bot since the last deploy is **deleted** | The master **loses** at `db_instances.json` `metrics.enabled`, `disabled_collector_types`, `metric_overrides`, and `report_policy.disabled_metric_codes` |
+| Anything registered or toggled through the bot since the last deploy is **deleted** | The master **loses** at `db_instances.json` `metrics.enabled`, `disabled_collector_types`, `metric_overrides`, `off_notes`, and `report_policy.disabled_metric_codes` |
 
 > The old default exists because of a real loss. On 2026-07-31 an operator added a SQL task through
 > `/spbot_add_sql`; a deploy minutes later shipped the master's `sql_targets.json`, which did not

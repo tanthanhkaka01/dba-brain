@@ -47,7 +47,7 @@ from dbabrain.lib import coerce, config_check, data_sources, errors
 from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib.data_sources import resolve_ssh_key, resolve_ssh_password
 from dbabrain.lib.ssh_errors import SshError
-from dbabrain.lib.notify import NotifyConfig
+from dbabrain.lib.notify import NotifyConfig, levels_read_once
 from dbabrain.lib import cleanup_retention
 from dbabrain.lib import chain_coordinates, integrity, run_clock
 from dbabrain.db import lockdown_store
@@ -58,6 +58,7 @@ from dbabrain.lib.backup_level import level_of_job
 from dbabrain.lib.restore import stated as record_stated
 from dbabrain.lib.timezone import format_display_text
 from dbabrain.lib.version import __version__
+from dbabrain.db.backend import one_connection
 from dbabrain.db.backup_catalog import BackupCatalogStore
 from dbabrain.lib.time_window import TimeWindow, is_time_window_open, job_due, parse_time_window_config
 from dbabrain.lib.config import DbaBrainConfig
@@ -251,6 +252,7 @@ def _tuning(entry: dict[str, Any], *, label: str) -> dict[str, Any]:
     }
 
 
+@levels_read_once()
 def load_backup_jobs(config_path: str | Path | None = None, *, strict: bool = False) -> BackupJobs:
     """Read ``backup_restore.backups[]`` into one BackupJob per (entry, job).
 
@@ -1775,6 +1777,7 @@ class BackupPass:
     loaded: tuple[Any, ...] = ()
 
 
+@one_connection()
 def plan_backup_pass(
     *,
     app_config: DbaBrainConfig,

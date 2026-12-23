@@ -627,6 +627,7 @@ def seal_in_place(path, *, relative: str, recipients: Sequence[str]) -> bool:
     ``True`` when it was sealed now. ``False`` when it was already sealed, is gone, or changed while it was
     read (a writer is at it: the next pass takes it). Streamed - a log of gigabytes never sits in memory."""
     import os
+    import secrets
     from pathlib import Path
 
     if not recipients:
@@ -638,7 +639,11 @@ def seal_in_place(path, *, relative: str, recipients: Sequence[str]) -> bool:
         return False
     pyrage, x25519 = _age()
     keys = [x25519.Recipient.from_str(check_recipient(item)) for item in recipients]
-    temp = path.with_name(f".{path.name}.{os.getpid()}.sealing.tmp")
+    # One writer's alone. The pid was the whole of it until two nodes of a host shared their pages (2.7.0.20):
+    # each container's daemon is the same pid, each runs this pass over the one folder, and two sealers that
+    # took the same page in the same pass wrote one temp file together - whose mix of two ciphertexts then
+    # replaced the page. With a name of its own each replaces the page with a whole copy; the later one wins.
+    temp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(8)}.sealing.tmp")
     header = json.dumps({"format": IN_PLACE_FORMAT, "path": str(relative).replace("\\", "/"),
                          "mode": before.st_mode & 0o7777, "size": before.st_size}, sort_keys=True).encode("utf-8") + b"\n"
     try:

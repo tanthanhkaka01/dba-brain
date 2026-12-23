@@ -1,0 +1,162 @@
+{
+ "operation": "read-node status",
+ "samples": [
+  {
+   "called_on": "2026-12-21",
+   "call": {
+    "tool": "read-node",
+    "request": {
+     "view": "status"
+    }
+   },
+   "answer": {
+    "success": true,
+    "operation": "self-status",
+    "message": "2.90.09 on 0a1b2c3d4e5f",
+    "error": null,
+    "error_kind": null,
+    "data": {
+     "listing": "DBA Brain / dbabrain - current state\nproduct   : dbabrain (private build) ...",
+     "version": "2.90.09",
+     "public_version": "2.6.0",
+     "python": "3.12.3",
+     "timezone": "Asia/Bangkok",
+     "utc_offset": "+07",
+     "tz_abbreviation": "+07",
+     "distribution": {
+      "name": "dbabrain",
+      "installed_version": "2.90.9",
+      "product": "dbabrain (private build)",
+      "source": "pip-installed"
+     },
+     "runtime": "docker",
+     "os": "Ubuntu 24.04.5 LTS (7.0.0-29-generic)",
+     "tool_root": "/app/tools/dbabrain",
+     "node_role": "worker",
+     "store": {
+      "backend": "postgresql",
+      "host": "192.0.2.10",
+      "port": 5433,
+      "database": "db_ops",
+      "schema": "dbabrain",
+      "username": "postgres"
+     },
+     "host": {
+      "hostname": "0a1b2c3d4e5f",
+      "ip": "198.51.100.2",
+      "resolved_ip": "198.51.100.2"
+     },
+     "web": {
+      "served_here": true,
+      "enabled": true,
+      "port": 8080,
+      "reports_mount": "report_dba",
+      "console_mount": "dbabrain",
+      "urls": {
+       "console": "http://192.0.2.10:8080/dbabrain/",
+       "reports": "http://192.0.2.10:8080/report_dba/",
+       "inventory": "http://192.0.2.10:8080/report_dba/database-inventory.html",
+       "server_metrics": "http://192.0.2.10:8080/report_dba/server-metrics.html",
+       "sla": "http://192.0.2.10:8080/report_dba/sla.html",
+       "backup": "http://192.0.2.10:8080/report_dba/backup.html",
+       "restore": "http://192.0.2.10:8080/report_dba/restore.html",
+       "index_usage": "http://192.0.2.10:8080/report_dba/index-usage_{server_id}.html"
+      },
+      "published_base": "http://192.0.2.10:8080/report_dba/",
+      "runtime": "docker",
+      "address_source": "published",
+      "matches_published": null
+     },
+     "apps": {
+      "configured": 10,
+      "scheduled_here": 10,
+      "role": "worker",
+      "state": "ok",
+      "store_read": false,
+      "store_error": "not stated - the store is not opened here; the caller states them (/spbot_self_status does)",
+      "items": [
+       {
+        "app": "APP-SQL_TASKS",
+        "active": true,
+        "runs_here": true,
+        "node_role": "worker",
+        "run_mode": "async x4",
+        "repeat_interval": 1,
+        "hours": "00-23h",
+        "weekdays": null,
+        "last_status": "",
+        "last_started_at": "",
+        "age_seconds": null
+       },
+       {
+        "app": "APP-METRICS",
+        "active": true,
+        "runs_here": true,
+        "node_role": "worker",
+        "run_mode": "async x4",
+        "repeat_interval": 1,
+        "hours": "00-23h",
+        "weekdays": null,
+        "last_status": "",
+        "last_started_at": "",
+        "age_seconds": null
+       },
+       {
+        "app": "APP-SLA-VALIDATE",
+        "active": true,
+        "runs_here": true,
+        "node_role": "worker",
+        "run_mode": "sync",
+        "repeat_interval": 300,
+        "hours": "00-23h",
+        "weekdays": null,
+        "last_status": "",
+        "last_started_at": "",
+        "age_seconds": null
+       }
+      ]
+     },
+     "cpu": {
+      "cores": 8,
+      "load_avg": [
+       13.85,
+       12.66,
+       13.5
+      ],
+      "load_per_core": 1.73
+     },
+     "memory": {
+      "source": "/proc/meminfo (the host's, not a container limit)",
+      "total_bytes": 33551396864,
+      "used_bytes": 18107637760,
+      "available_bytes": 15443759104
+     },
+     "disk": {
+      "path": "/app/tools/dbabrain",
+      "total_bytes": 524606717952,
+      "used_bytes": 289915322368,
+      "free_bytes": 212236185600
+     },
+     "uptime": {
+      "seconds": 11510887.2,
+      "hours": 3197.47,
+      "since": "2026-08-10T02:11:21Z",
+      "source": "/proc/uptime"
+     },
+     "dbabrain_uptime": {
+      "status": "running",
+      "hours": 3.05,
+      "since": "2026-12-21T04:36:18Z",
+      "pid": 7,
+      "version": "2.90.09",
+      "node_role": "worker"
+     },
+     "pid": 540525
+    },
+    "metrics": {
+     "cores": 8
+    }
+   }
+  }
+ ]
+}

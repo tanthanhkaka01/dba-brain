@@ -20,7 +20,9 @@ import re
 from typing import Any
 
 from dbabrain.lib import errors
-from dbabrain.lib.read_only_sql import ReadOnlyRefusal, read_only_sql
+from dbabrain.lib.coerce import json_safe
+from dbabrain.lib.read_only_sql import ReadOnlyRefusal, read_only_sql, refuse_unseen_reads
+from dbabrain.lib.sql_reading import POSTGRESQL, SQLITE, statement
 from dbabrain.lib.store_reading import StoreReading, refusal, view_sql
 
 
@@ -70,7 +72,13 @@ def store_query(store_target: Any, sql: str, *, max_rows: int, timeout_seconds: 
                 blocked_tables: list[str] | tuple[str, ...] = (), reading: StoreReading | None = None
                 ) -> dict[str, Any]:
     """``{columns, rows, row_count, truncated}`` of one read-only SELECT; :class:`ReadOnlyRefusal` else."""
-    text = read_only_sql(str(sql or ""), blocked_tables=blocked_tables)
+    # Read as the store's own engine reads it (2.7.0.33): after ``E'\\''`` the rest of the statement stood in what the
+    # check took for a string, and a closed table named there was read.
+    read = statement(str(sql or ""), SQLITE if store_target.is_sqlite else POSTGRESQL)
+    text = read.text
+    for code in read.codes:
+        read_only_sql(code, blocked_tables=blocked_tables)
+        refuse_unseen_reads(code)
     if reading is not None and not reading.admin:
         why = refusal(text, _table_names(store_target), reading)
         if why:
@@ -140,7 +148,8 @@ def _run_query(store_target: Any, text: str, *, limit: int, timeout_seconds: int
                 # Read only from here: a transaction may turn read only after its first statement, never back.
                 conn.execute("SET TRANSACTION READ ONLY")
                 conn.execute(f"SET LOCAL statement_timeout = {int(timeout_seconds) * 1000}")
-            cursor = conn.execute(text)
+            # One statement, held by the server: a second one, after a COMMIT, would leave the read-only transaction.
+            cursor = conn.execute(text) if store_target.is_sqlite else conn.execute_one(text)
             names = [item[0] for item in (cursor.description or [])]
             rows = cursor.fetchmany(limit + 1) if hasattr(cursor, "fetchmany") else cursor.fetchall()[: limit + 1]
         finally:
@@ -152,7 +161,8 @@ def _run_query(store_target: Any, text: str, *, limit: int, timeout_seconds: int
                     conn.execute(f"DROP VIEW IF EXISTS temp.{entry.table}")
     truncated = len(rows) > limit
     rows = rows[:limit]
-    values = [[row[index] for index in range(len(names))] for row in rows]
+    # As JSON holds them, like every other command's rows (2.7.0.61): PostgreSQL answers an INTERVAL as a timedelta.
+    values = [[json_safe(row[index]) for index in range(len(names))] for row in rows]
     return {"columns": names, "rows": values, "row_count": len(values), "truncated": truncated}
 
 

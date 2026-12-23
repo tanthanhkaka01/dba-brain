@@ -1,7 +1,10 @@
 """The report-judged metrics, judged again over 15 minutes, an hour and a day of stored rows.
 
-Two metrics are graded by the report and not by the collector (``page_rules.judged_metrics``, those with a ``warning``):
-``PERFORMANCE_IO_LATENCY`` and ``PAGE_LIFE_EXPECTANCY``. Until 2026-10-26 the report graded the one
+One metric is graded by the report and not by the collector (``page_rules.judged_metrics``, those with a ``warning``):
+``PAGE_LIFE_EXPECTANCY``. ``PERFORMANCE_IO_LATENCY``'s figure is read the same way and was graded here too until 2.7.0.39;
+the interval metrics (``*_READ_LATENCY_INTERVAL``, ``PERFORMANCE_LOG_WRITE_INTERVAL``) grade the same counters, on enough
+I/Os and only when it lasts, and a page that graded them again by its own rule called one 15-minute burst CRITICAL beside
+their OK. The page now shows their verdict, and here the figures. Until 2026-10-26 the report graded the one
 row of each metric's newest collection, and for both that row is the wrong question:
 
 * **Disk latency** is ``sys.dm_io_virtual_file_stats`` divided out - the average **since the engine
@@ -121,6 +124,14 @@ def _latency(delta: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
+def held_status(rows: list[Any], rules: dict[str, Any]) -> str:
+    """The severity the collector gave the graded window's samples that held (:func:`held_severity`). SQL Server's and
+    PostgreSQL's rows grade nothing (LOGGING); Oracle grades its own interval from 10g, one minute at a time."""
+    window = page_rules.graded_window(rules)
+    inside = _inside(rows, window["seconds"], newest_only=bool(window.get("newest_only")))
+    return held_severity([_field(row, "status") for row in inside], rules["held"])
+
+
 def graded_latency(reading: dict[str, Any] | None, min_ios: float) -> float | None:
     """The slower of read and write latency in one window, each counted only with enough I/O.
 
@@ -196,8 +207,9 @@ def io_window_line(windows: dict[str, Any] | None, rules: dict[str, Any]) -> str
 
 def _io_summary(windows: dict[str, Any], since: dict[str, Any] | None, rules: dict[str, Any],
                 metric: dict[str, Any]) -> str:
-    parts = [f"Graded on the {page_rules.graded_window(rules)['label']}, the slower of read and write with at least "
-             f"{metric['min_ios']:g} I/Os ({page_rules.thresholds_text(metric, 'ms')})."]
+    parts = [f"The slower of read and write over the {page_rules.graded_window(rules)['label']}, with at least "
+             f"{metric['min_ios']:g} I/Os. The figure is shown, not graded: a latency that lasts is graded between two "
+             "collections by the engine's interval metric."]
     for window in rules["windows"]:
         reading = windows.get(window["key"])
         if reading is None:
@@ -475,7 +487,7 @@ def rejudge(code: str, rows: list[Any], *, rules: dict[str, Any], item: str = ""
         value = graded_latency(reading, metric["min_ios"])
         text = ("no interval yet" if reading is None
                 else f"under {metric['min_ios']:g} I/Os in {reading['span']}" if value is None else "")
-        return {"value": value, "status": None, "lower_only": False, "text": text, "unit": "ms",
+        return {"value": value, "status": held_status(rows, rules), "lower_only": False, "text": text, "unit": "ms",
                 "windows": windows, "summary": _io_summary(windows, io_since_start(rows), rules, metric),
                 "line": io_window_line(windows, rules)}
     if metric["how"] == "gauge":

@@ -90,6 +90,37 @@ def test_a_database_service_that_crashed_is_critical_and_another_service_a_warni
     assert sql["signal:service_crash"]["status"] == "CRITICAL"
 
 
+# A program that is no Windows service can crash all day unseen (2.7.0.35): on ACME-192-0-2-102, 2026-12-20, one
+# run by a cluster agent crashed about once a minute for two days, signal:service_crash 0 OK in every run.
+def _crash(program: str = "app.exe", module: str = "ucrtbase.dll", code: str = "c0000409", **more) -> dict:
+    strings = [program, "1.0.0.0", "69e94f6e", module, "10.0.20348.2849", "eb78ec60", code, "7caee", "240c"]
+    return {"ProviderName": "Application Error", "Id": 1000, "Level": 2,
+            "Message": f"Faulting application name: {program}, version: 1.0.0.0",
+            "Properties": [{"Value": text} for text in strings], **more}
+
+
+def test_one_crash_of_a_program_that_is_no_service_is_a_warning_naming_the_module_and_the_code(tmp_path):
+    rows = _events(tmp_path, [_crash()])
+
+    assert (rows["signal:app_crash"]["metric_value"], rows["signal:app_crash"]["status"]) == ("1", "WARNING")
+    assert "crashed=app.exe in ucrtbase.dll c0000409 x1, newest=" in rows["signal:app_crash"]["message"]
+    assert rows["signal:service_crash"]["status"] == "OK"
+
+
+def test_ten_crashes_in_the_hour_are_critical_and_the_program_that_crashed_most_is_named_first(tmp_path):
+    row = _events(tmp_path, [_crash("rare.exe")] + [_crash()] * 9)["signal:app_crash"]
+
+    assert (row["metric_value"], row["status"]) == ("10", "CRITICAL")
+    assert "crashed=app.exe in ucrtbase.dll c0000409 x9; rare.exe in ucrtbase.dll c0000409 x1" in row["message"]
+
+
+def test_a_crash_older_than_the_hour_or_the_runtimes_second_word_of_it_is_no_crash_signal(tmp_path):
+    row = _events(tmp_path, [_crash(AgeSeconds=7200),
+                             {"ProviderName": ".NET Runtime", "Id": 1026, "Level": 2, "Message": "Application: app.exe"}])
+    assert (row["signal:app_crash"]["metric_value"], row["signal:app_crash"]["status"]) == ("0", "OK")
+    assert "Application log" in row["signal:app_crash"]["message"]
+
+
 # A damaged medium does not heal (2.5.0.2): ACME-192-0-2-53 logged 492 disk 7 "has a bad block" in a day and
 # SQL Server could not read a backup on F:, while every hourly run read OK - the storm was over an hour old.
 BAD_BLOCK = {"ProviderName": "disk", "Id": 7, "Level": 2,

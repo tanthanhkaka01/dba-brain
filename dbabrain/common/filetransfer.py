@@ -57,12 +57,12 @@ def _pack_command(host: Host, *, archive: str, folder: str, files: list[str],
     """
     if host.runtime == WINDOWS:
         if fmt == ZIP:
-            source = folder if folder else ",".join(f"'{f}'" for f in files)
-            item = f"'{folder}\\*'" if folder else source
-            return (f"Compress-Archive -Path {item} -DestinationPath '{archive}' -Force")
-        listed = " ".join(f'"{_remote_path(host, f).name}"' for f in files)
+            item = quote_powershell(f"{folder}\\*") if folder else ",".join(quote_powershell(f) for f in files)
+            return f"Compress-Archive -Path {item} -DestinationPath {quote_powershell(archive)} -Force"
+        # Single-quoted, every kind of quote doubled: in "..." a `$(...)` in a file's name is run (R-13).
+        listed = " ".join(quote_powershell(_remote_path(host, f).name) for f in files)
         base = folder or (str(_remote_path(host, files[0]).parent) if files else "")
-        return f'tar -cf "{archive}" -C "{base}" {listed or "."}'
+        return f"tar -cf {quote_powershell(archive)} -C {quote_powershell(base)} {listed or '.'}"
 
     if fmt == ZIP:
         if folder:
@@ -85,7 +85,7 @@ def _hash_command(host: Host, path: str) -> str:
 
 def _size_command(host: Host, path: str) -> str:
     if host.runtime == WINDOWS:
-        return f"(Get-Item '{path}').Length"
+        return f"(Get-Item {quote_powershell(path)}).Length"
     return f"stat -c %s {shlex.quote(path)}"
 
 

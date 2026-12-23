@@ -115,6 +115,28 @@ def check_named_values(raw: Any) -> dict[str, Any]:
     return values
 
 
+def sql_literal(value: Any, db_type: str) -> str:
+    """``value`` as a string literal of ``db_type`` - the one place a value becomes one, where a statement takes no bind
+    parameter (a login's name, ``ALTER EVENT``, a catalog name read before anything is bound).
+
+    Doubling the quote is not the whole escape in every engine: MySQL reads a backslash in ``'...'`` as an escape, and
+    PostgreSQL does where ``standard_conforming_strings`` is off, so a value ending in one took the closing quote with it
+    and what followed was SQL (the review of 2026-12-22, R-10). MySQL's is doubled; PostgreSQL's is written ``E'...'``,
+    which reads the same whatever the setting says. Under MySQL's ``NO_BACKSLASH_ESCAPES`` a name that holds a backslash is
+    looked for with two and not found: it never ends the literal. An engine not named here is refused, not guessed."""
+    text = str(value)
+    if "\x00" in text:
+        raise SqlParameterError("a value written into SQL holds a NUL character, which no engine takes.")
+    quoted = text.replace("'", "''")
+    if db_type in ("sqlserver", "oracle"):
+        return f"'{quoted}'"
+    if db_type == "mysql":
+        return "'" + quoted.replace("\\", "\\\\") + "'"
+    if db_type == "postgresql":
+        return "E'" + quoted.replace("\\", "\\\\") + "'" if "\\" in quoted else f"'{quoted}'"
+    raise SqlParameterError(f"how {db_type!r} writes a string is not known: sqlserver, oracle, postgresql or mysql.")
+
+
 def named_placeholders(sql_text: str, db_type: str) -> set[str]:
     """The ``:name`` placeholders ``sql_text`` binds, lower-case - never one in a string or comment.
 

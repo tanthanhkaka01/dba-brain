@@ -18,9 +18,11 @@ Usage: dbabrain key-request '<json>'|@file|-        (also: python -m dbabrain.co
 Get this node a dbabrain key from dbabrain.dev (free, an email sign-in): a code and a link are
 printed; open the link, sign in with your email, approve - the key is stored in this node's
 encrypted secret store as DBABRAIN_KEY. A key lasts 14 days; your account's earlier key stops
-working. Without one, dbabrain keeps its metrics, instant alerts, SLA and SQL tasks; reports,
-backup / restore, SRE and the assistant need it. `dbabrain mcp serve` and `call` start without
-one and answer the tools that only read; a tool marked destructive and `mcp connect` need it.
+working. The key links this node to dbabrain.dev (`dbabrain mcp connect`) and nothing else; then
+`dbabrain mcp register` gives the node its registration certificate, which reports (the metric
+alerts included), backup / restore, SRE, the MCP tools marked destructive and the assistant need.
+Metrics, SLA checks, SQL tasks and the web console need neither. A local `dbabrain mcp serve` or
+`call` runs as mcp_tools.json's local_user_id (null as shipped: every local call is refused).
 
   {"server": "https://mcp.dbabrain.dev", // REQUIRED: dbabrain.dev's address, an https origin - there
                                          // is no default (2.3); the key must name it as its signed srv

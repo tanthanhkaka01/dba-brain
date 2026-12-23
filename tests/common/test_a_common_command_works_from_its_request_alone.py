@@ -206,7 +206,7 @@ def _cases(work: Path) -> dict[str, tuple[str, dict, str]]:
         "send-file": ("send-file", {"target": "LAB", "access": _SSH, "local_path": str(work / "outgoing.bkp"),
                                     "remote_path": "/tmp/x.bkp"}, _SSH_REACHED),
         "pack-files": ("pack-files", {"target": "LAB", "access": _SSH, "folder": "/tmp",
-                                      "include": ["*.bkp"], "archive_path": "/tmp/pieces.tar"},
+                                      "include": "*.bkp", "archive_path": "/tmp/pieces.tar"},
                        _SSH_REACHED),
         "relay-file": ("relay-file", {
             "source": {"target": "A", "access": _SSH, "path": "/tmp/a.tar"},
@@ -375,7 +375,7 @@ def _stated_cases(work: Path) -> dict[str, tuple[str, dict, str]]:
             "target": "LAB", "access": _WINRM, "connection": _SQL, "policy": {}, "kb": "KB1"}, _SQL_REACHED),
         "sqlserver-apply-cu": ("sqlserver-apply-cu", {
             "target": "LAB", "access": _WINRM, "connection": _SQL, "policy": {}, "rules": _RULES, "kb": "KB1",
-            "installer": "x.exe", "skip_hash": True, "dry_run": True, **_CONFIRMED}, _SQL_REACHED),
+            "installer": r"D:\cu\x.exe", "skip_hash": True, "dry_run": True, **_CONFIRMED}, _SQL_REACHED),
         "sqlserver-verify-build": ("sqlserver-verify-build", {
             "target": "LAB", "access": _WINRM, "connection": _SQL, "expected_build": "16.0.1",
             "policy": {"sql_reconnect_timeout_seconds": 3, "connect_timeout_seconds": 3}}, _SQL_REACHED),
@@ -396,7 +396,7 @@ _ON_AN_EMPTY_ROOT = {
     "sql-command-add": {"display_name": "count the drill", "db_type": "sqlserver", "sql_text": "select 1"},
     # The field the Telegram command sends (0.25.0, 1.66), and the chats a new install has (1.67).
     "add-sql": {"db_type": "sqlserver", "server_id": "LAB-192-0-2-10", "display_name": "count the drill",
-                "sql_text": "select 1"},
+                "credential_name": "sqlserver_lab", "sql_text": "select 1"},
     # Every field its engine requires stated (2.2, 1.604, rules R59): an incomplete one is refused before anything.
     "instance-add": machine({"server_id": "LAB-192-0-2-10", "db_type": "sqlserver", "ip": "192.0.2.10", "site": "LAB",
                              "environment": "lab", "port": 1433}),
@@ -455,7 +455,7 @@ def _on_a_root_init_wrote(work: Path, root: Path) -> dict[str, list[tuple[str, d
         # 0.41.0, 1.391: retiring, the leaf first - a SQL target, then the server it named.
         "entry-remove": [("instance-add", _INSTANCE),
                          ("sql-command-add", {"display_name": "count", "db_type": "sqlserver", "sql_text": "select 1"}),
-                         ("sql-target-add", {"sql_id": 1, "server_id": _INSTANCE["server_id"]}),
+                         ("sql-target-add", {"sql_id": 1, "server_id": _INSTANCE["server_id"], "credential_name": "c"}),
                          ("entry-remove", {"file": "sql_targets.json", "match": {"sql_id": 1}, "apply": True})],
         "report-server-remove": [("report-server-remove", {"server_id": "LAB-RETIRED",
                                                    "inventory": str(work / "retired_inventory.json")})],
@@ -480,7 +480,7 @@ def _on_a_root_init_wrote(work: Path, root: Path) -> dict[str, list[tuple[str, d
         "sql-target-add": [("instance-add", _INSTANCE),
                            ("sql-command-add", {"display_name": "count", "db_type": "sqlserver",
                                                 "sql_text": "select 1"}),
-                           ("sql-target-add", {"sql_id": 1, "server_id": _INSTANCE["server_id"]})],
+                           ("sql-target-add", {"sql_id": 1, "server_id": _INSTANCE["server_id"], "credential_name": "c"})],
         "inventory-summary": [("inventory-summary", {"inventory": str(work / "inventory.json"),
                                                      "output_dir": str(work / "summary")})],
         "lift-example": [("instance-add", _INSTANCE),

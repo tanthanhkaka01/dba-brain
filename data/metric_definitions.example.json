@@ -3,6 +3,9 @@
   "notes": "Normalized multi-DB metric catalog. metric_code uses engine-neutral group prefixes; collector_type and variants bind each metric to SQL or command collectors or marks unsupported combinations explicitly.",
   "collection": {
     "max_parallel_servers": 16,
+    "batch_workers": 16,
+    "batch_worker_max_batches": 200,
+    "batch_worker_leave_seconds": 5,
     "note": "How many batches one collect pass runs at once. A batch is the due metrics of one category on one server, run one at a time in catalog order; different categories and different servers run at the same time and never wait for each other, so a server may get one session per category at once. A batch is claimed by one pass at a time, because APP-METRICS runs async. 1 restores a fully serial pass.",
     "store_reads_max_reads": 12
   },
@@ -1840,10 +1843,46 @@
         "to_hour": null,
         "from_minute": null,
         "to_minute": null,
-        "repeat_interval": 7200,
+        "repeat_interval": 1800,
         "timeout": 60
       },
       "collector_type": "sql",
+      "store_reads": {
+          "source": "backup_catalog",
+          "metric_code": null,
+          "target": "same_server",
+          "items": [
+              "full",
+              "diff",
+              "log"
+          ],
+          "fields": [
+              "database_name",
+              "level",
+              "file_types",
+              "backup_id",
+              "started_at",
+              "ended_at",
+              "offload_state",
+              "unverified_files",
+              "offload_server_id",
+              "newest_verified_at"
+          ],
+          "reads": 1,
+          "max_age_seconds": 3024000,
+          "statuses": [
+              "DONE"
+          ]
+      },
+      "grader": {
+          "file": "graders/backup_last_result.py",
+          "node_reads": [],
+          "reference_timeout_seconds": null
+      },
+      "collector_env": {
+          "CATALOG_FILE_TYPES": "FULL,DIFF,LOG,RMAN_L0,RMAN_L1,ARCHIVELOG",
+          "CATALOG_EXPORT_TYPES": "EXP_DUMP,EXPDP_DUMP"
+      },
       "variants": [
         {
           "db_type": "sqlserver",
@@ -1862,9 +1901,8 @@
           "db_type": "oracle",
           "min_major_version": 0,
           "max_major_version": 9,
-          "name": "oracle_pre_10g_unsupported",
-          "supported": false,
-          "unsupported_reason": "v$rman_backup_job_details, which this SQL reads, exists from 10g Release 2; on 8i the statement fails with ORA-00933 / ORA-00900 every cycle."
+          "name": "oracle_legacy_8i",
+          "file": "oracle/legacy_8i/022_oracle_last_backup_result.sql"
         },
         {
           "db_type": "oracle",
@@ -1892,6 +1930,7 @@
         },
         "action": "The last backup did not succeed: read the job history before trusting any restore."
       },
+      "note": "2.7.0.39: a database dbabrain backs up is answered by the backup catalog - its newest backup in minutes, where its copy stands and the oldest copy still owed (graders/backup_last_result.py); any other by the server's own history, said as evidence=server_history. A catalog that could not be read is said in every row. An export (CATALOG_EXPORT_TYPES) counts for a database dbabrain takes no other backup of, and the row says taken_as=export (2.7.0.43). Collected every 30 minutes: at least twice within the shortest limit the backup policy holds it to (a log backup, 90 minutes).",
       "max_rows": 500
     },
     {
@@ -2930,6 +2969,9 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "summary_items": [
+          "lock_scan_sampled"
+        ],
         "label": "Open transactions",
         "action": "A session holds locks in a transaction that is old, blocks others or was left idle: have its owner commit or roll back, and end the session if it has been abandoned."
       }
@@ -3355,14 +3397,54 @@
         "repeat_interval": 72000,
         "timeout": 60
       },
+      "note": "2.7.0.39: 055 grades the paths the backups were first written to; graders/file_placement.py makes a PLACEMENT row OK when every backup dbabrain took of the database in max_age_seconds is verified on the repository, or on its way for at most OFFLOAD_PENDING_MAX_MINUTES. A failed or later copy, an entry that copies nothing and a database dbabrain does not back up keep the SQL's grade. max_age_seconds and the variant's recent_days are the same days.",
       "max_rows": 5000,
       "collector_type": "sql",
+      "store_reads": {
+          "source": "backup_catalog",
+          "metric_code": null,
+          "target": "same_server",
+          "items": [
+              "full",
+              "diff",
+              "log"
+          ],
+          "fields": [
+              "database_name",
+              "level",
+              "file_types",
+              "backup_id",
+              "started_at",
+              "ended_at",
+              "offload_state",
+              "unverified_files",
+              "offload_server_id",
+              "newest_verified_at"
+          ],
+          "reads": 1,
+          "max_age_seconds": 172800,
+          "statuses": [
+              "DONE"
+          ]
+      },
+      "grader": {
+          "file": "graders/file_placement.py",
+          "node_reads": [],
+          "reference_timeout_seconds": null
+      },
+      "collector_env": {
+          "CATALOG_FILE_TYPES": "FULL,DIFF,LOG,RMAN_L0,RMAN_L1,ARCHIVELOG",
+          "OFFLOAD_PENDING_MAX_MINUTES": 180
+      },
       "variants": [
         {
           "db_type": "sqlserver",
           "min_major_version": 0,
           "name": "sqlserver_all",
-          "file": "sqlserver/055_sqlserver_file_placement.sql"
+          "file": "sqlserver/055_sqlserver_file_placement.sql",
+          "sql_settings": {
+              "recent_days": 2
+          }
         },
         {
           "db_type": "oracle",
@@ -4414,7 +4496,7 @@
         "OS_EVENT_SIGNAL_CRITICAL_COUNT": 10,
         "OS_EVENT_LASTING_WINDOW_SECONDS": 86400
       },
-      "note": "2.1.0 (audit 20261211, Windows gap 1 / (d) 7, Linux 4.4): graded by what an event says, not by how many: signal:storage, signal:filesystem, signal:hardware and signal:service_crash (Windows: disk / storport / iScsiPrt, Ntfs 50 / 55 / 98 / 140, WHEA-Logger, Service Control Manager 7031 / 7034 by id at any level; Linux: the kernel log's I/O errors, filesystem errors, machine checks and hung tasks) over OS_EVENT_SIGNAL_WINDOW_SECONDS (3600), WARNING from one, CRITICAL from OS_EVENT_SIGNAL_CRITICAL_COUNT (10); an uncorrected WHEA error or a database service's crash CRITICAL at once. The per-log error count is LOGGING context. Linux: a journal the login cannot read is one LOGGING row saying so, never 0 events OK. 2.5.0.2: a bad block or a corrupt filesystem does not heal - read over OS_EVENT_LASTING_WINDOW_SECONDS (86400), one is CRITICAL in every run while it is in that window."
+      "note": "2.1.0 (audit 20261211, Windows gap 1 / (d) 7, Linux 4.4): graded by what an event says, not by how many: signal:storage, signal:filesystem, signal:hardware and signal:service_crash (Windows: disk / storport / iScsiPrt, Ntfs 50 / 55 / 98 / 140, WHEA-Logger, Service Control Manager 7031 / 7034 by id at any level; Linux: the kernel log's I/O errors, filesystem errors, machine checks and hung tasks) over OS_EVENT_SIGNAL_WINDOW_SECONDS (3600), WARNING from one, CRITICAL from OS_EVENT_SIGNAL_CRITICAL_COUNT (10); an uncorrected WHEA error or a database service's crash CRITICAL at once. signal:app_crash (2.7.0.35) is a program that ended on a fault, whoever started it - Windows Application Error 1000, Linux segfaults, core dumps and systemd units that died on a fault signal - named in the row. The per-log error count is LOGGING context. Linux: a journal the login cannot read is one LOGGING row saying so, never 0 events OK. 2.5.0.2: a bad block or a corrupt filesystem does not heal - read over OS_EVENT_LASTING_WINDOW_SECONDS (86400), one is CRITICAL in every run while it is in that window."
     },
     {
       "metric_id": 61,
@@ -4912,6 +4994,9 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "summary_items": [
+          "certificates :: summary"
+        ],
         "action": "Renew before it expires: an expired certificate breaks encrypted connections and backup encryption."
       }
     },
@@ -4967,6 +5052,9 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "summary_items": [
+          "failed_logins :: 24h"
+        ],
         "action": "Find the source host of the attempts, then fix or disable the principal. Sustained failures are an attack or a dead credential being retried."
       }
     },
@@ -5022,6 +5110,10 @@
         }
       ],
       "report_policy": {
+        "summary_items": [
+          "index_fragmentation :: summary",
+          "table_fragmentation :: summary"
+        ],
         "collect_only": true,
         "sparse_items": true,
         "action": "Rebuild or reorganize the index; if many are drifting, the index-maintenance job is not running."
@@ -5088,6 +5180,9 @@
         }
       ],
       "report_policy": {
+        "summary_items": [
+          "statistics_age :: summary"
+        ],
         "_note": "Inventory, not a signal - the same shape as MAINTENANCE_INDEX_FRAGMENTATION above. Measured 2026-08-11: 4441 WARNINGs over 2495 distinct statistics objects in 3 days, ~1480 rows per run, none of them ever resolving because a stale statistic stays stale until someone updates it. That is a list to work through, not an alert. collect_only keeps every row in the store and in the inventory report and stops feeding them to the scheduled reports.",
         "collect_only": true,
         "sparse_items": true,
@@ -5154,6 +5249,9 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "summary_items": [
+          "login_health :: summary"
+        ],
         "action": "Rotate the accounts whose password is past the threshold, starting with the administrative ones.",
         "action_by_db_type": {
           "sqlserver": "Rotate the logins whose password is past the threshold, starting with sa and anything holding db_owner.",
@@ -5467,6 +5565,9 @@
         }
       ],
       "report_policy": {
+        "summary_items": [
+          "heap_fragmentation :: summary"
+        ],
         "collect_only": true,
         "sparse_items": true,
         "action": "A heap has many forwarded records or much empty space: rebuild it (ALTER TABLE ... REBUILD) in a maintenance window, and consider giving the table a clustered index."
@@ -5628,6 +5729,9 @@
       ],
       "max_rows": 500,
       "report_policy": {
+        "summary_items": [
+          "* :: dead_tuple_backlog"
+        ],
         "action": "A large share of the table is dead rows autovacuum has not removed yet - a backlog, not wasted space: check for a long transaction or slot holding vacuum back (POSTGRES_VACUUM_HORIZON), VACUUM the table, and lower its autovacuum thresholds.",
         "label": "Dead-tuple backlog"
       }
@@ -5919,8 +6023,9 @@
         "source": "backup_catalog",
         "metric_code": null,
         "target": "same_server",
-        "items": ["full", "diff"],
-        "fields": ["database_name", "level", "file_types", "backup_id", "ended_at"],
+        "items": ["full", "diff", "log"],
+        "fields": ["database_name", "level", "file_types", "backup_id", "started_at", "ended_at", "offload_state",
+                   "unverified_files", "offload_server_id", "newest_verified_at"],
         "reads": 1,
         "max_age_seconds": 3024000,
         "statuses": ["DONE"]
@@ -5931,10 +6036,10 @@
         "reference_timeout_seconds": null
       },
       "collector_env": {
-        "CATALOG_FILE_TYPES": "FULL_BASE,INCR_BASE"
+        "CATALOG_FILE_TYPES": "FULL_BASE,INCR_BASE,WAL"
       },
       "time_window": {
-        "repeat_interval": 3600,
+        "repeat_interval": 1800,
         "retry_interval": 300,
         "timeout": 120
       },
@@ -5956,7 +6061,7 @@
         },
         "action": "The newest backups could not be read from the container: the message says why - check the container is running and the server inside it answers."
       },
-      "note": "The PostgreSQL half of BACKUP_LAST_RESULT. It cannot be a variant of that metric because collector_type is per metric, not per variant, and a base backup is a directory on disk rather than a row in a catalog - so this needs the docker collector while BACKUP_LAST_RESULT is sql. It emits the identical message contract, and dbabrain.common.backup_policy.BACKUP_LAST_RESULT_CODES lists both codes so the policy engine and the inventory report read them as one.",
+      "note": "The PostgreSQL half of BACKUP_LAST_RESULT. It cannot be a variant of that metric because collector_type is per metric, not per variant, and a base backup is a directory on disk rather than a row in a catalog - so this needs the docker collector while BACKUP_LAST_RESULT is sql. It emits the identical message contract, and dbabrain.common.backup_policy.BACKUP_LAST_RESULT_CODES lists both codes so the policy engine and the inventory report read them as one. 2.7.0.43: a cluster dbabrain backs up is answered by the backup catalog as BACKUP_LAST_RESULT is - base backups and WAL, in minutes, where the copies stand - and collected as often.",
       "max_rows": 500
     },
     {
@@ -7056,6 +7161,32 @@
         "timeout": 60
       },
       "collector_type": "sql",
+      "store_reads": {
+          "source": "metric_results",
+          "metric_code": "PERFORMANCE_IO_LATENCY_INTERVAL",
+          "target": "same",
+          "items": null,
+          "fields": [
+              "sample_level"
+          ],
+          "reads": 1,
+          "max_age_seconds": 900,
+          "statuses": [
+              "OK",
+              "LOGGING",
+              "WARNING",
+              "CRITICAL"
+          ]
+      },
+      "grader": {
+          "file": "graders/sustained_latency.py",
+          "node_reads": [],
+          "reference_timeout_seconds": null
+      },
+      "collector_env": {
+          "SUSTAIN_SAMPLES": 2,
+          "BURST_AT_MOST": "WARNING"
+      },
       "variants": [
         {
           "db_type": "sqlserver",
@@ -7090,7 +7221,7 @@
         }
       ],
       "max_rows": 100,
-      "note": "I/O latency now, not since start (1.147): two reads of the file stats 10 s apart inside one run, per database and file type. Log writes 20 / 50 ms, data reads 50 / 200 ms, at least 20 operations; data writes reported, not graded (checkpoint bursts). PERFORMANCE_IO_LATENCY keeps the cumulative per-file rows the reports difference.",
+      "note": "I/O latency now, not since start (1.147): two reads of the file stats 10 s apart inside one run, per database and file type. Log writes 20 / 50 ms, data reads 50 / 200 ms, at least 20 operations; data writes reported, not graded (checkpoint bursts). 2.7.0.39: ten seconds are a moment, so the row is CRITICAL only when the newest SUSTAIN_SAMPLES samples were (graders/sustained_latency.py, on this metric's own earlier rows); a burst is BURST_AT_MOST. PERFORMANCE_IO_LATENCY keeps the cumulative per-file rows the reports difference.",
       "report_policy": {
         "action": "Storage is slow right now for a database's log writes or data reads: check the volume and the storage under it, and what else is writing there - a backup, a checkpoint, another machine."
       }
@@ -8472,6 +8603,9 @@
       ],
       "max_rows": 200,
       "report_policy": {
+        "summary_items": [
+          "databases"
+        ],
         "label": "Safety settings",
         "action": "A setting trades the detection of a damaged page, or a committed transaction, for speed. Put it back to the safe value in a change window, unless the owner of the database can say why it is off.",
         "action_by_db_type": {
@@ -8758,6 +8892,9 @@
       ],
       "max_rows": 60,
       "report_policy": {
+        "summary_items": [
+          "job_owners"
+        ],
         "label": "SQL Agent job owner",
         "action": "Give the job an owner that will not go away - sa (renamed or disabled sa still works for Agent) or a dedicated service login: EXEC msdb.dbo.sp_update_job @job_name = N'<job>', @owner_login_name = N'sa'; then confirm its next run succeeds."
       },
@@ -9408,7 +9545,7 @@
         "label": "Datafiles offline or to recover",
         "action": "A datafile needs media recovery, is offline, or was left in backup mode: recover the file and bring it online (RECOVER DATAFILE, ALTER DATABASE DATAFILE ... ONLINE), or end the backup (ALTER TABLESPACE ... END BACKUP) once its copy is done."
       },
-      "note": "Oracle, 8i to 26ai (2.1.0, gap 1 of audits/20261211_audit_metrics_oracle_gap.md): v$datafile status RECOVER / SYSOFF and v$recover_file CRITICAL, a file OFFLINE CRITICAL (WARNING when its whole tablespace was taken offline), v$backup ACTIVE (backup mode) WARNING, and a 'datafiles' row of counts. One file, DECODE only."
+      "note": "Oracle, 8i to 26ai (2.1.0): v$datafile status RECOVER / SYSOFF and v$recover_file CRITICAL, a file OFFLINE CRITICAL (WARNING when its whole tablespace was taken offline), v$backup ACTIVE (backup mode) WARNING, and a 'datafiles' row of counts. One file, DECODE only."
     },
     {
       "metric_id": 231,
@@ -9470,7 +9607,7 @@
         "label": "Alert log (8i file)",
         "action": "The instance wrote an ORA- error to its alert log: read the lines around that time in the file (and the trace file it names); ORA-600 / 7445 is an internal error for Oracle Support, ORA-1578 / 1110 damage, ORA-4031 the shared pool, ORA-257 / 19809 a full archive destination."
       },
-      "note": "Oracle before 11g on a Windows host reached over WMI (2.1.0, gap 2 of audits/20261211_audit_metrics_oracle_gap.md): the end of the text alert log, grouped by ORA- code and graded as LOG_RECENT_CRITICAL's 017. Where the log is: the target's metric_overrides.ORACLE_ALERT_LOG_FILE.collector_env.ORACLE_ALERT_LOG (the file or its folder) - no default; unset is one LOGGING 'not configured' row. Read-only, nothing set up on the host."
+      "note": "Oracle before 11g on a Windows host reached over WMI (2.1.0): the end of the text alert log, grouped by ORA- code and graded as LOG_RECENT_CRITICAL's 017. Where the log is: the target's metric_overrides.ORACLE_ALERT_LOG_FILE.collector_env.ORACLE_ALERT_LOG (the file or its folder) - no default; unset is one LOGGING 'not configured' row. Read-only, nothing set up on the host."
     },
     {
       "metric_id": 232,
@@ -9517,7 +9654,7 @@
         "label": "NOLOGGING since the last backup",
         "action": "A NOLOGGING operation changed this file after its newest backup: a restore from that backup leaves the blocks corrupt. Back the file up again (RMAN BACKUP DATAFILE), and on a database with a standby set ALTER DATABASE FORCE LOGGING."
       },
-      "note": "Oracle, 8i to 26ai (2.1.0, gap 3 of audits/20261211_audit_metrics_oracle_gap.md): v$datafile.unrecoverable_time against the file's newest v$backup_datafile - WARNING when later; LOGGING when no RMAN datafile backup is recorded at all (an export or user-managed backup is not visible). 10g+: force_logging NO is WARNING with a standby destination, LOGGING without. Six-hourly."
+      "note": "Oracle, 8i to 26ai (2.1.0): v$datafile.unrecoverable_time against the file's newest v$backup_datafile - WARNING when later; LOGGING when no RMAN datafile backup is recorded at all (an export or user-managed backup is not visible). 10g+: force_logging NO is WARNING with a standby destination, LOGGING without. Six-hourly."
     },
     {
       "metric_id": 233,
@@ -9570,7 +9707,7 @@
         "label": "Database load (AAS)",
         "action": "More sessions are active in the database than it has CPUs: read where the time goes (the CPU and wait shares in the message, PERFORMANCE_WAIT_STATS, TOP_BUFFER_GETS_SQL) before adding CPU."
       },
-      "note": "Oracle 10g+ (2.1.0, gap 5 of audits/20261211_audit_metrics_oracle_gap.md): Average Active Sessions from v$sysmetric_history (Oracle's own 60-second figures, not ASH), averaged over the last 15 minutes, against cpu_count - WARNING at 1 x, CRITICAL at 2 x. In a PDB one LOGGING row says where it is read."
+      "note": "Oracle 10g+ (2.1.0): Average Active Sessions from v$sysmetric_history (Oracle's own 60-second figures, not ASH), averaged over the last 15 minutes, against cpu_count - WARNING at 1 x, CRITICAL at 2 x. In a PDB one LOGGING row says where it is read."
     },
     {
       "metric_id": 234,
@@ -9618,7 +9755,7 @@
         "label": "Oracle's own alerts",
         "action": "Oracle raised an alert it has not cleared: the message carries its reason and the action Oracle suggests."
       },
-      "note": "Oracle 10g+ (2.1.0, gap 6 of audits/20261211_audit_metrics_oracle_gap.md): each open dba_outstanding_alerts row WARNING (dbabrain's own metrics page on the same conditions); LOGGING when the database-wide tablespace thresholds are NULL (off, as after an upgrade); a count row OK."
+      "note": "Oracle 10g+ (2.1.0): each open dba_outstanding_alerts row WARNING (dbabrain's own metrics page on the same conditions); LOGGING when the database-wide tablespace thresholds are NULL (off, as after an upgrade); a count row OK."
     },
     {
       "metric_id": 235,
@@ -9677,7 +9814,7 @@
         "label": "PGA",
         "action": "The PGA is close to pga_aggregate_limit, past which Oracle ends the sessions using the most (ORA-04036): find them (v$process.pga_alloc_mem), and raise the limit or the memory before the next peak."
       },
-      "note": "Oracle (2.1.0, gap 7 of audits/20261211_audit_metrics_oracle_gap.md): 12c+ 'total PGA allocated' as a percent of pga_aggregate_limit, WARNING 80 / CRITICAL 90 (a limit of 0 is none: OK); 9i-11g against the target, LOGGING at most; 'over allocation count' since startup LOGGING when above 0."
+      "note": "Oracle (2.1.0): 12c+ 'total PGA allocated' as a percent of pga_aggregate_limit, WARNING 80 / CRITICAL 90 (a limit of 0 is none: OK); 9i-11g against the target, LOGGING at most; 'over allocation count' since startup LOGGING when above 0."
     },
     {
       "metric_id": 236,
@@ -9728,7 +9865,7 @@
         "label": "Guaranteed restore points",
         "action": "A guaranteed restore point is still kept: its flashback logs stay in the recovery area until it is dropped. Drop it once it is no longer needed (DROP RESTORE POINT name)."
       },
-      "note": "Oracle 11g+ (2.1.0, gap 8 of audits/20261211_audit_metrics_oracle_gap.md): each guaranteed restore point - WARNING from 7 days old, LOGGING before; the flashback logs' size when flashback is on (LOGGING); a count row OK."
+      "note": "Oracle 11g+ (2.1.0): each guaranteed restore point - WARNING from 7 days old, LOGGING before; the flashback logs' size when flashback is on (LOGGING); a count row OK."
     },
     {
       "metric_id": 237,
@@ -9775,7 +9912,7 @@
         "label": "Default passwords and profiles",
         "action": "An open account still has the password Oracle shipped: change it or lock the account. A profile with no lock-out or no password verify function is reported for review."
       },
-      "note": "Oracle (2.1.0, gap 10 of audits/20261211_audit_metrics_oracle_gap.md): 11g+ open accounts in dba_users_with_defpwd WARNING (CIS 4.1); every version: the profiles open accounts use, LOGGING when FAILED_LOGIN_ATTEMPTS is UNLIMITED or no verify function is set - reported, not graded."
+      "note": "Oracle (2.1.0): 11g+ open accounts in dba_users_with_defpwd WARNING (CIS 4.1); every version: the profiles open accounts use, LOGGING when FAILED_LOGIN_ATTEMPTS is UNLIMITED or no verify function is set - reported, not graded."
     },
     {
       "metric_id": 290,

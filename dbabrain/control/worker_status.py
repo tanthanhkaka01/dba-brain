@@ -90,7 +90,7 @@ def run_worker_status(*, host: str, user: str, password: str | None, port: int =
     client = ssh_connect(host, user, password, port)
     try:
         rc, out, _ = ssh_capture(
-            client, f"docker ps -a --filter {shlex.quote('name=' + container)} "
+            client, f"docker ps -a {worker_unlock.named_exactly(container)} "
                     f"--format '{{{{.Names}}}} | {{{{.Status}}}}'")
         container_line = out.strip()
         print(f"# worker {user}@{host}")

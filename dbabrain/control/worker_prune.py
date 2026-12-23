@@ -71,8 +71,13 @@ def _closing_modes(apply: bool) -> str:
 
 
 def prune_script(*, remote_dir: str = DEFAULT_REMOTE_DIR, container: str = DEFAULT_CONTAINER,
-                 apply: bool = False) -> str:
-    """One shell line that lists - and with *apply* removes - every other image and every leftover."""
+                 apply: bool = False, keep_running: tuple[str, ...] = ()) -> str:
+    """One shell line that lists - and with *apply* removes - every other image and every leftover.
+
+    *keep_running* names the other dbabrain containers of the host (2.7.0.20: two nodes may be two
+    containers on one host, and during a rolling upgrade they run two versions): the image each runs
+    is kept as this container's is. "One dbabrain" is one per node.
+    """
     # A plan carries no removing command at all, rather than a guarded one: nothing to get wrong.
     rmi = "docker rmi \"$ref\" >/dev/null || echo \"  could not remove $ref\"; " if apply else ""
     rm = "rm -rf -- \"$p\"; " if apply else ""
@@ -84,9 +89,14 @@ def prune_script(*, remote_dir: str = DEFAULT_REMOTE_DIR, container: str = DEFAU
         f"if [ \"$running\" != true ] || [ -z \"$keep\" ]; then "
         f"echo 'REFUSED: {container} is not running - nothing removed'; exit {NOT_RUNNING}; fi; "
         f"echo \"keep image $keep (the one {container} runs)\"; "
-        f"for ref in $(docker images {IMAGE_REPO} --format '{{{{.Repository}}}}:{{{{.Tag}}}}' | grep -v ':<none>$'); do "
+        + "".join(
+            f"other=$(docker inspect -f '{{{{.Image}}}}' {shlex.quote(name)} 2>/dev/null); "
+            f"if [ -n \"$other\" ]; then keep=\"$keep $other\"; "
+            f"echo \"keep image $other (the one {name} runs - the other node on this host)\"; fi; "
+            for name in keep_running)
+        + f"for ref in $(docker images {IMAGE_REPO} --format '{{{{.Repository}}}}:{{{{.Tag}}}}' | grep -v ':<none>$'); do "
         "id=$(docker image inspect -f '{{.Id}}' \"$ref\"); "
-        f"if [ \"$id\" != \"$keep\" ]; then echo \"image $ref\"; {rmi}fi; done; "
+        f"case \" $keep \" in *\" $id \"*) ;; *) echo \"image $ref\"; {rmi};; esac; done; "
         f"for p in {leftovers}; do [ -e \"$p\" ] || continue; "
         f"echo \"file $p $(du -sh -- \"$p\" | cut -f1)\"; {rm}done; "
         + _closing_modes(apply)
@@ -96,7 +106,7 @@ def prune_script(*, remote_dir: str = DEFAULT_REMOTE_DIR, container: str = DEFAU
 
 
 def prune_worker(client, *, remote_dir: str = DEFAULT_REMOTE_DIR, container: str = DEFAULT_CONTAINER,
-                 apply: bool = False) -> int:
+                 apply: bool = False, keep_running: tuple[str, ...] = ()) -> int:
     """List, or with *apply* remove, what the worker holds beyond the one running dbabrain.
 
     Under ``sudo``: the container runs as root, so ``config_upgrade/`` and parts of
@@ -105,5 +115,6 @@ def prune_worker(client, *, remote_dir: str = DEFAULT_REMOTE_DIR, container: str
     deploy that worked is not reported as failed over its tidying; the exit code says how it went.
     """
     print(f"\n=== worker holds one {IMAGE_REPO} {'(removing)' if apply else '(plan - nothing removed)'} ===")
-    return ssh_run(client, prune_script(remote_dir=remote_dir, container=container, apply=apply),
+    return ssh_run(client, prune_script(remote_dir=remote_dir, container=container, apply=apply,
+                                        keep_running=keep_running),
                    sudo=True, check=False)

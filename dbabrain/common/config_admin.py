@@ -267,6 +267,13 @@ def add_sql_task(
     sql_name = str(sql_name or "").strip()
     if not sql_name:
         raise ConfigAdminError("display_name is required.")
+    credential_name = str(credential_name or "").strip()
+    if not credential_name:
+        # The rule sql-target-add has since 2.7.0.28; this command went on writing a null login, and every run of
+        # that target then failed naming no credential_name.
+        raise ConfigAdminError(
+            f"credential_name is required: the login in users.json the task runs with on {server_id}. "
+            "No instance's default_credential_name stands in for it.")
 
     if (sql_text is None) == (sql_bytes is None):
         raise ConfigAdminError("Provide exactly one of sql_text or sql_bytes.")
@@ -580,6 +587,13 @@ def set_metric_toggle(
                     if len(kept) != len(disabled_codes):
                         report_policy["disabled_metric_codes"] = kept
                         changes.append(f"removed {metric_code} from report_policy.disabled_metric_codes")
+                    # ["*"] keeps every metric of the server out of the alerts (ORD 552). Switching one metric on
+                    # does not take the server off it - that is the operator's choice for the whole server - so
+                    # it is said rather than done.
+                    if [str(item or "").strip() for item in disabled_codes] == ["*"]:
+                        warnings.append(f"note: report_policy.disabled_metric_codes is [\"*\"] on this target - "
+                                        f"{metric_code} is collected but kept out of the alerts with every other "
+                                        f"metric of it.")
         # Reported only when the call really did nothing: a metric already on whose stale
         # `disabled_reason` was just cleared has changed, and so has one taken off the report
         # list - saying otherwise sends the operator looking for a write that did happen.
@@ -1041,7 +1055,7 @@ def _build_parser() -> argparse.ArgumentParser:
     add.add_argument("--instance-name")
     add.add_argument("--service-name")
     add.add_argument("--database-name")
-    add.add_argument("--credential-name")
+    add.add_argument("--credential-name", help="Required: the login in users.json the task runs with.")
     add.add_argument("--from-day", type=int)
     add.add_argument("--to-day", type=int)
     add.add_argument("--from-hour", type=int)
@@ -1094,6 +1108,7 @@ ADD_SQL_USAGE = (
     "\n"
     'Register a SQL task + target and (by default) enable it:\n'
     '  {"db_type": "sqlserver", "server_id": "ACME-192-0-2-115",\n'
+    '   "credential_name": "<the login in users.json it runs with>",\n'
     '   "display_name": "index_fragmentation", "sql_file": "assets/tasks/frag.sql"}\n'
     "\n"
     "Every --flag documented by `add-sql --help` is a key here, without the leading dashes\n"

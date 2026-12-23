@@ -16,9 +16,9 @@ directory under `dbabrain/` with its own `cli.py`; every component has exactly o
 
 | ORD | Component | Package | What it is |
 | :---: | --- | --- | --- |
-| [01](./01_runtime_store.md) | Runtime store | `dbabrain/db` | The database the toolkit keeps its own data in: job runs, measurements, reports, the delivery queue, restore history, and the configuration mirror. Also holds the row shapes the store persists. |
+| [01](./01_runtime_store.md) | Runtime store | `dbabrain/db` | The database the toolkit keeps its own data in: job runs, measurements, reports, the delivery queue, the backup catalog, and the configuration mirror. Also holds the row shapes the store persists. |
 | [02](./02_logging_engine.md) | Logging engine | `dbabrain/logging_ops` | One logger per app: files under `logs/`, rows in `job_runs`, and the notify level that decides which chat hears about it. |
-| [03](./03_app_command_daemon.md) | App command daemon | `dbabrain/jobs` (run as `dbabrain daemon`) | The scheduler. Reads `app_commands.json` and runs every other app on its own interval, forwarding the secret passphrase to each child process. |
+| [03](./03_app_command_daemon.md) | App command daemon | `dbabrain/jobs` (run as `dbabrain daemon`) | The scheduler. Reads `app_commands.json` and runs every other app on its own interval; a child gets the passphrase from the scheduler, never from a command line. |
 | [04](./04_metrics_engine.md) | Metrics engine | `dbabrain/metrics` | Collects every metric from every enabled target and writes the results. Reports and SLA both read what it produces. |
 | [05](./05_sql_task_runner.md) | SQL task runner | `dbabrain/sql_tasks` | Runs the scheduled SQL scripts against their configured targets and delivers the output. |
 | [06](./06_reports_app.md) | Reports | `dbabrain/reports` | Turns collected measurements into the scheduled reports and the inventory pages. |
@@ -282,7 +282,7 @@ the port, the protocol or the parameter binding wrong.
 ## 7. How a run actually flows
 
 ```text
-scheduler (dbabrain/jobs) — reads data/app_commands.json
+scheduler (dbabrain/jobs) — reads data/app_commands.json; with two nodes only the one that holds the lease
   ├─ metrics.cli collect
   │     resolves targets from data/db_instances.json + users.json
   │     runs common.cli metric-batch per batch of a target's due metrics → writes metric_results
@@ -291,7 +291,7 @@ scheduler (dbabrain/jobs) — reads data/app_commands.json
   │     reads metric_results, applies reports_config   → writes runtime/reports, queues findings
   ├─ sla.cli validate
   │     reads metric_results, applies sla_policies     → writes sla_runs / sla_results
-  ├─ backup_restore.cli workflow                       → writes backup_restore_history
+  ├─ backup_restore.cli workflow                       → writes the backup catalog and restore_runs
   └─ telegram.cli run-workflow
         delivers ONE queued message, processes ONE incoming command, per pass
 ```

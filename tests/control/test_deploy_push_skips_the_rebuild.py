@@ -52,6 +52,22 @@ def master(tmp_path: Path, monkeypatch) -> Path:
     return tmp_path
 
 
+def test_a_build_with_no_compose_file_of_the_worker_is_refused_before_anything_is_built(tmp_path, monkeypatch) -> None:
+    """The public tree does not carry `docker-compose.runtime.yml`, and the build read it last: minutes of building, then
+    a bare FileNotFoundError (2.7.0.83)."""
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "encrypted_secret_text.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(deploy_ops, "DBABRAIN_ROOT", tmp_path)
+    monkeypatch.setattr(deploy_ops, "BUNDLE_DIR", tmp_path / "deploy" / "bundle")
+    monkeypatch.setattr(deploy_ops, "require_docker", lambda: None)
+    monkeypatch.setattr(deploy_ops, "run_local", lambda *_a, **_k: pytest.fail("nothing may be built"))
+
+    with pytest.raises(SystemExit, match="docker-compose.runtime.yml not found: the worker's own compose file"):
+        deploy_ops.build_image()
+
+    assert not (tmp_path / "deploy").exists()
+
+
 def test_a_dry_run_push_builds_nothing_and_connects_to_nothing(master, capsys) -> None:
     assert cli.main(["deploy", "--type", "assets/tasks", "--dry-run", "--user", "u"]) == 0
     printed = capsys.readouterr().out

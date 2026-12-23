@@ -10,7 +10,6 @@ the server and fleet pages keep the grade's colour with a *silenced* mark naming
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -29,16 +28,16 @@ class _Row(dict):
 
 
 @pytest.fixture
-def targets(monkeypatch):
-    configured: list[SimpleNamespace] = []
+def inventory(estate, monkeypatch):
+    """Writes ``db_instances.json`` for the reports' own loader to read (2.7.0.37): one record per ``(id, metrics)``."""
+    estate.also_redirect("dbabrain.reports.metrics_reports.DEFAULT_DATA_DIR")
     monkeypatch.setattr(mr, "_collect_only_metric_codes", lambda: set())
-    monkeypatch.setattr(mr, "load_config_metric_targets", lambda **_: configured)
-    return configured
 
+    def write(*targets):
+        estate.db_instances(*(estate.instance(server_id=target_id.split("/")[0], target_id=target_id,
+                                              metrics={"enabled": True, **metrics}) for target_id, metrics in targets))
 
-def _target(target_id, metrics=None):
-    return SimpleNamespace(target_id=target_id, reports_enabled=True, raw_config={"server_id": target_id},
-                           metrics_config=metrics or {})
+    return write
 
 
 def _stored(target_id="A/host/A", status="CRITICAL"):
@@ -54,8 +53,8 @@ def _series(status="CRITICAL"):
 
 
 # ------------------------------------------------------------------------------------------------ the alerts
-def test_an_alert_report_tells_a_row_at_its_target_s_level(targets):
-    targets.extend([_target("A/host/A", MAP), _target("B/host/B")])
+def test_an_alert_report_tells_a_row_at_its_target_s_level(inventory):
+    inventory(("A/host/A", MAP), ("B/host/B", {}))
 
     told = {row["target_id"]: row for row in mr._filter_rows_for_reports([_stored(), _stored("B/host/B")])}
 
@@ -64,17 +63,17 @@ def test_an_alert_report_tells_a_row_at_its_target_s_level(targets):
     assert told["B/host/B"]["status"] == "CRITICAL"
 
 
-def test_the_history_of_a_metric_shows_each_row_at_its_grade(targets):
-    targets.append(_target("A/host/A", MAP))
+def test_the_history_of_a_metric_shows_each_row_at_its_grade(inventory):
+    inventory(("A/host/A", MAP))
 
     [row] = mr._filter_rows_for_reports([_stored()], alert=False)
 
     assert row["status"] == "CRITICAL" and "severity remapped" not in row["message"]
 
 
-def test_a_row_stored_lowered_before_2_4_0_3_is_read_as_it_was_stored(targets):
+def test_a_row_stored_lowered_before_2_4_0_3_is_read_as_it_was_stored(inventory):
     # The operator: what is stored stays as it is - no history is rewritten, and an old LOGGING row is not raised.
-    targets.append(_target("A/host/A", MAP))
+    inventory(("A/host/A", MAP))
     old = _Row(_stored(status="LOGGING"), message="Policy: severity remapped CRITICAL->LOGGING by metric_overrides.")
 
     [row] = mr._filter_rows_for_reports([old])

@@ -26,7 +26,8 @@ written at or before its UNTIL TIME, and catalogs every other piece from the BAC
 **SQL Server.** Per database the restore takes: the full is the newest one, by its checkpoint LSN, that had ended by
 the moment; its differential the newest one whose ``DifferentialBaseLSN`` is that checkpoint; the logs walked from
 the last of them by LSN - each beginning where the one before ended, a log that holds nothing past the point left
-out - up to the first log that ended after the moment (its header's end; the moment is in it, or in one before).
+out - up to the first log that ended at or after the moment (its header's end; the moment is in it, or in one
+before; one ending AT the moment ends the line with no STOPAT, 2.7.0.11).
 Not the names: the layout ``<database>/FULL|DIFF|LOG/<name>_<stamp>Z`` is whatever wrote the file - drill 5 of ORD
 531 (2026-12-13) copied a log named after the differential whose LSNs ended where the differential ended, and the
 run counted it as restored. The paths copied are each file's recorded host path under the entry's backup folder.
@@ -51,6 +52,15 @@ backup left out is named in what the plan says, with ``catalog-chain-coordinates
 raises :class:`ChainNotPlaced`. The same for a log since 2.5.0.1 (the operator, 2026-12-18: *read by LSN only*): a
 WAL segment, an archivelog piece or a log backup with no range is never walked by its time - the logs stop where
 the numbers stop, and the plan names it.
+
+**The line** (2.7.0.11). Every answer carries each database's :class:`Line` - one for a PostgreSQL cluster or an
+Oracle database, one per SQL Server database: its files in the order they apply, whether the last carries the stop
+(STOPAT, the recovery target, UNTIL TIME - only the last, and on SQL Server only when it ends past the moment), the
+still logs, what travels beside it, what was left out and why, and :meth:`Line.after` - the files after any one of
+them, where a resumed run goes on. The copy takes these files; every planner applies this line and only confirms that
+the staged copies are these backups. Restore run 23953 (2026-12-19) is why: the copy chose by LSN here and the SQL
+Server planner chose again from the staged headers by time - eight databases opened five days short and the run said
+it passed (the operator, 2026-12-21: *the choice of the chain and of the next file is ONE procedure*).
 
 **The window** (1.605). The valid backups restore to one range of moments, said in every plan: from the end of the
 earliest placed full whose logs reach past it, to the latest moment a log of a chain certainly passes (a SQL Server
@@ -90,6 +100,85 @@ class ChainRefused(errors.RequestError):
 
 
 @dataclass(frozen=True)
+class LineFile:
+    """One file of a :class:`Line`, as the catalog states it: what a planner applies, and what the staged copy's own
+    header is held to (2.7.0.11)."""
+
+    #: Relative to the backup folder, as the copy names it (a PostgreSQL base: ``base/<folder>``).
+    path: str
+    #: Its own name (a base: its folder) - how a staged file and a resumed run's last file are matched to it.
+    name: str
+    #: The catalog's ``file_type``: FULL / DIFF / LOG, FULL_BASE / INCR_BASE / WAL, RMAN_L0 / RMAN_L1 / ARCHIVELOG,
+    #: CONTROLFILE / SPFILE.
+    kind: str
+    first: int | None = None
+    last: int | None = None
+    checkpoint: int | None = None
+    diff_base: int | None = None
+    #: Its end as the catalog records it, ``YYYY-MM-DD HH:MM:SS`` UTC - ``""`` when none is recorded.
+    ended: str = ""
+
+
+@dataclass(frozen=True)
+class Line:
+    """One database's restore, as the one choice reads it (2.7.0.11; the operator, 2026-12-21: *the choice of the
+    chain, and of the next file, is ONE procedure for PostgreSQL, Oracle and SQL Server*): its files in the order
+    they apply, which one carries the stop, and the file after any one of them.
+
+    Restore run 23953 (2026-12-19) is why it is one: the copy chose each SQL Server database's chain here by LSN and
+    the planner chose it again from the staged headers by time - eight databases opened five days short and the run
+    said it passed. A planner applies a line; it never chooses one."""
+
+    #: The database the backup names (SQL Server); ``""`` for a PostgreSQL cluster or an Oracle database.
+    database: str
+    #: In the order they apply: the full, the differential / incrementals, the logs walked by position.
+    files: tuple[LineFile, ...]
+    #: The moment asked, ``YYYY-MM-DD HH:MM:SS`` UTC - ``""`` to the newest.
+    moment: str = ""
+    #: The last file carries the stop at :attr:`moment` (STOPAT / recovery target / UNTIL TIME) - only the last, and
+    #: only when it ends past the moment. ``False``: restored to the line's end, which holds the moment's state.
+    stop: bool = False
+    #: SQL Server: the logs after the line's end that end AT it - never applied, each proves nothing was written
+    #: there until it was taken (``chain_coordinates.still``).
+    still: tuple[LineFile, ...] = ()
+    #: Copied with the line and applied by none of its steps: PostgreSQL's timeline history files, an RMAN run's
+    #: controlfile and spfile pieces.
+    beside: tuple[LineFile, ...] = ()
+    #: What the choice left out of the line and why, one sentence each (a differential naming another full, a backup
+    #: with no position in the catalog) - said by the planner as by the copy, never applied.
+    left_out: tuple[str, ...] = ()
+
+    @property
+    def carrier(self) -> LineFile | None:
+        """The file that carries the stop - the last, when :attr:`stop` - else ``None``."""
+        return self.files[-1] if self.stop and self.files else None
+
+    def after(self, name: str) -> tuple[LineFile, ...] | None:
+        """The files after ``name`` (a file name, any folder or ``.age`` left off, any case), in the order they apply:
+        where a run that stopped after it goes on. ``None`` when the line holds no such file - the chain has moved
+        on (a newer full or differential), and a run cannot be taken up from it."""
+        wanted = _plain(name)
+        at = next((index for index, item in enumerate(self.files) if _plain(item.name) == wanted), None)
+        return None if at is None else self.files[at + 1:]
+
+
+def _plain(name: Any) -> str:
+    plain = str(name or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+    return plain[: -len(_AGE)] if plain.endswith(_AGE) else plain
+
+
+def _stamp(moment: datetime | None) -> str:
+    return f"{moment:%Y-%m-%d %H:%M:%S}" if moment is not None else ""
+
+
+def _line_file(row: dict[str, Any], *, path: str, name: str = "") -> LineFile:
+    c = coords.of(row)
+    return LineFile(path=path, name=name or _base_name(row), kind=str(row.get("file_type") or "").upper(),
+                    first=c.first, last=c.last, checkpoint=c.checkpoint, diff_base=c.diff_base,
+                    ended=_stamp(_at(row.get("backup_ended_at"))))
+
+
+@dataclass(frozen=True)
 class Chosen:
     """What a restore copies, read by position."""
 
@@ -109,6 +198,13 @@ class Chosen:
     said: str
     #: The moments the valid backups restore to, ``<from> .. <to> UTC`` (1.605) - in every plan, asked or not.
     window: str = ""
+    #: Each database's :class:`Line` (one for a PostgreSQL cluster or an Oracle database): what every planner applies.
+    lines: tuple[Line, ...] = ()
+
+    def line_of(self, database: str = "") -> Line | None:
+        """The line of ``database`` (any case); with ``""``, the one line of a cluster or an Oracle database."""
+        wanted = str(database or "").lower()
+        return next((line for line in self.lines if line.database.lower() == wanted), None)
 
 
 # --------------------------------------------------------------------------- #
@@ -449,9 +545,16 @@ def choose_postgresql(rows: list[dict[str, Any]], runs: list[dict[str, Any]], *,
             + (f"; {len(timelines)} timeline history file(s)" if timelines else "")
             + ("; " + "; ".join(notes) if notes else "")
             + (f"; the valid backups restore to a moment {_span(window)}" if window else ""))
+    line = Line(database="", files=tuple(
+        LineFile(path=f"base/{b.folder}", name=b.folder, kind=b.kind, first=b.coords.first, last=b.coords.last,
+                 checkpoint=b.coords.checkpoint, diff_base=b.coords.diff_base, ended=_stamp(b.ended))
+        for b in members) + tuple(_line_file(row, path=f"wal/{_base_name(row)}") for row in walked),
+        # A moment is always met here (one not met was refused above): the recovery target stops in the last segment.
+        moment=_stamp(moment), stop=moment is not None,
+        beside=tuple(_line_file(row, path=f"wal/{_base_name(row)}") for row in timelines), left_out=tuple(notes))
     return Chosen(engine=engine, include=tuple(include), paths=tuple(paths), members=tuple(b.folder for b in members),
                   logs=len(walked), first_log=first, last_log=last_log, reached=reached, said=said,
-                  window=_span(window))
+                  window=_span(window), lines=(line,))
 
 
 # --------------------------------------------------------------------------- #
@@ -628,9 +731,14 @@ def choose_oracle(rows: list[dict[str, Any]], runs: list[dict[str, Any]], *, mom
             + f"; {len(autobackups)} controlfile/spfile piece(s) of backup run {control_run} - {len(names)} piece(s)"
             + ("; " + "; ".join(notes) if notes else "")
             + (f"; the valid backups restore to a moment {_span(window)}" if window else ""))
+    line = Line(database="", files=tuple(_line_file(row, path=_base_name(row)) for m in members for row in m.rows)
+                + tuple(_line_file(row, path=_base_name(row)) for item in walked for row in item),
+                # RMAN applies the pieces itself; UNTIL TIME is the stop, met (one not met was refused above).
+                moment=_stamp(moment), stop=moment is not None,
+                beside=tuple(_line_file(row, path=_base_name(row)) for row in autobackups), left_out=tuple(notes))
     return Chosen(engine=engine, include=tuple(names), paths=tuple(names),
                   members=tuple(str(run_id) for run_id in sorted(run_ids)), logs=len(walked), first_log=first_log,
-                  last_log=last_log, reached=reached, said=said, window=_span(window))
+                  last_log=last_log, reached=reached, said=said, window=_span(window), lines=(line,))
 
 
 # --------------------------------------------------------------------------- #
@@ -725,6 +833,7 @@ def choose_sqlserver(rows: list[dict[str, Any]], runs: list[dict[str, Any]], *, 
         return _window(points)
 
     ordered: list[dict[str, Any]] = []
+    db_lines: list[tuple[str, list[dict[str, Any]], bool, list[dict[str, Any]], list[str]]] = []
     lines: list[str] = []
     skipped: list[str] = []
     windows: list[str] = []
@@ -768,9 +877,12 @@ def choose_sqlserver(rows: list[dict[str, Any]], runs: list[dict[str, Any]], *, 
         applied = [full, *found.diffs]
         tip = coords.of(applied[-1])
         logs = [(row, coords.of(row), True) for row in files["LOG"]]
+        # A log that ends AT the moment reaches it too (2.7.0.11): the window says its end is a moment the backups
+        # restore to, and the line then ends with it - no STOPAT, the database as it stood at that log's end. It was
+        # refused as outside a window it was inside.
         walked, reached = _walk_logs(engine, tip, logs,
                                      cut_run=lambda row: moment is not None and (end := ended(row)) is not None
-                                     and end > moment,
+                                     and end >= moment,
                                      to_latest=moment is None, word="LSN", who=f"{who}: {name}")
         if moment is not None and not reached and files["LOG"]:
             raise _outside(f"{who}: {name}", moment, _span(window))
@@ -778,6 +890,13 @@ def choose_sqlserver(rows: list[dict[str, Any]], runs: list[dict[str, Any]], *, 
         ordered += applied + walked
         # Why no log (or no later log) is applied where the database wrote nothing (2.3): said, never silent.
         quiet = _still(tip, logs, walked)
+        # The stop rides on the last log only when that log ends past the moment (it was cut there). Reached through
+        # a still log, or with no log at all, the line's end is the moment's state: no STOPAT - one past the last
+        # log applied leaves SQL Server RESTORING (Msg 4326).
+        db_lines.append((name, applied + walked,
+                         bool(moment is not None and walked and (end := ended(walked[-1])) is not None and end > moment),
+                         quiet, [f"{_name(item)} left out: {why}" for item, why in found.passed]
+                         + ([_unplaced_note(unplaced, "backup(s)")] if unplaced else [])))
         last = (walked or applied)[-1]
         newest = max((end for row in quiet if (end := ended(row)) is not None), default=None)
         still_note = (f"; the {len(quiet)} log(s) after {_name(last)} end at its LSN "
@@ -790,6 +909,7 @@ def choose_sqlserver(rows: list[dict[str, Any]], runs: list[dict[str, Any]], *, 
                      + "".join(f"; {_name(item)} left out: {why}" for item, why in found.passed)
                      + (f"; {_unplaced_note(unplaced, 'backup(s)')}" if unplaced else ""))
     paths: list[str] = []
+    relative: dict[int, str] = {}
     for row in ordered:
         rel = _relative(row, root)
         if rel is None:
@@ -797,6 +917,13 @@ def choose_sqlserver(rows: list[dict[str, Any]], runs: list[dict[str, Any]], *, 
                                f"not under the entry's backup folder {root} - its copy cannot be found. Nothing was "
                                "copied.")
         paths.append(rel)
+        relative[id(row)] = rel
+    db_line_objects = tuple(
+        Line(database=name, files=tuple(_line_file(row, path=relative[id(row)]) for row in applied_rows),
+             moment=_stamp(moment), stop=stop,
+             still=tuple(_line_file(row, path=_relative(row, root) or _name(row)) for row in quiet_rows),
+             left_out=tuple(notes))
+        for name, applied_rows, stop, quiet_rows, notes in db_lines)
     if not paths:
         if moment is not None:
             raise _outside(who, moment, "; ".join(windows))
@@ -809,7 +936,7 @@ def choose_sqlserver(rows: list[dict[str, Any]], runs: list[dict[str, Any]], *, 
     return Chosen(engine=engine, include=tuple(paths), paths=tuple(paths), members=tuple(paths),
                   logs=sum(1 for row in ordered if str(row.get("file_type")).upper() == "LOG"),
                   first_log="", last_log="", reached=moment is not None and reached_all, said=said,
-                  window="; ".join(windows))
+                  window="; ".join(windows), lines=db_line_objects)
 
 
 def missing(chosen: Chosen, listed: Iterable[str]) -> list[str]:
@@ -855,6 +982,41 @@ def choose(engine: str, rows: list[dict[str, Any]], runs: list[dict[str, Any]], 
     return replace(chosen, said=f"{chosen.said}; {note}") if note else chosen
 
 
+@dataclass(frozen=True)
+class Damage:
+    """One damaged file and what its loss breaks: ``gap`` (``integrity.chain_gap``) the window no restore reaches, or
+    ``whole`` the sentence why its chain is whole without it. Neither for a full, a differential, or a log whose
+    repository copy is proven."""
+
+    row: dict[str, Any]
+    gap: dict[str, Any] | None
+    whole: str
+
+
+def damage(file_ids: Iterable[int], rows: list[dict[str, Any]], runs: list[dict[str, Any]]) -> list[Damage]:
+    """What the loss of each of ``file_ids`` breaks, from the same ``rows`` and ``runs`` a restore chooses its chain
+    from (``BackupCatalogStore.position_rows``).
+
+    The one procedure for it (2.7.0.57, the operator, 2026-12-22: *it has to come from the command or the procedure that
+    already gets the backup and restore chain*): the restore's plan says it, and the server and fleet pages show it.
+    The pages read the damaged files by a query of their own, which left the chain columns out: a log whose LSNs the
+    catalog holds was said to have none, and stood CRITICAL on both pages while it had broken nothing. A file that is
+    not among ``rows`` is refused - it is never judged from less than its catalog row."""
+    from dbabrain.lib import integrity
+
+    started = {run.get("backup_run_id"): run.get("started_at") for run in runs}
+    rows = [{**row, "run_started_at": started.get(row.get("backup_run_id"))} for row in rows]
+    of_id = {row["file_id"]: row for row in rows}
+    found = []
+    for file_id in file_ids:
+        if file_id not in of_id:
+            raise ChainRefused(f"backup file {file_id} is not among the catalog's rows of its server: "
+                               "what its loss breaks cannot be read.")
+        row = of_id[file_id]
+        found.append(Damage(row, integrity.chain_gap(row, rows), integrity.chain_whole_said(row, rows)))
+    return found
+
+
 def _damage_note(damaged: list[dict[str, Any]], rows: list[dict[str, Any]], runs: list[dict[str, Any]],
                  where: str) -> str:
     """What the damaged files mean to a restore read from ``where`` - empty when none is in its way. One proven on
@@ -863,17 +1025,14 @@ def _damage_note(damaged: list[dict[str, Any]], rows: list[dict[str, Any]], runs
 
     if not damaged:
         return ""
-    started = {run.get("backup_run_id"): run.get("started_at") for run in runs}
-    rows = [{**row, "run_started_at": started.get(row.get("backup_run_id"))} for row in rows]
     said: list[str] = []
-    for row in damaged:
+    for lost in damage([row["file_id"] for row in damaged], rows, runs):
+        row, gap, whole = lost.row, lost.gap, lost.whole
         copy = str(row.get("offload_state") or "").lower() == "verified"
         if where == REPOSITORY and copy:
             continue
         line = (f"{_name(row)} ({row.get('database_name') or '?'}, {row.get('file_type') or '?'}) is DAMAGED on its "
                 f"server, not used - {str(row.get('damaged_why') or 'its bytes could not be read')[:200]}")
-        row = {**row, "run_started_at": started.get(row.get("backup_run_id"))}
-        gap, whole = integrity.chain_gap(row, rows), integrity.chain_whole_said(row, rows)
         if gap is not None:
             line += f"; {integrity.chain_gap_said(gap)}"
         elif copy:

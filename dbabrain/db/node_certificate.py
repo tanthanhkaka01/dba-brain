@@ -196,6 +196,13 @@ def server_of(record: Held, *, public_keys: Mapping[str, str] | None = None) -> 
     return nr.server_of(record.server_record, node_token=record.node_token, public_keys=public_keys)
 
 
+def bound_keys(record: Held, *, public_keys: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The one signing key this node is bound to (``lib.node_registration.bound_keys``) - what its certificate,
+    dbabrain.dev's status and every pass are read with. A node with no server record that holds is bound to none:
+    :class:`lib.node_registration.RegistrationInvalid`, never every key of the release."""
+    return nr.bound_keys(record.server_record, node_token=record.node_token, public_keys=public_keys)
+
+
 def server_here(store: Any, *, key: str | None = None, public_keys: Mapping[str, str] | None = None) -> str:
     """dbabrain.dev's address for this node, read from the store and verified now (:func:`server_of`)."""
     return server_of(held(store, key=key), public_keys=public_keys)
@@ -249,7 +256,7 @@ def keep_status(read: Callable[[], Held], write: Callable[..., Held], *,
                                   f"{answer.get('error') or answer}) - nothing kept")
     signed = str(answer.get("signed") or "")
     try:
-        payload = nr.signed_status(signed, public_keys=public_keys)
+        payload = nr.signed_status(signed, public_keys=bound_keys(record, public_keys=public_keys))
     except nr.RegistrationInvalid as exc:
         raise RegistrationNotKept(f"dbabrain.dev's answer carries no status this node can keep ({exc}) - nothing "
                                   "kept") from None
@@ -340,6 +347,11 @@ def node_standing(data_dir: str | Path, *, key: str | None, now: datetime, store
         return nr.certificate_standing("", node_id="", token_sha256="", linked_account="", admin_why="", now=now,
                                        data_key_ids=())
     try:
+        public_keys = bound_keys(record, public_keys=public_keys)
+    except nr.RegistrationInvalid as exc:
+        # Bound to no address and no key: a certificate beside no server record is nobody's word on this node.
+        return nr.CertificateStanding("invalid", f"cannot be judged: {exc}")
+    try:
         # Who the certificate names as its admin - judged by certificate_standing only once its signature, node and
         # term hold, so an unsigned payload's admin decides nothing.
         admin = str(nr.signed_payload(record.certificate, public_keys=public_keys).get("admin_account") or "")
@@ -360,7 +372,8 @@ def contact_seconds_here(data_dir: str | Path, *, key: str | None,
     (``node_standing``)."""
     try:
         record = store_facts(data_dir, key=key)["held"]
-        return nr.contact_seconds_of(nr.signed_payload(record.certificate, public_keys=public_keys))
+        return nr.contact_seconds_of(nr.signed_payload(record.certificate,
+                                                       public_keys=bound_keys(record, public_keys=public_keys)))
     except Exception:  # noqa: BLE001 - the gate says why; the watch only does not ask
         return None
 

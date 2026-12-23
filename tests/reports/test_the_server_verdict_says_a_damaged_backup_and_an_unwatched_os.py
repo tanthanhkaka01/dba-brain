@@ -15,6 +15,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from dbabrain.lib import integrity, target_flags
+from dbabrain.lib.restore import position_chain
 from dbabrain.reports import backup_catalog_sections as S
 from dbabrain.reports import server_health as H
 
@@ -41,13 +42,18 @@ def _reach(seconds, backup_id="SALES_LOG_ENTRY"):
     return [{"backup_id": backup_id, "pitr_reach_seconds": seconds}]
 
 
+def _breaks(damaged, rows, retention, *, now):
+    """The files' loss as the restore's own procedure says it, then what the page keeps of it."""
+    return S.damaged_breaks(position_chain.damage([row["file_id"] for row in damaged], rows, []), retention, now=now)
+
+
 LOG = _file(2, "LOG", "2026-12-17T12:41:38Z", damaged=True)
 
 
 def test_a_damaged_log_whose_next_full_began_inside_the_reach_holds_the_server_critical():
     full = _file(3, "FULL", "2026-12-17T20:28:54Z")
 
-    [item] = S.damaged_breaks([LOG], [LOG, full], _reach(7 * DAY), now=NOW)
+    [item] = _breaks([LOG], [LOG, full], _reach(7 * DAY), now=NOW)
 
     assert item["file"] == "SALES_LOG_2" and item["why"] == WHY
     assert item["gap"].endswith("to 2026-12-17T20:28:54Z can be restored - SALES_FULL_3, the next full or "
@@ -57,17 +63,17 @@ def test_a_damaged_log_whose_next_full_began_inside_the_reach_holds_the_server_c
 def test_once_the_broken_window_has_left_the_reach_it_is_history():
     full = _file(3, "FULL", "2026-12-17T20:28:54Z")
 
-    assert S.damaged_breaks([LOG], [LOG, full], _reach(3600), now=NOW) == []
+    assert _breaks([LOG], [LOG, full], _reach(3600), now=NOW) == []
 
 
 def test_with_no_full_since_the_window_is_still_open_and_stays_critical():
-    assert len(S.damaged_breaks([LOG], [LOG], _reach(3600), now=NOW)) == 1
+    assert len(_breaks([LOG], [LOG], _reach(3600), now=NOW)) == 1
 
 
 def test_a_damaged_file_whose_repository_copy_is_verified_breaks_nothing():
     carried = _file(2, "LOG", "2026-12-17T12:41:38Z", damaged=True, repo=True)
 
-    assert S.damaged_breaks([carried], [carried], _reach(7 * DAY), now=NOW) == []
+    assert _breaks([carried], [carried], _reach(7 * DAY), now=NOW) == []
 
 
 def test_a_damaged_log_that_held_no_change_loses_nothing_and_holds_no_verdict():
@@ -75,13 +81,13 @@ def test_a_damaged_log_that_held_no_change_loses_nothing_and_holds_no_verdict():
     still says the file DAMAGED, and the disk it lies on is the OS collector's to say."""
     empty = {**LOG, "chain_last": LOG["chain_first"]}
 
-    assert S.damaged_breaks([empty], [empty], _reach(7 * DAY), now=NOW) == []
+    assert _breaks([empty], [empty], _reach(7 * DAY), now=NOW) == []
 
 
 def test_a_damaged_log_with_no_lsn_stays_critical_for_nothing_proves_its_chain_whole():
     blank = {**LOG, "chain_first": None, "chain_last": None}
 
-    [item] = S.damaged_breaks([blank], [blank], _reach(3600), now=NOW)
+    [item] = _breaks([blank], [blank], _reach(3600), now=NOW)
 
     assert "has no LSN in the catalog" in item["gap"]
 
@@ -89,21 +95,21 @@ def test_a_damaged_log_with_no_lsn_stays_critical_for_nothing_proves_its_chain_w
 def test_a_damaged_full_counts_while_it_is_inside_the_reach():
     full = _file(4, "FULL", "2026-12-17T01:00:00Z", damaged=True)
 
-    assert len(S.damaged_breaks([full], [full], _reach(7 * DAY), now=NOW)) == 1
-    assert S.damaged_breaks([full], [full], _reach(DAY), now=NOW) == []
+    assert len(_breaks([full], [full], _reach(7 * DAY), now=NOW)) == 1
+    assert _breaks([full], [full], _reach(DAY), now=NOW) == []
 
 
 def test_an_entry_that_states_no_reach_keeps_its_damaged_file_and_says_so():
     full = _file(3, "FULL", "2026-12-17T20:28:54Z")
 
-    [item] = S.damaged_breaks([LOG], [LOG, full], [], now=NOW)
+    [item] = _breaks([LOG], [LOG, full], [], now=NOW)
 
     assert item["reach"] is None
     assert H.damaged_said(item).endswith("; its entry states no point-in-time reach")
 
 
 def test_the_backup_tile_is_critical_over_a_damaged_file_whatever_the_policy_says():
-    [item] = S.damaged_breaks([LOG], [LOG], _reach(DAY), now=NOW)
+    [item] = _breaks([LOG], [LOG], _reach(DAY), now=NOW)
     policy = {"databases": [{"database": "SALES"}], "summary": {"status": "OK", "compliant": 3, "eligible": 3}}
 
     tile = H._backup_area_state(policy, damaged=[item])
@@ -123,7 +129,7 @@ FRESH = [_series("OS_CPU_USAGE", "cpu_usage", 12.0, unit="percent")]
 
 
 def test_a_damaged_backup_makes_the_verdict_critical_even_on_a_stale_page():
-    findings = H.build_findings(damaged=S.damaged_breaks([LOG], [LOG], _reach(DAY), now=NOW))
+    findings = H.build_findings(damaged=_breaks([LOG], [LOG], _reach(DAY), now=NOW))
 
     fresh = H.build_health(FRESH, [], now=NOW, findings=findings)
     stale = H.build_health([], [], now=NOW, findings=findings)

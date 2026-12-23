@@ -269,7 +269,7 @@ def build_ops_status(
     apps: list[dict[str, Any]] = []
     codes = [str(c.get("app_command_id") or c.get("app_code") or "").strip() for c in commands]
     with store.connect() as conn:
-        # ORD 535 P08 / P18 (the tanthanhkaka02 run): on a root whose scheduler never ran, this answered a raw
+        # ORD 535 P08 / P18 (a first-install run): on a root whose scheduler never ran, this answered a raw
         # `no such table: job_runs`, and once a hand collect had made the table, "8 overdue" - for apps nothing had
         # ever been asked to run. A scheduler that never started is a state, said as one; an app that has not run
         # while others have is still the one worth naming (overdue, as before).

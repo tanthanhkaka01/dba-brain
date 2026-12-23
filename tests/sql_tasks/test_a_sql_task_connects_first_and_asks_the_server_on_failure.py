@@ -237,14 +237,16 @@ def test_registering_a_target_on_an_instance_the_server_lacks_is_refused(tmp_pat
     data = _root(tmp_path)
 
     with pytest.raises(sql_task_admin.SqlTaskAdminError, match="it has: MSSQLSERVER"):
-        sql_task_admin.add_sql_target({"sql_id": 33, "server_id": "S", "instance_name": "APPINST"},
+        sql_task_admin.add_sql_target({"sql_id": 33, "server_id": "S", "instance_name": "APPINST",
+                                       "credential_name": "c"},
                                       data_dir=data)
 
 
 def test_the_instance_is_matched_ignoring_case(tmp_path):
     data = _root(tmp_path)
 
-    written = sql_task_admin.add_sql_target({"sql_id": 33, "server_id": "S", "instance_name": "mssqlserver"},
+    written = sql_task_admin.add_sql_target({"sql_id": 33, "server_id": "S", "instance_name": "mssqlserver",
+                                             "credential_name": "c"},
                                             data_dir=data)
 
     assert written

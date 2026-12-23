@@ -38,7 +38,31 @@ WRITE_FUNCTIONS = re.compile(
     # A statement handed over as text runs unread by this check (PostgreSQL), and MySQL's own that
     # wait, lock or read a server file - all found missing on the public demo, 2026-11-12 (1.344).
     r"query_to_xml\w*|cursor_to_xml\w*|ts_stat|sleep|benchmark|load_file|get_lock|release_lock|"
-    r"release_all_locks|master_pos_wait|source_pos_wait)\s*\(", re.IGNORECASE)
+    r"release_all_locks|master_pos_wait|source_pos_wait|"
+    # Built in, called from a SELECT, and not undone by a rollback (the review of 2026-12-22, 2.7.0.33).
+    r"pg_stat_reset\w*|pg_stat_statements_reset|pg_replication_slot_advance|pg_logical_slot_get\w*|pg_copy_\w+|"
+    r"pg_wal_replay_(?:pause|resume)|pg_file_\w+|pg_backup_\w+|pg_start_backup|pg_stop_backup|pg_try_advisory\w*|"
+    r"pg_log_\w+|pg_import_\w+|pg_notify|pg_restore_\w+|pg_clear_\w+|pg_set_\w+|pg_sync_\w+|pg_prewarm|"
+    r"gin_clean_pending_list|brin_(?:de)?summarize\w*|group_replication_\w+|asynchronous_connection_failover_\w+)"
+    r"\s*\(", re.IGNORECASE)
+#: Functions that read a table, or run a statement, this check never sees named (2.7.0.32, ORD 572): PostgreSQL's
+#: ``table_to_xml`` takes the table as a value - ``('mcp_' || 'requests')::regclass``, or its bare oid - and
+#: ``schema_to_xml`` / ``database_to_xml`` name none and answer every table; ``ts_rewrite`` and tablefunc's ``crosstab``,
+#: ``connectby`` and ``xpath_table`` run a query, or read a table, handed over as text. The tables read-store closes
+#: were refused by name and read whole this way. Asked of the store only (:func:`refuse_unseen_reads`): on a monitored
+#: server no table is closed, and ``table_to_xml('orders', ...)`` is one more read of what the login may read.
+UNSEEN_READS = re.compile(r"\b((?:table|schema|database)_to_xml\w*|ts_rewrite|crosstab\w*|connectby|xpath_table)\s*\(",
+                          re.IGNORECASE)
+#: Of those, the ones that **run a statement handed over as text** (2.7.0.63, ORD 572 M-04): refused on every server -
+#: what they run is read by none of the checks here, and a function in it that acts, acts.
+TEXT_RUNNERS = re.compile(r"\b(ts_rewrite|crosstab\w*|connectby|xpath_table)\s*\(", re.IGNORECASE)
+#: SQL Server functions that open a file of the server by the path they are given. A DBA reads its own audit, trace
+#: and event files with them; a path to another machine (``\\\\host\\share``) makes the instance's service account sign in
+#: there, and hands whoever runs that machine its password's answer. So the path is a plain literal, and a local one.
+SERVER_FILE_READERS = re.compile(r"\b(fn_get_audit_file|fn_xe_file_target_read_file|fn_trace_gettable|fn_trace_getinfo|"
+                                 r"dm_os_file_exists|dm_os_enumerate_filesystem)\s*\(", re.IGNORECASE)
+_A_LITERAL = re.compile(r"\s*N?'((?:[^']|'')*)'\s*[,)]", re.IGNORECASE)
+_LITERAL_OR_COMMENT = re.compile(r"'(?:[^']|'')*'|--[^\n]*|/\*.*?\*/", re.DOTALL)
 #: Oracle packages, and its URI types, whose functions act - a request over the network, a wait, a
 #: job, Java - or run a statement this check never reads, though called from a SELECT. Matched with
 #: their member (`utl_http.request(`): the `dbms_\w+(` above never matched a real call, which always
@@ -48,8 +72,15 @@ ACTING_PACKAGES = re.compile(
     r"\b(utl_http|utl_tcp|utl_smtp|utl_mail|utl_file|utl_inaddr|dbms_scheduler|dbms_job|dbms_java|dbms_pipe|"
     r"dbms_lock|dbms_alert|dbms_ldap|dbms_network_acl_admin|dbms_xmlquery|dbms_xmlgen|dbms_xmlsave|dbms_sql|"
     r"dbms_aq|dbms_aqadm|dbms_ddl|dbms_cloud|dbms_backup_restore|dbms_system|dbms_datapump|"
+    # What runs a query given as text, or reads a server's file (M-04).
+    r"dbms_sqlhash|dbms_xslprocessor|dbms_xmlstore|dbms_xmldom|dbms_advanced_rewrite|"
     r"dbms_export_extension|dbms_aw|dbms_xdb|dbms_fga|dbms_rls|dbms_output|dbms_flashback)\s*\.\s*\w+\s*\(|"
-    r"\b(httpuritype|xdburitype|dburitype)\s*\(", re.IGNORECASE)
+    r"\b(httpuritype|xdburitype|dburitype)\s*\(|"
+    # These also report (awr_report_text, report_sql_monitor), which is a read: only the members that change something.
+    r"\b(dbms_workload_repository|dbms_sqltune|dbms_spm|dbms_advisor|dbms_stats|dbms_shared_pool|dbms_service|"
+    r"dbms_resource_manager|dbms_redefinition)\s*\.\s*(?:create|modify|drop|execute|accept|alter|load|evolve|delete|"
+    r"set|purge|gather|import|export|cancel|interrupt|reset|resume|start|stop|add|remove|pack|unpack|migrate|"
+    r"configure|update|implement|flush|lock|unlock|restore|keep|unkeep|switch|submit)\w*\s*\(", re.IGNORECASE)
 #: A word, not part of a name: ``$`` and ``#`` are letters of an Oracle or MySQL name (``v$lock``, ``gv$lock``,
 #: ``sys.x$ksppi``) and ``@`` / ``#`` open a SQL Server variable or temporary table (``@lock``, ``#lock``) - with
 #: ``\b`` alone, Oracle's lock view read as the LOCK statement (2.1, 1.524: run-select refused ``SELECT * FROM v$lock``).
@@ -112,9 +143,14 @@ def read_only_sql(sql: str, *, blocked_tables: list[str] | tuple[str, ...] = ())
     function = WRITE_FUNCTIONS.search(called)
     if function:
         raise ReadOnlyRefusal(f"{function.group(1)}() is not allowed - it acts, it does not read.")
+    runner = TEXT_RUNNERS.search(called)
+    if runner:
+        raise ReadOnlyRefusal(f"{runner.group(1).lower()}() is not allowed - it runs a statement given as text, which this "
+                              "check cannot read; write that statement itself.")
+    refuse_files_elsewhere(text, text)
     package = ACTING_PACKAGES.search(called)
     if package:
-        raise ReadOnlyRefusal(f"{(package.group(1) or package.group(2)).lower()} is not allowed - it acts, or runs "
+        raise ReadOnlyRefusal(f"{next(name for name in package.groups() if name).lower()} is not allowed - it acts, or runs "
                               "a statement this check cannot read.")
     for table in blocked_tables:
         if re.search(rf"\b{re.escape(table)}\b", names, re.IGNORECASE):
@@ -122,47 +158,37 @@ def read_only_sql(sql: str, *, blocked_tables: list[str] | tuple[str, ...] = ())
     return text
 
 
-#: What may stand before the one SELECT of a SQL Server batch: a local variable declared or set, or NOCOUNT.
-_DECLARE_VARIABLES = re.compile(r"DECLARE\s+@\w+\s", re.IGNORECASE)
-_SET_VARIABLE = re.compile(r"SET\s+@\w+\s*=", re.IGNORECASE)
-_SET_NOCOUNT = re.compile(r"SET\s+NOCOUNT\s+(ON|OFF)", re.IGNORECASE)
-_NOT_A_SCALAR = re.compile(r"\b(TABLE|CURSOR)\b", re.IGNORECASE)
+def _file_calls(sql: str) -> list[str | None]:
+    """The first argument of each SQL Server file function in *sql* when it is one plain literal, else ``None``."""
+    # The comments out and the literals kept: the path is read here, and /**/ stands between any two words. A call named
+    # inside a string is no call, so it is looked for where every string is blanked - at the same places.
+    seen = _LITERAL_OR_COMMENT.sub(lambda found: found.group(0) if found.group(0).startswith("'") else " ", sql)
+    seen = seen.translate(str.maketrans('[]"', "   "))
+    blanked = _LITERALS.sub(lambda found: "'" + " " * (len(found.group(0)) - 2) + "'", seen)
+    literals = [_A_LITERAL.match(seen, call.end()) for call in SERVER_FILE_READERS.finditer(blanked)]
+    return [found.group(1) if found else None for found in literals]
 
 
-def read_only_batch(sql: str, *, blocked_tables: list[str] | tuple[str, ...] = ()) -> str:
-    """One read, with the local variables it uses declared or set before it (SQL Server): ``DECLARE @x type = ...;``,
-    ``SET @x = ...;`` and ``SET NOCOUNT ON;``, each ended by ``;``, then the one SELECT :func:`read_only_sql` passes.
-    Each statement before it is held to the same words, functions and packages as the SELECT, its keyword aside.
+def refuse_files_elsewhere(code: str, written: str) -> None:
+    """Refuse a SQL Server file function whose path is not a plain literal naming a file of the server itself.
 
-    Claude bench S08 (2026-12-02): a report file that declared its parameters - as every report written for SSMS
-    does - was refused as "one statement only", and the agent read it through run-sql-write without commit, ten
-    times, the tool marked as one that changes things."""
-    from dbabrain.lib.sql_text import split_postgresql_statements
+    ``code`` is the statement as its engine reads it, its strings emptied - what a call *is* is read there; ``written``
+    the statement as it came, for what the path says. A quote inside a bracketed name can hide a call from a reading of
+    the text alone, so the two must find the same calls."""
+    calls, paths = _file_calls(code), _file_calls(written)
+    if None in calls or None in paths or len(calls) != len(paths):
+        raise ReadOnlyRefusal("a function that reads a file of the server is given its path as one plain literal, so that "
+                              "what it opens can be read here.")
+    if any(path.strip().replace("/", "\\").startswith("\\\\") for path in paths):
+        raise ReadOnlyRefusal("a function that reads a file of the server is not given a path to another machine - the "
+                              "instance would sign in there with its service account.")
 
-    text = str(sql or "").strip().rstrip(";").strip()
-    statements = split_postgresql_statements(text) if ";" in _COMMENTS.sub(" ", _STRINGS.sub("''", text)) else [text]
-    if len(statements) <= 1:
-        return read_only_sql(text, blocked_tables=blocked_tables)
-    for statement in statements[:-1]:
-        bare = _COMMENTS.sub(" ", _STRINGS.sub("''", statement)).strip()
-        names = _COMMENTS.sub(" ", _LITERALS.sub("''", statement)).replace('"', "").replace("`", "")
-        if _SET_NOCOUNT.fullmatch(bare):
-            continue
-        head = _DECLARE_VARIABLES.match(bare) or _SET_VARIABLE.match(bare)
-        if not head:
-            raise ReadOnlyRefusal("one SELECT, with only DECLARE @variable ...; SET @variable = ...; or SET NOCOUNT ON; "
-                                  f"before it, each ended by ';' - this has: {bare[:60]}")
-        if _NOT_A_SCALAR.search(bare):
-            raise ReadOnlyRefusal("a TABLE or CURSOR variable is not declared here - a scalar variable only.")
-        word = _WRITE_WORDS.search(bare[head.end():])
-        if word:
-            raise ReadOnlyRefusal(f"{word.group(1).upper()} is not allowed - the tools only read.")
-        _refuse_locking(bare[head.end():])
-        acting = WRITE_FUNCTIONS.search(names) or ACTING_PACKAGES.search(names)
-        if acting:
-            raise ReadOnlyRefusal(f"{acting.group(0).rstrip('(').strip()}() is not allowed - it acts, it does not read.")
-        for table in blocked_tables:
-            if re.search(rf"\b{re.escape(table)}\b", names, re.IGNORECASE):
-                raise ReadOnlyRefusal(f"table {table} is not readable by the assistant.")
-    read_only_sql(statements[-1], blocked_tables=blocked_tables)
-    return text
+
+def refuse_unseen_reads(sql: str) -> None:
+    """Refuse a statement of the runtime store that reads a table without naming it (:data:`UNSEEN_READS`) - for every
+    reader: a blocked table is read by nobody, an admin included."""
+    called = _COMMENTS.sub(" ", _LITERALS.sub("''", str(sql or ""))).replace('"', "")
+    unseen = UNSEEN_READS.search(called)
+    if unseen:
+        raise ReadOnlyRefusal(f"{unseen.group(1).lower()}() is not allowed on the store - it reads tables this check "
+                              "cannot see named; select from the table itself.")

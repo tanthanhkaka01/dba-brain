@@ -91,7 +91,9 @@ def test_every_file_restored_from_the_repository_is_held_to_what_its_offload_pro
     assert rows["0001"]["source_server_id"] == "REPO", "the bytes came from the repository"
     assert rows["0001"]["checksum_after_backup"] == sha(b"wal one") and rows["0001"]["file_id"]
     marked = {r["file_name"]: r for r in catalog.server_backup_files("LAB-A")}
-    assert marked["0001"]["last_restore_run_id"] == out["restore_run_id"], "the backup file is marked as used"
+    # Tied to its backup row by file_id; its restore mark waits for a line of the chain to apply it (2.7.0.12).
+    assert marked["0001"]["used_count"] == 1 and marked["0001"]["last_restore_run_id"] is None, \
+        "copied, not yet applied: counted as a copy, not marked as a restore"
 
 
 def test_a_file_on_the_repository_no_offload_proved_is_refused_and_nothing_is_restored(monkeypatch, catalog):

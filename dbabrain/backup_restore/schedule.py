@@ -75,6 +75,9 @@ def is_due(
         now=now,
         retry_default=time_window.repeat_interval,
         default_repeat=DEFAULT_REPEAT_SECONDS,
+        # A run of this unit open on another node is that node's (2.7.0.20): no timeout of this
+        # entry makes it due here while a backup or a restore may still be writing over there.
+        this_node=node_identity.current(),
     ).due
 
 
@@ -285,8 +288,12 @@ def close_ended_restore_runs(
     bookkeeping, and the failure it records was the run's own.
 
     Called by each restore scan and offload pass - the daemon starts them minutes after it starts, so a
-    restart's leftovers close in the first pass after it. Never raises: one row that cannot be read or
-    closed stops nothing.
+    restart's leftovers close in the first pass after it - and by every ``restore-by-id`` started by hand
+    (2.7.0.4). Only the host a run ran on can read its pid, and a host with no daemon (the master PC, where
+    drills are run by hand) runs no scan: two restores it started on 2026-12-14 (19941, 19954) ended with
+    their processes and stayed open for a week, the worker rightly leaving another node's run. The next
+    restore that host runs by hand closes them. Never raises: one row that cannot be read or closed stops
+    nothing.
     """
     this_host = this_host or socket.gethostname()
     this_node = node_identity.current() if this_node is None else this_node
@@ -319,8 +326,11 @@ def close_ended_restore_runs(
             host_was_this_nodes=host in this_nodes_hosts)
         if not verdict.reap:
             continue
-        error_text = (f"Closed by the sweep of ended runs (1.506): {verdict.reason}. The run never wrote its "
-                      "own end; whatever it had copied stays as its files record.")
+        # Said as what it is (2.7.0.4): abandoned - its process ended and never wrote the run's end - and why the
+        # sweep may say so, from the claim the run recorded.
+        error_text = (f"Abandoned: its process ended without writing the run's end - {verdict.reason}. Closed by "
+                      "the sweep of ended runs (1.506, 2.7.0.4) from the run's claim; whatever it had copied stays "
+                      "as its files record.")
         try:
             done = catalog.close_ended_restore_run(int(row["restore_run_id"]), error_text=error_text)
         except Exception as exc:  # noqa: BLE001 - one row that cannot be closed stops nothing

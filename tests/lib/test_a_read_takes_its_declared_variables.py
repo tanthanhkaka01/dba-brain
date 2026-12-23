@@ -1,16 +1,13 @@
-"""A read that declares its variables first is still a read (the Claude bench, S08, 2026-12-02).
+"""run-select takes no declared variables, and a query plan answers its summary (the Claude bench, S08, 2026-12-02).
 
-Why it matters: a report written for SSMS opens with ``DECLARE @Country ...; DECLARE @Year ...;`` and then its
-SELECT. MCP's ``run-sql`` refused it as "one statement only", so the agent ran the report ten times through
-``run-sql-write`` - the tool marked as one that changes things - for nothing but reading. And each ``query-plan``
+Why it matters: a report written for SSMS opens with ``DECLARE @Country ...;`` and then its SELECT. From 2026-12-02
+such a batch passed; the operator closed it on 2026-12-22 (2.7.0.33): *no DECLARE, no WITH - ban it, it must run as a
+select*. The refusal has to say what to write instead, or an agent tries the same text again. And each ``query-plan``
 came back as ~35,000 characters of showplan XML beside a summary that already said what the plan showed.
 
 What holds now:
 
-* ``read_only_batch`` passes scalar ``DECLARE`` / ``SET @x =`` / ``SET NOCOUNT`` statements before one SELECT, and
-  holds each of them to the same words, functions and blocked tables as the SELECT;
-* anything else before the SELECT - a table variable, an EXEC, a second SELECT, a write - is still refused;
-* one statement alone is checked exactly as ``read_only_sql`` checks it;
+* a batch that declares or sets a variable before its SELECT is refused, the refusal saying to write the value itself;
 * MCP's ``query-plan`` answers the summary, and the plan document only when ``plan_xml`` asks for it;
 * MCP's ``run-sql`` reads a ``sql_file`` and checks its text, on a node that offers ``read-file`` - never a secret
   file, and nothing at all on a node that switches read-file off.
@@ -28,7 +25,7 @@ from conftest import run_locally_as_an_admin
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib import result_format
 from dbabrain.lib import shared_objects
-from dbabrain.lib.read_only_sql import ReadOnlyRefusal, read_only_batch, read_only_sql
+from dbabrain.lib.read_only_sql import ReadOnlyRefusal
 from dbabrain.mcp import server as S
 
 REPORT = """-- the Iceland report
@@ -40,46 +37,29 @@ SET @Year = 2025;
 SELECT c.CustomerId FROM dbo.Customers AS c WHERE c.Country = @Country;"""
 
 
-def test_a_report_that_declares_its_parameters_is_a_read():
-    assert read_only_batch(REPORT).endswith("WHERE c.Country = @Country")
-
-
-def test_one_statement_alone_is_checked_as_before():
-    assert read_only_batch("SELECT 1 AS n;") == read_only_sql("SELECT 1 AS n;")
-    with pytest.raises(ReadOnlyRefusal):
-        read_only_batch("DELETE FROM dbo.Orders")
+def test_a_report_that_declares_its_parameters_is_refused_saying_what_to_write():
+    with pytest.raises(ReadOnlyRefusal, match="starts with DECLARE.*the value itself"):
+        M.read_only_request({"server_id": "SRV", "sql_text": REPORT}, "sqlserver")
 
 
 @pytest.mark.parametrize("batch", [
     "DECLARE @t TABLE (id int); SELECT 1",
     "DECLARE @c CURSOR; SELECT 1",
     "DECLARE @x int = 1; EXEC('DROP TABLE dbo.Orders'); SELECT 1",
-    "DECLARE @x int = (SELECT COUNT(*) FROM dbo.Orders); DELETE FROM dbo.Orders",
     "SELECT 1; SELECT 2",
     "UPDATE dbo.Orders SET Status = 'X'; SELECT 1",
-    "DECLARE @x int; SET @x = 1; INSERT INTO dbo.Log VALUES (@x); SELECT 1",
     "SET XACT_ABORT ON; SELECT 1",
-    "DECLARE @x int = 1 EXEC sp_who; SELECT 1",
-    "DECLARE @s int = pg_sleep(600); SELECT 1",
+    "SET NOCOUNT ON; SELECT 1",
+    "SELECT 1 DECLARE @x int",
 ])
-def test_anything_but_scalar_variables_before_the_select_is_refused(batch):
+def test_nothing_stands_before_or_after_the_one_select(batch):
     with pytest.raises(ReadOnlyRefusal):
-        read_only_batch(batch)
-
-
-def test_a_blocked_table_is_refused_in_a_declaration_too():
-    with pytest.raises(ReadOnlyRefusal, match="web_users"):
-        read_only_batch("DECLARE @n int = (SELECT COUNT(*) FROM web_users); SELECT @n", blocked_tables=["web_users"])
+        M.read_only_request({"server_id": "SRV", "sql_text": batch}, "sqlserver")
 
 
 def test_a_semicolon_inside_a_string_or_a_comment_does_not_split_the_read():
-    assert read_only_batch("SELECT 'a;b' AS s /* x;y */") == "SELECT 'a;b' AS s /* x;y */"
-
-
-def test_mcp_run_sql_takes_the_declared_report():
-    # `commit` stated true is refused by name since ORD 526; false asks for nothing and is dropped.
-    checked = M.read_only_request({"server_id": "SRV", "sql_text": REPORT, "commit": False})
-    assert "commit" not in checked and checked["sql_text"].startswith("-- the Iceland report")
+    read = M.read_only_request({"server_id": "SRV", "sql_text": "SELECT 'a;b' AS s /* x;y */", "commit": False}, "sqlserver")
+    assert read == {"server_id": "SRV", "sql_text": "SELECT 'a;b' AS s /* x;y */"}
 
 
 def _plan_answer() -> dict:
@@ -125,6 +105,8 @@ def test_the_mcp_answers_query_plan_without_the_document_and_never_sends_plan_xm
 
     sent: list[dict] = []
     monkeypatch.setattr(request_fill, "fill_request", lambda command, request, **_k: dict(request))
+    # These servers are in no inventory: the engine is stated as the connection is.
+    monkeypatch.setattr("dbabrain.lib.mcp_calls.engine_of", lambda _request, **_k: "sqlserver")
     monkeypatch.setattr(S.common_cli, "spawn", lambda _c, request, **_k: (
         sent.append(request) or SimpleNamespace(stdout=json.dumps(_plan_answer()), stderr="", returncode=0), ""))
     monkeypatch.setattr(S, "_log", lambda node, **row: None)
@@ -149,10 +131,13 @@ def _ran(monkeypatch) -> list[dict]:
     from dbabrain.lib.data_sources import request_fill
 
     sent: list[dict] = []
+    # run-sql's whole answer: run-select's is held to its model before it is sent (2.7.0.25).
+    answer = {"success": True, "operation": "run-sql", "message": "0 row(s) from SRV", "error": None, "error_kind": None, "data": {"server_id": "SRV", "database_name": "", "columns": [], "rows": [], "row_count": 0, "affected_rows": 0, "truncated": False, "committed": False}, "metrics": {"row_count": 0, "affected_rows": 0, "result_sets": 1}}
     monkeypatch.setattr(request_fill, "fill_request", lambda command, request, **_k: dict(request))
+    # These servers are in no inventory: the engine is stated as the connection is.
+    monkeypatch.setattr("dbabrain.lib.mcp_calls.engine_of", lambda _request, **_k: "sqlserver")
     monkeypatch.setattr(S.common_cli, "spawn", lambda _c, request, **_k: (
-        sent.append(request) or SimpleNamespace(stdout=json.dumps({"success": True, "data": {"rows": []}}),
-                                                stderr="", returncode=0), ""))
+        sent.append(request) or SimpleNamespace(stdout=json.dumps(answer), stderr="", returncode=0), ""))
     monkeypatch.setattr(S, "_log", lambda node, **row: None)
     return sent
 
@@ -160,7 +145,7 @@ def _ran(monkeypatch) -> list[dict]:
 def test_run_sql_reads_a_report_file_and_checks_its_text(tmp_path, monkeypatch):
     sent = _ran(monkeypatch)
     report = tmp_path / "slow_query.sql"
-    report.write_text(REPORT, encoding="utf-8-sig")
+    report.write_text("-- the Iceland report\nSELECT c.CustomerId FROM dbo.Customers AS c;", encoding="utf-8-sig")
     answer = json.loads(S.call_tool(_node(tmp_path), "run-select", {"request": {"server_id": "SRV",
                                                                              "sql_file": str(report)}}))
     assert answer["success"] is True

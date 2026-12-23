@@ -91,7 +91,7 @@ def _app_command_under_the_old_name() -> dict:
         "app_command_id": "1", "app_ord": 1, "app_code": "APP-X", "app_name": "x",
         "display_name": "An app command for the test", "log_scope": "x", "working_dir": "tools/dbabrain",
         "command_text": "python -m dbabrain.db.cli store-info", "active": True, "node_role": "all",
-        "run_mode": "sync", "max_parallel": 1,
+        "run_mode": "sync", "max_parallel": 1, "on_standby": False, "beside_another_node": False,
         "time_window": {"from_year": None, "to_year": None, "from_month": None, "to_month": None,
                         "from_day": 1, "to_day": 31, "from_hour": 0, "to_hour": 23,
                         "from_minute": None, "to_minute": None, "repeat_interval": 60,

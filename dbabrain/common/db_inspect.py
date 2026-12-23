@@ -30,7 +30,9 @@ from typing import Any
 from dbabrain.common import db_catalog, sql_run
 from dbabrain.lib import errors
 from dbabrain.lib import sql_access as sql_access_rules
-from dbabrain.lib.sql_text import split_postgresql_statements
+from dbabrain.lib import sql_reading
+from dbabrain.lib.read_only_sql import ReadOnlyRefusal
+from dbabrain.lib.sql_text import split_postgresql_statements, sql_literal
 
 
 class DbInspectError(errors.RequestError):
@@ -247,7 +249,14 @@ def table_info(request: Any) -> dict[str, Any]:
             "object": f"{first.get('schema_name') or schema}.{first.get('table_name') or name}",
             "columns": columns, "indexes": indexes, "column_count": len(columns), "index_count": len(indexes),
             "row_count": (size[0] if size else {}).get("row_count"),
-            "reserved_mb": (size[0] if size else {}).get("reserved_mb")}
+            # A decimal as the driver hands it (SQL Server's decimal(18, 1), Oracle's NUMBER) is a number, not
+            # its text: output_table_info.reserved_mb is one (the live read-object table of 2026-12-21 said '13.5').
+            "reserved_mb": _number((size[0] if size else {}).get("reserved_mb"))}
+
+
+def _number(value: Any) -> float | None:
+    """``value`` as a number - None stays None."""
+    return None if value is None else float(value)
 
 
 # --------------------------------------------------------------------------- #
@@ -534,7 +543,7 @@ FROM performance_schema.events_statements_summary_by_digest ORDER BY sum_timer_w
 }
 
 
-#: Oracle 8.1.7 behind the legacy bridge (2026-12-09, each read on the estate's 8i target): no WAIT_CLASS, no
+#: Oracle 8.1.7 behind the legacy bridge (2026-12-09, each read on an 8.1.7 instance): no WAIT_CLASS, no
 #: BLOCKING_SESSION, no SQL_ID, no CPU_TIME or ELAPSED_TIME on V$SQL, no ANSI joins, no FETCH FIRST - the views above
 #: fail there. The wait is V$SESSION_WAIT's, a blocker is read off V$LOCK, a statement is named by its hash value and
 #: ranked by logical reads; idle waits are named, as 8i has no class for them.
@@ -696,14 +705,10 @@ def _mysql_deadlocks(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _search_literal(search: str, db_type: str) -> str:
-    """A search as the engine's string literal, or NULL. MySQL reads a backslash in a literal as an escape - one
-    left single would let the quote after it end the string - so it is doubled there too."""
+    """A search as the engine's string literal (``lib.sql_text.sql_literal``), or NULL."""
     if not search:
         return "NULL"
-    text = _literal(search)
-    if db_type == "mysql":
-        text = text.replace("\\", "\\\\")
-    return ("N'" if db_type == "sqlserver" else "'") + text + "'"
+    return ("N" if db_type == "sqlserver" else "") + sql_literal(search, db_type)
 
 
 def _postgresql_log_collected(parsed: dict[str, Any]) -> None:
@@ -761,7 +766,7 @@ def _limit(request: dict[str, Any]) -> int:
 # --------------------------------------------------------------------------- #
 # query-plan
 # --------------------------------------------------------------------------- #
-_GO_LINE = re.compile(r"(?im)^\s*GO\s*$")
+_EXPLAINED = re.compile(r"[(\s]*(?:SELECT|WITH|VALUES|INSERT|UPDATE|DELETE|MERGE|REPLACE)\b", re.IGNORECASE)
 
 
 def _statement(request: dict[str, Any], db_type: str) -> str:
@@ -771,13 +776,29 @@ def _statement(request: dict[str, Any], db_type: str) -> str:
     if db_type == "sqlserver":
         # The plan is asked with SHOWPLAN_XML on, in a batch of its own. A GO line in the statement would
         # make a batch that could switch it off and run what follows.
-        if _GO_LINE.search(text) or re.search(r"(?i)\b(SHOWPLAN\w*|NOEXEC|PARSEONLY|FMTONLY)\b", text):
-            raise DbInspectError("the statement is compiled with SHOWPLAN on: a GO line or a SHOWPLAN, NOEXEC, "
+        # Its lines are cut where run-sql cuts them (lib.sql_reading) - at a line separator too, which the search for a GO
+        # line here did not see (the review of 2026-12-22, R-11).
+        try:
+            text = sql_reading.statement(text, db_type).text
+        except ReadOnlyRefusal as exc:
+            raise DbInspectError(f"the statement is compiled with SHOWPLAN on, in a batch of its own: {exc}") from None
+        if re.search(r"(?i)\b(SHOWPLAN\w*|NOEXEC|PARSEONLY|FMTONLY)\b", text):
+            raise DbInspectError("the statement is compiled with SHOWPLAN on: a SHOWPLAN, NOEXEC, "
                                  "PARSEONLY or FMTONLY setting in it is refused.")
     elif db_type in ("postgresql", "mysql", "oracle"):
-        # Oracle: a GO line is a batch of its own to sql_run, so it would run whatever follows it.
-        if (db_type == "oracle" and _GO_LINE.search(text)) or len(split_postgresql_statements(text)) != 1:
+        # A GO line is a batch of its own to sql_run on every engine, so it would run whatever follows it (until
+        # 2.7.0.33 only Oracle's was refused: EXPLAIN SELECT 1 / GO / DROP TABLE t / GO / COMMIT ran the DROP).
+        # Read by the engine's own quotes (lib.sql_reading): split by PostgreSQL's alone, a DROP stood in what was
+        # taken for a string (the review of 2026-12-22).
+        try:
+            read = sql_reading.statement(text, db_type)
+        except ReadOnlyRefusal as exc:
+            raise DbInspectError(f"one statement only: EXPLAIN compiles one, and a second would run - {exc}") from None
+        if any(";" in code for code in read.codes):
             raise DbInspectError("one statement only: EXPLAIN compiles one, and a second would run.")
+        if not all(_EXPLAINED.match(code) for code in read.codes):
+            raise DbInspectError("a plan is of one SELECT, WITH, VALUES, INSERT, UPDATE, DELETE, MERGE or REPLACE.")
+        return read.text
     return text
 
 

@@ -286,3 +286,20 @@ def test_a_toggle_keeps_the_files_mode_and_owner(tmp_path):
     after = path.stat()
     assert stat.S_IMODE(after.st_mode) == stat.S_IMODE(before.st_mode)
     assert (after.st_uid, after.st_gid) == (before.st_uid, before.st_gid)
+
+
+def test_switching_a_metric_on_under_a_star_says_the_server_is_still_kept_out_of_the_alerts(tmp_path):
+    """`["*"]` keeps every metric of the server out of the alerts (2026-12-21, ORD 552). Switching one metric on does not
+    take the server off it - that is the operator's choice for the whole server - so the answer says so and the list
+    stays as it was."""
+    data = _seed(tmp_path)
+    payload = json.loads((data / "db_instances.json").read_text(encoding="utf-8"))
+    payload["db_instances"][0]["report_policy"] = {"disabled_metric_codes": ["*"]}
+    (data / "db_instances.json").write_text(json.dumps(payload), encoding="utf-8")
+    set_metric_toggle(server_id="ACME-10-0-0-1", scope="OS_DISK_USAGE", enabled=False, data_dir=data)
+
+    result = set_metric_toggle(server_id="ACME-10-0-0-1", scope="OS_DISK_USAGE", enabled=True, data_dir=data)
+
+    assert result["changed"]
+    assert any('["*"]' in warning and "OS_DISK_USAGE" in warning for warning in result["warnings"])
+    assert _instance(data, "ACME-10-0-0-1")["report_policy"]["disabled_metric_codes"] == ["*"]

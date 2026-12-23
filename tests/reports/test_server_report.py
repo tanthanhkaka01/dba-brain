@@ -19,6 +19,7 @@ from dbabrain.reports.page_texts import page_rules
 from dbabrain.reports.server_report import (
     PAGE_NAME,
     build_server_pages,
+    load_fleet_series,
     load_server_series,
     page_href,
     series_file_name,
@@ -80,7 +81,7 @@ def sqlite_path(tmp_path):
 
 
 def test_only_items_present_in_the_latest_collection_are_charted(sqlite_path):
-    series, omitted = load_server_series(sqlite_path, server_id=SERVER, days=7)
+    series, omitted = load_server_series(load_fleet_series(sqlite_path, days=7).get(SERVER, []), days=7)
     charted = {(s["code"], s["item"]) for s in series}
 
     assert ("OS_DISK_USAGE", "C:") in charted
@@ -96,7 +97,7 @@ def test_only_items_present_in_the_latest_collection_are_charted(sqlite_path):
 
 
 def test_numeric_series_carry_stats_and_non_numeric_ones_do_not(sqlite_path):
-    series = {s["item"]: s for s in load_server_series(sqlite_path, server_id=SERVER, days=7)[0]}
+    series = {s["item"]: s for s in load_server_series(load_fleet_series(sqlite_path, days=7).get(SERVER, []), days=7)[0]}
 
     disk = series["C:"]
     assert disk["numeric"] is True
@@ -129,7 +130,7 @@ def test_disk_free_space_max_and_chart_capacity_use_actual_volume_size(tmp_path)
             """
         )
 
-    disk = load_server_series(path, server_id=SERVER, days=7)[0][0]
+    disk = load_server_series(load_fleet_series(path, days=7).get(SERVER, []), days=7)[0][0]
 
     assert disk["min"] == 0.0
     assert disk["avg"] == pytest.approx(71.53, abs=0.01)
@@ -152,7 +153,7 @@ def test_disk_free_space_without_known_capacity_uses_honest_auto_scale(tmp_path)
             "UPDATE metric_results SET message = 'drive=D:, source=xp_fixeddrives, total_gb=unknown'"
         )
 
-    disk = load_server_series(path, server_id=SERVER, days=7)[0][0]
+    disk = load_server_series(load_fleet_series(path, days=7).get(SERVER, []), days=7)[0][0]
 
     assert disk["capacity"] is None
     assert disk["observedMax"] == 30.0
@@ -170,7 +171,7 @@ def test_every_percentage_spelling_uses_the_real_zero_to_100_domain(tmp_path):
                          stamp(minutes_ago)))
     seed(path, rows)
 
-    series = load_server_series(path, server_id=SERVER, days=7)[0]
+    series = load_server_series(load_fleet_series(path, days=7).get(SERVER, []), days=7)[0]
 
     assert len(series) == 3
     for entry in series:
@@ -198,7 +199,7 @@ def test_memory_mb_uses_host_capacity_and_unbounded_metrics_get_headroom(tmp_pat
         )
 
     series = {entry["code"]: entry
-              for entry in load_server_series(path, server_id=SERVER, days=7)[0]}
+              for entry in load_server_series(load_fleet_series(path, days=7).get(SERVER, []), days=7)[0]}
 
     memory = series["OS_MEMORY_USAGE"]
     assert (memory["min"], memory["max"], memory["capacity"]) == (0.0, 65536.0, 65536.0)
@@ -238,7 +239,7 @@ def test_database_size_history_is_derived_from_existing_worker_metric_messages(t
     seed_with_messages(path, rows)
 
     series = {(entry["code"], entry["item"]): entry
-              for entry in load_server_series(path, server_id=SERVER, days=7)[0]}
+              for entry in load_server_series(load_fleet_series(path, days=7).get(SERVER, []), days=7)[0]}
 
     data = series[("DATABASE_DATA_SIZE", "AppDB")]
     assert [point[1] for point in data["points"]] == [1.5, 1.75, 2.0]
@@ -273,7 +274,7 @@ def test_database_size_charts_are_not_cut_off_at_the_generic_24_item_limit(tmp_p
             ))
     seed_with_messages(path, rows)
 
-    series, omitted = load_server_series(path, server_id=SERVER, days=7)
+    series, omitted = load_server_series(load_fleet_series(path, days=7).get(SERVER, []), days=7)
 
     assert len([s for s in series if s["code"] == "DATABASE_DATA_SIZE"]) == 30
     assert len([s for s in series if s["code"] == "DATABASE_LOG_SIZE"]) == 30
@@ -292,7 +293,7 @@ def test_a_dense_series_is_bucket_averaged_not_truncated(tmp_path):
                      stamp(minutes_ago)))
     seed(path, rows)
 
-    series = load_server_series(path, server_id=SERVER, days=7)[0][0]
+    series = load_server_series(load_fleet_series(path, days=7).get(SERVER, []), days=7)[0][0]
     assert len(series["points"]) <= page_rules()["charts"]["max_points"]
     assert series["max"] == 100.0                      # real percentage domain
     assert series["observedMax"] == 99.0               # stats use full data, not the sample
@@ -480,12 +481,13 @@ def test_no_data_at_all_is_UNKNOWN():
     assert payload["health"]["lastCollected"] is None
 
 
-def test_the_two_metrics_the_collector_never_alerts_on_are_judged_by_the_report():
-    """PERFORMANCE_IO_LATENCY and PAGE_LIFE_EXPECTANCY return 'OK' on every branch of their SQL:
-    they are logging-only. Trusting that status would show a green Disk-latency tile next to
-    300 ms reads."""
+def test_the_metric_no_collector_judges_is_judged_by_the_report_and_disk_latency_by_its_own_metrics():
+    """PAGE_LIFE_EXPECTANCY returns 'OK' on every branch of its SQL: it is logging-only, and trusting that status
+    would show a green tile over a buffer pool that is emptied every minute. PERFORMANCE_IO_LATENCY's counters were
+    the other until 2.7.0.39: the interval metrics grade them, and a second rule here called one burst CRITICAL."""
+    assert series_severity(_series("PAGE_LIFE_EXPECTANCY", "page_life_expectancy", 120.0, "OK", unit="seconds")) == "CRITICAL"
     slow_disk = _series("PERFORMANCE_IO_LATENCY", r"E:\data.mdf", 120.0, "OK", unit="ms")
-    assert series_severity(slow_disk) == "CRITICAL"
+    assert series_severity(slow_disk) == "OK"
 
     # The Disk latency tile no longer reads it (2.2, ORD 559): each engine's interval metrics, graded by their
     # collectors - test_the_disk_latency_tile_reads_each_engines_interval_metrics.py.
@@ -596,7 +598,7 @@ def test_the_item_cap_keeps_the_worst_items_not_the_alphabetical_first(tmp_path)
             rows.append((SERVER, "OS_DISK_USAGE", f"aa_ok_{n:02d}", "10", "percent", "OK", at))
     seed(path, rows)
 
-    series, _ = load_server_series(path, server_id=SERVER, days=7)
+    series, _ = load_server_series(load_fleet_series(path, days=7).get(SERVER, []), days=7)
     charted = [s["item"] for s in series if s["code"] == "OS_DISK_USAGE"]
     assert "zz_worst" in charted            # kept despite sorting last by name
     assert len(charted) == 24               # and the cap still holds
@@ -663,7 +665,7 @@ def test_incidents_keep_room_for_the_ones_that_cleared(tmp_path):
     rows.append((SERVER, "OS_DISK_USAGE", "T:", "42", "percent", "OK", stamp(60)))
     seed(path, rows)
 
-    series, _ = load_server_series(path, server_id=SERVER, days=7)
+    series, _ = load_server_series(load_fleet_series(path, days=7).get(SERVER, []), days=7)
     timeline = build_payload(series, [], now=NOW)["timeline"]
 
     cleared = [e for e in timeline if e["end"] is not None]

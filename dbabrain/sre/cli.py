@@ -378,6 +378,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="SSH password value (visible in the process list; prefer -ref or -env).")
     cdd.add_argument("--remote-password-ref", dest="remote_password_ref", default=None,
                      help="Secret-store ref holding the SSH password (decrypted with --key/--key-base64).")
+    cdd.add_argument("--stored-login-of-its-host", dest="stored_login_of_its_host", action="store_true",
+                     help="A stored password (--remote-password-ref) is sent only to the host the inventory gives it "
+                          "to. How the Telegram command runs this: whoever may run it names the host and the ref.")
     cdd.add_argument("--remote-password-env", dest="remote_password_env", default=None,
                      help="Name of an env var holding the SSH password (how the Telegram command "
                           "passes it, so nothing sensitive reaches argv).")
@@ -736,10 +739,13 @@ def _remote_login(args: argparse.Namespace, *, data_dir: str) -> dict:
     from --remote-password / -ref / -env. Exactly one path is required.
     """
     from dbabrain.lib.data_sources import resolve_ssh_key
-    from dbabrain.sre.remote import resolve_remote_ssh_password
+    from dbabrain.sre.remote import require_ref_of_host, resolve_remote_ssh_password
 
     if not args.remote_user:
         raise DockerDbRequestError("--remote-host needs --remote-user.")
+    if getattr(args, "stored_login_of_its_host", False):
+        require_ref_of_host(args.remote_host, args.remote_password_ref, data_dir=data_dir,
+                            by_key=bool(getattr(args, "remote_key", None)))
     key_file = password = ""
     if getattr(args, "remote_key", None):
         key_file = str(resolve_ssh_key(args.remote_key, data_dir))  # bare name -> data/ssh_keys/

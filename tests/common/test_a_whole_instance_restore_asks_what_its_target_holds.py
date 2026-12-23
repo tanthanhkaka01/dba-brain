@@ -269,7 +269,9 @@ def test_the_question_is_asked_of_the_instance_the_restore_names(oracle):
 # The entry's word reaches both steps - and a lockdown takes it away
 # --------------------------------------------------------------------------- #
 def _pg_plan(monkeypatch, overwrite):
-    monkeypatch.setattr(restore_by_id, "_position_members", lambda job, **kw: ["a_FULL"])
+    from conftest import chain_read_by_position
+
+    chain_read_by_position(monkeypatch, ["base/a_FULL"], engine="postgresql")
     monkeypatch.setattr(restore_by_id, "_list_backup_files", lambda request: {
         "files": [{"path": "/in/base/a_FULL"}] if "full" in request["kinds"] else [],
         "newest_finished_at": "2026-09-24T10:00:00Z"})

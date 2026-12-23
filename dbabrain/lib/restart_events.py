@@ -15,8 +15,8 @@ an event once is the report side's job); this module turns those rows into:
 * :func:`telegram_text` - one message per server, its own header, each restart on its line, the restarts
   of the window already told, and the reads that failed while it was down (card item 4: the
   "Connection failed" rows are named as part of the restart, not left as unexplained noise);
-* :func:`page_lines` - the lines of the red block every report page leads with
-  (``reports_config.json`` ``restart_notice_hours``).
+* :func:`page_line` - a server's line in the block the inventory leads with (``reports_config.json``
+  ``restart_notice_hours``), which is red unless :func:`clean_and_asked` holds outside production.
 
 Pure: rows in, text out. Times are shown in the display zone (``lib.timezone``).
 """
@@ -248,17 +248,35 @@ def telegram_text(
     return "\n".join(lines)
 
 
-def page_lines(rows: Iterable[Any], *, zone: Any = None) -> list[str]:
-    """One line per server for the page block: the server, how many restarts, each one in short."""
-    out = []
-    for server, events in group_by_server(rows).items():
-        ip = next((str(_get(r, "ip") or "") for r in events if _get(r, "ip")), "")
-        hosts = [r for r in events if str(_get(r, "metric_code") or "").upper() == "HOST_RESTART"]
-        count = len({str(_get(r, "metric_item")) for r in (hosts or events)})
-        noun = "host restarted" if hosts else "instance restarted"
-        parts = "; ".join(describe(r, zone) for r in events)
-        out.append(f"{server}{(' ' + ip) if ip else ''} - {noun} {count}x: {parts}")
-    return out
+def page_line(server: str, events: list[Any], *, zone: Any = None) -> tuple[str, tuple[str, ...]]:
+    """One server in the page block: its line - how many restarts, and the newest of them - and the earlier ones, newest
+    first, which the page folds under it. Six restarts of one host on one line filled a screen by themselves (2.7.0.53)."""
+    ip = next((str(_get(r, "ip") or "") for r in events if _get(r, "ip")), "")
+    hosts = [r for r in events if _is_host(r)]
+    count = len({str(_get(r, "metric_item")) for r in (hosts or events)})
+    noun = "host restarted" if hosts else "instance restarted"
+    newest, *earlier = [describe(r, zone) for r in reversed(events)]
+    return f"{server}{(' ' + ip) if ip else ''} - {noun} {count}x{', last' if earlier else ''}: {newest}", tuple(earlier)
+
+
+def _is_host(row: Any) -> bool:
+    return str(_get(row, "metric_code") or "").upper() == "HOST_RESTART"
+
+
+def clean_and_asked(events: Iterable[Any]) -> bool:
+    """Did every one of a server's restarts go down cleanly, because somebody or something asked for it?
+
+    A host says who asked (``by``; *not recorded* is nobody); an engine only how it went down, which is the host's restart
+    where it came up with it. An event that does not say is not one of these."""
+    events = list(events)
+
+    def host(facts: dict[str, str]) -> bool:
+        return facts.get("shutdown") == "clean" and bool(facts.get("by")) and not facts["by"].startswith("not ")
+
+    hosts = [host(pairs(_get(row, "message"))) for row in events if _is_host(row)]
+    instances = [pairs(_get(row, "message")) for row in events if not _is_host(row)]
+    return bool(events) and all(hosts) and all(
+        facts.get("shutdown") == "clean" or (bool(hosts) and facts.get("with_host_start") == "yes") for facts in instances)
 
 
 def in_window(rows: Iterable[Any], *, hours: float, now: datetime | None = None) -> list[Any]:

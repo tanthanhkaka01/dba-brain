@@ -18,7 +18,7 @@ from datetime import date, datetime, timezone
 
 import pytest
 
-from dbabrain.lib import integrity
+from dbabrain.lib import chain_coordinates, integrity
 from dbabrain.reports import backup_catalog_sections as S
 from dbabrain.reports import restore_calendar
 
@@ -41,7 +41,7 @@ def _row(file_id: int, kind: str, at: str, *, engine: str = "sqlserver", repo: b
     with its coordinates (:data:`CHAIN`). A PostgreSQL WAL file is named as a segment - nothing else has a place in
     the log."""
     name = f"0000000100000000000000{file_id:02X}" if kind == "WAL" else f"SALES_{kind}_{file_id}"
-    return {"file_id": file_id, "server_id": "S1", "database_name": "SALES", "engine": engine, "file_type": kind,
+    return {**dict.fromkeys(chain_coordinates.COLUMNS), "file_id": file_id, "server_id": "S1", "database_name": "SALES", "engine": engine, "file_type": kind,
             "file_name": name, "ended_at": at, "verdict": verdict,
             "state": integrity.DAMAGED_STATE if damaged else "present", "on_disk": 1,
             "damaged_at": AT if damaged else None, "damaged_why": WHY if damaged else None,
@@ -116,7 +116,7 @@ NOW = datetime(2026, 12, 19, 3, 0, tzinfo=timezone.utc)
 
 def _cal(kind: str, at: str, **extra) -> dict:
     """A calendar row: verified on the repository unless ``extra`` says otherwise."""
-    return {"file_type": kind, "ended_at": at, "verdict": "ok", "offload_state": "verified", "state": "present",
+    return {**dict.fromkeys(chain_coordinates.COLUMNS), "file_type": kind, "ended_at": at, "verdict": "ok", "offload_state": "verified", "state": "present",
             "on_disk": 1, **extra}
 
 

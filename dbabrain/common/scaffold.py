@@ -44,6 +44,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from dbabrain.lib import scheduler_lease as scheduler_lease_rule
 from dbabrain.lib.json_io import atomic_write_text
 from dbabrain.lib.packaging import install_hint
 
@@ -62,9 +63,13 @@ SQLITE_STORE = {
         "which validates the block and keeps this sqlite one, so the way back is not a retype.",
         "'job_runs_archive_after_seconds' is how old a job_runs row is before the daemon moves it into",
         "job_runs_history (every row kept); 1296000 is 15 days. Leave it out and nothing is moved.",
+        "'scheduler_lease' is how the daemon knows it is the one that schedules: it takes a lease in this",
+        "store and renews it. On one machine that is all there is to it. A second machine on the same",
+        "store stands by and takes over when the first stops. Leave it out and the daemon starts nothing.",
     ],
     "backend": "sqlite",
     "job_runs_archive_after_seconds": 1296000,
+    "scheduler_lease": dict(scheduler_lease_rule.SHIPPED_SETTINGS),
     "sqlite": {
         "path": "runtime/dbabrain.sqlite",
         "connection_string": "sqlite:///runtime/dbabrain.sqlite",
@@ -122,7 +127,10 @@ STARTER_METRICS = {
         "with nothing else installed. Your own copy at assets/metrics/<same path> wins per file.",
         "This is a starter set. The full catalogue is much larger and arrives with the docs.",
     ],
-    "collection": {"max_parallel_servers": 1},
+    # One batch at a time, so one kept process, ended after 200 batches and waited for 5 seconds on its way
+    # out - the shipped catalog's two values (2.7.0.34: all three stated, a pass has no default for any).
+    "collection": {"max_parallel_servers": 1, "batch_workers": 1, "batch_worker_max_batches": 200,
+                   "batch_worker_leave_seconds": 5},
     "metrics": [
         {
             "metric_id": 1,
@@ -705,24 +713,29 @@ def next_steps(root: Path) -> str:
         "  2. A dbabrain key - free, an email sign-in on dbabrain.dev - which links this node, then the",
         "     node's registration certificate (2.3): reports, backup / restore, the SRE commands, the MCP",
         "     tools that change something and the AI assistant run on the certificate, not the key, and it",
-        "     lives 14 days at most - register again before it ends (metrics, alerts, SLA checks and SQL",
-        "     tasks run without either):",
+        "     lives 14 days at most - register again before it ends (metrics, SLA checks, SQL tasks and",
+        "     the web console run without either; the metric alerts are reports and wait for the certificate):",
         "       dbabrain key-request '{\"server\": \"https://mcp.dbabrain.dev\"}'",
         "                                                         (dbabrain.dev's address - stated, no default;",
         "                                                          open the link it prints, sign in, approve)",
         "       dbabrain key-status                               (the key's term)",
-        "       dbabrain mcp connect                              (link the node with the key)",
+        "       Telegram on, with a chat for the \"critical\" level: AGENTS.md section 12 (registering is said",
+        "       there, and is refused without one)",
+        "       dbabrain mcp connect                              (links the node with the key, then ends)",
         "       dbabrain mcp register @admin.json                 (the node and its admin: the certificate)",
+        "       dbabrain mcp connect                              (keep it running, for an AI app you sign in to)",
         "",
-        "  3. The AI assistant, which walks you through every step below on this install, through",
-        "     dbabrain.dev (no Anthropic key of yours). It reads only, and proposes each command for",
-        "     you to run:",
+        "  3. The AI assistant, which walks you through every step below on this install, on your own",
+        "     Anthropic key. It reads only, and proposes each command for you to run:",
         f"       {install_hint('ai'):<49} (not needed after [all])",
+        "       dbabrain ai-key                                   (paste the key; it is not shown)",
         "       dbabrain telegram ai-ask \"What do I set up next?\"",
-        "     Your own Anthropic key instead of dbabrain.dev's: dbabrain ai-key (the certificate is still needed).",
+        "     It reads this node as \"local_user_id\" of data/mcp_tools.json: set it to the user_id registered in",
+        "     step 2 (null as shipped: it answers without looking here).",
+        "     Without a key of yours it answers through dbabrain.dev, for the accounts dbabrain.dev names.",
         "     Later, in a Telegram group: dbabrain telegram group-level --group \"<group title>\" --level ai_assist,",
         "     then in data/ai_assist.json \"telegram_chat\": \"ai_assist\" (shipped empty: no group) and each",
-        "     person who may ask there in users[] with \"active\": true.",
+        "     person who may ask there in users[] with \"active\": true and \"mcp_user_id\", the MCP user they are.",
         "",
         "  4. The clock, before anything is scheduled - init writes UTC:",
         "       dbabrain db --config config.json timezone --set <Area/City>",

@@ -134,16 +134,10 @@ instance they are restored onto, and which databases to carry across.
   target_server_id  the instance it is restored ONTO - a server_id in db_instances.json.
                  Register an unmonitored target inactive (instance-add ... "active": false)
                  rather than inventing a label; check-references holds both to the inventory
-  source         required object: backup_share, credential_target, username,
-                 and password_ref (a secret REF) or password (encrypted here)
-  target         required object: vm_platform, credential_target, username,
-                 password_ref / password, sql_instance, sql_username,
-                 sql_password_ref / sql_password, restore_data_dir, ...
-                 (password_env / sql_password_env are the old spellings, still taken)
   database_mappings  list of {source_database, target_database} - the databases restored
-  restore_all_databases  true: every database whose FULL is on the share, each under its
-                 backup's own name. A SQL Server entry states one of the two (rules R50);
-                 an empty list alone is refused. Script-driven entries restore the instance
+  restore_all_databases  true: every database the catalog holds a chain for, each under its own
+                 name. A SQL Server entry states one of the two (rules R50); an empty list alone
+                 is refused. PostgreSQL and Oracle restore the instance and state neither
   server_metadata  optional {enabled, artifacts, phases}
   notify         REQUIRED {logging_on_run, alert_on_error}, each {enabled, telegram_chat,
                  chat_id} - which chat this entry's runs and failures go to. Absent it
@@ -157,10 +151,7 @@ instance they are restored onto, and which databases to carry across.
   active, note   optional
   replace        overwrite an existing restore_id instead of refusing
 
-password / sql_password inside source and target are encrypted into the store and replaced by
-the matching *_env ref. Give the value or the ref, never both.
-
-A PostgreSQL, Oracle or MySQL entry is SCRIPT-DRIVEN: no source / target object, no database_mappings.
+Every entry is SCRIPT-DRIVEN: a source / target object (the share-driven shape) is refused - that route went in 2.2.
 
   db_type        taken from server_id's record when absent
   backup_dir     required. Where the backups are, as the source's database sees it
@@ -183,7 +174,7 @@ A PostgreSQL, Oracle or MySQL entry is SCRIPT-DRIVEN: no source / target object,
 
   then: restore-workflow --restore-id PG_DRILL --dry-run
 
-The document is loaded back through load_restore_configs before it is committed. Verify with:
+The document is loaded back through load_script_restores before it is committed. Verify with:
 
   python -m dbabrain.backup_restore.cli list-restores
 """
@@ -575,7 +566,7 @@ def add_restore(request: dict[str, Any] | None = None, *,
                 f"{restore_id} is script-driven (it declares a script, or a db_type of "
                 f"{'/'.join(sorted(SCRIPT_RESTORE_DB_TYPES))}), so it needs backup_dir - the "
                 "directory the script reads the backup from. A script-driven entry takes no "
-                "source/target object; those belong to the SQL Server engine path.")
+                "source/target object; those were the share-driven route's, which went in 2.2.")
     else:
         # One restore route since 2.2 (1.596): an SMB entry (source.backup_share) is not run, so it is not
         # written either - a SQL Server entry names its `script` (taken from the engine when db_type is stated).

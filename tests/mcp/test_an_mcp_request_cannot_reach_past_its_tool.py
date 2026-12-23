@@ -23,8 +23,10 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import run_locally_as_an_admin, whole
+from run_sql_answer import run_sql_stdout
 
 from dbabrain.common import smb
+from dbabrain.lib import mcp_schema
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib import shared_objects
 from dbabrain.lib.data_sources import request_fill
@@ -56,11 +58,14 @@ def ran(monkeypatch):
 
     def spawn(command, request, **_k):
         calls.append((command, request))
-        envelope = {"success": True, "operation": command, "data": answers.get(command, {})}
-        return SimpleNamespace(stdout=json.dumps(envelope), stderr="", returncode=0), ""
+        stdout = (run_sql_stdout(request) if command == "run-sql" and command not in answers
+                  else json.dumps({"success": True, "operation": command, "data": answers.get(command, {})}))
+        return SimpleNamespace(stdout=stdout, stderr="", returncode=0), ""
 
     monkeypatch.setattr(S, "_log", lambda node, **row: None)
     monkeypatch.setattr(request_fill, "fill_request", lambda command, request, **_k: dict(request))
+    # These servers are in no inventory: the engine is stated as the connection is.
+    monkeypatch.setattr("dbabrain.lib.mcp_calls.engine_of", lambda _request, **_k: "sqlserver")
     monkeypatch.setattr(S.common_cli, "spawn", spawn)
     return SimpleNamespace(calls=calls, answers=answers)
 
@@ -106,10 +111,8 @@ def test_the_host_login_is_never_the_agents(tmp_path, ran, tool):
 
     assert answer["success"] is False and "node's to fill" in answer["error"]
     assert ran.calls == []
-    # The schema is the command's: run-select runs run-sql.
-    command = "run-sql" if tool == "run-select" else tool
-    assert "access" not in M.request_schema(command, {"fields": [{"field": "access", "type": "object"}]},
-                                            fills=request_fill.FILLS.get("run-sql", ()))["properties"]
+    # And it is not offered: the tool's own request has no such field.
+    assert "access" not in mcp_schema.request_model(tool, ("",)).model_json_schema()["properties"]
 
 
 @pytest.mark.parametrize("request_", [
@@ -131,44 +134,35 @@ def test_the_ordinary_connection_is_not_one(request_):
 # What becomes part of the statement is checked as the statement is
 # --------------------------------------------------------------------------- #
 def test_run_sql_keeps_the_fields_it_takes(tmp_path, ran):
-    request = {"server_id": "SRV", "sql_text": "SELECT @a, '&JOB' AS j", "prelude": "DECLARE @a int = ?;\n", "params": [1],
-               "define": {"JOB": "AA1"}, "driver": "ODBC Driver 18 for SQL Server", "database_name": "D", "capture": "all",
-               "max_rows": 5, "timeout_seconds": 9, "credential_name": "reader", "profile": {"major_version": "16"},
-               "format": "xlsx", "output_path": "runtime/output/mcp/a.xlsx", "sql_access": {"method": "direct"}}
+    request = {"server_id": "SRV", "sql_text": "SELECT a FROM t WHERE b = ?", "params": [1], "database_name": "D",
+               "capture": "all", "max_rows": 5, "timeout_seconds": 9, "format": "txt"}
 
     assert _call(_node(tmp_path), "run-select", request)["success"] is True
     [(_command, sent)] = ran.calls
-    assert sent["sql_text"] == "SELECT @a, 'AA1' AS j" and "define" not in sent
-    assert {key: sent[key] for key in request if key not in ("sql_text", "define")} == {
-        key: request[key] for key in request if key not in ("sql_text", "define")}
+    assert {key: sent[key] for key in request} == request
+
+
+@pytest.mark.parametrize("field, value", [("prelude", "DECLARE @a int = ?;"), ("define", {"T": "x"})])
+def test_sql_beside_the_statement_is_not_a_field_run_select_takes(tmp_path, ran, field, value):
+    """Until 2.7.0.33 both were taken: declarations put before the statement, and text pasted into it."""
+    answer = _call(_node(tmp_path), "run-select", {"server_id": "SRV", "sql_text": "SELECT 1", field: value})
+
+    assert answer["success"] is False and field in answer["error"]
+    assert ran.calls == []
 
 
 @pytest.mark.parametrize("request_", [
     {"sql_text": "SELECT 1 FROM &T", "define": {"T": "x DROP TABLE y"}},
-    {"sql_text": "SELECT 1 FROM &T", "defines": {"T": "x; DELETE y"}},
+    {"sql_text": "SELECT 1 FROM &T", "defines": {"T": "x"}},
     {"sql_text": "DEFINE W = DELETE\n&W FROM t"},
-    # A value that brings a DEFINE line of its own would be substituted after the check.
-    {"sql_text": "SELECT 1 &A", "define": {"A": "\nDEFINE W = DROP\n&W TABLE t"}},
-    {"sql_text": "SELECT 1", "prelude": "DROP TABLE t;"},
-    {"sql_text": "SELECT 1", "prelude": "DECLARE @a int = ?; DELETE t;"},
-    {"sql_text": "SELECT 1", "prelude": "DECLARE @a int = (SELECT 1);"},
+    # run-sql would paste this line's value in after the check.
+    {"sql_text": "SELECT 1\nDEFINE W = DROP\n&W"},
+    {"sql_text": "SELECT 1", "prelude": "DECLARE @a int = ?;"},
     {"sql_text": "SELECT 1", "driver": "/tmp/lib.so"},
-    {"sql_text": "SELECT 1", "define": ["T"]},
 ])
-def test_what_is_put_into_the_statement_is_read_before_it_runs(request_):
+def test_what_is_put_into_the_statement_is_refused_before_it_runs(request_):
     with pytest.raises(ReadOnlyRefusal):
-        M.read_only_request({"server_id": "SRV", **request_})
-
-
-def test_a_substitution_that_names_itself_is_refused_not_followed():
-    with pytest.raises(ReadOnlyRefusal, match="do not end"):
-        M.read_only_request({"sql_text": "SELECT &A", "define": {"A": "&A x"}})
-
-
-@pytest.mark.parametrize("prelude", ["DECLARE @a int = ?;", "declare @n nvarchar(4000) = ?;\nDECLARE @d decimal(10, 2) = ?;\n",
-                                     "DECLARE @m nvarchar(max) = ?;"])
-def test_the_prelude_the_parameters_are_declared_with_is_kept(prelude):
-    assert M.read_only_request({"sql_text": "SELECT 1", "prelude": prelude})["prelude"] == prelude
+        M.read_only_request({"server_id": "SRV", **request_}, "sqlserver")
 
 
 # --------------------------------------------------------------------------- #
@@ -193,28 +187,18 @@ def test_a_tool_that_changes_things_writes_where_it_is_told(tmp_path, ran):
 # --------------------------------------------------------------------------- #
 # What is switched off stays off through any other tool
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("kind", ["local", "script"])
-def test_a_metric_item_runs_no_command_where_run_cmd_is_off(tmp_path, ran, kind):
-    request = {"target": {"target_id": "t"}, "items": [{"id": "1", "kind": kind, "argv": ["p"], "script": "x"}]}
-
-    assert "run-cmd is switched off" in _call(_node(tmp_path, disabled_tools=["run-cmd"]), "run-metric-batch", request)["error"]
+def test_the_tool_that_ran_any_command_as_a_metric_item_is_gone(tmp_path, ran):
+    """``run-metric-batch`` started a program on the node or a script on a host whatever its caller's level (2.7.0.59)."""
+    for name in ("run-metric-batch", "metric-batch"):
+        answer = _call(_node(tmp_path), name, {"server_id": "SRV", "items": [{"id": "1", "kind": "local", "argv": ["p"]}]})
+        assert answer["success"] is False and "dbabrain common metric-batch" in answer["error"]
     assert ran.calls == []
-    assert _call(_node(tmp_path), "run-metric-batch", request)["success"] is True
-
-
-def test_a_metric_items_sql_only_reads_where_writing_is_off(tmp_path, ran):
-    off = _node(tmp_path, disabled_tools=[M.SQL_WRITE_TOOL])
-    write = {"server_id": "SRV", "items": [{"id": "1", "kind": "sql", "sql": "DELETE FROM t"}]}
-
-    assert "DELETE" in _call(off, "run-metric-batch", write)["error"] and ran.calls == []
-    assert _call(off, "run-metric-batch", {"server_id": "SRV", "items": [{"id": "1", "kind": "sql", "sql": "SELECT 1"}]})["success"]
-    assert _call(_node(tmp_path), "run-metric-batch", write)["success"] is True
 
 
 def test_the_client_is_told_what_the_tools_that_change_things_do(tmp_path):
     tools = {tool["name"]: tool for tool in S.tool_list(_node(tmp_path))}
 
-    assert all(tools[name]["destructive"] for name in ("run-metric-batch", "build-inventory-summary"))
+    assert tools["build-inventory-summary"]["destructive"]
     assert tools["read-node"]["read_only"]
 
 
@@ -231,7 +215,9 @@ def test_the_guide_is_offered_to_be_read_and_never_written_from_a_request(tmp_pa
 # read-file answers base64, where no redaction matches
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("path", ["/app/data/encrypted_secret_text.json", "C:\\db\\secrets\\secret_text.json",
-                                  "/app/data/ssh_keys/worker.key", "/app/secrets/ssh/id", "/app/.env", "/x/prod.ENV"])
+                                  "/app/data/ssh_keys/worker.key", "/app/secrets/ssh/id", "/app/.env", "/x/prod.ENV",
+                                  "/home/dev/.ssh/id_ed25519", "C:/Users/x/.ssh/id_rsa", "/etc/shadow", "/srv/.env.local",
+                                  "C:/Users/x/signer/signer_sealed.json", "/etc/ssl/private/server.key", "/root/.pgpass"])
 def test_a_nodes_own_secret_files_are_not_read(tmp_path, ran, path):
     answer = _call(_node(tmp_path), "read-file", {"view": "content", "path": path})
 
@@ -333,11 +319,12 @@ def test_the_metrics_apps_own_request_is_kept_as_it_is(data_dir):
 #: request: starts a program, writes a file, sends a login somewhere, or becomes part of a statement or a
 #: command line. If it does any of these it is not a read, or the MCP server holds it (`lib.mcp_tools`).
 READ_ONLY_TOOLS = {
-    "check-credentials": "data_dir format",
+    # 2.7.0.77: server_ids narrows what is checked, and signed in to, to those servers; no MCP request states it.
+    "check-credentials": "data_dir format server_ids",
     "check-identifiers": "allow extensions extra_terms from_inventory max_examples paths root",
     "check-objects": "data_dir format",
     "check-references": "data_dir format",
-    "check-secret": "allow_name_host match refs timeout_seconds",
+    "check-secret": "allow_name_host match refs server_ids timeout_seconds",
     "check-secret-literals": "paths root store",
     "db-status": "connection database_name database_names depth server_id target",
     # 2.0.0: db-activity's `errorlog` view (SQL Server) takes `log_number` (0-99, which error log) and `search` (a
@@ -388,11 +375,12 @@ READ_ONLY_TOOLS = {
     "sqlserver-verify-build": "access assume_yes authorized_by confirm confirm_target connection credential_name dry_run expected_build "
                               "ignore_window installer installer_sha256 instance_name kb policy reason registry_key rules "
                               "server_id setup_account skip_hash target window",
-    "sqlserver-verify-instance": "assume_yes authorized_by bundle_dir confirm confirm_target connection credential_name "
-                                 "dry_run include "
+    # 2.7.0.9: agent_jobs_enabled and database_mappings shape what a replay creates; verify_instance never reads them.
+    "sqlserver-verify-instance": "agent_jobs_enabled assume_yes authorized_by bundle_dir confirm confirm_target connection "
+                                 "credential_name database_mappings dry_run include "
                                  "on_missing_secret on_unsupported output_dir overrides phase policy reason rules "
                                  "secret_prefix secrets server_id target",
-    # 2.1 (G-06): each side's connection is filled per side from the inventory (FILLED_PER_SIDE); `exact` is a
+    # 2.1 (G-06): each side's connection is filled per side from the inventory; `exact` is a
     # COUNT(*) per table - heavier, still a read; `tables` only narrows what is read.
     "compare-databases": "destination exact source tables timeout_seconds",
     "table-info": "connection credential_name database_name log_number max_rows object search server_id sql_access sql_text "
@@ -404,7 +392,7 @@ READ_ONLY_TOOLS = {
     "trace-session": "blocking_only connection database_name key key_base64 min_tran_seconds server_id session_id target "
                      "timeout_seconds",
     # 2.2 (1.593): a restore's plan by its entry - which entry, to which moment; the rest is the entry's.
-    "restore-entry-plan": "point_in_time restore_id",
+    "restore-entry-plan": "check point_in_time restore_id",
     "verify-encrypted-file": "host identity path plain_sha256 plain_size_bytes sha256 size_bytes timeout_seconds transfer",
     # 2.2 (1.593): no MCP tool runs it any more - its host, oracle_home and oracle_sid were the caller's, and the
     # operator: *the field belongs in config*. check-instance restore reads the ENTRY's plan (restore-entry-plan,

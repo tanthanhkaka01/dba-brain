@@ -96,6 +96,30 @@ def test_each_refused_redemption_writes_nothing(store, make, reason):
                             ).fetchone()["n"] == 0
 
 
+def test_an_invite_made_for_one_email_opens_for_that_email_only_and_stays_open_for_it(store):
+    """2.7.0.36 (the operator, 2026-12-22: *knowing the email before is fine too*): the link in another's hands ties
+    nobody, says not whom it was made for, and still opens for the person it was made for."""
+    M.invite_created(store, user_id="lan", token_sha256=_token("hers"), created_by="admin", expires_at=ENDS,
+                     expected_account=" Lan@Example.com ", now=MADE)
+
+    with pytest.raises(M.McpInviteRefused) as refused:
+        _redeem(store, "hers", "someone@example.com")
+    assert refused.value.reason == "other_email" and "lan@example.com" not in str(refused.value)
+    assert _tie(store) is None and M.live_tie_of_account(store, "someone@example.com") is None
+    [listed] = M.invites_listed(store, now="2026-12-17T09:00:00Z")
+    assert (listed["state"], listed["expected_account"]) == ("open", "lan@example.com")
+
+    _redeem(store, "hers", "LAN@example.com")
+    assert _tie(store)[0] == "lan@example.com"
+
+
+def test_an_invite_stated_for_an_empty_email_is_not_made(store):
+    with pytest.raises(ValueError, match="states that email"):
+        M.invite_created(store, user_id="lan", token_sha256=_token("x"), created_by="admin", expires_at=ENDS,
+                         expected_account=" ", now=MADE)
+    assert M.invites_listed(store) == []
+
+
 def test_making_ending_or_revoking_an_invite_leaves_the_live_tie(store):
     _invite(store, "first")
     _redeem(store, "first", "lan@example.com")

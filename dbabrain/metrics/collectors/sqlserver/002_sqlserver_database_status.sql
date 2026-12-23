@@ -22,6 +22,19 @@
 -- with an enabled schedule on a Linux instance whose Agent is not running will never run, which is
 -- exactly what this row exists to catch - so that case stays CRITICAL, as on Windows. A login that
 -- cannot read msdb cannot tell; the row is then OK with the count unreadable, the OS default.
+--
+-- A stopped Agent whose start type is Manual or Disabled (2.7.0.50):
+-- Nobody asked Windows to start it, so on some servers stopped is its normal state - and on others somebody switched it
+-- off and forgot. This file cannot tell which: 1 grades it CRITICAL like any other stopped Agent, 0 grades it OK. Set for
+-- the estate (sql_settings of DATABASE_STATUS) or for one server (its metrics.metric_overrides.DATABASE_STATUS.sql_settings).
+--
+-- An AUTO_CLOSE database that is opening is not down (2.7.0.74):
+-- AUTO_CLOSE shuts a database after its last connection and recovers it at the next one, so a collection that falls into
+-- that second reads RECOVERING, and it was CRITICAL - a database down - on test servers nobody had touched. Such a database
+-- is read again after ten seconds, and what it is then is its answer: one that opened is ONLINE, one that still recovers is
+-- CRITICAL like any other. It is never excused for the setting: a production ERP database here has AUTO_CLOSE on, and on
+-- 2026-12-20 it recovered for more than seven minutes after a restart. The setting itself is DATABASE_SAFETY_SETTINGS' finding.
+DECLARE @agent_not_automatic_is_down int = 1;
 DECLARE @status TABLE (
     metric_item varchar(256),
     metric_value varchar(32),
@@ -30,6 +43,9 @@ DECLARE @status TABLE (
     message varchar(max),
     sort_order int IDENTITY(1,1)
 );
+
+IF EXISTS (SELECT 1 FROM sys.databases WHERE state_desc = 'RECOVERING' AND is_auto_close_on = 1)
+    WAITFOR DELAY '00:00:10';
 
 INSERT INTO @status (metric_item, metric_value, metric_unit, status, message)
 SELECT
@@ -51,7 +67,10 @@ SELECT
         ', is_auto_shrink_on=', d.is_auto_shrink_on,
         ', is_broker_enabled=', d.is_broker_enabled,
         ', service_broker_guid=', d.service_broker_guid,
-        ', database_id=', d.database_id
+        ', database_id=', d.database_id,
+        ', is_auto_close_on=', d.is_auto_close_on,
+        CASE WHEN d.state_desc = 'RECOVERING' AND d.is_auto_close_on = 1
+             THEN ', note=AUTO_CLOSE is on, and it was still recovering when read again after 10 s' ELSE '' END
     ) AS message
 FROM sys.databases AS d
 ORDER BY d.database_id;
@@ -118,6 +137,7 @@ BEGIN
         CAST(NULL AS varchar(32)) AS metric_unit,
         CASE
             WHEN status_desc = 'Running' THEN 'OK'
+            WHEN @agent_not_automatic_is_down = 0 AND startup_type_desc IN ('Manual', 'Disabled') THEN 'OK'
             ELSE 'CRITICAL'
         END AS status,
         CONCAT(

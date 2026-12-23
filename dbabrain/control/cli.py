@@ -29,7 +29,11 @@ from dbabrain.control._support import (
     default_worker_password_ref,
     default_worker_user,
     resolve_password,
+    web_proxy_address,
+    worker_login,
+    worker_nodes,
     worker_port,
+    worker_proxies,
 )
 
 # Encrypt-secret-text defaults: read the gitignored plaintext source that now lives inside
@@ -51,10 +55,19 @@ def _secret_key_from_env() -> str | None:
     return resolve_key(None).strip() or None
 
 
+class _FirstWorkers(str):
+    """A ``--user`` nobody typed: the first worker's, from config.json. Told apart from a typed one so that
+    ``--host`` naming another worker[] entry takes that entry's own user (2.7.0.20)."""
+
+
 def _add_target(parser, *, require_user: bool = True) -> None:
     default_user = default_worker_user()
+    default_user = _FirstWorkers(default_user) if default_user else default_user
     parser.add_argument("--host", "--ip", dest="host", default=None,
                         help="Worker host (default: first worker in config.json).")
+    parser.add_argument("--node", dest="node", default=None,
+                        help="The worker[] entry of config.json to act on, by node_id: its host, its container "
+                             "and its tool root. Required when two nodes are two containers on one host.")
     # --user defaults to the worker's user in config.json; only required when none is set there. A node with
     # no worker at all is not asked for it here (1.5.0): argparse's "required: --user" told a new install
     # nothing - _resolve_host says there is no worker, and what one is.
@@ -72,12 +85,153 @@ def _add_target(parser, *, require_user: bool = True) -> None:
     parser.add_argument("--key", default=None, help="Secret passphrase (plaintext alternative to --key-base64).")
 
 
+#: The commands that act on one of two nodes on a host by its container and its tool root alone
+#: (2.7.0.20). Every other command reads a folder or a container it names itself somewhere - the full
+#: deploy's compose file, the pull's data folder - and is not run against a second node on a host until
+#: it is built for one: refused there, by name, rather than run on the first node's folder in silence.
+_NODE_AWARE = frozenset({"deploy-code", "unlock-worker", "worker-status", "worker-run", "worker-prune",
+                         "scheduler-handover"})
+
+
+#: What re-keys the runtime store, which every ``worker[]`` node reads (2.7.0.82): built for an estate of one worker node.
+_REKEYS_THE_SHARED_STORE = frozenset({"rotate-passphrase"})
+
+
+#: What puts a node up by stopping it: the full deploy and the start of a container by hand.
+_STOPS_THE_NODE = frozenset({"deploy", "start-daemon"})
+
+
+def _acts_on_one_node(args) -> bool:
+    command = getattr(args, "command", "")
+    # The push (`deploy --type ...`) writes named files under --remote-dir and nothing else.
+    return command in _NODE_AWARE or (command == "deploy" and bool(getattr(args, "push_type", None)))
+
+
+def _print_file(text: str) -> None:
+    """A file that is printed is printed as the file is written: UTF-8.
+
+    Through the console's own encoding a Windows shell (cp1252) has no arrow and no long dash, the
+    runtime compose file's comments have both, and `node-compose` with no --output died on the first
+    one - found by the first run of it on the master, 2026-12-22."""
+    sys.stdout.flush()
+    sys.stdout.buffer.write(text.encode("utf-8"))
+    sys.stdout.buffer.flush()
+
+
+def _node_acted_on(args, host: str | None):
+    """The ``worker[]`` entry a command acts on, and the other entries on its host.
+
+    ``--node`` names it. Without it the host decides - and a host that holds two nodes decides nothing:
+    the command is refused, naming them, because the container and the folder it would fall back to are
+    the first node's.
+    """
+    nodes = worker_nodes()
+    if getattr(args, "rolling", False):
+        # Both nodes of the host, in the order `control.rolling_deploy` decides: no one node's place is taken.
+        if getattr(args, "node", None):
+            raise SystemExit("--rolling upgrades both nodes of a host, in its own order: it takes no --node. "
+                             "One node alone is deploy-code --node <node_id>.")
+        if getattr(args, "apply_store_steps", False):
+            # The node still on the old version would have the store changed under it while it schedules.
+            raise SystemExit("--rolling and --apply-store-steps do not go together: a version that takes store "
+                             "steps is not rolled - the other node would have the store changed under it. Stop "
+                             "the other node's container, deploy this one with --node and --apply-store-steps, "
+                             "then deploy the other.")
+        on_host = [n for n in nodes if host and n.host == host]
+        if len(on_host) != 2:
+            raise SystemExit(f"--rolling upgrades the two nodes of one host one after the other; config.json names "
+                             f"{len(on_host)} node(s) on {host or '(no host)'}"
+                             + (f" ({', '.join(n.node_id for n in on_host)})" if on_host else "") + ".")
+        from dbabrain.control import node_compose
+
+        found = node_compose.collisions(on_host, worker_proxies())
+        if found:
+            raise SystemExit("config.json (worker[]): " + "; ".join(found) + ".")
+        args.rolling_nodes = tuple(on_host)
+        return None, ()
+    if getattr(args, "node", None):
+        node = next((n for n in nodes if n.node_id == args.node), None)
+        if node is None:
+            raise SystemExit(f"--node {args.node}: config.json names no such worker node. It names: "
+                             f"{', '.join(n.node_id for n in nodes) or 'none'}.")
+        if host and host != node.host:
+            raise SystemExit(f"--node {args.node} is on {node.host} (config.json) and --host says {host}: give one.")
+    else:
+        on_host = [n for n in nodes if host and n.host == host]
+        if len(on_host) > 1:
+            raise SystemExit(f"config.json names {len(on_host)} nodes on {host} "
+                             f"({', '.join(n.node_id for n in on_host)}): say which this acts on with --node "
+                             "<node_id>.")
+        node = on_host[0] if on_host else None
+    if node is None:
+        return None, ()
+    return node, tuple(n for n in nodes if n.host == node.host and n.node_id != node.node_id)
+
+
+def _take_the_nodes_place(args, node, others) -> None:
+    """Point the command at *node*: its container and its tool root, where the node states them."""
+    from dbabrain.control import node_compose
+
+    if others:
+        found = node_compose.collisions((node, *others), worker_proxies())
+        if found:
+            raise SystemExit("config.json (worker[]): " + "; ".join(found) + ".")
+        if args.command in _STOPS_THE_NODE and not getattr(args, "push_type", None):
+            # Two nodes are there so that a deploy stops nothing (2.7.0.20): the way that stops one is not taken.
+            raise SystemExit(
+                f"{args.command} stops the container it replaces, and {node.host} runs {len(others) + 1} nodes so that "
+                "a deploy stops nothing: use deploy-code --rolling for the code, and deploy --type config --node "
+                "<node_id> for the configuration, once for each node.")
+        first_nodes = (node.container, node.remote_dir) == (DEFAULT_CONTAINER, DEFAULT_REMOTE_DIR)
+        if not _acts_on_one_node(args) and not first_nodes:
+            raise SystemExit(
+                f"{args.command} is not built for a second node on one host yet: it reads {DEFAULT_REMOTE_DIR} "
+                f"or container {DEFAULT_CONTAINER} somewhere by itself, and node {node.node_id} is "
+                f"{node.remote_dir} / {node.container}. Built for it: {', '.join(sorted(_NODE_AWARE))} and the "
+                "push (deploy --type).")
+    for name, default in (("container", DEFAULT_CONTAINER), ("remote_dir", DEFAULT_REMOTE_DIR)):
+        stated = getattr(node, name)
+        if not stated or not hasattr(args, name):
+            continue
+        typed = getattr(args, name)
+        if typed not in (default, stated):
+            raise SystemExit(f"--{name.replace('_', '-')} {typed} and node {node.node_id}'s {name} {stated} "
+                             "(config.json) name two places: give one.")
+        setattr(args, name, stated)
+    # The other nodes of the host, for the commands that must leave them alone (deploy-code, the prune).
+    args.other_nodes = tuple((n.node_id, n.container, n.remote_dir) for n in others)
+
+
+def _refuse_to_rekey_beside_another_node(command: str) -> None:
+    """The store re-keyed from one node leaves every other with a passphrase that opens nothing in it (2.7.0.82).
+
+    ``_take_the_nodes_place`` refused the second node of a host and let the first through: its container was stopped, the
+    shared store re-sealed, and the other node - the one that schedules, as often as not - went on with the old
+    passphrase, to fail at its next backup certificate, repository key or registration. Whichever node is named, and on
+    whatever host the others are."""
+    nodes = worker_nodes()
+    if command in _REKEYS_THE_SHARED_STORE and len(nodes) > 1:
+        raise SystemExit(
+            f"{command} re-keys the runtime store, and config.json names {len(nodes)} nodes that read it "
+            f"({', '.join(n.node_id for n in nodes)}): it reaches one of them, and the others would go on with the old "
+            "passphrase and open nothing there. It is not built for more than one worker node yet - nothing was changed.")
+
+
 def _resolve_host(args) -> str:
-    host = args.host or default_worker_host()
+    _refuse_to_rekey_beside_another_node(str(getattr(args, "command", "") or ""))
+    node, others = _node_acted_on(args, args.host or (None if getattr(args, "node", None)
+                                                      else default_worker_host()))
+    host = node.host if node is not None else (args.host or default_worker_host())
     if not host:
         raise SystemExit("No --host given and no worker node in config.json: this node runs everything itself. "
                          "A worker - a second machine that runs the schedule while this one keeps the "
                          "configuration - is named in config.json's worker[] (docs/11_control_app.md, Part A).")
+    if node is not None:
+        _take_the_nodes_place(args, node, others)
+    # A second node (2.7.0.20) has its own login. A user that was typed stays; one left to config.json is
+    # the user of the node reached, and the first worker's only where that node states none.
+    if isinstance(getattr(args, "user", None), _FirstWorkers):
+        args.user = worker_login(host)[0] or str(args.user)
     if hasattr(args, "user") and not getattr(args, "user", None):
         raise SystemExit(f"--user: the SSH user on {host} (or worker[].user in config.json).")
     if getattr(args, "port", None) is None:
@@ -348,7 +502,7 @@ def _push_command(args) -> int:
     host = _resolve_host(args)
     password = resolve_password(args.password, host=host, user=args.user,
                                 key_base64=args.key_base64, key=args.key,
-                                password_ref=default_worker_password_ref())
+                                password_ref=worker_login(host)[1] or default_worker_password_ref())
     deploy_ops.push_selected(host=host, user=args.user, password=password, port=args.port,
                              remote_dir=args.remote_dir, files=selected, dry_run=False)
     return 0
@@ -454,6 +608,12 @@ def parse_args(argv):
                     help="With --image-tar: the image id it was built with (sha256:...); the worker's load is held to it.")
     dc.add_argument("--apply", action="store_true",
                     help="Do it. Without it the worker is read and the plan printed; nothing is built or changed.")
+    dc.add_argument("--rolling", action="store_true",
+                    help="Both nodes of a host, one after the other, with no stop of what runs: the node that "
+                         "stands by first; the new container held to its list (image, version, unlocked, "
+                         "reporting, health path, command layer) before the scheduler lease moves to it; the old "
+                         "holder's runs left to end; then the second container. Any line not met stops it there "
+                         "and says so; run again, it goes on from what it reads. Takes no --node.")
     dc.add_argument("--apply-store-steps", action="store_true",
                     help="Take the store's steps the new version asks for (db store-steps) before the container is "
                          "stopped. Without it a step left stops the deploy there, the old container still running.")
@@ -611,6 +771,42 @@ def parse_args(argv):
     sw.add_argument("--remote-dir", default=DEFAULT_REMOTE_DIR)
     sw.add_argument("--container", default=DEFAULT_CONTAINER)
     sw.add_argument("--apply", action="store_true", help="Do it. Without it the worker is read and the plan printed.")
+
+    nc = sub.add_parser("node-compose",
+                        help="Write the compose file of one worker node from the runtime compose file and the "
+                             "fields its worker[] entry states (container, web_publish, unlock_dir, network, "
+                             "network_external, network_subnet) - for two containers on one host (2.7.0.20). "
+                             "Printed, or written to --output; nothing is sent to a host or started.")
+    nc.add_argument("--node", required=True, help="The worker[] entry of config.json, by node_id.")
+    nc.add_argument("--template", default=str(DBABRAIN_ROOT / "docker-compose.runtime.yml"),
+                    help="The runtime compose file the node's file is written from.")
+    nc.add_argument("--output", default=None, help="Where to write it (default: printed).")
+
+    pc = sub.add_parser("proxy-compose",
+                        help="Write the reverse proxy of one host - haproxy.cfg and its docker-compose.yml - from "
+                             "the host's worker_proxy[] entry, its nodes' web_address and web.proxy_address of "
+                             "webhost_config.json: one address in front of two nodes' consoles, sent to the node "
+                             "that holds the scheduler lease (2.7.0.20). Printed, or written into --output-dir; "
+                             "nothing is sent to a host or started.")
+    pc.add_argument("--host", required=True, help="The host whose proxy this is (worker_proxy[].host).")
+    pc.add_argument("--output-dir", default=None,
+                    help="The folder to write haproxy.cfg and docker-compose.yml into (default: printed).")
+
+    sh = sub.add_parser("scheduler-handover",
+                        help="On an estate of two nodes (2.7.0.20): move the scheduler lease between them without "
+                             "a stop. Runs db.cli scheduler-handover in the container of the node reached (--host). "
+                             "deploy-code does this by itself before it stops a node that schedules.")
+    _add_target(sh)
+    sh.add_argument("--container", default=DEFAULT_CONTAINER)
+    sh.add_argument("--away", action="store_true",
+                    help="The node reached gives the lease to the one other node that is reporting.")
+    sh.add_argument("--take", action="store_true", help="The node reached takes the lease.")
+    sh.add_argument("--to-node", dest="to_node", default="",
+                    help="The node identity that takes the lease, as db.cli scheduler-status lists it.")
+    sh.add_argument("--cancel", action="store_true", help="Withdraw an ask not yet taken.")
+    sh.add_argument("--wait", action="store_true",
+                    help="With --away: follow the lease until it has moved and the node reached has no run in "
+                         "flight (up to its handover_wait_seconds).")
 
     wu = sub.add_parser("unlock-worker",
                         help="Hand the worker's daemon its passphrase: it starts locked after every start, restart "
@@ -1007,6 +1203,69 @@ def _run(args) -> int:
         print(f"Encrypted {count} secrets -> {args.dest}")
         return 0
 
+    if args.command == "node-compose":
+        from dbabrain.control import node_compose
+
+        nodes = worker_nodes()
+        node = next((n for n in nodes if n.node_id == args.node), None)
+        if node is None:
+            print(f"ERROR: --node {args.node}: config.json names no such worker node. It names: "
+                  f"{', '.join(n.node_id for n in nodes) or 'none'}.", file=sys.stderr)
+            return 2
+        proxies = worker_proxies()
+        found = node_compose.collisions(nodes, proxies)
+        if found:
+            print("ERROR: config.json (worker[]): " + "; ".join(found) + ".", file=sys.stderr)
+            return 2
+        template = Path(args.template)
+        if not template.is_file():
+            print(f"ERROR: {template} is not a file: a node's compose file is written from the runtime compose "
+                  "file (--template).", file=sys.stderr)
+            return 2
+        text = node_compose.render(template.read_text(encoding="utf-8"), node,
+                                   behind_proxy=any(proxy.host == node.host for proxy in proxies))
+        if args.output:
+            Path(args.output).write_bytes(text.replace("\r\n", "\n").encode("utf-8"))
+            print(f"node {node.node_id}: compose file written to {args.output} - it goes to "
+                  f"{node.remote_dir}/docker-compose.yml on {node.host}; nothing was sent or started.")
+        else:
+            _print_file(text)
+        return 0
+
+    if args.command == "proxy-compose":
+        from dbabrain.control import node_compose, proxy_compose
+
+        proxies = worker_proxies()
+        on_host = [proxy for proxy in proxies if proxy.host == args.host]
+        if len(on_host) != 1:
+            print(f"ERROR: --host {args.host}: config.json states {len(on_host)} proxies for that host "
+                  f"(worker_proxy[]); a host has one. It states one for: "
+                  f"{', '.join(proxy.host for proxy in proxies) or 'no host'}.", file=sys.stderr)
+            return 2
+        nodes = worker_nodes()
+        found = node_compose.collisions(nodes, proxies)
+        if found:
+            print("ERROR: config.json (worker[], worker_proxy[]): " + "; ".join(found) + ".", file=sys.stderr)
+            return 2
+        proxy, fronted = on_host[0], [node for node in nodes if node.host == args.host]
+        address = web_proxy_address()
+        files = {proxy_compose.CONFIG_FILE: proxy_compose.render_config(proxy, fronted, address),
+                 proxy_compose.COMPOSE_FILE: proxy_compose.render_compose(proxy, fronted, address)}
+        if args.output_dir:
+            folder = Path(args.output_dir)
+            if not folder.is_dir():
+                print(f"ERROR: {folder} is not a folder: the proxy's two files are written into one that exists "
+                      "(--output-dir).", file=sys.stderr)
+                return 2
+            for name, text in files.items():
+                (folder / name).write_bytes(text.replace("\r\n", "\n").encode("utf-8"))
+            print(f"the proxy of {proxy.host}: {', '.join(files)} written to {folder} - they go to "
+                  f"{proxy.remote_dir}/ on {proxy.host}; nothing was sent or started.")
+        else:
+            for name, text in files.items():
+                _print_file(f"# ----- {name} -----\n{text}")
+        return 0
+
     if args.command == "deploy" and args.push_type:
         # Before the host and password are resolved, because a --dry-run must not need either:
         # resolve_password() falls back to an interactive prompt, so a plan run without a key
@@ -1027,7 +1286,7 @@ def _run(args) -> int:
     host = _resolve_host(args)
     password = resolve_password(args.password, host=host, user=args.user,
                                 key_base64=args.key_base64, key=args.key,
-                                password_ref=default_worker_password_ref())
+                                password_ref=worker_login(host)[1] or default_worker_password_ref())
 
     if args.command == "copy":
         deploy_ops.copy_bundle(host=host, user=args.user, password=password, port=args.port,
@@ -1038,13 +1297,23 @@ def _run(args) -> int:
                                 key_base64=args.key_base64, key=args.key, node_role=args.node_role)
     elif args.command == "deploy-code":
         from dbabrain.control import deploy_code as deploy_code_ops
-        secret_key = (deploy_ops._daemon_secret_key(args.key_base64, args.key) if args.apply else "")
+        # A plan reads who schedules in the running container (2.7.0.20); a passphrase given is used for
+        # that read, none is asked for.
+        secret_key = (deploy_ops._daemon_secret_key(args.key_base64, args.key) if args.apply
+                      else (resolve_cli_key(args.key, args.key_base64) or ""))
+        if args.rolling:
+            deploy_code_ops.deploy_code_rolling(
+                host=host, user=args.user, password=password, port=args.port, secret_key=secret_key,
+                nodes=args.rolling_nodes, apply=args.apply, skip_build=args.skip_build, platform=args.platform,
+                image_tar=args.image_tar, image_id=args.image_id)
+            return 0
         deploy_code_ops.deploy_code(host=host, user=args.user, password=password, port=args.port,
                                     secret_key=secret_key, remote_dir=args.remote_dir,
                                     container=args.container, apply=args.apply,
                                     skip_build=args.skip_build, platform=args.platform,
                                     image_tar=args.image_tar, image_id=args.image_id,
-                                    apply_store_steps=args.apply_store_steps)
+                                    apply_store_steps=args.apply_store_steps,
+                                    other_nodes=getattr(args, "other_nodes", ()))
     elif args.command == "deploy":
         # Refresh the encrypted secret store from the plaintext source, then deploy. So
         # `deploy --key-base64 ...` ships the latest secrets without a separate encrypt step.
@@ -1093,6 +1362,18 @@ def _run(args) -> int:
         return seal_worker.seal_worker(host=host, user=args.user, password=password, port=args.port,
                                        secret_key=secret_key, recovery_recipients=args.recovery_recipients,
                                        remote_dir=args.remote_dir, container=args.container, apply=args.apply)
+    elif args.command == "scheduler-handover":
+        from dbabrain.control import scheduler_handover
+        from dbabrain.control._support import ssh_connect
+        # Given, never asked for: with the daemon's broker listening the command in the container needs none.
+        secret_key = resolve_cli_key(args.key, args.key_base64) or ""
+        client = ssh_connect(host, args.user, password, args.port)
+        try:
+            return scheduler_handover.run_handover(
+                client=client, container=args.container, secret_key=secret_key, to_node=args.to_node,
+                away=args.away, take=args.take, cancel=args.cancel, wait=args.wait, asked_by=f"control on {host}")
+        finally:
+            client.close()
     elif args.command == "unlock-worker":
         from dbabrain.control import worker_unlock
         from dbabrain.control._support import ssh_connect
@@ -1108,7 +1389,8 @@ def _run(args) -> int:
         from dbabrain.control._support import ssh_connect
         client = ssh_connect(host, args.user, password, args.port)
         try:
-            return prune_worker(client, remote_dir=args.remote_dir, container=args.container, apply=args.apply)
+            return prune_worker(client, remote_dir=args.remote_dir, container=args.container, apply=args.apply,
+                                keep_running=tuple(other[1] for other in getattr(args, "other_nodes", ())))
         finally:
             client.close()
     elif args.command == "worker-config-compare":

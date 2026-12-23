@@ -76,14 +76,15 @@ def test_they_are_the_only_tools_and_go_with_their_switch(tmp_path):
     assert T.tool_definitions(on) == [], "no MCP tools on the node: no tool at all"
     off = A.parse_ai_assist({**A.shipped_document(), "mcp_read_tools_enabled": False})
     assert T.tool_definitions(off, tools) == []
+    # Each with the schema an MCP client is sent (2.7.0.38): a request is required where something in it is.
+    served = {tool["name"]: tool["input_schema"] for tool in tools.offered}
     for tool in T.tool_definitions(on, tools):
-        wanted = ["view"] if tool["name"] == "read-store" else ["request"]
-        assert tool["input_schema"]["required"] == wanted, tool["name"]
+        assert tool["input_schema"] == served[tool["name"]], tool["name"]
+    assert served["read-store"]["required"] == ["view"] and served["read-instance"]["required"] == ["request"]
 
 
 def test_a_tool_that_changes_something_is_refused_before_anything_starts(tmp_path, monkeypatch):
     context = _context(tmp_path)
-    context = _with_mcp(context, tmp_path)
     started = []
     monkeypatch.setattr(common_cli, "spawn", lambda *a, **k: started.append(a) or (None, "not here"))
     for name in ("run-select", "manage-instance", "run-sql-write"):
@@ -93,7 +94,7 @@ def test_a_tool_that_changes_something_is_refused_before_anything_starts(tmp_pat
 
 
 def test_a_read_only_tool_runs_as_the_mcp_server_runs_it_and_its_answer_is_redacted(tmp_path, monkeypatch):
-    context = _with_mcp(_context(tmp_path), tmp_path)
+    context = _context(tmp_path)
     ran = []
 
     def spawn(command, request, *, timeout_seconds=None):
@@ -108,9 +109,3 @@ def test_a_read_only_tool_runs_as_the_mcp_server_runs_it_and_its_answer_is_redac
     # Off by its switch: the same call is refused.
     context.settings = A.parse_ai_assist({**A.shipped_document(), "mcp_read_tools_enabled": False})
     assert T.run_tool(context, "read-guide", {"request": {}}).is_error
-
-
-def _with_mcp(context: T.ToolContext, tmp_path: Path) -> T.ToolContext:
-    context.mcp = T.mcp_read_tools(_stated(tmp_path / "data"))
-    context.data_dir = tmp_path / "data"
-    return context

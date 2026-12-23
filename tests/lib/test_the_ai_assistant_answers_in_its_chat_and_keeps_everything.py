@@ -17,11 +17,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.telegram.asker_case import ADMIN, grant, person, state_users
+
 from dbabrain.db.store_base import epoch_moment
 from dbabrain.db.ai_assist_store import AiAssistStore
 from dbabrain.db.store import DbaBrainStore
 from dbabrain.lib import ai_assist as A
-from dbabrain.lib import mcp_tools as M
 from dbabrain.telegram import ai_assist as job
 
 CHAT = "-500"
@@ -32,8 +33,6 @@ NOW = datetime(2026, 10, 31, 6, 0, tzinfo=timezone.utc)
 #: What the replies call the assistant: the shipped file's ``assistant_name`` (0.38.0) - read here
 #: as the job reads it, so these tests hold the wording around the name, not the name.
 NAME = A.shipped_document()["assistant_name"]
-#: The shipped MCP settings - a node states its own.
-SHIPPED_MCP = Path(M.__file__).resolve().parents[1] / "mcp" / "catalogue" / M.FILE_NAME
 
 
 class Model:
@@ -56,22 +55,23 @@ class Model:
                           "cache_creation_input_tokens": 0}}
 
 
-def _root(tmp_path: Path, **changes) -> Path:
+def _root(tmp_path: Path, *people: dict, mcp_user_id: str | None = ADMIN, **changes) -> Path:
+    """A node whose operator is on the assistant and is ``mcp_user_id`` of its MCP users: an admin and ``people``."""
     data = tmp_path / "data"
-    data.mkdir()
+    # The assistant's tools are the node's MCP tools that only read (2.6.0.5), run as the asker's MCP user (2.7.0.75).
+    state_users(data, tmp_path / "store.sqlite", *people)
     document = A.shipped_document()
     # A node whose assistant has its group: telegram_chat names that level (shipped empty since 2.2.0, G01).
     document.update({"enabled": True, "api_key_ref": "KEY", "cooldown_seconds": 0,
                      "telegram_chat": A.AI_ASSIST_LEVEL, "require_mention": False,
-                     "max_message_age_seconds": 10 ** 9, **changes})
-    document["users"] = [A.shipped_user(OPERATOR, "Op", active=True), A.shipped_user("300", "Off", active=False)]
+                     "max_message_age_seconds": 10 ** 9, "web_users": [{"username": "lan", "mcp_user_id": ADMIN}],
+                     **changes})
+    document["users"] = [{**A.shipped_user(OPERATOR, "Op", active=True), "mcp_user_id": mcp_user_id},
+                         A.shipped_user("300", "Off", active=False)]
     (data / "ai_assist.json").write_text(json.dumps(document), encoding="utf-8")
     (data / "telegram_users.json").write_text(json.dumps({"telegram_users": [
         {"user_id": OPERATOR, "user_type": 100, "active": True}]}), encoding="utf-8")
     (data / "telegram_support_commands.json").write_text('{"telegram_support_commands": []}', encoding="utf-8")
-    # The assistant's tools are the node's MCP tools that only read (2.6.0.5): the node states its MCP settings.
-    (data / "mcp_tools.json").write_text(SHIPPED_MCP.read_text(encoding="utf-8"), encoding="utf-8")
-    DbaBrainStore(str(tmp_path / "store.sqlite")).initialize()
     return tmp_path
 
 
@@ -104,9 +104,10 @@ def _rows(root: Path, sql: str):
         return [dict(row) for row in conn.execute(sql).fetchall()]
 
 
-def test_an_asker_below_the_store_admin_level_reads_the_open_tables_only(tmp_path):
-    """2.6.0.5 / 2.6.0.2: read-store holds the asker to their Telegram level - telegram_messages is the admin's."""
-    root = _root(tmp_path, store_admin_level=101)
+def test_an_asker_whose_user_is_below_the_admin_level_reads_the_open_tables_only(tmp_path):
+    """2.7.0.75: read-store holds the asker to their MCP user - telegram_messages is the admin's, whatever level the bot
+    gives them (their Telegram level here is 100)."""
+    root = _root(tmp_path, person("reader", 50, grant(["read-store"], "0")), mcp_user_id="reader")
     _message(root, 1, OPERATOR, "Hôm nay backup thế nào?")
     _run(root, Model())
     tool = _rows(root, "SELECT * FROM ai_tool_runs")[0]

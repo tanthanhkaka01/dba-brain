@@ -164,7 +164,7 @@ def test_a_remote_parent_never_follows_the_local_operating_system():
 
     windows = ft._pack_command(_windows(), archive=r"D:\a.tar", folder="",
                                files=[r"D:\bak\one.bak"], fmt=ft.TAR)
-    assert r'-C "D:\bak"' in windows
+    assert r"-C 'D:\bak'" in windows
 
 
 def test_the_refusal_says_what_each_field_is():

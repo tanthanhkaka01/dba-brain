@@ -52,6 +52,7 @@ from pathlib import Path
 from collections.abc import Iterable
 from typing import Any
 
+from dbabrain.lib.catalog_backups import FAILED_STATES
 from dbabrain.lib import chain_coordinates, errors, model_rules, models, node_identity, process_liveness, run_clock
 from dbabrain.lib import integrity as I
 from dbabrain.lib.integrity import CHAIN_FIELDS
@@ -1337,19 +1338,57 @@ def _hold_offload(conn: Any, file_id: int, values: dict[str, Any]) -> None:
                                  f"is verified - offload_state is {merged.get('offload_state')!r}.")
 
 
-def _mark_used(conn: Any, *, restore_run_id: int | None = None, run_file_id: int | None = None) -> None:
-    """Mark each catalogued backup file a run used: when, onto which target, the run's result and
-    this file's copy verdict. Run on every write to the run or its files, so the mark follows the run
+def applied_by_its_run(rf: str = "rf", *, positions: list[int] | None = None) -> str:
+    """SQL: the run file ``rf`` was APPLIED by its own run (2.7.0.12) - a line of that run's chain
+    (``restore_chain_files``) that ended ``applied`` carries it: tied to it by ``file_id`` (a SQL Server
+    file, an Oracle 8i dump, a PostgreSQL base by its manifest), at its very path, or - for a file of the
+    line the copy chose (``chain_position``) - under the folder the line was applied as (a PostgreSQL base's
+    members and its ``wal/`` folder, an RMAN folder). A file copied and never applied - a run that failed
+    before its first RESTORE (23677), a DIFF outside the line (23953), a log whose last LSN is the DIFF's
+    (drill 5), a line that failed or was passed over - is copied, not restored.
+
+    The folder by ``substr``, never ``LIKE``: the paths are full of ``_``, which ``LIKE`` reads as any
+    character. ``positions``: by one of these lines of the chain only."""
+    folder = "rtrim(ac.file_path, '/') || '/'"
+    lines = "" if positions is None else f"AND ac.position IN ({', '.join(str(int(at)) for at in positions)}) "
+    return (f"EXISTS (SELECT 1 FROM restore_chain_files ac WHERE ac.restore_run_id = {rf}.restore_run_id "
+            f"{lines}AND ac.result = 'applied' AND ((ac.file_id IS NOT NULL AND ac.file_id = {rf}.file_id) "
+            f"OR ac.file_path = {rf}.target_path OR ({rf}.chain_position IS NOT NULL "
+            f"AND substr({rf}.target_path, 1, length({folder})) = {folder})))")
+
+
+def _mark_used(conn: Any, *, restore_run_id: int | None = None, run_file_id: int | None = None,
+               positions: list[int] | None = None) -> None:
+    """Mark each catalogued backup file a run APPLIED (2.7.0.12): when, onto which target, the run's result and
+    this file's copy verdict. Run on every write to the run, its files or its chain, so the mark follows the run
     to its end. A file's mark only moves forward - an older run finishing late never covers a newer
-    one's."""
+    one's.
+
+    Only a file the run applied (:func:`applied_by_its_run`): it marked every file a run copied, whatever its
+    phase - run 23677 failed before its first RESTORE and marked all 239 files it had copied, PostgreSQL run
+    20869 (its lines failed) its 535, run 23953 eight DIFFs outside its line. A file copied and not applied
+    stays as its last restore left it; the copy is its ``restore_run_files`` row. A file applied by a run that
+    failed after it is marked with that run's result - it went in.
+
+    Only a mark that says something else is written, and a step of the chain (``positions``) asks about its own
+    lines alone. Each step wrote every mark of its run again: 1,104 logs of 0.8 s each took 4.4 s more apiece,
+    over a million updates of the store for one restore (2026-12-23, run 26356, ORD 531)."""
     where, key = (("rf.run_file_id = ?", run_file_id) if run_file_id is not None
                   else ("rf.restore_run_id = ?", restore_run_id))
     used = conn.execute(
         "SELECT rf.file_id, rf.verdict, rr.restore_run_id, rr.started_at, rr.action, rr.target_server_id, "
         "rr.phase FROM restore_run_files rf JOIN restore_runs rr ON rr.restore_run_id = rf.restore_run_id "
+        "JOIN backup_files bf ON bf.file_id = rf.file_id "
         # A repository copy is not a use: it is the backup's own second home (1.240), and its run
         # would hide the last real restore of the file behind it.
-        f"WHERE {where} AND rf.file_id IS NOT NULL AND rr.action <> '{I.ACTION_OFFLOAD}'", (int(key),)).fetchall()
+        f"WHERE {where} AND rf.file_id IS NOT NULL AND rr.action <> '{I.ACTION_OFFLOAD}' "
+        "AND (bf.last_restore_run_id IS NULL OR bf.last_restore_run_id < rr.restore_run_id "
+        "OR (bf.last_restore_run_id = rr.restore_run_id AND (bf.last_restore_at IS NULL "
+        "OR bf.last_restore_at <> rr.started_at OR COALESCE(bf.last_restore_action, '') <> rr.action "
+        "OR COALESCE(bf.last_restore_target_server_id, '') <> rr.target_server_id "
+        "OR COALESCE(bf.last_restore_result, '') <> rr.phase "
+        "OR COALESCE(bf.last_restore_verdict, '') <> COALESCE(rf.verdict, '')))) "
+        f"AND {applied_by_its_run('rf', positions=positions)}", (int(key),)).fetchall()
     for row in used:
         conn.execute(
             "UPDATE backup_files SET last_restore_run_id = ?, last_restore_at = ?, last_restore_action = ?, "
@@ -1621,13 +1660,23 @@ def held_backup_reads(conn: Any, *, server_id: str, levels: list[str] | None, st
     on the repository. The newest ``reads`` of each (database, level), each with the file types it wrote -
     a level groups what the policy judges, and an Oracle ``full`` may be an ``exp`` dump. Read through
     ``ix_backup_runs_server`` and ``ix_backup_files_run``. Moments are UTC text.
+
+    Each also says where its copy stands (2.7.0.39): the file placement card called a database whose every
+    backup was verified on the repository CRITICAL, because it read the server's own paths. A run has many
+    files, so ``offload_state`` is ``verified`` only when every file of that database is, else the worst of
+    them; ``None`` when the entry asked for no offload - which is not a failed one. A certificate is never
+    copied (``integrity.NEVER_ON_REPOSITORY``) and is not counted. ``newest_verified_at`` is the end of the
+    newest backup of that database and level whose every file is verified.
+
+    Beside the newest ``reads``, one more of each (database, level): the oldest with a file still waiting on
+    its server for its copy, a failed one first. Newer backups that did arrive would hide it, and it is the
+    hole in the repository's chain.
     """
     wanted = sorted({str(status).strip().upper() for status in statuses if str(status).strip()})
     if not server_id or reads < 1 or not wanted:
         return []
     clauses = ["r.server_id = ?", "r.started_at >= ?", "r.ended_at IS NOT NULL", "r.level IS NOT NULL",
-               f"upper(r.status) IN ({', '.join('?' for _ in wanted)})",
-               "(f.state = 'present' OR f.offload_state = 'verified')"]
+               f"upper(r.status) IN ({', '.join('?' for _ in wanted)})"]
     params: list[Any] = [server_id, newer_than, *wanted]
     if levels is not None:
         names = sorted({str(level).strip().lower() for level in levels if str(level).strip()})
@@ -1635,30 +1684,66 @@ def held_backup_reads(conn: Any, *, server_id: str, levels: list[str] | None, st
             return []
         clauses.append(f"r.level IN ({', '.join('?' for _ in names)})")
         params.extend(names)
+    to_copy = "upper(f.file_type) NOT IN (" + ", ".join(f"'{kind}'" for kind in I.NEVER_ON_REPOSITORY) + ")"
+    counted = {"held": "f.state = 'present' OR f.offload_state = 'verified'",
+               "asked": f"{to_copy} AND f.offload_state IS NOT NULL",
+               "unverified": f"{to_copy} AND COALESCE(f.offload_state, '-') <> 'verified'",
+               "waiting": f"{to_copy} AND f.state = 'present' AND f.offload_state IN "
+                          "('pending', 'failed', 'quarantined')",
+               **{state: f"{to_copy} AND f.offload_state = '{state}'" for state in _OFFLOAD_WORST_FIRST}}
+    # Counted and ranked in the store: 35 days of a log backup every 15 minutes is thousands of runs a
+    # database, and two or three of them are the answer.
     rows = conn.execute(
-        "SELECT r.backup_run_id, r.backup_id, r.level, r.started_at, r.ended_at, f.database_name, f.file_type "
-        "FROM backup_runs r JOIN backup_files f ON f.backup_run_id = r.backup_run_id "
+        "WITH runs AS (SELECT r.backup_run_id, r.backup_id, r.level, r.started_at, r.ended_at, f.database_name, "
+        "MAX(CASE WHEN f.offload_state = 'verified' THEN f.offload_server_id END) AS verified_on, "
+        "MAX(f.offload_server_id) AS sent_to, "
+        + ", ".join(f"SUM(CASE WHEN {condition} THEN 1 ELSE 0 END) AS n_{name}" for name, condition in counted.items())
+        + " FROM backup_runs r JOIN backup_files f ON f.backup_run_id = r.backup_run_id "
         f"WHERE {' AND '.join(clauses)} "
-        "GROUP BY r.backup_run_id, r.backup_id, r.level, r.started_at, r.ended_at, f.database_name, f.file_type "
-        "ORDER BY r.ended_at DESC, r.backup_run_id DESC", tuple(params)).fetchall()
-    found: dict[tuple[str, str, int], dict[str, Any]] = {}
-    kept: dict[tuple[str, str], int] = {}
-    for row in rows:
-        database, level, run = str(row["database_name"]), str(row["level"]), int(row["backup_run_id"])
-        entry = found.get((database, level, run))
-        if entry is None:
-            if kept.get((database, level), 0) >= reads:
-                continue
-            kept[(database, level)] = kept.get((database, level), 0) + 1
-            entry = found[(database, level, run)] = {
-                "backup_run_id": run, "backup_id": str(row["backup_id"]), "database_name": database,
-                "level": level, "file_types": [],
-                "started_at": _utc_text(row["started_at"]), "ended_at": _utc_text(row["ended_at"])}
-        if str(row["file_type"]) not in entry["file_types"]:
-            entry["file_types"].append(str(row["file_type"]))
-    for entry in found.values():
-        entry["file_types"].sort()
-    return list(found.values())
+        "GROUP BY r.backup_run_id, r.backup_id, r.level, r.started_at, r.ended_at, f.database_name), "
+        "held AS (SELECT runs.*, CASE WHEN n_waiting > 0 THEN 1 ELSE 0 END AS is_waiting, "
+        "CASE WHEN n_failed + n_quarantined > 0 THEN 0 ELSE 1 END AS failed_first FROM runs WHERE n_held > 0), "
+        "ranked AS (SELECT held.*, "
+        "ROW_NUMBER() OVER (PARTITION BY database_name, level ORDER BY ended_at DESC, backup_run_id DESC) AS newest, "
+        "ROW_NUMBER() OVER (PARTITION BY database_name, level, is_waiting "
+        "ORDER BY failed_first, ended_at, backup_run_id) AS oldest_waiting, "
+        "MAX(CASE WHEN n_asked > 0 AND n_unverified = 0 THEN ended_at END) "
+        "OVER (PARTITION BY database_name, level) AS newest_verified_at FROM held) "
+        "SELECT * FROM ranked WHERE newest <= ? OR (is_waiting = 1 AND oldest_waiting = 1) "
+        "ORDER BY ended_at DESC, backup_run_id DESC, database_name", (*params, int(reads))).fetchall()
+    if not rows:
+        return []
+    runs = sorted({int(row["backup_run_id"]) for row in rows})
+    file_types: dict[tuple[int, str], list[str]] = {}
+    for row in conn.execute(
+            "SELECT DISTINCT f.backup_run_id, f.database_name, f.file_type FROM backup_files f "
+            f"WHERE f.backup_run_id IN ({', '.join('?' for _ in runs)}) AND ({counted['held']}) "
+            "ORDER BY f.file_type", tuple(runs)).fetchall():
+        file_types.setdefault((int(row["backup_run_id"]), str(row["database_name"])), []).append(str(row["file_type"]))
+    return [{
+        "backup_run_id": int(row["backup_run_id"]), "backup_id": str(row["backup_id"]),
+        "database_name": str(row["database_name"]), "level": str(row["level"]),
+        "file_types": file_types.get((int(row["backup_run_id"]), str(row["database_name"])), []),
+        "started_at": _utc_text(row["started_at"]), "ended_at": _utc_text(row["ended_at"]),
+        "offload_state": _copy_state(row), "unverified_files": int(row["n_unverified"]),
+        "offload_server_id": row["verified_on"] or row["sent_to"],
+        "newest_verified_at": _utc_text(row["newest_verified_at"])} for row in rows]
+
+
+#: What a run's copy is called when not every file is verified: the first of these any file is in. A run
+#: with a failed file has failed, whatever its other files are; ``expired`` was verified once, so a file
+#: still ``pending`` beside it says more.
+_OFFLOAD_WORST_FIRST = ("failed", "quarantined", "pending", "expired")
+
+
+def _copy_state(row: Any) -> str | None:
+    """One run's ``offload_state`` from the counts of its files - ``None`` when none was to be copied."""
+    if not int(row["n_asked"]):
+        return None
+    if not int(row["n_unverified"]):
+        return "verified"
+    # A file with no state beside files that have one is written and not copied yet, like a pending one.
+    return next((state for state in _OFFLOAD_WORST_FIRST if int(row[f"n_{state}"])), "pending")
 
 
 def _utc_text(value: Any) -> str | None:
@@ -1675,7 +1760,7 @@ MANIFEST_KEPT = "offload: released but its backup_manifest, which the next incre
 
 
 #: A backup the estate still holds: on its server, or its copy verified on the repository.
-_HELD = "(state = 'present' OR offload_state = 'verified')"
+HELD = "(state = 'present' OR offload_state = 'verified')"
 
 def _app_version() -> str:
     import dbabrain
@@ -2811,7 +2896,10 @@ class BackupCatalogStore:
     def damaged_files(self, *, server_id: str = "") -> list[dict[str, Any]]:
         """Every file still on its server that its server could not read (``damaged``, :meth:`mark_damaged`) - of one
         server, or of all - oldest first: what the server and fleet pages say beside the policy (2.4.0.2). A damaged file
-        later released or pruned is gone from its server and no longer one of them."""
+        later released or pruned is gone from its server and no longer one of them.
+
+        Which files, and of which servers: what the loss of one breaks is ``lib.restore.position_chain.damage``'s to
+        say, from :meth:`position_rows` - the read a restore chooses its chain from."""
         self.initialize()
         clause, params = ("AND server_id = ? ", (server_id,)) if server_id else ("", ())
         with self.connect() as conn:
@@ -3650,6 +3738,8 @@ class BackupCatalogStore:
                 f"WHERE restore_run_id = ? AND position IN ({marks})",
                 (result, str(error_text or "")[:2000], now if result == "applied" else None, now,
                  int(restore_run_id), *[int(p) for p in positions]))
+            # A file's restore mark moves when its line is applied (2.7.0.12), not when it is copied.
+            _mark_used(conn, restore_run_id=int(restore_run_id), positions=[int(p) for p in positions])
 
     def chain_of(self, restore_run_id: int) -> list[dict[str, Any]]:
         """One restore's chain, in the order it was applied."""
@@ -3773,16 +3863,15 @@ class BackupCatalogStore:
                 found.update({str(r["source_server_id"]), str(r["target_server_id"])})
         return sorted(server for server in found if server)
 
-    def drill_runs(self, *, since: str) -> list[dict[str, Any]]:
-        """Every restore drill since ``since`` (a copy-only or an offload is no drill), newest first:
-        what the Recoverability section counts per entry and per tier (1.253)."""
+    def drill_runs(self) -> list[dict[str, Any]]:
+        """Every restore drill (a copy-only or an offload is no drill), newest first: what the *Restore drills* section
+        counts per entry (1.253). The whole history: a window hid the last success of an entry run less often than it."""
         self.initialize()
         with self.connect() as conn:
             return [dict(row) for row in conn.execute(
                 "SELECT restore_run_id, restore_id, source_server_id, target_server_id, tier, phase, "
                 "databases_ok, databases_failed, started_at, ended_at, error_text, refused_reason "
-                "FROM restore_runs WHERE action = ? AND started_at >= ? ORDER BY started_at DESC",
-                (I.ACTION_RESTORE, since)).fetchall()]
+                "FROM restore_runs WHERE action = ? ORDER BY started_at DESC", (I.ACTION_RESTORE,)).fetchall()]
 
     def restore_online_times(self) -> list[dict[str, Any]]:
         """Per successful restore run and database, when that database was back - the last of its chain's
@@ -3791,28 +3880,28 @@ class BackupCatalogStore:
         database on its own, and the instance's total*). A run whose databases all came back (``done``, none
         failed); its steps' ``applied_at`` are the store's own, so nothing is estimated. Oldest first.
 
-        ``job_started_at`` is when the restore itself began: a restore from the repository fetches and decrypts
-        its files before its run row is opened, so the row's ``started_at`` leaves that out (the operator: *count
-        the copy and decryption from the repository too* - 49 minutes of one drill on 28 Nov). It is the job's
-        START line (:meth:`restore_job_starts`), ``None`` for a restore older than that line. ``db_bytes`` and
-        ``run_bytes``: the database's files and all of the run's, to share that copy among its databases."""
+        ``job_started_at`` is when the restore itself began, its job's START line (:meth:`restore_job_starts`), ``None``
+        for a restore older than that line; ``copy_seconds`` its copy and decryption from the repository (the operator:
+        *count the copy and decryption from the repository too* - 49 minutes of one drill on 28 Nov). A restore up to
+        2.5 opened its run row after the copy; since 2.6 the row is opened first and the job's COPY_DONE line says when
+        the copy ended.
+
+        ``full_seconds``, ``diff_seconds``, ``log_seconds``: each database's own steps, each step timed from the step
+        before it **in the run**, whichever database that was of. Since 2.6 a restore applies every full, then every
+        differential, then the logs; timed from its own database's step before, each one also counted the others' work
+        between them, and the range to expect began above the time the whole restore had taken (2.7.0.48). ``db_bytes``
+        and ``run_bytes``: the database's files and all of the run's, to share the copy among its databases."""
         self.initialize()
         with self.connect() as conn:
-            rows = [dict(row) for row in conn.execute(
+            steps = [dict(row) for row in conn.execute(
                 "SELECT rr.restore_run_id, rr.restore_id, rr.source_server_id, rr.target_server_id, rr.started_at, "
-                "rr.ended_at, c.database_name, MAX(c.applied_at) AS online_at, COUNT(*) AS steps, "
-                # Each step's end, by kind: the full's and the diff's, and how many logs - what a restore's own
-                # time is split into, to predict one with fewer or more logs to apply (1.568).
-                "MAX(CASE WHEN c.step = 'restore-full' THEN c.applied_at END) AS full_at, "
-                "MAX(CASE WHEN c.step = 'restore-diff' THEN c.applied_at END) AS diff_at, "
-                "SUM(CASE WHEN c.step = 'restore-log' THEN 1 ELSE 0 END) AS logs "
+                "rr.ended_at, c.database_name, c.step, c.applied_at "
                 "FROM restore_runs rr JOIN restore_chain_files c ON c.restore_run_id = rr.restore_run_id "
                 "WHERE rr.action = ? AND rr.phase = 'done' AND COALESCE(rr.databases_failed, 0) = 0 "
                 "AND c.result = 'applied' AND c.applied_at IS NOT NULL "
-                "GROUP BY rr.restore_run_id, rr.restore_id, rr.source_server_id, rr.target_server_id, rr.started_at, "
-                "rr.ended_at, c.database_name ORDER BY rr.started_at, rr.restore_run_id",
+                "ORDER BY rr.started_at, rr.restore_run_id, c.applied_at, c.position",
                 (I.ACTION_RESTORE,)).fetchall()]
-            ids = sorted({int(row["restore_run_id"]) for row in rows})
+            ids = sorted({int(row["restore_run_id"]) for row in steps})
             sizes: dict[tuple[int, str], float] = {}
             for chunk in (ids[i:i + 500] for i in range(0, len(ids), 500)):
                 marks = ", ".join("?" for _ in chunk)
@@ -3820,52 +3909,76 @@ class BackupCatalogStore:
                         "SELECT restore_run_id, database_name, SUM(size_source_bytes) AS bytes FROM restore_run_files "
                         f"WHERE restore_run_id IN ({marks}) GROUP BY restore_run_id, database_name", tuple(chunk)).fetchall():
                     sizes[(int(row["restore_run_id"]), str(row["database_name"] or "").lower())] = float(row["bytes"] or 0)
+        by_run: dict[int, list[dict[str, Any]]] = {}
+        for row in steps:
+            by_run.setdefault(int(row["restore_run_id"]), []).append(row)
         starts = self.restore_job_starts()
         previous: dict[str, datetime] = {}
-        began: dict[int, dict[str, datetime] | None] = {}
-        for row in rows:
-            run = int(row["restore_run_id"])
-            if run not in began:
-                opened = _moment(row.get("started_at"))
-                after = previous.get(str(row.get("restore_id")))
-                # The newest START of this entry before its row was opened, and after the run before it - one
-                # START is never two restores' beginning.
-                fitting = [job for job in starts.get(str(row.get("restore_id")), [])
-                           if opened is not None and job["start"] <= opened and (after is None or job["start"] > after)]
-                began[run] = max(fitting, key=lambda job: job["start"]) if fitting else None
-                if opened is not None:
-                    previous[str(row.get("restore_id"))] = opened
-            job = began[run] or {}
-            row["job_started_at"] = job["start"].strftime("%Y-%m-%dT%H:%M:%SZ") if job else None
-            # The check and the clearing after the databases were back, in seconds; None where the job's lines
-            # do not say (a restore before they were written, or one with no check).
-            row["check_seconds"] = ((job["check_done"] - job["check_start"]).total_seconds()
-                                    if "check_start" in job and "check_done" in job else None)
-            row["clear_seconds"] = ((job["plain_done"] - job.get("check_done", job["plain_done"])).total_seconds()
-                                    if "plain_done" in job and "check_done" in job else None)
-            row["db_bytes"] = sizes.get((run, str(row.get("database_name") or "").lower()))
-            row["run_bytes"] = sum(v for (r, _d), v in sizes.items() if r == run) or None
-        return rows
+        found: list[dict[str, Any]] = []
+        for run, applied in by_run.items():
+            head = {key: applied[0][key] for key in ("restore_run_id", "restore_id", "source_server_id", "target_server_id",
+                                                     "started_at", "ended_at")}
+            opened = _moment(head["started_at"])
+            after = previous.get(str(head["restore_id"]))
+            # The newest START of this entry before its row was opened, and after the run before it - one
+            # START is never two restores' beginning.
+            job = max((job for job in starts.get(str(head["restore_id"]), [])
+                       if opened is not None and job["start"] <= opened and (after is None or job["start"] > after)),
+                      key=lambda job: job["start"], default={})
+            if opened is not None:
+                previous[str(head["restore_id"])] = opened
+            copied = max((moment for moment in (opened, job.get("copy_done")) if moment is not None), default=None)
+            head.update(
+                job_started_at=job["start"].strftime("%Y-%m-%dT%H:%M:%SZ") if job else None,
+                copy_seconds=(copied - job["start"]).total_seconds() if job and copied is not None else None,
+                # The check and the clearing after the databases were back; None where the job's lines do not say (a
+                # restore before they were written, or one with no check).
+                check_seconds=((job["check_done"] - job["check_start"]).total_seconds()
+                               if "check_start" in job and "check_done" in job else None),
+                clear_seconds=((job["plain_done"] - job["check_done"]).total_seconds()
+                               if "plain_done" in job and "check_done" in job else None),
+                run_bytes=sum(size for (of, _name), size in sizes.items() if of == run) or None)
+            databases: dict[str, dict[str, Any]] = {}
+            before = copied
+            for step in applied:
+                name, at = str(step["database_name"] or ""), _moment(step["applied_at"])
+                database = databases.setdefault(name, {
+                    **head, "database_name": step["database_name"], "full_seconds": 0.0, "diff_seconds": 0.0,
+                    "log_seconds": 0.0, "logs": 0, "db_bytes": sizes.get((run, name.lower()))})
+                database["online_at"] = step["applied_at"]
+                kind = {"restore-log": "log", "restore-diff": "diff"}.get(str(step["step"]), "full")
+                database["logs"] += kind == "log"
+                if at is not None and before is not None:
+                    database[f"{kind}_seconds"] += max(0.0, (at - before).total_seconds())
+                    before = max(before, at)
+            found.extend(databases.values())
+        return found
 
-    #: The lines of a restore job read for its timing: when it began, its check, the clearing of its plain files.
-    _JOB_STEPS = {"backup_restore.restore-by-id.start": "start", "backup_restore.restore-by-id.check_start": "check_start",
-                  "backup_restore.restore-by-id.check_done": "check_done",
-                  "backup_restore.restore-by-id.plain_done": "plain_done", "backup_restore.restore-by-id.end": "end"}
+    #: The lines of a restore job its times are read from, and the names each has been written under: a step's line is
+    #: named by its function since 2.6 (``restore_check_done``). The record is append-only, so both are in it.
+    _STEP_LINES = {"start": ("start",), "copy_done": ("copy_done", "restore_copy_done"),
+                   "check_start": ("check_start", "restore_check_start"), "check_done": ("check_done", "restore_check_done"),
+                   "plain_done": ("plain_done", "restore_plain_files_cleared_done"), "end": ("end",)}
+    #: And the two commands that restore an entry. Read under ``restore-by-id`` alone, no restore of the schedule's
+    #: (``restore-workflow``) had a start, a copy or a check on the page (2.7.0.48).
+    _JOB_STEPS = {f"backup_restore.{command}.{line}": step for step, lines in _STEP_LINES.items()
+                  for command in ("restore-by-id", "restore-workflow") for line in lines}
 
     def restore_job_starts(self) -> dict[str, list[dict[str, datetime]]]:
-        """``{restore_id: [{"start", "check_start", "check_done", "plain_done", "end": moment}, ...]}`` - each
-        restore job (not a dry run) from its ``restore-by-id`` lines in ``job_runs`` and its archive
-        ``job_runs_history`` (1.568): when it began - its run row begins after the copy - and how long its check of
-        the databases and the clearing of its plain files took after they were back (the operator, 2026-12-11:
-        *show how long the check took, and the clearing, too*). Every line of one job carries the job's start as its
-        ``started_at``; a step's own moment is its ``created_at``. A store without the archive reads the live table."""
+        """``{restore_id: [{"start", "copy_done", "check_start", "check_done", "plain_done", "end": moment}, ...]}`` - each
+        restore job (not a dry run) from its lines in ``job_runs`` and its archive ``job_runs_history`` (1.568): when it
+        began, when its copy ended, and how long its check of the databases and the clearing of its plain files took after
+        they were back (the operator, 2026-12-11: *show how long the check took, and the clearing, too*). Every line of
+        one job carries the job's start as its ``started_at``; a step's own moment is its ``created_at``. A store without
+        the archive reads the live table."""
         jobs: dict[tuple[str, datetime], dict[str, datetime]] = {}
         marks = ", ".join("?" for _ in self._JOB_STEPS)
         for table in ("job_runs", "job_runs_history"):
             try:
                 with self.connect() as conn:
                     lines = conn.execute(
-                        f"SELECT job_code, started_at, created_at, metadata_json FROM {table} WHERE job_code IN ({marks})",
+                        f"SELECT job_code, started_at, created_at, metadata_json FROM {table} WHERE job_code IN ({marks}) "
+                        "ORDER BY created_at",
                         tuple(self._JOB_STEPS)).fetchall()
             except Exception:  # noqa: BLE001 - an archive table this store has not made: the live one is enough
                 continue
@@ -3889,56 +4002,43 @@ class BackupCatalogStore:
         return found
 
     def coverage(self) -> list[dict[str, Any]]:
-        """Per server and database, what its held backups cover (1.252) - on the server, or verified on
-        the repository (0.37.0: a backup released at its source still restores from there): the newest file of each
-        level, how many are copied off the host, and when one of them was last **restored** - a
-        proven copy in a ``restore`` run that ended ``done``.
-
-        ``last_restore_at`` is marked for every run that used a file - a copy-only, a failed or a
-        running one - so a database read *complete* with no restore of it ever succeeding (audit
-        2026-11-05, C1). The proven restore is the one ``server_backup_files`` already counts."""
+        """Per server, database and file type, what its held backups cover (1.252) - on the server, or verified on the
+        repository (0.37.0: a backup released at its source still restores from there): how many files, the newest, and
+        how many are copied off the host, wait to be, or failed to be - the rest nobody asked a copy of (2.7.0.54, B-6).
+        Whether a restore of them is proven is ``db.restore_drill``'s (2.7.0.44): asked
+        here of the files still held, it forgot every drill whose backup retention had removed."""
         self.initialize()
-        proven = "(" + ", ".join(f"'{v}'" for v in I.PROVEN_VERDICTS) + ")"
         with self.connect() as conn:
-            rows = [dict(row) for row in conn.execute(
+            return [dict(row) for row in conn.execute(
                 "SELECT server_id, database_name, engine, file_type, COUNT(*) AS files, "
                 "MAX(COALESCE(backup_ended_at, created_at)) AS newest, "
-                "SUM(CASE WHEN offload_state = 'verified' THEN 1 ELSE 0 END) AS offloaded "
-                # Held: on the server, or verified on the repository - a backup released at its source
-                # once its copy was proven (0.37.0) still covers the database.
-                f"FROM backup_files WHERE {_HELD} "
+                "SUM(CASE WHEN offload_state = 'verified' THEN 1 ELSE 0 END) AS offloaded, "
+                "SUM(CASE WHEN offload_state = 'pending' THEN 1 ELSE 0 END) AS waiting, "
+                f"SUM(CASE WHEN offload_state IN ({', '.join(repr(one) for one in sorted(FAILED_STATES))}) THEN 1 ELSE 0 END) AS failed "
+                f"FROM backup_files WHERE {HELD} "
                 "GROUP BY server_id, database_name, engine, file_type ORDER BY server_id, database_name").fetchall()]
-            restored = {(row["server_id"], row["database_name"], row["file_type"]): row["last_restored"]
-                        for row in conn.execute(
-                "SELECT bf.server_id, bf.database_name, bf.file_type, MAX(rr.ended_at) AS last_restored "
-                "FROM restore_run_files rf JOIN restore_runs rr ON rr.restore_run_id = rf.restore_run_id "
-                "JOIN backup_files bf ON (rf.file_id = bf.file_id OR (rf.file_id IS NULL "
-                "AND rf.source_server_id = bf.server_id AND rf.file_name = bf.file_name)) "
-                "WHERE (bf.state = 'present' OR bf.offload_state = 'verified') "
-                f"AND rf.verdict IN {proven} AND rf.chain_position IS NOT NULL "
-                "AND rr.action = 'restore' AND rr.phase = 'done' "
-                "GROUP BY bf.server_id, bf.database_name, bf.file_type").fetchall()}
-        for row in rows:
-            row["last_restored"] = restored.get((row["server_id"], row["database_name"], row["file_type"]))
-        return rows
 
     def server_backup_files(self, server_id: str, *, limit: int = 500,
                             logs: bool | None = None) -> list[dict[str, Any]]:
         """A server's backup files, newest first - the server page's *Backup & restore files* (1.217).
 
-        Each row also carries its own restore mark (``last_restore_*``) and two counts: every restore
-        or copy that USED the file (``used_count``), and the ones that **restored it successfully** -
-        a proven copy (``match`` / ``copied`` / ``recopied``) of a file the run APPLIED (it has a
-        ``chain_position``: 2.2.0, 1.592) in a ``restore`` run that ended ``done`` (``restored_ok_count``,
+        Each row also carries its own restore mark (``last_restore_*``, moved only by a run that APPLIED the file:
+        2.7.0.12) and two counts: every restore or copy that COPIED the file (``used_count``), and the ones that
+        **restored it successfully** - a proven copy (``match`` / ``copied`` / ``recopied``) of a file the run
+        applied (:func:`applied_by_its_run`; 2.2.0, 1.592 read a ``chain_position`` as applied, and a line's file
+        is chosen before it is applied) in a ``restore`` run that ended ``done`` (``restored_ok_count``,
         with the last such run's time and target). Matched by ``file_id``, or
         by the source server and the file name for a copy made before the file was catalogued.
 
-        And (0.39.0) the restores that used it by how they ended - ``restore_done_count``,
-        ``restore_fail_count`` (``error`` / ``refused``) - and what happened to THIS file in its last
-        one: its line of that run's chain (``last_chain_result`` - applied / skipped / failed / planned,
-        never reached - and ``last_chain_error``) and the run's own reason (``last_run_error``). The
-        operator, 2026-11-14, reading a log the page showed as ``error``: the run had stopped at its
-        first file, a lockdown's refusal, and never reached this one - *show restore done, fail with
+        And (0.39.0) the restores that APPLIED it by how they ended - ``restore_done_count``,
+        ``restore_fail_count`` (``error`` / ``refused``: it went in, the run failed after it); a run that copied it
+        and never applied it - failed first, passed it over, or left it out of its line - counts in neither
+        (2.7.0.12: run 23677 counted a failure on 239 files it never restored). And what happened to THIS file in
+        the restore its mark names: whether that run applied it (``last_applied``: a mark written before 2.7.0.12
+        may name a run that only copied it), its line of that run's chain (``last_chain_result`` - applied /
+        skipped / failed / planned, never reached - and ``last_chain_error``) and the run's own reason
+        (``last_run_error``). The operator, 2026-11-14, reading a log the page showed as ``error``: the run had
+        stopped at its first file, a lockdown's refusal, and never reached this one - *show restore done, fail with
         its reason; how many done, how many failed*.
 
         ``logs`` (0.41.0, 1.393): ``True`` only the log stream's files (``LOG`` / ``WAL`` / ``ARCHIVELOG``),
@@ -3951,32 +4051,48 @@ class BackupCatalogStore:
                                     if level == "log") + ")"
         of_kind = "" if logs is None else f"AND bf.file_type {'' if logs else 'NOT '}IN {log_types} "
         proven = "(" + ", ".join(f"'{v}'" for v in I.PROVEN_VERDICTS) + ")"
-        of_file = ("(rf.file_id = bf.file_id OR (rf.file_id IS NULL AND rf.source_server_id = bf.server_id "
-                   "AND rf.file_name = bf.file_name))")
-        # Restored is APPLIED (2.2.0, 1.592): a file copied and never applied - a window's extra, a log that holds
-        # nothing past its differential - carries no chain position, and is not counted (drill 5 of ORD 531).
-        restored = (f"FROM restore_run_files rf JOIN restore_runs rr ON rr.restore_run_id = rf.restore_run_id "
-                    f"WHERE {of_file} AND rf.verdict IN {proven} AND rf.chain_position IS NOT NULL "
-                    f"AND rr.action = 'restore' AND rr.phase = 'done'")
-        runs_of = (f"FROM restore_run_files rf JOIN restore_runs rr ON rr.restore_run_id = rf.restore_run_id "
-                   f"WHERE {of_file} AND rr.action = '{I.ACTION_RESTORE}'")
+        # The page's files once, then every copy and restore of them once, joined (2.7.0.40). Each count was a
+        # subquery of its own per file - six of them, and each read every run file the server ever sourced to find
+        # the few copied before their file was catalogued: 500 files over 33,000 run files was 8 seconds a server,
+        # and the catalog grows by thousands of run files a day. A run file is of a page file by ``file_id``, or
+        # (never both: the second asks for no ``file_id``) by the source server and the file name.
+        page = (f"SELECT bf.* FROM backup_files bf WHERE bf.server_id = ? {of_kind}"
+                "ORDER BY COALESCE(bf.backup_ended_at, bf.created_at) DESC, bf.file_id DESC LIMIT ?")
+        # Restored is APPLIED (2.2.0, 1.592; 2.7.0.12): a file copied and never applied - a window's extra, a log that
+        # holds nothing past its differential, a file of a run that failed before reaching it - is not counted.
+        use = (f"SELECT p.file_id AS of_file_id, rf.restore_run_id, rf.verdict, "
+               f"CASE WHEN {applied_by_its_run('rf')} THEN 1 ELSE 0 END AS applied FROM page p JOIN restore_run_files rf ")
+        uses = (f"{use}ON rf.file_id = p.file_id UNION ALL {use}ON rf.file_id IS NULL "
+                "AND rf.source_server_id = p.server_id AND rf.file_name = p.file_name")
+        restored = f"u.verdict IN {proven} AND u.applied = 1 AND rr.action = 'restore' AND rr.phase = 'done'"
+        runs_of = f"rr.action = '{I.ACTION_RESTORE}' AND u.applied = 1"
+        tally = ("SELECT u.of_file_id, "
+                 f"SUM(CASE WHEN rr.action <> '{I.ACTION_OFFLOAD}' THEN 1 ELSE 0 END) AS used_count, "
+                 f"SUM(CASE WHEN {restored} THEN 1 ELSE 0 END) AS restored_ok_count, "
+                 f"MAX(CASE WHEN {restored} THEN rr.ended_at END) AS last_restored_ok_at, "
+                 f"SUM(CASE WHEN {runs_of} AND rr.phase = 'done' THEN 1 ELSE 0 END) AS restore_done_count, "
+                 f"SUM(CASE WHEN {runs_of} AND rr.phase IN ('error', 'refused') THEN 1 ELSE 0 END) AS restore_fail_count "
+                 "FROM uses u JOIN restore_runs rr ON rr.restore_run_id = u.restore_run_id GROUP BY u.of_file_id")
+        marked = ("FROM restore_run_files lf WHERE lf.restore_run_id = bf.last_restore_run_id "
+                  f"AND lf.file_id = bf.file_id AND {applied_by_its_run('lf')}")
         chain_line = ("FROM restore_chain_files c WHERE c.restore_run_id = bf.last_restore_run_id "
                       "AND (c.file_id = bf.file_id OR (c.file_id IS NULL AND c.file_name = bf.file_name)) "
                       "ORDER BY c.position LIMIT 1")
-        sql = (f"SELECT bf.*, "
-               f"(SELECT COUNT(*) FROM restore_run_files rf JOIN restore_runs ru ON ru.restore_run_id = rf.restore_run_id "
-               f"WHERE {of_file} AND ru.action <> '{I.ACTION_OFFLOAD}') AS used_count, "
-               f"(SELECT COUNT(*) {restored}) AS restored_ok_count, "
-               f"(SELECT MAX(rr.ended_at) {restored}) AS last_restored_ok_at, "
-               f"(SELECT rr.target_server_id {restored} ORDER BY rr.ended_at DESC LIMIT 1) AS last_restored_to, "
-               f"(SELECT COUNT(*) {runs_of} AND rr.phase = 'done') AS restore_done_count, "
-               f"(SELECT COUNT(*) {runs_of} AND rr.phase IN ('error', 'refused')) AS restore_fail_count, "
+        sql = (f"WITH page AS ({page}), uses AS ({uses}), tally AS ({tally}) "
+               "SELECT bf.*, COALESCE(t.used_count, 0) AS used_count, "
+               "COALESCE(t.restored_ok_count, 0) AS restored_ok_count, "
+               "t.last_restored_ok_at AS last_restored_ok_at, "
+               "(SELECT rr.target_server_id FROM uses u JOIN restore_runs rr ON rr.restore_run_id = u.restore_run_id "
+               f"WHERE u.of_file_id = bf.file_id AND {restored} ORDER BY rr.ended_at DESC LIMIT 1) AS last_restored_to, "
+               "COALESCE(t.restore_done_count, 0) AS restore_done_count, "
+               "COALESCE(t.restore_fail_count, 0) AS restore_fail_count, "
+               f"(SELECT COUNT(*) {marked}) AS last_applied, "
                f"(SELECT c.result {chain_line}) AS last_chain_result, "
                f"(SELECT c.error_text {chain_line}) AS last_chain_error, "
                "(SELECT COALESCE(lr.error_text, lr.refused_reason) FROM restore_runs lr "
                "WHERE lr.restore_run_id = bf.last_restore_run_id) AS last_run_error "
-               f"FROM backup_files bf WHERE bf.server_id = ? {of_kind}"
-               f"ORDER BY COALESCE(bf.backup_ended_at, bf.created_at) DESC, bf.file_id DESC LIMIT ?")
+               "FROM page bf LEFT JOIN tally t ON t.of_file_id = bf.file_id "
+               "ORDER BY COALESCE(bf.backup_ended_at, bf.created_at) DESC, bf.file_id DESC")
         with self.connect() as conn:
             return [dict(row) for row in conn.execute(sql, (server_id, int(limit)))]
 
@@ -3992,6 +4108,8 @@ class BackupCatalogStore:
                "AND c.file_name = rf.file_name ORDER BY c.position LIMIT 1) AS chain_result, "
                "(SELECT c.error_text FROM restore_chain_files c WHERE c.restore_run_id = rf.restore_run_id "
                "AND c.file_name = rf.file_name ORDER BY c.position LIMIT 1) AS chain_error, "
+               # Whether its run applied it (2.7.0.12): a copy that never went in is copied, not restored.
+               f"CASE WHEN {applied_by_its_run('rf')} THEN 1 ELSE 0 END AS applied, "
                # The server whose backup the copied file is (0.41.0, 1.395): a copy read from the repository
                # names the repository as its source, and was listed as a file of its own beside the backup's row.
                "(SELECT bf.server_id FROM backup_files bf WHERE bf.file_id = rf.file_id) AS backup_server_id "

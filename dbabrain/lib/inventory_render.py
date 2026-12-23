@@ -102,6 +102,13 @@ def _stopped_before(held_at, new_at, *, seconds: int = 2 * 3600) -> bool:
     return (new - held).total_seconds() > seconds
 
 
+def named_by_folder(message) -> bool:
+    """Is this volume named by a folder of its files, because the engine cannot name it (``named_by=folder``, SQL Server on
+    Linux, 2.7.0.74)? Where the operating system's own volumes were read it is one of them under another name, and is not
+    listed, or added up, beside them."""
+    return "named_by=folder" in str(message or "")
+
+
 def merged_drives(server):
     """Disks keyed by the normalized mount, merging three sources:
     ``disk_health.drives`` (SQL metric — fresh free%/status, needs a DB login),
@@ -129,6 +136,9 @@ def merged_drives(server):
                  for mount, info in ((server.get("os_health") or {}).get("disks") or {}).items()}
     drives = {}
     for mount, info in ((server.get("disk_health") or {}).get("drives") or {}).items():
+        if info.get("named_by_folder") and any(not _stopped_before(read.get("as_of"), info.get("as_of"))
+                                               for read in os_metric.values()):
+            continue
         key = _norm_mount(mount)
         od = os_by_mount.get(key) or {}
         om = os_metric.get(key) or {}
@@ -231,7 +241,7 @@ HEALTH_BLOCKS = ["instance_health", "metric_severity", "metric_problems", "metri
                  "protection",
                  # The damaged backup files inside their restore window and whether the OS is watched (2.4.0.2): the
                  # server page's verdict counts both, and so must the fleet page that renders from this file.
-                 "damaged_backups", "os_unwatched",
+                 "damaged_backups", "os_unwatched", "findings_beside_metrics", "silenced_only",
                  # When the blocks above were collected. A server the overlay does not reach
                  # keeps its previous blocks *and* its previous stamp, so the report can say
                  # "last known 20/06" instead of presenting stale values as current.

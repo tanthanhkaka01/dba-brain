@@ -149,6 +149,10 @@ def app_command(app_command_id, *, repeat_interval=1, timeout=60, active=True, c
         "node_role": "all",
         "run_mode": run_mode or "sync",
         "max_parallel": max_parallel if max_parallel is not None else (4 if run_mode == "async" else 1),
+        # Where it runs on an estate of two nodes (2.7.0.20): the lease holder only, and never beside
+        # another node's run - these tests run one node and no lease, so neither is read.
+        "on_standby": False,
+        "beside_another_node": False,
         "note": f"{app_command_id} as a test schedules it.",
     }
     return record

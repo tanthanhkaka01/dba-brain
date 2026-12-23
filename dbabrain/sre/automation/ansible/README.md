@@ -1,44 +1,30 @@
 # Ansible Automation
 
-This directory stores Ansible playbooks, templates, and variable files for the lab.
+This directory stores the Ansible playbooks, templates and variable files of the lab. They run on the bastion,
+from the copy `07-bootstrap-bastion-ansible` puts at `/opt/db-sre/repo`; [`docs/10_sre_app.md`](../../../../docs/10_sre_app.md)
+has each sequence.
 
-Current targets:
+| Playbook | Builds | Variables | Inventory |
+| --- | --- | --- | --- |
+| `playbooks/mysql-cluster.yml` | MySQL 8.4 LTS on three nodes, a three-node InnoDB Cluster bootstrapped with `mysqlsh` | `group_vars/mysql.yml` | `inventory/mysql/hosts.yml` |
+| `playbooks/postgresql-ha.yml` | PostgreSQL 16, one primary and two streaming replicas seeded with `pg_basebackup` | `group_vars/postgresql.yml` | `inventory/postgresql/hosts.yml` |
+| `playbooks/sqlserver-ag.yml` | SQL Server 2025, a three-node Always On Availability Group (`CLUSTER_TYPE = NONE`) | `group_vars/sqlserver.yml` | `inventory/sqlserver/hosts.yml` |
+| `playbooks/oracle-rac-os-prep.yml`, `oracle-rac-grid.yml`, `oracle-rac-db.yml` | a two-node Oracle RAC: OS preparation, Grid Infrastructure, the database | `group_vars/oracle_rac.yml` | `inventory/oracle/rac/hosts.yml` |
+| `playbooks/oracle-dg-os-prep.yml`, `oracle-dg-primary.yml`, `oracle-dg-standby.yml` | Oracle Data Guard: a primary and a physical standby | `group_vars/oracle_dg.yml` | `inventory/oracle/dataguard/hosts.yml` |
+| `playbooks/observability.yml` | Prometheus, Alertmanager, Grafana and node exporter on `mon-01` | `group_vars/monitoring.yml` | `inventory/monitoring/hosts.yml` |
 
-- install MySQL 8.4 LTS on the three MySQL nodes
-- apply a cluster-ready baseline configuration
-- bootstrap a three-node MySQL InnoDB Cluster with `mysqlsh`
-- install PostgreSQL 16 on the three PostgreSQL nodes
-- configure one primary and two streaming replicas with `pg_basebackup`
-- install Prometheus, Alertmanager, Grafana, and node exporter on `mon-01`
-- provision a baseline Prometheus scrape config and Grafana datasource
-
-Run from a Linux control node or the bastion VM after Ansible is installed:
-
-```bash
-cd /path/to/db-sre
-ANSIBLE_CONFIG=automation/ansible/ansible.cfg \
-ansible-playbook automation/ansible/playbooks/mysql-cluster.yml -k -K
-```
+Run one from the master through the CLI:
 
 ```bash
-cd /path/to/db-sre
-ANSIBLE_CONFIG=automation/ansible/ansible.cfg \
-ansible-playbook -i inventory/postgresql/hosts.yml automation/ansible/playbooks/postgresql-ha.yml -k -K
+python -m dbabrain.sre.cli run-bastion-playbook automation/ansible/playbooks/postgresql-ha.yml -i inventory/postgresql/hosts.yml
 ```
 
-Files added for this flow:
+or on the bastion itself:
 
-- `ansible.cfg`
-- `group_vars/mysql.yml`
-- `group_vars/postgresql.yml`
-- `group_vars/monitoring.yml`
-- `playbooks/mysql-cluster.yml`
-- `playbooks/postgresql-ha.yml`
-- `playbooks/observability.yml`
-- `templates/mysql-cluster.cnf.j2`
-- `templates/bootstrap-mysql-cluster.js.j2`
-- `templates/postgresql-ha.conf.j2`
-- `templates/pg_hba.conf.j2`
-- `templates/prometheus.yml.j2`
-- `templates/observability-alerts.yml.j2`
-- `templates/grafana-datasource-prometheus.yml.j2`
+```bash
+cd /opt/db-sre/repo
+ANSIBLE_CONFIG=automation/ansible/ansible.cfg \
+ansible-playbook -i inventory/postgresql/hosts.yml automation/ansible/playbooks/postgresql-ha.yml
+```
+
+The networks and passwords in `group_vars/*.yml` are a lab's own: set them before the first run.

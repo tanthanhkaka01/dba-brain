@@ -490,20 +490,21 @@ def _pack_remote(request, *, archive_path, fmt, files, folder, include, overwrit
 
         if folder:
             quoted_folder = shlex.quote(folder)
+            # The glob is find's to read, never the shell's: until 2.7.0.59 the zip branch put it into the line as it
+            # came, so `x; <command>` ran the command as the host's login (ORD 572, N-02).
+            chosen = f"find . -maxdepth 1 -type f -name {shlex.quote(include)}" if include else ""
             if fmt == "zip":
                 # cd first so the archive holds paths relative to the folder: unpacking elsewhere
-                # must not recreate the source host's whole absolute path.
-                command = f"cd {quoted_folder} && zip -q -0 -r {quoted_archive} {include or '.'}"
+                # must not recreate the source host's whole absolute path. -@ reads one name a line.
+                command = f"cd {quoted_folder} && " + (f"{chosen} | zip -q -0 {quoted_archive} -@" if include
+                                                       else f"zip -q -0 -r {quoted_archive} .")
             else:
                 flags = "-czf" if fmt == "tar.gz" else "-cf"
                 if include:
                     # find -print0 into tar --null, not `ls` in a command substitution: the shell
                     # word-splits `ls` output, so one file name containing a space becomes two
                     # members that do not exist and tar fails the whole archive.
-                    command = (
-                        f"cd {quoted_folder} && find . -maxdepth 1 -type f -name {shlex.quote(include)} "
-                        f"-print0 | tar {flags} {quoted_archive} --null -T -"
-                    )
+                    command = f"cd {quoted_folder} && {chosen} -print0 | tar {flags} {quoted_archive} --null -T -"
                 else:
                     command = f"tar {flags} {quoted_archive} -C {quoted_folder} ."
         else:

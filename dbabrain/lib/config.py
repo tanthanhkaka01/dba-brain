@@ -103,7 +103,7 @@ def resolve_config_path(app_name: str, cli_path: str | Path | None = None) -> Pa
 
 def _print_config_source(app_name: str, source: str, path: Path) -> None:
     # For the logs: a run the daemon starts, or any output kept, says which config it read. A person at a console
-    # reads it mixed into every answer (ORD 535 P06, the tanthanhkaka02 run: ai-ask, ai-show, db timezone), so
+    # reads it mixed into every answer (ORD 535 P06, a first-install run: ai-ask, ai-show, db timezone), so
     # a terminal is not told - `dbabrain db store-info` answers the same question when asked.
     stream = sys.stderr
     if getattr(stream, "isatty", None) and stream.isatty():
@@ -278,6 +278,7 @@ class PostgresStoreConfig:
 #: the upgrade step that states it: ``earlier_defaults`` importing this module made every ``common`` module
 #: reaching ``json_io`` count as reading the config (tests/tree/test_common_layers.py).
 from dbabrain.lib.earlier_defaults import JOB_RUNS_ARCHIVE_FIELD  # noqa: E402 - one definition
+from dbabrain.lib import scheduler_lease as scheduler_lease_rule  # noqa: E402 - beside the field above
 
 
 @dataclass(frozen=True)
@@ -298,6 +299,11 @@ class StoreConfig:
     # audit 2026-12-17 F2: it was a constant of 15 days in jobs/daemon.py). None is "not configured":
     # nothing moves. `upgrade-config` (step job-runs-archive) writes 1296000, what ran before.
     job_runs_archive_after_seconds: int | None = None
+    # Which node schedules is decided by a lease in this store (2.7.0.20): how long it lasts, how often
+    # it is renewed, how long a node that lost it lets its runs finish. None is "not stated": the store
+    # still opens - a console, a status, a hand-run command need no lease - and the daemon refuses to
+    # schedule, naming the block (lib.scheduler_lease.require). No number of it lives in the code.
+    scheduler_lease: scheduler_lease_rule.LeaseSettings | None = None
 
     @property
     def is_sqlite(self) -> bool:
@@ -370,6 +376,60 @@ class ClusterNode:
     #: listens beside Windows' own OpenSSH on 22, and every control command had to be given
     #: --port by hand. An explicit --port still wins.
     port: int = 22
+    #: Where this node is on its host (2.7.0.20): its container's name and its tool root. Two nodes may
+    #: be two containers on one host, and a control command must then be told which it acts on
+    #: (``--node``). Empty on a node that states none: the command's own ``--container`` /
+    #: ``--remote-dir`` decide, as they did when a host held one node.
+    container: str = ""
+    remote_dir: str = ""
+    #: What two containers on one host must not share, as the node's compose file states them
+    #: (``control node-compose`` writes that file from these): the host side of the console's port, the
+    #: host folder of its unlock file and secret broker, the Docker network, and whether that network
+    #: is one this node creates (with ``network_subnet``) or joins (``network_external``). No value of
+    #: these is in the code: a node that leaves one out gets no compose file written.
+    web_publish: str = ""
+    unlock_dir: str = ""
+    network: str = ""
+    network_external: bool | None = None
+    network_subnet: str = ""
+    #: The node's console as the host's reverse proxy reaches it (2.7.0.20, the proxy step): its own
+    #: address on the Docker network and the console's port, ``172.30.240.11:8080``. Stated, the node's
+    #: compose file pins the container to that address - a proxy that found a node by its name would
+    #: find both nodes under the one service name their compose files share.
+    web_address: str = ""
+    #: The host folders mounted as this node's ``runtime/reports`` and ``runtime/sla`` - the built
+    #: pages. **The only folders two nodes of one host may both state**: pages are built by the node
+    #: that schedules and served by whichever the proxy sends people to, so one address must be one set
+    #: of pages. Everything else of ``runtime/`` stays the node's own.
+    reports_dir: str = ""
+    sla_dir: str = ""
+
+
+@dataclass(frozen=True)
+class WorkerProxy:
+    """The reverse proxy in front of the nodes of one host (``worker_proxy[]`` of config.json, 2.7.0.20).
+
+    Read as stated and no further: a field left out is ``""`` or ``None`` here, never a value, and
+    ``control proxy-compose`` refuses by name what it needs and does not find."""
+    #: The host whose nodes it fronts - the ``host`` of their ``worker[]`` entries.
+    host: str
+    #: Its container's name and its folder on the host (its compose file and its configuration).
+    container: str = ""
+    remote_dir: str = ""
+    #: The proxy's image, pinned twice: by a full version tag (``haproxy:3.2.4-alpine``) and by the
+    #: digest that version had when it was chosen (``sha256:...``).
+    image: str = ""
+    image_digest: str = ""
+    #: The host side of the port people open - today's console address, which therefore does not change.
+    publish: str = ""
+    #: How it asks each node whether it schedules: every ``check_seconds``; a node is left after
+    #: ``check_fall`` answers in a row that are not 200, and taken after ``check_rise`` that are.
+    check_seconds: int | None = None
+    check_fall: int | None = None
+    check_rise: int | None = None
+    #: How long it waits to reach a node, and how long a request may stand without a byte moving.
+    connect_timeout_seconds: int | None = None
+    idle_timeout_seconds: int | None = None
 
 
 class NodePortInvalid(errors.InvalidConfig):
@@ -416,6 +476,8 @@ class DbaBrainConfig:
     # copied config.json).
     master: tuple[ClusterNode, ...] = ()
     worker: tuple[ClusterNode, ...] = ()
+    #: The reverse proxy in front of the worker nodes of a host, where a host has two (2.7.0.20).
+    worker_proxy: tuple[WorkerProxy, ...] = ()
     node_role: str = "master"
     # The clock this install SHOWS. Storage stays UTC; this is the zone every rendered wall-clock
     # time is in, and the zone a time_window's from_hour/to_hour are compared against. Declared in
@@ -478,10 +540,53 @@ def _parse_cluster_nodes(raw_list: Any) -> tuple[ClusterNode, ...]:
                                          user=str(item.get("user") or item.get("ssh_user") or "").strip(),
                                          password_ref=str(item.get("password_ref") or item.get("password_env") or "").strip(),
                                          key_file=str(item.get("key_file") or "").strip(),
-                                         port=_node_port(item, node_id)))
+                                         port=_node_port(item, node_id),
+                                         container=str(item.get("container") or "").strip(),
+                                         remote_dir=str(item.get("remote_dir") or "").strip().rstrip("/"),
+                                         web_publish=str(item.get("web_publish") or "").strip(),
+                                         unlock_dir=str(item.get("unlock_dir") or "").strip().rstrip("/"),
+                                         network=str(item.get("network") or "").strip(),
+                                         network_external=(item["network_external"]
+                                                           if isinstance(item.get("network_external"), bool)
+                                                           else None),
+                                         network_subnet=str(item.get("network_subnet") or "").strip(),
+                                         web_address=str(item.get("web_address") or "").strip(),
+                                         reports_dir=str(item.get("reports_dir") or "").strip().rstrip("/"),
+                                         sla_dir=str(item.get("sla_dir") or "").strip().rstrip("/")))
         elif isinstance(item, str) and item.strip():
             nodes.append(ClusterNode(node_id=item.strip(), host=item.strip()))
     return tuple(nodes)
+
+
+def _whole_number(value: Any) -> int | None:
+    """A whole number as it is stated; ``None`` for anything else - ``true``, a word, a fraction. What
+    is not a number is not stated, and the reader that needs it says which field."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _parse_worker_proxies(raw_list: Any) -> tuple[WorkerProxy, ...]:
+    """``worker_proxy[]``: the reverse proxy of each host that has one. An entry that names no host is
+    no proxy of any host and is left out; every other field is read as stated."""
+    proxies: list[WorkerProxy] = []
+    for item in (raw_list or []):
+        if not isinstance(item, dict):
+            continue
+        host = str(item.get("host") or "").strip()
+        if not host:
+            continue
+
+        def text(name: str) -> str:
+            return str(item.get(name) or "").strip()
+
+        proxies.append(WorkerProxy(
+            host=host, container=text("container"), remote_dir=text("remote_dir").rstrip("/"),
+            image=text("image"), image_digest=text("image_digest"), publish=text("publish"),
+            check_seconds=_whole_number(item.get("check_seconds")),
+            check_fall=_whole_number(item.get("check_fall")),
+            check_rise=_whole_number(item.get("check_rise")),
+            connect_timeout_seconds=_whole_number(item.get("connect_timeout_seconds")),
+            idle_timeout_seconds=_whole_number(item.get("idle_timeout_seconds"))))
+    return tuple(proxies)
 
 
 def _resolve_node_role() -> str:
@@ -625,6 +730,7 @@ def parse_config(raw: dict[str, Any], *, base_dir: Path) -> DbaBrainConfig:
 
     master = _parse_cluster_nodes(raw.get("master"))
     worker = _parse_cluster_nodes(raw.get("worker"))
+    worker_proxy = _parse_worker_proxies(raw.get("worker_proxy"))
     node_role = _resolve_node_role()
     # Bound here, once, for the whole process. Producers deep in the reports and telegram apps
     # then call dbabrain.lib.timezone.format_display() without being handed a timezone they have no
@@ -643,6 +749,7 @@ def parse_config(raw: dict[str, Any], *, base_dir: Path) -> DbaBrainConfig:
         telegram=telegram,
         master=master,
         worker=worker,
+        worker_proxy=worker_proxy,
         node_role=node_role,
         timezone=display_timezone,
         output_retention_days=_output_retention_days(raw),
@@ -750,7 +857,17 @@ def _load_store_config(
         postgresql=_parse_postgres_store(settings.get(POSTGRESQL_BACKEND), store_dir=store_path.parent),
         config_file=store_path if file_settings else None,
         job_runs_archive_after_seconds=_job_runs_archive_after_seconds(settings, source=store_path),
+        scheduler_lease=_scheduler_lease(settings, source=store_path),
     )
+
+
+def _scheduler_lease(settings: dict[str, Any], *, source: Path) -> scheduler_lease_rule.LeaseSettings | None:
+    """``scheduler_lease``: absent is None (not stated - named by the daemon, which then schedules
+    nothing); a block that is there is held to its three fields here, so a lease half stated is refused
+    where the file is read and never where a second node would find out."""
+    if scheduler_lease_rule.CONFIG_BLOCK not in settings:
+        return None
+    return scheduler_lease_rule.parse_settings(settings[scheduler_lease_rule.CONFIG_BLOCK], source=str(source))
 
 
 def _job_runs_archive_after_seconds(settings: dict[str, Any], *, source: Path) -> int | None:

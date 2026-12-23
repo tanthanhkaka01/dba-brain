@@ -12,7 +12,6 @@ from dbabrain.metrics.storage import MetricStore
 from dbabrain.reports.metrics_reports import (
     DEFAULT_REPORTS_CONFIG_PATH,
     TELEGRAM_SAFE_TEXT_LENGTH,
-    create_backup_health_report,
     create_metric_report_for_level,
     create_metrics_reports,
     load_report_configs,
@@ -308,7 +307,7 @@ def test_daily_logging_report_uses_metric_max_age_as_summary_window(tmp_path, mo
     assert report_text.startswith("[Daily Metrics Logging Summary]\n")
     assert "[METRICS SUMMARY]" not in report_text
     assert "Duration: 86400 sec" in report_text
-    assert "- INSTANCE_STATUS / 60s" in report_text
+    assert "SQLServer: 1 metrics - 1 every 60s" in report_text
     assert "OK: 2" in report_text
     assert "WARNING: 1" in report_text
     assert [row["daily_report_created"] for row in rows] == [0, 0, 0]
@@ -491,7 +490,8 @@ def test_create_metrics_reports_skips_reports_disabled_target(tmp_path, monkeypa
     assert result["skipped"]
 
 
-def test_push_report_alerts_skips_alerts_disabled_target(tmp_path, monkeypatch):
+def test_push_report_alerts_skips_a_target_whose_reports_are_off(tmp_path, monkeypatch):
+    """What its `alerts` flag said by default - the flag is retired (2026-12-21, ORD 552), so the push asks `reports`."""
     sqlite_path = tmp_path / "runtime.sqlite"
     data_dir = tmp_path / "data"
     target_id = "ACME-192-0-2-115/sqlserver/ERP"
@@ -507,8 +507,7 @@ def test_push_report_alerts_skips_alerts_disabled_target(tmp_path, monkeypatch):
                 "service_name": "ERP",
                 "active": True,
                 "metrics": {"enabled": True},
-                "reports": {"enabled": True},
-                "alerts": {"enabled": False},
+                "reports": {"enabled": False},
             }
         ],
     )
@@ -527,90 +526,8 @@ def test_push_report_alerts_skips_alerts_disabled_target(tmp_path, monkeypatch):
     queued = store.fetch_pending_telegram_send_messages(limit=10)
 
     assert result["queued"] == 0
-    assert result["skipped"][0]["reason"] == f"alerts disabled for target {target_id}"
+    assert result["skipped"][0]["reason"] == f"reports disabled for target {target_id}"
     assert queued == []
-
-
-def test_backup_health_report_ignores_synthetic_target_db_name_from_no_data(tmp_path, monkeypatch):
-    sqlite_path = tmp_path / "runtime.sqlite"
-    collected_at = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    target = MetricTarget(
-        target_id="ACME-192-0-2-250/sqlserver/APPDB-PROD",
-        server_id="ACME-192-0-2-250",
-        ip="192.0.2.250",
-        db_type="sqlserver",
-        db_name="APPDB-PROD",
-        credential_name="test",
-        instance_name="APPDB",
-        connection_info={"server_name": "APPDB-DB\\APPDB"},
-    )
-    metric_store = MetricStore(sqlite_path)
-    metric_store.insert_results(
-        run_id=metric_run(metric_store, 1),
-        results=[
-            MetricResult(
-                target_id=target.target_id,
-                server_id=target.server_id,
-                ip=target.ip,
-                db_type=target.db_type,
-                db_name=target.db_name,
-                metric_code="BACKUP_AGE",
-                metric_item="APPDB-PROD",
-                metric_value=None,
-                metric_unit=None,
-                status="NO_DATA",
-                importance=5,
-                message="SQL returned no rows.",
-                collected_at=collected_at,
-            ),
-            MetricResult(
-                target_id=target.target_id,
-                server_id=target.server_id,
-                ip=target.ip,
-                db_type=target.db_type,
-                db_name=target.db_name,
-                metric_code="BACKUP_AGE",
-                metric_item="APPDB_Prod",
-                metric_value="23",
-                metric_unit="hours",
-                status="OK",
-                importance=5,
-                message="Last full/differential backup 23 hours ago for database APPDB_Prod.",
-                collected_at=collected_at,
-            ),
-        ],
-    )
-    monkeypatch.setattr("dbabrain.reports.metrics_reports.load_metric_targets", lambda **_: [target])
-
-    result = create_backup_health_report(sqlite_path=sqlite_path, force=True)
-
-    report = DbaBrainStore(sqlite_path).fetch_reports_for_push(limit=10)[0]
-    assert result["created"] == 1
-    assert "- APPDB_Prod:" in report["report_text"]
-    assert "- APPDB-PROD:" not in report["report_text"]
-
-
-def test_the_backup_health_report_reads_its_policy_once_however_many_rows_it_has(monkeypatch):
-    """The metric policy was loaded again for every row (about 40 ms): a week of 46,000 rows took 30 minutes and the
-    daily report never finished (2026-12-19)."""
-    from dbabrain.reports import metrics_reports
-
-    loads = []
-    real = metrics_reports._load_report_policy_context
-    monkeypatch.setattr(metrics_reports, "_load_report_policy_context", lambda: loads.append(1) or real())
-
-    def rows(count):
-        return [{"result_id": n, "target_id": "SRV-1/sqlserver/APPDB", "server_id": "SRV-1", "ip": "192.0.2.1",
-                 "collected_at": "2026-05-23T00:00:00Z", "metric_code": "BACKUP_AGE", "metric_item": f"DB{n}",
-                 "metric_value": "5", "status": "OK", "message": f"Last full backup 5 hours ago for DB{n}."}
-                for n in range(count)]
-
-    few = metrics_reports._backup_instance_stats(rows=rows(2), target_lookup={})
-    after_few = len(loads)
-    many = metrics_reports._backup_instance_stats(rows=rows(200), target_lookup={})
-
-    assert (len(few[0]["databases"]), len(many[0]["databases"])) == (2, 200)
-    assert len(loads) - after_few == after_few, "the policy is loaded by the row"
 
 
 def test_create_metrics_reports_marks_metric_rows_without_queueing_telegram(tmp_path, monkeypatch):

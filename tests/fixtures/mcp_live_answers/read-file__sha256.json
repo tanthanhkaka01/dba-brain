@@ -1,0 +1,45 @@
+{
+ "operation": "read-file sha256",
+ "samples": [
+  {
+   "called_on": "2026-12-21",
+   "call": {
+    "tool": "read-file",
+    "request": {
+     "view": "sha256",
+     "paths": [
+      "/etc/hostname"
+     ],
+     "timeout_seconds": 30
+    }
+   },
+   "answer": {
+    "success": true,
+    "operation": "file-checksum",
+    "message": "Hashed 1 file(s), 13 bytes, on local.",
+    "error": null,
+    "error_kind": null,
+    "data": {
+     "algorithm": "sha256",
+     "host": "local",
+     "files": [
+      {
+       "path": "/etc/hostname",
+       "sha256": "0b4064b207d80c1600a1f8e354a6a9153a433db5fcf985956327a4760faa4944",
+       "size_bytes": 13,
+       "mtime_utc": "2026-12-21T04:36:15Z"
+      }
+     ],
+     "missing": [],
+     "unreadable": [],
+     "file_count": 1,
+     "bytes_total": 13
+    },
+    "metrics": {
+     "duration_ms": 3,
+     "size_bytes": 13
+    }
+   }
+  }
+ ]
+}

@@ -37,6 +37,7 @@ from dbabrain.lib.restore import landing as restore_landing
 from dbabrain.lib.restore import stated as restore_stated
 from dbabrain.lib import instance_bundle, run_clock
 from dbabrain.lib.declared import declared
+from dbabrain.db.backend import one_connection
 from dbabrain.db.store import DbaBrainStore, RunAlreadyClaimed, utc_now_text
 from dbabrain.logging_ops import log_event
 
@@ -46,15 +47,16 @@ def restore_mode_metadata(point_in_time: str) -> dict[str, Any]:
 
     The engine path has always set them. This one did not, and the formatter's default filled in
     ``LATEST``: every message of a point-in-time drill read ``restore_mode=LATEST``, and only the
-    RESTORE_START text named the moment (the .251 -> .252 drill, 2026-09-25). The UTC form is the
-    moment as the restore reads it - UTC unless the text states another offset.
+    RESTORE_START text named the moment (the .251 -> .252 drill, 2026-09-25). The UTC form is said of a
+    moment that states its offset: one without is in the source's clock, which is not known here.
     """
     if not str(point_in_time or "").strip():
         return {"restore_mode": "LATEST"}
-    from dbabrain.lib.restore.moment import MomentError, parse_moment
+    from dbabrain.lib.restore.moment import MomentError, parse_moment, stored_moment
 
     meta: dict[str, Any] = {"restore_mode": "POINT_IN_TIME", "point_in_time_original": point_in_time}
     try:
+        stored_moment(point_in_time)   # raises where no offset is stated
         meta["point_in_time_utc"] = parse_moment(point_in_time).isoformat() + "+00:00"
     except MomentError:
         pass
@@ -219,6 +221,11 @@ def run_scheduled_restores(
     """
     # One route since 2.2 (1.596): an SMB entry (source.backup_share) is not run - each is named in the
     # answer with how to restate it, and an active one is said as a warning; the script entries run.
+    if point_in_time:
+        # Refused before a run is claimed or a message sent: a moment that does not say its clock.
+        from dbabrain.backup_restore.restore_by_id import moment_asked
+
+        moment_asked(point_in_time, restore_id=restore_id or "restore")
     retired = retired_smb_entries(config_path)
     script_jobs = load_script_restores(config_path)
     if restore_id:
@@ -232,25 +239,29 @@ def run_scheduled_restores(
             raise ValueError(f"No backup_restore entry found with restore_id={restore_id}.")
 
     store = DbaBrainStore.from_config(app_config)
-    # Close and report any run abandoned at RUNNING past its timeout before choosing what to
-    # run now: a run that died without raising reports nothing on its own, and the operator
-    # should hear about it in the same cycle that notices, not the next time someone reads
-    # the table. Every entry is considered, not just the due ones.
-    stale = schedule.reap_stale_runs(
-        store=store, app_config=app_config, logger=logger,
-        timeouts={job.job_code: job.time_window.timeout for job in script_jobs},
-        notify={job.job_code: job.notify for job in script_jobs},
-    )
-    # And the catalog's own row of a run that ended without writing its end (1.506).
-    try:
-        from dbabrain.db.backup_catalog import BackupCatalogStore
+    # Its reads of the store, over one connection.
+    with one_connection():
+        # Close and report any run abandoned at RUNNING past its timeout before choosing what to
+        # run now: a run that died without raising reports nothing on its own, and the operator
+        # should hear about it in the same cycle that notices, not the next time someone reads
+        # the table. Every entry is considered, not just the due ones. Never by a dry run (2.7.0.13): a plan is
+        # read - it closes nothing and alerts no one; the next pass that runs does both.
+        stale = [] if dry_run else schedule.reap_stale_runs(
+            store=store, app_config=app_config, logger=logger,
+            timeouts={job.job_code: job.time_window.timeout for job in script_jobs},
+            notify={job.job_code: job.notify for job in script_jobs},
+        )
+        # And the catalog's own row of a run that ended without writing its end (1.506).
+        try:
+            from dbabrain.db.backup_catalog import BackupCatalogStore
 
-        schedule.close_ended_restore_runs(catalog=BackupCatalogStore.from_config(app_config), store=store,
-                                          logger=logger)
-    except Exception:  # noqa: BLE001 - bookkeeping; the scan goes on
-        pass
-    listed_at = utc_now_text()
-    latest_runs = store.fetch_latest_job_runs_by_job_code()
+            if not dry_run:
+                schedule.close_ended_restore_runs(catalog=BackupCatalogStore.from_config(app_config), store=store,
+                                                  logger=logger)
+        except Exception:  # noqa: BLE001 - bookkeeping; the scan goes on
+            pass
+        listed_at = utc_now_text()
+        latest_runs = store.fetch_latest_job_runs_by_job_code()
     refused = list(getattr(script_jobs, "refused", None) or [])
     if not restore_id and not dry_run:
         # An entry the loader kept out (1.623) stops only itself: said once per reason, and when it loads.
@@ -632,7 +643,8 @@ def run_backup(
                 dry_run=dry_run, backup_run_id=backup_run_id),
             after_backup=lambda outcome, *, item=item: _after_backup(item, outcome, ctx=ctx),
             recover=lambda found, *, by_run_id, begins: _recover(
-                found, by_run_id=by_run_id, begins=begins, ctx=ctx, jobs=plan.loaded, refused=plan.summary["refused"],
+                found, by_run_id=by_run_id, begins=begins, ctx=ctx, jobs=plan.loaded,
+                entries=O.entries_from_jobs(plan.loaded), refused=plan.summary["refused"],
                 config_path=config_path, store=plan.store))
         stopped_at = BF.run_own_rows(run)
         outcome = run.outcome
@@ -722,11 +734,13 @@ def _lost_fulls(item: Any, *, ctx: _Pass, jobs: Any) -> tuple[dict[str, Any], li
     return bases, fulls, tuple(said)
 
 
-def _recover(found: list[dict[str, Any]], *, by_run_id: int | None, begins: Any, ctx: _Pass, jobs: Any, refused: Any,
-             config_path: Any, store: Any) -> list[Any]:
+def _recover(found: list[dict[str, Any]], *, by_run_id: int | None, begins: Any, ctx: _Pass, jobs: Any,
+             entries: list[Any], refused: Any, config_path: Any, store: Any) -> list[Any]:
     """Earlier runs' open steps carried on (``backup_recover.carry_on``) with the parts this workflow has: the scrub on
     one run's unhashed files, a run never recorded held to its receipt, and the offload of one run - claimed, said and
-    recorded as any offload is."""
+    recorded as any offload is. ``entries``: the offload entries of ``jobs``, as the pass that asks built them from all
+    it loaded - built here from one entry's jobs, the server's instance bundle, which its FULL entry states, read as
+    two stray files (2.7.0.58)."""
     from dbabrain.backup_restore import backup as B
     from dbabrain.backup_restore import backup_recover as BR
     from dbabrain.backup_restore import offload as O
@@ -766,7 +780,7 @@ def _recover(found: list[dict[str, Any]], *, by_run_id: int | None, begins: Any,
 
     return BR.carry_on(found, by_run_id=by_run_id, recovery=BR.Recovery(
         catalog=ctx.catalog, jobs=jobs, refused=frozenset(str(item["backup_id"]) for item in refused),
-        entries={entry.backup_id: entry for entry in O.entries_from_jobs(jobs)}, hash_late=hash_late,
+        entries={entry.backup_id: entry for entry in entries}, hash_late=hash_late,
         record_late=record_late, offload=carry_out, begins=begins,
         sealed=lambda entry: O.encryption_state(entry, app_config=ctx.app_config)[0]))
 
@@ -825,29 +839,21 @@ def run_offloads(
         return summary
     store = DbaBrainStore.from_config(app_config)
     catalog = BackupCatalogStore.from_config(app_config)
-    schedule.reap_stale_runs(
-        store=store, app_config=app_config, logger=logger,
-        timeouts={schedule.offload_job_code(e.backup_id): e.timeout_seconds for e in entries},
-        notify={schedule.offload_job_code(e.backup_id): e.first.notify for e in entries})
-    # Runs whose process ended without writing their end - a replaced container's (1.506).
-    schedule.close_ended_restore_runs(catalog=catalog, store=store, logger=logger)
-    ctx = _Pass(app_config=app_config, store=store, catalog=catalog, logger=logger, data_dir=data_dir, key=key,
-                key_base64=key_base64, sleep=sleep, locked=lockdown_on(app_config))
-    running = O.backup_runs_still_running(store)
-    backing_up = O.backup_jobs_running(store)
-    for entry in entries:
-        if not dry_run:
-            # A step left running by a process that ended without reporting (killed, its container replaced) is
-            # closed `failed` once no process of the entry runs - never left running for ever (UC-239-TC19).
-            BF.close_orphans(catalog, store, entry.backup_id, prefixes=O.process_codes(entry))
-        plan = O.plan_entry(entry, catalog=catalog, app_config=app_config, running=running, locked=ctx.locked,
-                            limit=limit, backing_up=backing_up)
-        # A run with a repository step failed and no file waiting for its copy: nothing above would name it again, so
-        # this pass carries it on (2.5.0, S6) - the whole recovery of an entry whose level no DIFF or LOG follows.
-        waiting = BR.open_repository_steps(catalog, entry, taken={row.get("backup_run_id") for row in plan.rows},
-                                           busy=bool(set(O.process_codes(entry)) & backing_up))
-        if plan.empty and not waiting:
-            continue
+    with one_connection():
+        schedule.reap_stale_runs(
+            store=store, app_config=app_config, logger=logger,
+            timeouts={schedule.offload_job_code(e.backup_id): e.timeout_seconds for e in entries},
+            notify={schedule.offload_job_code(e.backup_id): e.first.notify for e in entries})
+        # Runs whose process ended without writing their end - a replaced container's (1.506).
+        schedule.close_ended_restore_runs(catalog=catalog, store=store, logger=logger)
+        ctx = _Pass(app_config=app_config, store=store, catalog=catalog, logger=logger, data_dir=data_dir, key=key,
+                    key_base64=key_base64, sleep=sleep, locked=lockdown_on(app_config))
+        running = O.backup_runs_still_running(store)
+        backing_up = O.backup_jobs_running(store)
+    rest = iter(entries)
+    while (found := _next_entry_with_work(rest, ctx=ctx, running=running, backing_up=backing_up, limit=limit,
+                                          dry_run=dry_run)) is not None:
+        entry, plan, waiting = found
         if dry_run:
             summary["jobs"].append({"backup_id": entry.backup_id, "status": "dry-run", "to_copy": len(plan.rows),
                                     "to_release": len(plan.releasable), "to_expire": len(plan.expirable),
@@ -876,6 +882,34 @@ def run_offloads(
     return summary
 
 
+@one_connection()
+def _next_entry_with_work(rest: Any, *, ctx: _Pass, running: set[int], backing_up: set[str], limit: int | None,
+                          dry_run: bool) -> tuple[Any, Any, list[dict[str, Any]]] | None:
+    """The next of ``rest`` with something to do - ``(entry, its plan, its runs to carry on)`` - or ``None``.
+
+    An entry with nothing to do is six reads of the store and no word, and most passes find only such entries. They
+    are read over one connection, which is closed before the work: that may take hours, and what the entries after it
+    need is read when their turn comes."""
+    from dbabrain.backup_restore import backup_flow as BF
+    from dbabrain.backup_restore import backup_recover as BR
+    from dbabrain.backup_restore import offload as O
+
+    for entry in rest:
+        if not dry_run:
+            # A step left running by a process that ended without reporting (killed, its container replaced) is
+            # closed `failed` once no process of the entry runs - never left running for ever (UC-239-TC19).
+            BF.close_orphans(ctx.catalog, ctx.store, entry.backup_id, prefixes=O.process_codes(entry))
+        plan = O.plan_entry(entry, catalog=ctx.catalog, app_config=ctx.app_config, running=running, locked=ctx.locked,
+                            limit=limit, backing_up=backing_up)
+        # A run with a repository step failed and no file waiting for its copy: nothing above would name it again, so
+        # this pass carries it on (2.5.0, S6) - the whole recovery of an entry whose level no DIFF or LOG follows.
+        waiting = BR.open_repository_steps(ctx.catalog, entry, taken={row.get("backup_run_id") for row in plan.rows},
+                                           busy=bool(set(O.process_codes(entry)) & backing_up))
+        if not plan.empty or waiting:
+            return entry, plan, waiting
+    return None
+
+
 def _recover_in_a_pass(entry: Any, waiting: list[dict[str, Any]], *, ctx: _Pass, config_path: Any,
                        summary: dict[str, Any], store: Any) -> None:
     """An entry's earlier runs carried on by an offload pass: each step closed is ``done`` - no later backup did it. The
@@ -883,8 +917,8 @@ def _recover_in_a_pass(entry: Any, waiting: list[dict[str, Any]], *, ctx: _Pass,
     from dbabrain.backup_restore import backup_flow as BF
     from dbabrain.backup_restore import backup_messages as BM
 
-    carried = _recover(waiting, by_run_id=None, begins=lambda: None, ctx=ctx, jobs=entry.jobs, refused=(),
-                       config_path=config_path, store=store)
+    carried = _recover(waiting, by_run_id=None, begins=lambda: None, ctx=ctx, jobs=entry.jobs, entries=[entry],
+                       refused=(), config_path=config_path, store=store)
     summary["jobs"] += [{"backup_id": one.backup_id, "backup_run_id": one.backup_run_id, "status": one.outcome,
                          "steps": one.steps, "why": one.why} for one in carried]
     abandoned = [one for one in carried if one.outcome == "abandoned"]

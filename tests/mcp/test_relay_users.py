@@ -118,6 +118,20 @@ def test_an_admins_invite_opened_by_its_own_email_keeps_the_tie_and_is_used_once
     assert any("admin boss opened invite" in text and "tie is unchanged" in text for text in node.telegram())
 
 
+def test_an_invite_made_for_one_email_is_refused_to_another_and_still_stated(node):
+    users, now = node.node.users(), datetime.now(timezone.utc)
+    digest = hashlib.sha256(b"for-lan").hexdigest()
+    R.invite_created(node.store, user_id="lan", token_sha256=digest, created_by="test", now=now,
+                     expires_at=now + timedelta(hours=1), expected_account="lan@example.org")
+
+    refused = users.redeem_invite(digest, "intruder@example.net", {})
+    assert refused["ok"] is False and "made for another email" in refused["why"] and "lan@" not in refused["why"]
+    assert [item["token_sha256"] for item in users.pending_invites()] == [digest], "the relay goes on stating it"
+
+    assert users.redeem_invite(digest, "Lan@example.org", {})["ok"] is True
+    assert R.live_binding(node.store, "lan")["account"] == "lan@example.org"
+
+
 def test_an_email_ties_one_user(node):
     users = node.node.users()
     taken = users.redeem_invite(_invite(node, "lan", "another-token"), "ana@example.org", {})

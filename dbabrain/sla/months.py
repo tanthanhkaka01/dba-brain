@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from dbabrain.lib import sealed_tree as _sealed
+from dbabrain.lib.json_io import atomic_write_text
 from dbabrain.lib.timezone import display_zone
 from dbabrain.sla import availability
 from dbabrain.sla.compliance import COLLECTION_FAILURE_TYPES, _expected_scope
@@ -193,7 +194,7 @@ def get_month_availability(
                     "unreachable_is_down": policy.unreachable_is_down,
                     "targets": prev_targets_data,
                 }
-                cache_path.write_text(json.dumps(cache_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                atomic_write_text(cache_path, json.dumps(cache_payload, ensure_ascii=False, indent=2))
             except Exception:  # noqa: BLE001 - an unwritable cache costs a recount, not the page.
                 logger.warning("Failed to write month cache %s", cache_path, exc_info=True)
 

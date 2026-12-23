@@ -5,7 +5,7 @@ tool their level reaches. The levels are a shipped table (``dbabrain/mcp/catalog
 operator from the bot's ladder. What makes the table safe is that it is complete: a tool added to the catalogue
 without a level must fail here, by name, rather than ship as "no level, so anyone". A node may raise a level in its
 own copy, never lower one, drop one or move the admin line - that file is where a user could otherwise be lifted.
-A grouped tool or a former name reaches the same operation, so it is read through the by-object tool that holds it.
+A former name reaches the same operation, so it is read through the tool that holds it.
 """
 
 from __future__ import annotations
@@ -115,16 +115,6 @@ def test_a_node_cannot_restate_the_admin_level(shipped, shipped_document):
 
 def test_a_node_without_its_own_table_runs_on_the_shipped_one(tmp_path, shipped):
     assert R.load_tool_levels(data_dir=tmp_path) == shipped
-
-
-def test_a_grouped_tool_is_read_through_the_tool_that_holds_its_operation(shipped):
-    grouped = M.TOOLS_GROUPED
-    assert shipped.level("manage-inventory", "add-instance", tools=grouped) == shipped.level("manage-instance", "add")
-    assert shipped.level("manage-metric", "run-batch", tools=grouped) == shipped.level("run-metric-batch", "")
-    # Every operation of the grouped catalogue has a level through its home - none slips through without one.
-    for tool, spec in grouped.items():
-        for value in spec.operations:
-            assert shipped.level(tool, value, tools=grouped) >= 0
 
 
 def test_an_operation_with_no_home_has_no_level(shipped):

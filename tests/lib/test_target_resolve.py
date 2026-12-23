@@ -146,7 +146,7 @@ def test_resolution_still_sees_disabled_targets_so_it_can_explain_itself(tmp_pat
 
 
 def test_the_listing_names_the_switch_active_as_the_record_does(tmp_path):
-    """ORD 535 P16 (the tanthanhkaka02 run): a record says `active`, AGENTS.md says `active`, and list-targets answered
+    """ORD 535 P16 (a first-install run): a record says `active`, AGENTS.md says `active`, and list-targets answered
     `enabled` - the old name, the one a new reader is told not to write."""
     import json
     from dbabrain.lib.data_sources import list_target_instances

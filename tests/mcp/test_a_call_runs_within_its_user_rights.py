@@ -30,7 +30,7 @@ REFERENCE = shared_objects.load(PACKAGE / "common" / "catalogue")
 LEVELS = R.parse_tool_levels(json.loads(R.shipped_path().read_text(encoding="utf-8")))
 OPERATIONS = M.operation_commands(load_json_file(PACKAGE / "common" / "catalogue" / "emergency_operations.json"))
 SETTINGS = U.RelaySettings(security_level="account", tunnel_key_seconds=1209600, invite_seconds=86400, certificate_warn_days=3, pass_clock_slack_seconds=300,
-                           local_user_id=None)
+                           local_user_id=None, unsigned_tools=("run-select",), signed_call_seconds=120, notice_level="critical")
 APP = "claude.ai"
 
 INVENTORY = {
@@ -149,15 +149,14 @@ def test_one_ungranted_server_in_a_request_refuses_it(operation, request_):
 
 
 def test_a_tool_is_checked_by_what_it_resolves_to():
-    # The grouped catalogue's read-instance 'databases' is list-objects' databases: a grant of read-instance does
-    # not reach it, and the sql role's list-objects does.
-    held = M.TOOLS_GROUPED["read-instance"].operations["databases"]
+    # list-objects' databases is held by list-objects: a grant of read-instance does not reach it, and the sql
+    # role's list-objects does.
+    held = M.TOOLS["list-objects"].operations["databases"]
     names_only = node_users(user("ri", 10, grants=[grant(["read-instance"], server_id=["SQL-A"])]))
-    refused = A.decide(names_only, names_only.user_by_id("ri"), tool="read-instance", operation=held,
+    refused = A.decide(names_only, names_only.user_by_id("ri"), tool="list-objects", operation=held,
                        server_ids=["SQL-A"], inventory_document=INVENTORY, levels=LEVELS, app=APP)
 
     assert refused.verdict == A.REFUSED_GRANT
-    assert decide("sql", "read-instance", "databases", ["SQL-A"], tools=M.TOOLS_GROUPED).verdict == A.ALLOWED
     # The same operation object reached by any name is the same decision.
     assert decide("sql", "list-objects", held, ["SQL-A"]).verdict == A.ALLOWED
 
@@ -193,7 +192,7 @@ def test_below_admin_the_store_is_never_written():
 
 
 def test_a_refusal_on_the_nodes_own_servers_says_which_one_it_is_and_why_the_tool_is_not_let_through():
-    """The ttkk02 run (2026-12-17) was told "below the admin level, on the node's own record, the host it runs on or
+    """A trial run (2026-12-17) was told "below the admin level, on the node's own record, the host it runs on or
     its store only what only reads runs" - which of the three, and why run-select does not count as reading, was left
     to the reader."""
     on_store = decide("sql", "run-select", "", ["STORE"])
@@ -271,7 +270,7 @@ def test_below_admin_a_server_is_named_by_its_server_id_and_never_stated():
     verdict = called("cmd", "run-cmd", "", {"server_id": "WIN-HOST", "access": {"host": "10.0.0.9"}})
 
     assert verdict.verdict == A.REFUSED_GRANT and "access states the machine itself" in verdict.detail
-    assert called("cmd", "run-cmd", "", {"command_text": "hostname"}).detail.endswith("the request names no server.")
+    assert called("cmd", "run-cmd", "", {"command": "hostname"}).detail.endswith("the request names no server.")
 
 
 def test_a_user_lists_only_what_is_granted():
@@ -279,8 +278,6 @@ def test_a_user_lists_only_what_is_granted():
         == {"SQL-A", "PG-A"}
     assert A.tools_reachable(USERS.user_by_id("ana"), levels=LEVELS) == {"run-select", "copy-files"}
     assert "run-cmd" in A.tools_reachable(USERS.user_by_id("cmd"), levels=LEVELS)
-    assert A.tools_reachable(USERS.user_by_id("sql"), levels=LEVELS, tools=M.TOOLS_GROUPED) >= {
-        "read-instance", "run-select", "run-sql-write", "read-store", "list-targets"}
     assert A.tools_reachable(USERS.user_by_id("boss"), levels=LEVELS) == set(M.TOOLS)
     assert A.tools_reachable(USERS.user_by_id("off"), levels=LEVELS) == set()
     assert A.reachable_server_ids(USERS.user_by_id("plain"), inventory_document=INVENTORY, levels=LEVELS) == set()

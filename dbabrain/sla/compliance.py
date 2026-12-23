@@ -121,9 +121,21 @@ def _evaluate_policy(*, store: SlaStore, policy: SlaPolicy, window_end: datetime
     from dataclasses import replace
 
     unit = count_unit(policy)
-    return [replace(result, count_unit=unit)
-            for result in _evaluate_policy_results(store=store, policy=policy, window_end=window_end,
-                                                   data_dir=data_dir, tiers=tiers)]
+    results = [replace(result, count_unit=unit)
+               for result in _evaluate_policy_results(store=store, policy=policy, window_end=window_end,
+                                                      data_dir=data_dir, tiers=tiers)]
+    return [_reported(result) for result in results] if policy.report_only else results
+
+
+def _reported(result: SlaPolicyResult) -> SlaPolicyResult:
+    """A result of a policy nobody is held to (``report_only``): what was measured, and what it would have been. One with
+    nothing to judge - no data, not configured - says that as before."""
+    from dataclasses import replace
+
+    if result.status not in ("PASSED", "AT_RISK", "BURNING", "FAILED"):
+        return result
+    return replace(result, status="REPORTED", required=False, compliant=None, burn_alert="",
+                   reason=f"Reported, not held to its objective (report_only): it would be {result.status}. {result.reason}".strip())
 
 
 def _evaluate_policy_results(*, store: SlaStore, policy: SlaPolicy, window_end: datetime,
@@ -165,6 +177,8 @@ def _evaluate_policy_results(*, store: SlaStore, policy: SlaPolicy, window_end: 
         window_start=start_text,
         window_end=end_text,
     )
+    rows, unasked = _without_unasked(rows, data_dir=data_dir)
+    rows, nothing_there = _without_nothing_to_judge(rows, policy=policy)
     if policy.aggregate:
         # One deliberate fleet-wide number across every instance in scope.
         return [_build_result(policy, AGGREGATE_TARGET, rows, start_text, end_text)]
@@ -185,14 +199,91 @@ def _evaluate_policy_results(*, store: SlaStore, policy: SlaPolicy, window_end: 
             # switched off, rather than when its last sample ages out.
             continue
         grouped.setdefault(target_id, []).append(row)
+    if not expected:
+        # No inventory to say who is in scope: a target whose every sample was left out above was still seen.
+        for target_id in {*unasked, *nothing_there}:
+            grouped.setdefault(target_id, [])
 
     if not grouped:
         # Nothing in scope at all -> one visible row so the policy does not disappear silently.
         return [_build_result(policy, AGGREGATE_TARGET, [], start_text, end_text)]
-    return [
-        _build_result(policy, target_id, target_rows, start_text, end_text)
-        for target_id, target_rows in sorted(grouped.items())
-    ]
+    results = []
+    for target_id, target_rows in sorted(grouped.items()):
+        result = _build_result(policy, target_id, target_rows, start_text, end_text)
+        if not target_rows and target_id in unasked:
+            result = _nothing_asked(result)
+        elif not target_rows and target_id in nothing_there:
+            result = _nothing_there(result, nothing_there[target_id])
+        results.append(result)
+    return results
+
+
+def _without_nothing_to_judge(rows: list, *, policy: SlaPolicy) -> tuple[list, dict[str, str]]:
+    """``rows`` without the samples whose value says there is nothing of this kind on the target
+    (``not_applicable_values``), and ``{target_id: that value}``.
+
+    ``BACKUP_JOB_STATUS`` answers ``NOT_FOUND`` where no Agent job backs anything up. Read as a good sample, the backup
+    job SLO passed 688 of 688 on four servers with no backup job at all (2.7.0.54, SL-5)."""
+    values = {value.upper() for value in policy.not_applicable_values}
+    if not values:
+        return rows, {}
+    kept, found = [], {}
+    for row in rows:
+        value = str(row["metric_value"] or "").strip().upper()
+        if value in values:
+            found[str(row["target_id"] or "")] = value
+        else:
+            kept.append(row)
+    return kept, found
+
+
+def _nothing_there(result: SlaPolicyResult, value: str) -> SlaPolicyResult:
+    """A target on which the policy's metrics found nothing to judge: neither met nor missed, and not missing data."""
+    from dataclasses import replace
+
+    return replace(result, status="NOT_CONFIGURED", compliant=None, required=False,
+                   reason=f"not applicable: every sample of {result.target_id.split('/', 1)[0]} reads {value}")
+
+
+def _without_unasked(rows: list, *, data_dir: str | Path | None = None) -> tuple[list, set[str]]:
+    """``rows`` without the backup ages and results of databases no backup is asked of, and the targets that had any.
+
+    The collector grades a backup's age by its own hours and knows no policy, so on 2026-12-22 ALL_BACKUP_HEALTH_7D
+    failed a server whose five databases were backed up every 15 minutes: 504 of its 521 bad samples were master, model
+    and msdb, which ``backup_policy.json`` asks no backup of - while its page and ALL_BACKUP_RPO_24H said within policy
+    (2.7.0.46).
+    """
+    from dbabrain.lib import backup_policy, data_sources
+
+    codes = {*backup_policy.BACKUP_LAST_RESULT_CODES, "BACKUP_AGE"}
+    if not any(str(row["metric_code"]) in codes for row in rows):
+        return rows, set()
+    document = data_sources.load_backup_policy(data_dir=data_dir)
+    asked: dict[tuple[str, str], bool] = {}
+    kept, unasked = [], set()
+    for row in rows:
+        database = str(row["metric_item"] or "").split(" / ")[0].strip()
+        if str(row["metric_code"]) in codes and database:
+            key = (str(row["server_id"] or ""), database.lower())
+            if key not in asked:
+                asked[key] = backup_policy.asks(document, server_id=key[0], database=database)
+            if not asked[key]:
+                unasked.add(str(row["target_id"] or ""))
+                continue
+        kept.append(row)
+    return kept, unasked
+
+
+def _share(good: int, total: int) -> float:
+    return round(100.0 * good / total, 4) if total else 0.0
+
+
+def _nothing_asked(result: SlaPolicyResult) -> SlaPolicyResult:
+    """A target whose every backup sample was of a database no backup is asked of: not judged, and not missing data."""
+    from dataclasses import replace
+
+    return replace(result, status="NOT_CONFIGURED", compliant=None, required=False,
+                   reason=f"no backup is asked of the databases of {result.target_id.split('/', 1)[0]} (data/backup_policy.json)")
 
 
 def _expected_scope(policy: SlaPolicy, *, data_dir: str | Path | None = None) -> tuple[list[str], list[str]]:
@@ -242,11 +333,13 @@ def _expected_scope(policy: SlaPolicy, *, data_dir: str | Path | None = None) ->
 
 
 def _policy_is_switched_off_for(policy: SlaPolicy, raw_config) -> bool:
-    """True when EVERY metric this policy reads is deliberately disabled on this target.
+    """True when EVERY metric this policy reads is deliberately not collected on this target.
 
-    Disabled means not collected (`metric_overrides.<CODE>.enabled: false`, a collector class off)
-    or kept out of the reports (`report_policy.disabled_metric_codes` - collected since 0.34.0, and
-    still not judged here: the list is the operator saying this target is not reported on).
+    Not collected means `metric_overrides.<CODE>.enabled: false`, or a collector class off. Only that:
+    `report_policy.disabled_metric_codes` (`["*"]` included) is not read here. It keeps a metric out of the
+    alerts, and the metric is still collected, so it is still graded - the operator, 2026-12-21 (ORD 552):
+    a cluster whose Telegram alerts are switched off keeps its SLA. Until then a target listing every code a
+    policy read was out of that policy, so silencing a machine's alerts took it out of the SLA too.
 
     A target that is not measured on purpose is out of scope, not a gap. Emitting NO_DATA for it
     would be worse than the disappearance this population fix replaces: the fleet verdict counts
@@ -263,12 +356,6 @@ def _policy_is_switched_off_for(policy: SlaPolicy, raw_config) -> bool:
         return False
     metrics_config = raw_config.get("metrics") if isinstance(raw_config.get("metrics"), dict) else {}
     overrides = metrics_config.get("metric_overrides") if isinstance(metrics_config.get("metric_overrides"), dict) else {}
-    report_policy = raw_config.get("report_policy") if isinstance(raw_config.get("report_policy"), dict) else {}
-    disabled_codes = {
-        str(code).strip().upper()
-        for code in (report_policy.get("disabled_metric_codes") or [])
-        if str(code).strip()
-    }
     # `cmd` off means every OS_* collector is off on this host — the common case, and the one
     # that produced 12 NO_DATA rows apiece for the OS policies.
     disabled_collectors = {
@@ -277,8 +364,6 @@ def _policy_is_switched_off_for(policy: SlaPolicy, raw_config) -> bool:
         if str(name).strip()
     }
     for code in codes:
-        if code in disabled_codes:
-            continue
         override = overrides.get(code)
         if isinstance(override, dict) and override.get("enabled") is False:
             continue
@@ -1087,6 +1172,12 @@ def _build_backup_rpo_result(
         elif policy.missing_data_policy == "bad":
             compliant = False
         status = "NO_DATA" if compliant is None else ("PASSED" if compliant else "FAILED")
+        # A server the policy asks no backup of and that has none: the row nobody asked for is not missing data.
+        # Asked of the server as a whole - with no row there is no database to ask it of.
+        unasked = target_id != AGGREGATE_TARGET and not backup_policy.is_asked(
+            policy_doc, server_id=target_id.split("/", 1)[0], database="", recovery_model="FULL")
+        if unasked:
+            status, compliant = "NOT_CONFIGURED", None
         return SlaPolicyResult(
             policy_id=policy.policy_id,
             name=policy.name,
@@ -1116,8 +1207,9 @@ def _build_backup_rpo_result(
             unit=policy.unit,
             compliant=compliant,
             data_quality_status=quality_status,
-            reason=_quality_reason(quality_status, len(measured_rows), policy.minimum_sample_count),
-            required=policy.required,
+            reason=(f"no backup is asked of {target_id.split('/', 1)[0]} (data/backup_policy.json)" if unasked else
+                    _quality_reason(quality_status, len(measured_rows), policy.minimum_sample_count)),
+            required=policy.required and not unasked,
         )
 
     server_id = str(latest_rows[0].get("server_id") or "")
@@ -1134,6 +1226,7 @@ def _build_backup_rpo_result(
     evaluation = backup_policy.evaluate_backup_policy(
         latest_rows, server_id=server_id, policy=policy_doc, now=now_naive,
         as_of_utc=window_end_dt.astimezone(timezone.utc),
+        intervals=data_sources.load_collection_intervals(data_dir=data_dir),
     )
     databases = evaluation.get("databases", [])
     if not databases:
@@ -1175,53 +1268,33 @@ def _build_backup_rpo_result(
     # The counts are of databases, the reasons of (database, type) pairs. A row of the cycle is one
     # type of one database and a type never backed up has no row at all, so counting breaches
     # against rows gave a good_count of -14 on a server whose databases each missed two or three
-    # types (2026-10-19, 0.30.0's soak).
-    judged_dbs: set[str] = set()
+    # types (2026-10-19, 0.30.0's soak). They are the policy's own - *12 of 20* here, on the server
+    # page, the fleet page and the backup page (2.7.0.46).
     breach_dbs: set[str] = set()
     warning_dbs: set[str] = set()
     for db_entry in databases:
         db_name = db_entry.get("database", "")
-        for btype, slot in (db_entry.get("types") or {}).items():
-            if not slot.get("required"):
-                continue
-            judged_dbs.add(db_name)
-            state = slot.get("state")
-            age = slot.get("age_hours")
-            crit_h = slot.get("critical_hours")
-            warn_h = slot.get("warn_hours")
-            if state == "CRITICAL":
+        # What the policy has against the database, in the policy's own words (``lib.backup_policy``): the pages and
+        # this verdict read one list, so a copy that failed or evidence too old to judge by cannot be on one and not
+        # on the other. The data backup - the newest of FULL or DIFF - is one of them, beside the types.
+        for finding in db_entry["findings"]:
+            said = f"{db_name} {finding['sla']}"
+            if finding["state"] == "CRITICAL":
                 breach_dbs.add(db_name)
-                if age is None:
-                    breaches.append(f"{db_name} {btype}: required and never backed up (limit {crit_h}h)")
-                else:
-                    breaches.append(f"{db_name} {btype}: {backup_policy._age_text(age)} old (limit {crit_h}h)")
-            elif state == "WARNING":
+                breaches.append(said)
+            elif finding["state"] == "WARNING":
                 warning_dbs.add(db_name)
-                warnings.append(f"{db_name} {btype}: {backup_policy._age_text(age)} old (warn limit {warn_h}h)")
-        # The data backup - the newest of FULL or DIFF - is its own entry beside the types, and was
-        # not read here until 2026-10-19: with FULL loosened to 240 h because a weekly FULL is
-        # normal, a database whose last FULL was 96 h old and that had no DIFF passed the 48 h
-        # objective the policy exists for (found by a review of 1.175).
-        data = db_entry.get("data_backup") or {}
-        if data.get("required"):
-            judged_dbs.add(db_name)
-            label = " or ".join(data.get("of_types") or ("FULL", "DIFF"))
-            if data.get("state") == "CRITICAL":
-                breach_dbs.add(db_name)
-                if data.get("age_hours") is None:
-                    breaches.append(f"{db_name} data backup ({label}): none on record (limit {data.get('critical_hours')}h)")
-                else:
-                    breaches.append(f"{db_name} data backup ({label}): {backup_policy._age_text(data['age_hours'])} old "
-                                    f"(limit {data.get('critical_hours')}h)")
-            elif data.get("state") == "WARNING":
-                warning_dbs.add(db_name)
-                warnings.append(f"{db_name} data backup ({label}): {backup_policy._age_text(data['age_hours'])} old "
-                                f"(warn limit {data.get('warn_hours')}h)")
+                warnings.append(said)
 
     actual_value = float(len(breaches))
     target_value = policy.target_value if policy.target_value is not None else 0.0
     compliant = _compare(actual_value, target_value, policy.comparison_operator)
-    if breaches:
+    unasked = evaluation["summary"]["status"] == backup_policy.NOT_REQUIRED
+    if unasked:
+        # Nothing is asked of this server, so nothing was met: not a pass, and no failure either.
+        status, compliant, actual_value = "NOT_CONFIGURED", None, None
+        reason = evaluation["summary"]["reason"]
+    elif breaches:
         status = "FAILED"
         reason = "; ".join(breaches)
     elif warnings:
@@ -1240,12 +1313,13 @@ def _build_backup_rpo_result(
         target_id=target_id,
         status=status,
         objective_percent=policy.objective_percent,
-        actual_percent=0.0 if breaches else 100.0,
+        # Of the databases a backup is asked of, the ones within policy: a server with 12 of 20 stored 0 (2.7.0.54, SL-7).
+        actual_percent=_share(evaluation["summary"]["compliant"], evaluation["summary"]["eligible"]),
         error_budget_percent=0.0,
         budget_consumed_percent=100.0 if breaches else 0.0,
         budget_remaining_percent=0.0 if breaches else 100.0,
-        total_count=len(judged_dbs),
-        good_count=len(judged_dbs - breach_dbs),
+        total_count=evaluation["summary"]["eligible"],
+        good_count=evaluation["summary"]["compliant"],
         bad_count=len(breach_dbs),
         no_data=False,
         window_hours=policy.window_hours,
@@ -1269,7 +1343,7 @@ def _build_backup_rpo_result(
         coverage_percent=100.0,
         data_quality_status=quality_status,
         reason=reason,
-        required=policy.required,
+        required=policy.required and not unasked,
     )
 
 
@@ -1281,197 +1355,78 @@ def _evaluate_restore_drill_policy(
     data_dir: str | Path | None = None,
     tiers: sla_tiers.TierConfig | None = None,
 ) -> list[SlaPolicyResult]:
-    """Evaluates restore drill freshness and RTO compliance from backup_restore_history.
+    """Is every database a backup of is held proven by a restore, in time and fast enough?
 
-    With ``objective_from_tier`` (2.1.0) each database is held to its server's tier: the tier's drill age
-    is the default age (a per-database override in restore_drill_policy.json still wins) and its RTO the
-    limit. A drill row that names no server (``backup_restore_history``, the share-driven restore) keeps
-    the file's defaults and the policy's ``rto_target_seconds``, and says so; a database whose server has
-    no tier is named as not judged, and counted in neither the good nor the bad.
-
-    backup_restore_history records every drill run with database_name, status, restore_start,
-    duration_seconds. Reuses dbabrain.db.restore_drill to grade restore evidence per database.
+    Judged by :mod:`dbabrain.db.restore_drill` alone, whose answer the backup and the restore page print too
+    (2.7.0.44): this only counts what it says. With ``objective_from_tier`` (2.1.0) each database is held to its server's
+    tier - drill age and RTO - and else to ``restore_drill_policy.json``'s age and the policy's ``rto_target_seconds``.
+    A database whose server has no tier is named as not judged, and counted in neither the good nor the bad.
     """
     from dbabrain.db import restore_drill
+    from dbabrain.lib import data_sources, store_outage, target_flags
 
     window_start = window_end - timedelta(hours=policy.window_hours)
-    start_text = _format_time(window_start)
-    end_text = _format_time(window_end)
-
-    drill_policy_path = (Path(data_dir) / "restore_drill_policy.json") if data_dir else None
-    drill_policy = restore_drill.load_restore_drill_policy(drill_policy_path)
-
-    # The whole history, not the window: restore_drill.evaluate tells "never drilled" from
-    # "drilled too long ago", and a window would make the second read as the first.
-    from dbabrain.db.backup_restore_history import catalog_drill_rows, drill_rows
-    from dbabrain.lib import store_outage
-
-    unreadable = ""
+    rule = restore_drill.DrillRule(
+        policy=data_sources.load_restore_drill_policy(data_dir=data_dir),
+        tiers=(tiers or sla_tiers.TierConfig(tiers={}, assignments={})) if policy.objective_from_tier else None,
+        rto_target_seconds=policy.rto_target_seconds)
+    servers = [str(record.get("server_id") or "") for record in data_sources.load_db_instances(data_dir)
+               if isinstance(record, dict) and target_flags.is_target_enabled(record)]
+    unreadable, verdicts = "", []
     try:
         with store.connect() as conn:
-            # Both records of a drill: the share-driven restore's history and the catalog's runs.
-            rows = drill_rows(conn) + catalog_drill_rows(conn)
+            verdicts = restore_drill.judged(conn, rule=rule, servers=servers, now=window_end)
     except Exception as exc:  # noqa: BLE001 - a store that is down is the run's failure, not NO_DATA
         if store_outage.is_transient(exc):
             raise
-        rows, unreadable = [], f"backup_restore_history cannot be read: {exc}"
-    if not rows:
-        return [
-            SlaPolicyResult(
-                policy_id=policy.policy_id,
-                name=policy.name,
-                target_id=AGGREGATE_TARGET,
-                status="NO_DATA",
-                objective_percent=policy.objective_percent,
-                actual_percent=0.0,
-                error_budget_percent=0.0,
-                budget_consumed_percent=0.0,
-                budget_remaining_percent=0.0,
-                total_count=0,
-                good_count=0,
-                bad_count=0,
-                no_data=True,
-                window_hours=policy.window_hours,
-                window_start=start_text,
-                window_end=end_text,
-                scope=_scope_text(policy),
-                category=policy.category,
-                sli_code=policy.sli_code or policy.policy_id,
-                domain=policy.category,
-                aggregation=policy.aggregation,
-                policy_model=policy.policy_model,
-                comparison_operator=policy.comparison_operator,
-                actual_value=None,
-                objective_value=policy.target_value if policy.target_value is not None else 0.0,
-                unit=policy.unit,
-                compliant=None,
-                data_quality_status="NO_DATA",
-                reason=unreadable or "No restore drill has ever been recorded (backup_restore_history or the backup catalog's restore_runs).",
-                required=policy.required,
-            )
-        ]
+        unreadable = f"the backup catalog's restore runs cannot be read: {exc}"
 
-    # (verdict, RTO it is held to, tier name) per database.
-    graded: list[tuple[dict, float | None, str]] = []
-    not_judged: list[str] = []
-    if policy.objective_from_tier:
-        by_tier: dict[str, list[dict]] = {}
-        for row in rows:
-            server = str(row.get("server_id") or "").strip()
-            tier = tiers.tier_of(server) if (server and tiers) else None
-            if server and tier is None:
-                label = f"{server} / {str(row.get('database_name') or '').strip()}"
-                if label not in not_judged:
-                    not_judged.append(label)
-                continue
-            by_tier.setdefault(tier.name if tier else "", []).append(row)
-        for tier_name, tier_rows in by_tier.items():
-            tier = tiers.tiers.get(tier_name) if (tier_name and tiers) else None
-            tier_policy = drill_policy if tier is None else {
-                **drill_policy,
-                "defaults": {**(drill_policy.get("defaults") or {}), "max_age_hours": tier.restore_drill_max_age_hours},
-            }
-            rto = policy.rto_target_seconds if tier is None else tier.rto_objective_seconds
-            graded.extend((db_eval, rto, tier_name)
-                          for db_eval in restore_drill.evaluate(tier_rows, policy=tier_policy, now=window_end))
-    else:
-        graded = [(db_eval, policy.rto_target_seconds, "")
-                  for db_eval in restore_drill.evaluate(rows, policy=drill_policy, now=window_end)]
-    eval_results = [item[0] for item in graded]
-    breaches: list[str] = []
-
-    for db_eval, target_rto, tier_name in graded:
-        server = str(db_eval.get("server_id") or "")
-        name = db_eval["database_name"]
-        # Named with its server where the drill row said one (D3).
-        database = f"{server} / {name}" if server else name
-        db_success_rows = [
-            r for r in rows
-            if str(r.get("database_name") or "").strip() == name
-            and str(r.get("server_id") or "").strip() == server
-            and str(r.get("status") or "").strip().upper() == "SUCCESS"
-        ]
-        newest_success_duration = None
-        if db_success_rows:
-            db_success_rows.sort(key=lambda r: str(r.get("restore_start") or ""), reverse=True)
-            try:
-                dur = db_success_rows[0].get("duration_seconds")
-                if dur is not None:
-                    newest_success_duration = float(dur)
-            except (TypeError, ValueError):
-                pass
-
-        last_success = db_eval.get("lastSuccess") or "never"
-        dur_text = f"{int(newest_success_duration)}s" if newest_success_duration is not None else "none"
-        rto_text = (f"{target_rto:g}s" if target_rto else "-") + (f" ({tier_name})" if tier_name else "")
-
-        rto_exceeded = bool(target_rto is not None and newest_success_duration is not None and newest_success_duration > target_rto)
-        drill_bad = db_eval.get("status") != "OK"
-
-        if drill_bad and rto_exceeded:
-            breaches.append(
-                f"{database}: {db_eval['reason']}; duration {dur_text} exceeds target {rto_text} "
-                f"(last success {last_success}, duration {dur_text}, target {rto_text})"
-            )
-        elif rto_exceeded:
-            breaches.append(
-                f"{database}: duration {dur_text} exceeds target {rto_text} "
-                f"(last success {last_success}, duration {dur_text}, target {rto_text})"
-            )
-        elif drill_bad:
-            breaches.append(
-                f"{database}: {db_eval['reason']} "
-                f"(last success {last_success}, duration {dur_text}, target {rto_text})"
-            )
-
-    actual_value = float(len(breaches))
-    target_value = policy.target_value if policy.target_value is not None else 0.0
-    compliant = _compare(actual_value, target_value, policy.comparison_operator)
-    status = "FAILED" if breaches else "PASSED"
-    reason = "; ".join(breaches) if breaches else "Every database has a proven restore drill within policy and RTO target."
-    if not_judged:
-        reason += (f" Not judged (no tier assigned to the server in sla_policies.json tier_assignments): "
-                   f"{', '.join(not_judged)}.")
-        if not eval_results:
-            # Nothing was judged: not a pass over an empty list.
-            status, reason = "NOT_CONFIGURED", reason.replace(
-                "Every database has a proven restore drill within policy and RTO target. ", "")
-
-    return [
-        SlaPolicyResult(
+    def result(status: str, reason: str, *, total: int = 0, bad: int = 0, **stated: Any) -> SlaPolicyResult:
+        judged = status in ("PASSED", "FAILED")
+        return SlaPolicyResult(
             policy_id=policy.policy_id,
             name=policy.name,
             target_id=AGGREGATE_TARGET,
             status=status,
             objective_percent=policy.objective_percent,
-            actual_percent=0.0 if breaches else 100.0,
+            actual_percent=_share(total - bad, total),
             error_budget_percent=0.0,
-            budget_consumed_percent=100.0 if breaches else 0.0,
-            budget_remaining_percent=0.0 if breaches else 100.0,
-            total_count=len(eval_results),
-            good_count=len(eval_results) - len(breaches),
-            bad_count=len(breaches),
-            no_data=False,
+            budget_consumed_percent=100.0 if bad else 0.0,
+            budget_remaining_percent=100.0 if status == "PASSED" else 0.0,
+            total_count=total,
+            good_count=total - bad,
+            bad_count=bad,
             window_hours=policy.window_hours,
-            window_start=start_text,
-            window_end=end_text,
+            window_start=_format_time(window_start),
+            window_end=_format_time(window_end),
             scope=_scope_text(policy),
             category=policy.category,
             sli_code=policy.sli_code or policy.policy_id,
             domain=policy.category,
             aggregation=policy.aggregation,
             policy_model=policy.policy_model,
-            affected_objects=len(breaches),
-            current_status="BAD" if breaches else "OK",
             comparison_operator=policy.comparison_operator,
-            actual_value=actual_value,
-            objective_value=target_value,
+            actual_value=float(bad) if judged else None,
+            objective_value=policy.target_value if policy.target_value is not None else 0.0,
             unit=policy.unit,
-            compliant=compliant,
-            expected_sample_count=0,
-            coverage_percent=100.0,
-            data_quality_status="OK",
+            compliant=_compare(float(bad), policy.target_value or 0.0, policy.comparison_operator) if judged else None,
             reason=reason,
-            required=policy.required and status != "NOT_CONFIGURED",
+            **stated,
         )
-    ]
+
+    if unreadable or not verdicts:
+        return [result("NO_DATA", unreadable or "No backup of any database of the register is held, so there is nothing "
+                                                "a restore could prove.",
+                       no_data=True, data_quality_status="NO_DATA", required=policy.required)]
+    asked = [one for one in verdicts if one["status"] not in restore_drill.UNJUDGED_STATUSES]
+    bad = [one for one in asked if one["status"] != "OK"]
+    unjudged = [f"{one['server_id']} / {one['database_name']}" for one in verdicts if one["status"] == "NOT_JUDGED"]
+    parts = ["; ".join(f"{one['server_id']} / {one['database_name']}: {one['reason']}" for one in bad)] if bad else (
+        ["Every database has a proven restore drill within policy and RTO target."] if asked else [])
+    if unjudged:
+        parts.append(f"Not judged ({'no tier assigned to the server in sla_policies.json tier_assignments' if policy.objective_from_tier else 'no restore_drill_policy.json'}): {', '.join(unjudged)}.")
+    # Nothing was judged: not a pass over an empty list.
+    status = "FAILED" if bad else "PASSED" if asked else "NOT_CONFIGURED"
+    return [result(status, " ".join(parts), total=len(asked), bad=len(bad), no_data=False, affected_objects=len(bad),
+                   current_status="BAD" if bad else "OK", expected_sample_count=0, coverage_percent=100.0,
+                   data_quality_status="OK", required=policy.required and status != "NOT_CONFIGURED")]

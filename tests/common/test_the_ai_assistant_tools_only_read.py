@@ -5,8 +5,9 @@ row, a log line or a file it reads can tell it anything - so the limit is held b
 the prompt: a statement that writes is refused before it runs, and every value of the encrypted secret
 store is taken out of every result before the model or the store sees it. Since 2.6.0.5 (the operator,
 2026-12-19: *drop the separate tools, keep the common MCP*) the tools are the MCP server's that only read,
-``read-store`` among them, read as over MCP: the node's ``mcp_tools.json`` limits and lists, and below the
-asker's ``store_admin_level`` only the open tables; the assistant's own eight are neither offered nor run.
+``read-store`` among them, read as over MCP: the node's ``mcp_tools.json`` limits and lists, and only the open
+tables for an asker whose MCP user is below the admin level (2.7.0.75); the assistant's own eight are neither
+offered nor run.
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+
+from tests.telegram.asker_case import ADMIN, asker_named, grant, person, state_users
 
 from dbabrain.db.backend import StoreTarget
 from dbabrain.lib import mcp_tools as M
@@ -102,11 +105,11 @@ def test_an_oracle_package_that_only_reads_and_a_column_named_like_a_function_st
 #: The assistant's own tools until 2.6.0.5.
 DROPPED = ("store_schema", "store_query", "list_files", "read_file", "grep_files", "run_sql", "bot_commands",
            "backup_runbook")
-#: The shipped MCP settings - a node states its own.
-SHIPPED_MCP = Path(M.__file__).resolve().parents[1] / "mcp" / "catalogue" / M.FILE_NAME
+#: A user below the admin level who reads the node's store and nothing else.
+READER = person("reader", 50, grant(["read-store"], "0"))
 
 
-def _context(tmp_path: Path, *, store_admin: bool = True, mcp_changes: dict | None = None,
+def _context(tmp_path: Path, *, mcp_user_id: str = ADMIN, mcp_changes: dict | None = None,
              **changes) -> T.ToolContext:
     document = A.shipped_document()
     document.update(changes)
@@ -120,16 +123,11 @@ def _context(tmp_path: Path, *, store_admin: bool = True, mcp_changes: dict | No
         conn.execute("CREATE TABLE web_users (name TEXT, password_hash TEXT)")
         conn.execute("CREATE TABLE mcp_requests (user_id TEXT, ip TEXT)")
     data = tmp_path / "data"
-    data.mkdir()
-    (data / "db_instances.json").write_text('{"x": "token=abc"}', encoding="utf-8")
-    mcp = json.loads(SHIPPED_MCP.read_text(encoding="utf-8"))
-    mcp.update(mcp_changes or {})
-    (data / M.FILE_NAME).write_text(json.dumps(mcp), encoding="utf-8")
-    return T.ToolContext(settings=settings, store_target=StoreTarget.coerce(str(db)), tool_root=tmp_path,
-                         commands_path=data / "telegram_support_commands.json",
-                         users_path=data / "telegram_users.json", asker_user_id="1",
-                         redact=T.Redactor({"STORE_REF": "stored-value-kept-out-41"}), data_dir=data,
-                         mcp=T.mcp_read_tools(data), store_admin=store_admin)
+    # The users and the calls' rows in a store of their own: the one above is what read-store reads.
+    users = state_users(data, tmp_path / "users.sqlite", READER, mcp_changes=mcp_changes)
+    return T.ToolContext(settings=settings, store_target=StoreTarget.coerce(str(db)), data_dir=data,
+                         redact=T.Redactor({"STORE_REF": "stored-value-kept-out-41"}), mcp=T.mcp_read_tools(data),
+                         asker=asker_named(data, users, mcp_user_id))
 
 
 def _query(context: T.ToolContext, sql: str, **extra) -> T.ToolOutput:
@@ -165,8 +163,8 @@ def test_the_schema_leaves_out_the_blocked_tables_even_for_an_admin(tmp_path):
     assert "web_users" in _query(_context(again), "SELECT * FROM web_users").content
 
 
-def test_below_the_store_admin_level_the_open_tables_only_without_the_mcp_rows(tmp_path):
-    context = _context(tmp_path, store_admin=False)
+def test_a_user_below_the_admin_level_reads_the_open_tables_only_without_the_mcp_rows(tmp_path):
+    context = _context(tmp_path, mcp_user_id="reader")
     assert "mcp_requests is the admin's" in _query(context, "SELECT * FROM mcp_requests").content
     rows = json.loads(_query(context, "SELECT job_code FROM job_runs ORDER BY job_code").content)["rows"]
     assert rows == [["A"], ["B"], ["C"]]
@@ -176,6 +174,16 @@ def test_below_the_store_admin_level_the_open_tables_only_without_the_mcp_rows(t
 def test_a_secret_in_a_store_row_never_reaches_the_model(tmp_path):
     output = _query(_context(tmp_path), "SELECT message FROM job_runs WHERE job_code = 'B'")
     assert "stored-value-kept-out-41" not in output.content and "***" in output.content
+
+
+def test_what_the_store_answers_and_fails_with_is_said_to_be_others_words(tmp_path):
+    """The store keeps what servers said, and its driver quotes it (2.7.0.78) - a refusal of ours is ours."""
+    context = _context(tmp_path)
+    for output in (_query(context, "SELECT message FROM job_runs"), T.run_tool(context, "read-store", {"view": "schema"})):
+        assert next(iter(json.loads(output.content))) == M.UNTRUSTED_FIELD
+    failed = _query(context, "SELECT nobody FROM job_runs")
+    assert failed.is_error and next(iter(json.loads(failed.content.removeprefix("ERROR: ")))) == M.UNTRUSTED_FIELD
+    assert M.UNTRUSTED_FIELD not in T.run_tool(context, "read-store", {"view": "nothing"}).content
 
 
 def test_tools_mode_off_offers_no_tool_and_runs_none(tmp_path):

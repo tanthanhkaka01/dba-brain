@@ -27,8 +27,13 @@
    call**: every MCP request is stored before it runs;
 4. the set of users holds (T08), the user is active, calls from an app they may use, and their level and grants
    reach the operation the call **resolves to** on every server its request names (``lib.mcp_access.decide``, T03,
-   T05, T07, T29); a tool below admin never writes or deletes a node configuration file (T06);
-5. today's refusals (secrets, routes, limits, the key) - then it runs, and the row gets the whole answer sent.
+   T05, T07, T29); a tool below admin never writes or deletes a node configuration file (T06) - this step's order is
+   ``lib.mcp_held``, which the AI assistant's calls go through too (2.7.0.75);
+5. a call that carries a signature holds it, whatever the node's level and the tool; at ``security_level`` ``signed`` an
+   operation that changes something, of a tool not in ``unsigned_tools``, runs only with one (2.7.0.31,
+   :func:`_check_signature`) - an admin's too, for whoever holds dbabrain.dev can sign a pass for the admin's email. Its
+   nonce is spent here, before the run, and never given back;
+6. today's refusals (secrets, routes, limits, the key) - then it runs, and the row gets the whole answer sent.
 
 A refusal names only the call (T13), ends the row ``refused`` and is a ``job_runs`` row ``REFUSED`` with the user and
 the rule, never the request's values (T19). ``list-targets`` answers a user below admin only their servers, and the
@@ -64,7 +69,9 @@ from pathlib import Path
 from typing import Any
 
 from dbabrain.lib import errors
+from dbabrain.lib import mcp_answers
 from dbabrain.lib import mcp_calls
+from dbabrain.lib import mcp_held as H
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib import result_format
 from dbabrain.lib.redaction import Redactor
@@ -86,6 +93,12 @@ PASS: contextvars.ContextVar[dict[str, Any]] = contextvars.ContextVar("dbabrain_
 #: outside a relayed frame.
 FRAME_REQUESTS: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("dbabrain_mcp_frame_requests",
                                                                                    default=None)
+
+#: The ``params`` of the ``tools/call`` a relayed frame's body states - ``name``, ``arguments``, ``_meta`` as they arrived
+#: (``mcp.relay.stated_call``) - where a signed call's signature rides (2.7.0.31). Set by ``mcp.relay`` in the frame's
+#: own task from the text the SDK is handed; None for a local call and for a frame that states no one call.
+FRAME_CALL: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("dbabrain_mcp_frame_call",
+                                                                                 default=None)
 
 INSTRUCTIONS = (
     "dbabrain is a DBA operations toolkit. Each tool is named <verb>-<object> (read-instance, run-select, "
@@ -265,31 +278,11 @@ _BEFORE_RUN: contextvars.ContextVar[Callable[[], None] | None] = contextvars.Con
 
 #: The verdict words of the server's own refusals (``lib.mcp_access`` has the decision's; ``db.mcp_requests`` the
 #: key's). Each is the plan's (2.4) - a stored row and a job_runs row say the same word.
-REFUSED_REQUEST = "refused_request"
-REFUSED_USERS_FILE = "refused_users_file"
-REFUSED_CONFIG_FILE = "refused_config_file"
+REFUSED_REQUEST = H.REFUSED_REQUEST
+REFUSED_USERS_FILE = H.REFUSED_USERS_FILE
 REFUSED_NOT_STORED = "refused_not_stored"
 REFUSED_LOCAL_USER = "refused_local_user"
 REFUSED_SECRETS = "refused_secret_store"
-#: The tools that write or delete a file on a host - below admin never a node configuration file (T06).
-FILE_WRITING_TOOLS = ("send-file", "delete-files")
-#: The command whose answer lists servers - answered per user below admin (A6, T11).
-TARGET_LIST = "list-targets"
-
-
-class _Gate:
-    """The moment between "every check said yes" and "it runs": ``on_pass`` (the request row's ``allowed`` and
-    ``running``) is called once; if it raises, nothing runs."""
-
-    def __init__(self, on_pass: Callable[[], None] | None = None) -> None:
-        self.on_pass, self.passed = on_pass, False
-
-    def __call__(self) -> None:
-        if self.passed:
-            return
-        if self.on_pass is not None:
-            self.on_pass()
-        self.passed = True
 
 
 @dataclass
@@ -306,21 +299,8 @@ def _now_text() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _resolve(node: Node, tool: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], Any, Exception | None]:
-    """``(arguments, (spec, operation, request, server_id) | None, why_not | None)`` - pure: nothing runs here. A request
-    that cannot be stored as the tool states it (``store_arguments``) is the call's refusal, never passed over."""
-    try:
-        arguments = mcp_calls.store_arguments(node.settings, tool, arguments)
-    except Exception as exc:  # noqa: BLE001 - said as the call's refusal
-        return arguments, None, exc
-    try:
-        return arguments, mcp_calls.resolve(node.settings, node.commands(), tool, arguments), None
-    except Exception as exc:  # noqa: BLE001 - said as the call's refusal
-        return arguments, None, exc
-
-
 def _run(node: Node, tool: str, arguments: dict[str, Any], resolved: Any, failure: Exception | None,
-         gate: _Gate, *, admin: bool) -> _Outcome:
+         gate: H.Gate, *, admin: bool) -> _Outcome:
     """Today's call: the key's door, the store / entry / command tool - the gate passed right before anything runs.
     Raises only ``McpRequestNotStored`` (from the gate): then nothing ran."""
     from dbabrain.db.mcp_requests import McpRequestNotStored
@@ -339,6 +319,8 @@ def _run(node: Node, tool: str, arguments: dict[str, Any], resolved: Any, failur
             if not decision.allowed:
                 raise McpToolError(f"{tool} is marked destructive, so it needs this node's registration certificate "
                                    f"(the tools that only read answer without one): {decision.sentence}")
+        # Its own model (2.7.0.27), once the node has said what it would refuse first.
+        mcp_calls.hold(node.settings, M.tool_entries(node.reference), tool, arguments)
         if spec.kind == "store":
             gate()
             outcome.answer, outcome.ok = _store_tool(node, operation.command, arguments, admin=admin), True
@@ -348,11 +330,14 @@ def _run(node: Node, tool: str, arguments: dict[str, Any], resolved: Any, failur
         else:
             token = _BEFORE_RUN.set(gate)
             try:
-                outcome.answer, outcome.ok = _command_tool(node, operation.command, request)
+                outcome.answer, outcome.ok = _command_tool(node, operation.command, request, admin=admin)
             finally:
                 _BEFORE_RUN.reset(token)
             # A command tool that answered without starting a process (a test's stand-in) passes it here.
             gate()
+        # Its own answers (2.7.0.27): one that succeeded and is not theirs is never sent as a success.
+        outcome.answer = mcp_answers.held(M.operation_key_of(operation), outcome.answer)
+        outcome.ok = outcome.ok and mcp_answers.succeeded(outcome.answer)
     except McpRequestNotStored:
         raise
     except Exception as exc:  # noqa: BLE001 - the model reads why; nothing escapes the call
@@ -360,6 +345,9 @@ def _run(node: Node, tool: str, arguments: dict[str, Any], resolved: Any, failur
         outcome.ok = False
         if not gate.passed:
             outcome.refused_before_run = f"{type(exc).__name__}: {exc}"
+    # What ran, or failed while it did, may speak in a server's words. What was refused before that is answered by the
+    # node in its own (``refused_before_run``), and this answer is not sent.
+    outcome.answer = M.marked_untrusted(outcome.command, outcome.answer)
     return outcome
 
 
@@ -416,7 +404,7 @@ def _ran_and_recorded(node: Node, tool: str, outcome: "_Outcome", text: str, *, 
                               started_at=started_at, duration_ms=int((time.monotonic() - clock) * 1000), text=text,
                               user_id=user_id, verdict=verdict)
         R.request_finished(store, request_id, status="done" if outcome.ok else "failed", result_json=text,
-                           error_text=None if outcome.ok else _error_of(node, outcome.answer, text),
+                           error_text=None if outcome.ok else node.redact(H.error_of(outcome.answer, text))[:4000],
                            job_run_id=job_run_id)
     except Exception as exc:  # noqa: BLE001 - answered, below
         print(f"dbabrain mcp: request {request_id} ({tool}) ran, and its result was not recorded ({exc})",
@@ -427,19 +415,6 @@ def _ran_and_recorded(node: Node, tool: str, outcome: "_Outcome", text: str, *, 
                                      "every MCP request is stored with its result; the node's admin can see why. Its "
                                      "answer is not sent unrecorded."})
     return text
-
-
-def _error_of(node: Node, answer: Any, text: str) -> str:
-    """A failed call's ``error_text``: the command's own ``error_kind: error`` (redacted, as the answer was sent) - so
-    the row says why it did not succeed without reading ``result_json``. An answer with no ``error`` keeps the whole
-    text as sent. The 2026-12-17 run as ttkk03: two ``run-cmd`` calls the confirmation gate stopped were read as
-    ``allowed`` beside the calls that ran - their status said ``failed``, and their error_text was the whole answer."""
-    error = answer.get("error") if isinstance(answer, dict) else None
-    if not isinstance(error, str) or not error.strip():
-        return text[:4000]
-    kind = answer.get("error_kind")
-    said = f"{kind}: {error}" if isinstance(kind, str) and kind.strip() else error
-    return node.redact(said)[:4000]
 
 
 def _local_call(node: Node, tool: str, arguments: dict[str, Any]) -> str:
@@ -459,11 +434,11 @@ def _local_call(node: Node, tool: str, arguments: dict[str, Any]) -> str:
     except Exception as exc:  # noqa: BLE001 - the settings cannot be read: said
         return _refusal(node, tool, REFUSED_LOCAL_USER, f"{tool} refused - this node's mcp_tools.json cannot be read "
                                                         f"({type(exc).__name__}).", started_at=started_at, clock=clock)
-    arguments, resolved, failure = _resolve(node, tool, arguments)
+    arguments, resolved, failure = H.resolved(node.settings, node.reference, tool, arguments)
     if resolved is None:
-        names, servers = _sent_names(node, tool, arguments)
+        names, servers = H.sent_names(node.settings, tool, arguments)
     else:
-        names, servers = _resolved_names(resolved), [resolved[3]] if resolved[3] else []
+        names, servers = H.resolved_names(resolved), [resolved[3]] if resolved[3] else []
     try:
         users.server_started()
         store = users.store()
@@ -509,7 +484,7 @@ def _local_call(node: Node, tool: str, arguments: dict[str, Any]) -> str:
         R.request_running(store, request_id)
 
     try:
-        outcome = _run(node, tool, arguments, resolved, failure, _Gate(allowed), admin=True)
+        outcome = _run(node, tool, arguments, resolved, failure, H.Gate(allowed), admin=True)
     except R.McpRequestNotStored as exc:
         return _not_stored(node, tool, str(exc), started_at=started_at, clock=clock, user_id=local_id)
     if outcome.refused_before_run:
@@ -517,39 +492,6 @@ def _local_call(node: Node, tool: str, arguments: dict[str, Any]) -> str:
     return _ran_and_recorded(node, tool, outcome, _sent(node, outcome.answer), store=store, request_id=request_id,
                              started_at=started_at, clock=clock, user_id=local_id, server_ids=servers,
                              verdict=R.ALLOWED)
-
-
-def _resolved_names(resolved: Any) -> dict[str, str | None]:
-    """The tool and operation a call runs - its by-object home (T05) - and the command, for the request row."""
-    if not resolved:
-        return {"tool": None, "operation": None, "command": None}
-    _spec, operation, _request, _server_id = resolved
-    homes = M._by_object_homes(operation)
-    tool, value = homes[0] if homes else (None, None)
-    return {"tool": tool, "operation": value, "command": operation.command}
-
-
-def _sent_names(node: Node, tool: str, arguments: dict[str, Any]) -> tuple[dict[str, str | None], list[str]]:
-    """What a call that resolves to nothing still names, read from what was sent: the tool (one of this node's), the
-    operation its choosing field names and that operation's command, and the server its request names.
-
-    The 2026-12-17 run as ttkk02: a ``read-instance`` ``status`` sent a field another operation takes, was refused as
-    a bad request, and its row said tool NULL and server_ids [] - which call it was had to be read out of
-    ``request_json``. A name that is no tool of the node keeps only ``tool_sent``."""
-    names: dict[str, str | None] = {"tool": None, "operation": None, "command": None}
-    spec = node.settings.tools.get(tool)
-    if spec is None:
-        return names, []
-    names["tool"] = tool
-    sent = arguments if spec.kind == "store" else arguments.get("request")
-    sent = sent if isinstance(sent, dict) else {}
-    value = sent.get(spec.field) if spec.field else ""
-    if isinstance(value, str) and value in spec.operations:
-        # Its by-object home, as a resolved call's row names it (T05) - a grouped tool set's name stays tool_sent.
-        names.update(_resolved_names((spec, spec.operations[value], sent, "")))
-        names["tool"] = names["tool"] or tool
-    named = sent.get("server_id") or sent.get("target")
-    return names, [named.strip()] if isinstance(named, str) and named.strip() else []
 
 
 def _not_stored(node: Node, tool: str, why: str, *, started_at: str, clock: float, user_id: str = "") -> str:
@@ -566,37 +508,6 @@ def _not_stored(node: Node, tool: str, why: str, *, started_at: str, clock: floa
         except NotRecorded as exc:  # the answer is this failure already; the node's log says the rest
             print(f"dbabrain mcp: {tool}'s refusal was not logged either ({exc})", file=sys.stderr)
     return text
-
-
-def _node_config_paths(node: Node, request: Any) -> list[str]:
-    """The values of ``request`` that name one of the node's own configuration files - a file of its data manifest,
-    its ``config.json``, a secret file - or a path inside its tool root (T06). Read on every string of the request:
-    a field added to a command later is covered without a list here."""
-    from dbabrain.lib.data_files import known_names
-
-    root = Path(node.data_dir).parent
-    # A manifest that cannot be read raises: which files are the node's own cannot be said, and the call is refused
-    # (until 2.3 the check went on with fewer names - the protection shrank in silence).
-    names = {name.lower() for name in known_names(node.data_dir)}
-    names |= {"config.json", "data_files.json"}
-    roots = {str(path).replace("\\", "/").rstrip("/").lower() for path in (root, root.resolve())}
-    found: list[str] = []
-
-    def walk(value: Any) -> None:
-        if isinstance(value, dict):
-            for item in value.values():
-                walk(item)
-        elif isinstance(value, list):
-            for item in value:
-                walk(item)
-        elif isinstance(value, str) and value.strip():
-            text = value.strip().replace("\\", "/").lower()
-            inside = any(text == base or text.startswith(base + "/") for base in roots)
-            if inside or text.rsplit("/", 1)[-1] in names or M.is_secret_file(text):
-                found.append(value)
-
-    walk(request)
-    return found
 
 
 def _redirect_refusal(host: Any, allowed: tuple[str, ...], required: bool) -> str:
@@ -625,7 +536,7 @@ def _relayed_call(node: Node, tool: str, arguments: dict[str, Any], passed: dict
 
     started_at, clock = _now_text(), time.monotonic()
     # Nothing of the tool is looked up until the account is a user's and the key is live (T01).
-    names: dict[str, str | None] = _resolved_names(None)
+    names: dict[str, str | None] = H.resolved_names(None)
     account = str(passed.get("user") or "").strip()
     # Both ids (oracle/0005): the frame's and dbabrain.dev's request row, each as the verified pass names it.
     facts = {"frame_id": passed.get("id"), "relay_request_id": passed.get("request_id"), "pass_issued_at": passed.get("iat"),
@@ -708,13 +619,13 @@ def _relayed_call(node: Node, tool: str, arguments: dict[str, Any], passed: dict
                      f"node's admin allows it with `dbabrain mcp client-allow`.", user_id=user_id)
 
     # 3. The request row, before anything is decided (A5b) - what the call resolves to (pure: nothing runs) on it.
-    arguments, resolved, failure = _resolve(node, tool, arguments)
+    arguments, resolved, failure = H.resolved(node.settings, node.reference, tool, arguments)
     servers: list[str] = []
     if resolved is None:
-        sent_names, servers = _sent_names(node, tool, arguments)
+        sent_names, servers = H.sent_names(node.settings, tool, arguments)
         names.update(sent_names)
     else:
-        names.update(_resolved_names(resolved))
+        names.update(H.resolved_names(resolved))
     try:
         snapshot = users.snapshot()
     except Exception as exc:  # noqa: BLE001 - the store cannot be read
@@ -725,20 +636,11 @@ def _relayed_call(node: Node, tool: str, arguments: dict[str, Any], passed: dict
         # No security_level to store the row under: the settings are the node's word, never a default's.
         print(f"dbabrain mcp: relayed calls refused - {snapshot.error}", file=sys.stderr)
         return apart(REFUSED_USERS_FILE, f"{user_id}: {tool} refused - {SET_REFUSED}.", user_id=user_id)
-    machines: list[str] = []
-    named_failure = ""
+    stated = H.Stated(servers, [])
     if resolved is not None:
-        spec, operation, request, _server_id = resolved
-        from dbabrain.lib.mcp_users import records_and_node
-
-        try:
-            record = records_and_node(snapshot.inventory)[1]
-            node_server_id = record.server_id if record is not None else None
-            servers = A.servers_named(operation.command, request, reference=node.reference,
-                                      node_server_id=node_server_id)
-            machines = A.machines_stated(operation.command, request, reference=node.reference)
-        except Exception as exc:  # noqa: BLE001 - what the call names cannot be read: refused below, saying why
-            named_failure = f"{type(exc).__name__}: {exc}"
+        stated = H.stated_by(resolved[1], resolved[2], reference=node.reference, inventory_document=snapshot.inventory,
+                             server_ids=servers)
+        servers = stated.server_ids
     try:
         request_id = R.request_received(
             users.store(), user_id=user_id, account=account, via="relay", security_level=settings.security_level,
@@ -772,66 +674,128 @@ def _relayed_call(node: Node, tool: str, arguments: dict[str, Any], passed: dict
     user = snapshot.users.user_of(account)
     if resolved is None:
         return refused(REFUSED_REQUEST, f"{type(failure).__name__}: {failure}")
-    if named_failure:
-        return refused(REFUSED_REQUEST, f"{user_id}: {tool} refused - which servers it names cannot be read "
-                                        f"({named_failure}).")
-    verdict = A.decide(snapshot.users, user, tool=tool, operation=resolved[1], server_ids=servers,
-                       inventory_document=snapshot.inventory, levels=snapshot.levels, tools=node.settings.tools,
-                       app=str(passed.get("client_name") or ""), machines=machines)
-    if not verdict.allowed:
-        return refused(verdict.verdict, verdict.detail)
-    admin = user is not None and user.is_admin
-    homes = {home for home, _value in M._by_object_homes(resolved[1])}
-    if not admin and homes & set(FILE_WRITING_TOOLS):
-        try:
-            touches = _node_config_paths(node, resolved[2])
-        except Exception as exc:  # noqa: BLE001 - which files are the node's own cannot be said: refused
-            return refused(REFUSED_CONFIG_FILE, f"{user_id}: {tool} refused - this node's data manifest cannot be "
-                                                f"read ({type(exc).__name__}), so which files are its own cannot be "
-                                                "said.")
-        if touches:
-            return refused(REFUSED_CONFIG_FILE, f"{user_id}: {tool} refused - below the admin level no tool writes, "
-                                                "sends or deletes one of this node's own configuration files.")
-    reach = None
-    if not admin and resolved[1].command == TARGET_LIST:
-        if str(resolved[2].get("format") or "json").strip().lower() != "json":
-            return refused(REFUSED_REQUEST, f"{user_id}: {tool} refused - below the admin level list-targets "
-                                            "answers JSON, with the servers this user may name.")
-        reach = A.reachable_server_ids(user, inventory_document=snapshot.inventory, levels=snapshot.levels)
+    # The one order every door asks in (lib.mcp_held): the rights, a restore entry's servers, the node's own files, and
+    # what the command is asked for or its answer cut to.
+    held = H.held_to_its_user(snapshot.users, user, user_id=user_id, tool=tool, operation=resolved[1], request=resolved[2],
+                              stated=stated, reference=node.reference, inventory_document=snapshot.inventory,
+                              levels=snapshot.levels, tools=node.settings.tools,
+                              app=str(passed.get("client_name") or ""), data_dir=Path(node.data_dir))
+    if held.logged:
+        print(f"dbabrain mcp: request {request_id} ({tool}) refused - {held.logged}", file=sys.stderr)
+    if not held.allowed:
+        return refused(held.verdict, held.detail)
+    resolved = (*resolved[:2], held.request, resolved[3])
 
-    # 5. Today's refusals, then the run - the row allowed and running right before it.
+    # 5. The person's own signature, last: its nonce is spent only for a call their rights already allow. From here to the
+    # run nothing is read from the frame again - `arguments` and `resolved` are what was checked.
+    from dbabrain.lib.signed_intent import SignatureRefused
+
+    try:
+        _check_signature(node, tool, resolved[1], arguments, settings, store=store, request_id=request_id,
+                         user_id=user_id)
+    except SignatureRefused as exc:
+        return refused(exc.verdict, f"{user_id}: {tool} refused - {exc}. Nothing ran.")
+    except Exception as exc:  # noqa: BLE001 - whatever stops the check or the nonce's row, the call does not run
+        print(f"dbabrain mcp: request {request_id} ({tool}) refused, its signature not checked - "
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return refused(REFUSED_NOT_STORED, f"{user_id}: {tool} refused - its signature could not be checked and recorded "
+                                           f"({type(exc).__name__}). Nothing ran.")
+
+    # 6. Today's refusals, then the run - the row allowed and running right before it.
     def allowed() -> None:
-        R.request_verdict(store, request_id, verdict=R.ALLOWED, detail=verdict.detail)
+        R.request_verdict(store, request_id, verdict=R.ALLOWED, detail=held.detail)
         R.request_running(store, request_id)
 
     try:
-        outcome = _run(node, tool, arguments, resolved, failure, _Gate(allowed), admin=admin)
+        outcome = _run(node, tool, arguments, resolved, failure, H.Gate(allowed), admin=held.admin)
     except R.McpRequestNotStored as exc:
         return _not_stored(node, tool, str(exc), started_at=started_at, clock=clock, user_id=user_id)
     if outcome.refused_before_run:
         return refused(REFUSED_REQUEST, outcome.refused_before_run)
-    if reach is not None:
-        outcome.answer = _targets_of(outcome.answer, reach)
+    if held.reach is not None:
+        outcome.answer = H.targets_of(outcome.answer, held.reach)
     return _ran_and_recorded(node, tool, outcome, _sent(node, outcome.answer), store=store, request_id=request_id,
                              started_at=started_at, clock=clock, user_id=user_id, server_ids=servers,
                              verdict=R.ALLOWED)
 
 
-def _targets_of(answer: dict[str, Any], reach: set[str]) -> dict[str, Any]:
-    """``list-targets``' answer with only the servers in ``reach`` - its counts said again from what is left, in the
-    command's own sentence (``lib.data_sources.target_resolve.target_count_message``)."""
-    from dbabrain.lib.data_sources.target_resolve import target_count_message
+#: What a person reads in claude.ai or on a phone when their call needed a signature: why, and where it does run.
+UNSIGNED_SAID = ("it changes something, and this node runs such a call only when it is signed by your own key, which "
+                 "claude.ai and the phone app do not hold. Ask for it in Claude Code or Claude Desktop on your computer, "
+                 "connected through `dbabrain mcp signer-serve`")
+#: Said at the end of such a tool's description to a relayed caller, only at ``signed``.
+SIGNED_ONLY_SAID = "On this node it runs only signed by the caller's own key (`dbabrain mcp signer-serve`)."
 
-    data = answer.get("data") if isinstance(answer, dict) else None
-    targets = data.get("targets") if isinstance(data, dict) else None
-    if not isinstance(targets, list):
-        return answer
-    kept = [item for item in targets if isinstance(item, dict) and str(item.get("server_id") or "") in reach]
-    active = [item for item in kept if item.get("active", True)]
-    shaped = {**answer, "data": {**data, "targets": kept}, "message": target_count_message(len(kept), len(active))}
-    if isinstance(answer.get("metrics"), dict):
-        shaped["metrics"] = {**answer["metrics"], "target_count": len(kept), "active_count": len(active)}
-    return shaped
+
+def _home_of(operation: M.Operation) -> str:
+    """The one by-object tool ``operation`` belongs to - what ``unsigned_tools`` and a key's ``function_call`` permission
+    are read against, never the name a call was sent under (T05)."""
+    homes = {home for home, _value in M._by_object_homes(operation)}
+    if len(homes) != 1:
+        raise McpToolError(f"{operation.command} belongs to {len(homes)} tools - which one's signature rule holds cannot "
+                           "be said.")
+    return homes.pop()
+
+
+def needs_signature(settings: Any, operation: M.Operation, operations: set[str]) -> bool:
+    """Whether a relayed call of ``operation`` runs only signed: the node is at ``signed``, the operation changes
+    something, and its tool is not one of ``unsigned_tools``. ``settings``: ``lib.mcp_users.RelaySettings``."""
+    from dbabrain.lib.mcp_users import SIGNED
+
+    return (settings.security_level == SIGNED and M.operation_needs_key(operation, operations)
+            and _home_of(operation) not in settings.unsigned_tools)
+
+
+def _runs_as_stated(stated: dict[str, Any], arguments: dict[str, Any]) -> bool:
+    """Whether ``arguments`` - what the tool was handed and will run - are the ones the frame's body states.
+
+    The SDK stands between them: it drops an argument the tool does not declare, puts in the defaults of one left out,
+    and reads an object sent as its JSON text (Claude Desktop sends ``request`` so). Each is undone here by our own
+    reading, and any other difference is another call than the signed one."""
+    from dbabrain.lib import signed_intent
+
+    if not set(stated) <= set(arguments):
+        return False
+    for name, runs in arguments.items():
+        said = stated.get(name)
+        if said is None:
+            if runs:
+                return False
+            continue
+        if isinstance(said, str) and not isinstance(runs, str):
+            said = json.loads(said)
+        if signed_intent._canonical(said) != signed_intent._canonical(runs):
+            return False
+    return True
+
+
+def _check_signature(node: Node, tool: str, operation: M.Operation, arguments: dict[str, Any], settings: Any, *,
+                     store: Any, request_id: str, user_id: str) -> None:
+    """Return when the call may run as far as its signature goes - its nonce then spent; else
+    :class:`lib.signed_intent.SignatureRefused`. Anything else raised (the store) refuses the call too: a nonce not
+    known to be spent could be spent twice. ``arguments`` are those the run will use."""
+    from dbabrain.db import mcp_requests, mcp_signing
+    from dbabrain.lib import signed_intent
+
+    stated = FRAME_CALL.get() or {}
+    meta = stated.get("_meta")
+    signed = meta.get(signed_intent.META_KEY) if isinstance(meta, dict) else None
+    if signed is None:
+        if needs_signature(settings, operation, node.operations):
+            raise signed_intent.SignatureRefused(signed_intent.MISSING, UNSIGNED_SAID)
+        return
+    call = signed_intent.opened(signed)
+    sent = stated.get("arguments")
+    sent = {} if sent is None else sent
+    now = datetime.now(timezone.utc)
+    signed_intent.check_call(call, user_id=user_id, node_id=mcp_requests.node_id(store), tool=tool, arguments=sent,
+                             now=now, max_seconds=settings.signed_call_seconds,
+                             clock_slack_seconds=settings.pass_clock_slack_seconds)
+    # check_call held the signature to the body; this holds the body to what runs.
+    if stated.get("name") != tool or not _runs_as_stated(sent, arguments):
+        raise signed_intent.SignatureRefused(signed_intent.OTHER_CALL,
+                                             "what would run is not the call that was signed")
+    mcp_signing.take_nonce(store, request_id=request_id, user_id=user_id, tool=_home_of(operation), call=call, now=now)
 
 
 def _entry_tool(node: Node, command: str, request: dict[str, Any]) -> tuple[dict[str, Any], bool]:
@@ -843,7 +807,7 @@ def _entry_tool(node: Node, command: str, request: dict[str, Any]) -> tuple[dict
                              timeout_seconds=node.settings.timeout_seconds, asked_by=ASKED_BY.get())
 
 
-def _command_tool(node: Node, command: str, request: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+def _command_tool(node: Node, command: str, request: dict[str, Any], *, admin: bool) -> tuple[dict[str, Any], bool]:
     """One command tool's operation - ``lib.mcp_calls.command_call``, with this node's secrets and the transport's
     ``spawn`` (looked up per call: a test stands its own in on the module). Right before the process starts - every
     refusal of ``command_call`` has had its say - the call's gate is passed (``_BEFORE_RUN``)."""
@@ -855,7 +819,7 @@ def _command_tool(node: Node, command: str, request: dict[str, Any]) -> tuple[di
         return common_cli.spawn(*args, **kwargs)
 
     return mcp_calls.command_call(node.settings, node.commands(), node.operations, command, request,
-                                  data_dir=node.data_dir, secrets=node.secrets, spawn=spawn)
+                                  data_dir=node.data_dir, secrets=node.secrets, spawn=spawn, admin=admin)
 
 
 def _store_tool(node: Node, tool: str, arguments: dict[str, Any], *, admin: bool) -> dict[str, Any]:
@@ -868,8 +832,8 @@ def _store_tool(node: Node, tool: str, arguments: dict[str, Any], *, admin: bool
     settings = node.settings
     reading = settings.store_reading(admin=admin)
     if tool == "store-schema":
-        return store_schema(target, table=str(arguments.get("table") or ""),
-                            blocked_tables=settings.store_blocked_tables, reading=reading)
+        return M.marked_untrusted(tool, store_schema(target, table=str(arguments.get("table") or ""),
+                                                     blocked_tables=settings.store_blocked_tables, reading=reading))
     asked = arguments.get("max_rows") or settings.store_query_max_rows
     # The store keeps what servers said - a job's message, a remote error_text: the estate's text (ORD 526, I1).
     return M.marked_untrusted("store-query", store_query(target, str(arguments.get("sql") or ""),
@@ -935,7 +899,7 @@ def catalogue_document() -> dict[str, Any]:
     shipped settings, and the names that are not tools and why. Needs the ``mcp`` extra, as ``serve`` does."""
     import tempfile
 
-    from dbabrain.lib.data_sources import request_fill
+    from dbabrain.lib import mcp_schema
     from dbabrain.lib.distribution import PUBLIC_VERSION
     from dbabrain.lib.json_io import load_json_file
     from dbabrain.lib.version import __version__
@@ -948,7 +912,6 @@ def catalogue_document() -> dict[str, Any]:
         (data_dir / M.FILE_NAME).write_text(shipped.read_text(encoding="utf-8"), encoding="utf-8")
         node = load_node(tool_root=Path(root), data_dir=data_dir)
         server = build_server(node)
-        entries = node.commands()
         catalogue = node.settings.tools
         tools = []
         for listed in tool_list(node):
@@ -958,9 +921,8 @@ def catalogue_document() -> dict[str, Any]:
             operations = []
             for value in listed["operations"]:
                 operation = spec.operations[value]
-                command = "run-sql" if operation.command == M.SQL_WRITE_TOOL else operation.command
-                own = (M.operation_schema(operation, entries.get(command, {}), fills=request_fill.FILLS.get(command, ()))
-                       if spec.kind == "command" else None)
+                # The operation's own fields, the choosing one aside: of its model, as the tool's schema is (2.7.0.38).
+                own = mcp_schema.request_model(name, (value,), tools=catalogue, choosing=False).model_json_schema()
                 operations.append({
                     "value": value, "description": lines.get(value, ""), "command": operation.command,
                     "names": list(M.operations_named_by(operation)), "former_names": list(operation.former),
@@ -968,7 +930,7 @@ def catalogue_document() -> dict[str, Any]:
                     "read_only": M.operation_read_only(operation, node.operations),
                     "needs_key": M.operation_needs_key(operation, node.operations),
                     "emergency": operation.command in node.operations,
-                    "required": list((own or {}).get("required") or []), "request_schema": own})
+                    "required": list(own.get("required") or []), "request_schema": own})
             annotations = registered.annotations
             tools.append({
                 "name": name, "title": annotations.title, "kind": spec.kind, "field": spec.field,
@@ -979,15 +941,14 @@ def catalogue_document() -> dict[str, Any]:
                                 "destructiveHint": annotations.destructive_hint,
                                 "idempotentHint": annotations.idempotent_hint,
                                 "openWorldHint": annotations.open_world_hint},
-                "input_schema": registered.parameters, "request_schema": listed.get("request_schema"),
+                "input_schema": registered.parameters, "request_schema": listed["request_schema"],
                 "operations": operations})
         settings = load_json_file(Path(__file__).resolve().parent / "catalogue" / M.FILE_NAME)
         not_tools = {name: M.not_an_mcp_tool(name) for name in sorted(
-            {*M.OFF_MCP_TOOLS, *M.NODE_ONLY_TOOLS, *M.TERMINAL_TOOLS, *M.COVERED_TOOLS, *M.ENTRY_ONLY_OVER_MCP})}
+            {*M.OFF_MCP_TOOLS, *M.OFF_MCP_NAMES, *M.NODE_ONLY_TOOLS, *M.TERMINAL_TOOLS, *M.COVERED_TOOLS, *M.ENTRY_ONLY_OVER_MCP})}
         return {
             "dbabrain_version": __version__, "public_version": PUBLIC_VERSION,
             "server": {"name": SERVER_NAME, "instructions": INSTRUCTIONS},
-            "tool_set": node.settings.tool_set, "tool_sets": list(M.TOOL_SET_NAMES),
             "settings": {key: value for key, value in settings.items() if not str(key).startswith("_")},
             "counts": {"tools": len(tools), "read_only": sum(tool["read_only"] for tool in tools),
                        "changing": sum(not tool["read_only"] for tool in tools),
@@ -1019,14 +980,56 @@ def _operation_lines(description: str) -> dict[str, str]:
 def _tool_function(node: Node, name: str) -> Any:
     """The function the SDK registers for one tool - its parameters are the tool's input schema, so
     nothing else may be one (a bound name as a default argument would be offered to the model)."""
+    # Every tool answers its text and, when it succeeded, the same answer as structuredContent (2.7.0.27).
+    names = mcp_answers.tool_answers(name, node.settings.tools)
     if name == "read-store":
-        def read_store_tool(view: str, table: str = "", sql: str = "", max_rows: int = 0) -> str:
-            return call_tool(node, name, {"view": view, "table": table, "sql": sql, "max_rows": max_rows})
+        def read_store_tool(view: str, table: str = "", sql: str = "", max_rows: int = 0) -> Any:
+            return structured_answer(names, call_tool(node, name, {"view": view, "table": table, "sql": sql,
+                                                                   "max_rows": max_rows}))
         return read_store_tool
 
-    def command_tool(request: dict[str, Any] | None = None) -> str:
-        return call_tool(node, name, {"request": request or {}})
+    def command_tool(request: dict[str, Any] | None = None) -> Any:
+        return structured_answer(names, call_tool(node, name, {"request": request or {}}))
     return command_tool
+
+
+def output_contract(names: tuple[str, ...]) -> tuple[Any, dict[str, Any]]:
+    """The type an answer is validated as, and its ``outputSchema``: one model, or any of several - an object at the
+    root either way, as the protocol asks of an outputSchema."""
+    from typing import Union
+
+    from pydantic import TypeAdapter
+
+    from dbabrain.lib import model_rules
+
+    types = tuple(model_rules.model_of(name) for name in names)
+    model = types[0] if len(types) == 1 else Union[types]  # noqa: UP007 - a runtime tuple of classes
+    schema = TypeAdapter(model).json_schema(by_alias=True)
+    return model, {"type": "object", **schema}
+
+
+def structured_answer(names: tuple[str, ...], text: str) -> Any:
+    """A tool answers its text and the same answer as ``structuredContent`` (2.7.0.25: run-select; 2.7.0.27: every
+    tool), which the SDK holds to the tool's ``outputSchema`` - ``names``, its operations' answers - before it is
+    sent.
+
+    Only an answer that succeeded and holds to the model is that object. Anything else - a refusal, a failure, an
+    answer cut at max_chars, which is no longer JSON - is sent as its text with ``isError``: the client reads it as
+    an error, and a schema is never claimed for what is not the schema's. The call path held the answer already
+    (``lib.mcp_select.answer``); held again here because the SDK raises on one that breaks, and a client then reads
+    a protocol error in place of the answer - what the node said is sent, marked as the error it is."""
+    from mcp.types import CallToolResult, TextContent
+
+    from dbabrain.lib import model_rules, models
+
+    try:
+        answer = json.loads(text)
+    except ValueError:
+        answer = None
+    # One of the tool's answers; the call path held it to its operation's (lib.mcp_answers.held).
+    succeeded = mcp_answers.succeeded(answer) and mcp_answers.holds(names, answer)
+    return CallToolResult(content=[TextContent(type="text", text=text)],
+                          structured_content=answer if succeeded else None, is_error=not succeeded)
 
 
 def build_server(node: Node) -> Any:
@@ -1034,6 +1037,7 @@ def build_server(node: Node) -> Any:
     from mcp.server.mcpserver import MCPServer
     from mcp.types import ToolAnnotations
 
+    from dbabrain.lib import model_rules, models
     from dbabrain.lib.version import __version__
 
     server = MCPServer(SERVER_NAME, instructions=INSTRUCTIONS, version=__version__)
@@ -1046,20 +1050,17 @@ def build_server(node: Node) -> Any:
         # and a client handing the structured content to the model sent every quote and newline escaped once more.
         server.add_tool(fn, name=name, description=spec["description"], annotations=annotations,
                         structured_output=False)
-        if spec.get("request_schema") is not None:
-            # The SDK builds the advertised schema from the function's signature - one `request` of any shape. The
-            # reference's fields replace it there (lib.mcp_tools.request_schema); the call itself is still checked
-            # field by field by the command's own request check, as on the command line.
-            request = {**spec["request_schema"], "description": "The command's request."}
-            server._tool_manager.get_tool(name).parameters = {
-                "type": "object", "properties": {"request": request},
-                **({"required": ["request"]} if request.get("required") else {})}
-        else:
-            # read-store's own arguments: `view` offers what the node offers, nothing else.
-            parameters = server._tool_manager.get_tool(name).parameters
-            parameters["properties"]["view"] = {**parameters["properties"]["view"], "enum": spec["operations"],
-                                                "description": "schema: the tables, or one table's columns (`table`); "
-                                                               "query: one read-only SELECT (`sql`)."}
+        # The answers' own models (2.7.0.27: every tool's - those of the operations this node offers): advertised
+        # as outputSchema, and every structuredContent the tool sends is validated against them by the SDK.
+        offered = tuple(dict.fromkeys(answer for value in spec["operations"]
+                                      for answer in mcp_answers.answer_objects(
+                                          M.operation_key(name, value, node.settings.tools))))
+        metadata = server._tool_manager.get_tool(name).fn_metadata
+        metadata.output_model, metadata.output_schema = output_contract(offered)
+        # The SDK builds the advertised schema from the function's signature - one `request` of any shape. The model's
+        # own replaces it, every tool's (lib.mcp_schema, 2.7.0.38); the call is held to its operation's model, which
+        # that one is made of (lib.mcp_calls.hold, 2.7.0.27).
+        server._tool_manager.get_tool(name).parameters = spec["input_schema"]
     _answer_names_not_registered(server, node)
     _list_per_user(server, node)
     return server
@@ -1068,8 +1069,8 @@ def build_server(node: Node) -> Any:
 def tools_of_caller(node: Node, names: list[str]) -> list[str]:
     """The tool names of ``names`` the caller may call somewhere (A6, T11): every one for a local caller; for a
     relayed one, those of its user's level and grants (``lib.mcp_access.tools_reachable``) - none at all when the
-    account is no user's, the user is switched off, or the node's users do not hold (T08). A convenience: the call
-    check is what holds."""
+    account is no user's, the user is switched off, or the node's users do not hold (T08). Where the node states
+    ``tools_listed`` ``all``, its every user sees every tool. A convenience: the call check is what holds."""
     passed = PASS.get()
     if not passed:
         return list(names)
@@ -1078,8 +1079,11 @@ def tools_of_caller(node: Node, names: list[str]) -> list[str]:
     try:
         snapshot = node.users().snapshot()
         user = snapshot.users.user_of(passed.get("user")) if snapshot.users is not None else None
-        if user is None:
+        if user is None or not user.active:
             return []
+        if snapshot.settings.tools_listed == "all":
+            # Shown, not given (2.7.0.68; the operator, 2026-12-22: a directory's account *sees every tool and runs none*).
+            return list(names)
         reachable = A.tools_reachable(user, levels=snapshot.levels, tools=node.settings.tools)
     except Exception as exc:  # noqa: BLE001 - nothing listed rather than everything
         print(f"dbabrain mcp: the tool list was answered empty ({type(exc).__name__}: {exc})", file=sys.stderr)
@@ -1087,15 +1091,27 @@ def tools_of_caller(node: Node, names: list[str]) -> list[str]:
     return [name for name in names if name in reachable]
 
 
+def tools_run_signed(node: Node, names: set[str]) -> set[str]:
+    """The tools of ``names`` a relayed caller runs only signed (:func:`needs_signature`); none for a local caller."""
+    if not names or not PASS.get():
+        return set()
+    settings = node.users().snapshot().settings
+    return {name for name in names if any(needs_signature(settings, operation, node.operations)
+                                          for operation in node.settings.tools[name].operations.values())}
+
+
 def _list_per_user(server: Any, node: Node) -> None:
     """``tools/list`` answered per caller: the SDK's handler asks ``server.list_tools`` on each request, inside the
-    frame's own task - so the ``PASS`` read here is that frame's (T12)."""
+    frame's own task - so the ``PASS`` read here is that frame's (T12). A tool that runs only signed says so to a relayed
+    caller (2.7.0.31), so the model says it before it tries; at ``account`` the text is the catalogue's, unchanged."""
     listed = server.list_tools
 
     async def list_tools() -> Any:
         tools = await listed()
         kept = set(tools_of_caller(node, [tool.name for tool in tools]))
-        return [tool for tool in tools if tool.name in kept]
+        signed = tools_run_signed(node, kept)
+        return [tool.model_copy(update={"description": f"{tool.description}\n{SIGNED_ONLY_SAID}"})
+                if tool.name in signed else tool for tool in tools if tool.name in kept]
 
     server.list_tools = list_tools
 
@@ -1108,15 +1124,19 @@ def _answer_names_not_registered(server: Any, node: Node) -> None:
     promise held nowhere (1.4.0, 1.447: a client opened before a node's upgrade still lists the old names, and got
     ``Unknown tool: store_query``). Only names with no registered tool come here; ``call_tool`` refuses each of them
     with why - a former name, a covered or terminal command, a tool switched off, or no such command - and runs
-    nothing. A registered tool goes the SDK's own way, its arguments checked against its schema."""
+    nothing. A registered tool goes the SDK's own way - but for an argument the tool does not take, which the SDK
+    drops without a word: that call goes to ``call_tool`` as it was sent, to be refused by name (2.7.0.38)."""
     from mcp.types import CallToolResult, TextContent
 
     registered = server.call_tool
 
     async def call(name: str, arguments: dict[str, Any], context: Any = None) -> Any:
-        if server._tool_manager.get_tool(name) is not None:
+        tool = server._tool_manager.get_tool(name)
+        if tool is not None and set(arguments or {}) <= set(tool.fn_metadata.arg_model.model_fields):
             return await registered(name, arguments, context)
         text = call_tool(node, name, arguments)
+        if tool is not None:
+            return structured_answer(mcp_answers.tool_answers(name, node.settings.tools), text)
         return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True)
 
     server.call_tool = call
@@ -1139,8 +1159,8 @@ class _BearerOnly:
     says nothing but ``ok``. The token is the Worker's on dbabrain.dev, which has already signed the
     person in (Cloudflare Access); the origin trusts nothing else."""
 
-    def __init__(self, app: Any, token: str) -> None:
-        self.app, self.expected = app, f"Bearer {token}".encode()
+    def __init__(self, app: Any, token: str, closed: Callable[[], str] = lambda: "") -> None:
+        self.app, self.expected, self.closed = app, f"Bearer {token}".encode(), closed
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         import hmac
@@ -1152,6 +1172,10 @@ class _BearerOnly:
             headers = dict(scope.get("headers") or [])
             if not hmac.compare_digest(headers.get(b"authorization", b""), self.expected):
                 await _plain(send, 401, b"unauthorized")
+                return
+            why = self.closed()
+            if why:
+                await _plain(send, 503, why.encode())
                 return
             # Trusted only here, behind the token: the Worker states who it signed in.
             token = ASKED_BY.set(headers.get(b"x-dbabrain-user", b"").decode("utf-8", "replace")[:200])
@@ -1169,20 +1193,37 @@ async def _plain(send: Any, status: int, body: bytes) -> None:
     await send({"type": "http.response.body", "body": body})
 
 
+def _http_closed(node: Node) -> str:
+    """Why the HTTP origin serves nothing now ('' while it may): the node is at ``signed`` (2.7.0.31). A call here
+    carries no pass, so it would run as ``local_user_id`` - the admin - on the origin's token alone, unsigned."""
+    from dbabrain.lib.mcp_users import SIGNED
+
+    if node.users().settings().security_level != SIGNED:
+        return ""
+    return (f"security_level of {M.FILE_NAME} is {SIGNED}: a call over HTTP carries no pass and no signature and would "
+            "run as this node's admin. Use `dbabrain mcp connect` (relayed, signed) or `dbabrain mcp serve` over stdio.")
+
+
 def http_app(node: Node, *, token: str, allowed_hosts: list[str] | None = None) -> Any:
     """The MCP server as an ASGI app on ``/mcp`` (Streamable HTTP, stateless), behind the bearer check.
 
     Stateless: each request stands alone, so the Worker in front may route any request anywhere and
     a restart loses nothing. ``allowed_hosts`` is the Host header the tunnel delivers (DNS-rebinding
-    protection); empty, the check is off - for a test."""
+    protection); empty, the check is off - for a test.
+
+    Not started at ``security_level`` ``signed`` (:func:`_http_closed`) - and asked again on each request, as the relay
+    reads its settings on each call: a node raised to ``signed`` while this runs answers 503, not unsigned calls."""
     if len(token or "") < HTTP_TOKEN_MIN_CHARS:
         raise McpToolError(f"the HTTP origin needs {HTTP_TOKEN_ENV} of {HTTP_TOKEN_MIN_CHARS} characters or more "
                            "- it is all that stands between the tunnel and every command.")
+    why = _http_closed(node)
+    if why:
+        raise McpToolError(f"the HTTP origin does not start - {why}")
     from mcp.server.transport_security import TransportSecuritySettings
 
     security = TransportSecuritySettings(enable_dns_rebinding_protection=bool(allowed_hosts),
                                          allowed_hosts=list(allowed_hosts or []), allowed_origins=[])
     app = build_server(node).streamable_http_app(stateless_http=True, json_response=True,
                                                  transport_security=security, host="0.0.0.0")
-    return _BearerOnly(app, token)
+    return _BearerOnly(app, token, lambda: _http_closed(node))
 

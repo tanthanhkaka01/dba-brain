@@ -14,10 +14,14 @@ transport's ``common_cli.spawn``) to :func:`command_call`; the store tools (``re
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any, Callable
 
 from dbabrain.lib import errors
+from dbabrain.lib import mcp_requests
+from dbabrain.lib import mcp_schema
+from dbabrain.lib import mcp_select
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib import result_format
 from dbabrain.lib.redaction import mask_sensitive_text
@@ -37,6 +41,34 @@ TYPE_IT_AT_THE_NODE = (
 MAX_SQL_FILE_BYTES = 1_000_000
 
 
+def secret_file_refusal(path: str, *, on_node: Path | None = None, folder: bool = False, windows: bool = False) -> str:
+    """Why the secret-file rule refuses ``path`` - "" when it does not: it is a secret file, or which file it is cannot
+    be said (the review of 2026-12-22, N-11).
+
+    ``on_node``: the folder a relative ``path`` is read from when this machine is the one that opens it - then the name is
+    resolved first, through its links and short names, so a file is judged by what it is and not by how it was spelled.
+    A path of another machine is judged by its text; there an 8.3 short name stands for a name only that machine's disk
+    knows, and is refused saying so. ``folder``: everything under ``path`` is asked for; ``windows``: it is a path of a share,
+    whatever its slashes."""
+    asked = M.is_secret_folder if folder else M.is_secret_file
+    if asked(path):
+        return "it is a secret file" if not folder else "it is a folder of secret files"
+    real = str(path)
+    if on_node is not None:
+        try:
+            base = os.path.realpath(on_node)
+            real = os.path.realpath(os.path.join(base, real))
+        except (OSError, ValueError) as exc:
+            return f"its name cannot be resolved ({type(exc).__name__})"
+        # Within the root its own folders are what is judged, not where the root happens to stand.
+        inside = os.path.normcase(real).startswith(os.path.normcase(base).rstrip("/\\") + os.sep)
+        if asked(real[len(base):] if inside else real):
+            return "it is a secret file" if not folder else "it is a folder of secret files"
+    short = M.short_name(real, windows=windows or (on_node is not None and os.name == "nt"))
+    return (f"{short} is a short (8.3) name, and which file it stands for cannot be said here - write its full name"
+            if short else "")
+
+
 def load_catalog(*, data_dir: Path) -> tuple[M.McpSettings, list[dict[str, Any]], set[str]]:
     """The node's settings (its own ``data/mcp_tools.json``), the reference and the emergency-operations catalogue -
     what every call is decided against. A node with no ``mcp_tools.json`` is :class:`McpToolError` naming the file and
@@ -51,6 +83,8 @@ def load_catalog(*, data_dir: Path) -> tuple[M.McpSettings, list[dict[str, Any]]
         raise McpToolError(f"this node has no {path} - its MCP settings are its own, never the shipped file's: "
                            "`dbabrain init` (a new root) or `dbabrain common upgrade-config` writes it, then state "
                            "its values.")
+    # A retired field named for what it is, before the file's model calls it an extra input (2.7.0.27: tool_set).
+    M.refuse_retired(json.loads(path.read_text(encoding="utf-8-sig")))
     settings = M.parse_mcp_tools(load_json_file(path))
     operations = M.operation_commands(load_json_file(reference_file("emergency_operations.json", Path(data_dir))))
     return settings, shared_objects.load(Path(data_dir)), operations
@@ -59,9 +93,11 @@ def load_catalog(*, data_dir: Path) -> tuple[M.McpSettings, list[dict[str, Any]]
 # --------------------------------------------------------------------------- #
 # What a node offers
 # --------------------------------------------------------------------------- #
-def offered_tools(settings: M.McpSettings, entries: dict[str, dict[str, Any]], operations: set[str]) -> list[dict[str, Any]]:
+def offered_tools(settings: M.McpSettings, entries: dict[str, dict[str, Any]], operations: set[str]
+                  ) -> list[dict[str, Any]]:
     """Every tool the node offers (``lib.mcp_tools.TOOLS``): its name, its description, the hints the client shows,
-    and its request's schema - only the operations the node offers in its enum (D12, ORD 516)."""
+    and its arguments' schema - only the operations the node offers in its enum (D12, ORD 516). ``input_schema`` is the
+    pydantic model's own (``lib.mcp_schema``, 2.7.0.38), ``request_schema`` a command tool's request within it."""
     from dbabrain.lib.data_sources import request_fill
 
     tools = []
@@ -83,20 +119,14 @@ def offered_tools(settings: M.McpSettings, entries: dict[str, dict[str, Any]], o
         tool: dict[str, Any] = {"name": name, "kind": spec.kind, "destructive": not read_only, "read_only": read_only,
                                 "needs_key": any(M.operation_needs_key(operation, operations) for operation in chosen),
                                 "description": M.describe(name, catalogue), "operations": offered}
-        if spec.kind == "command":
-            schemas = {}
-            for value in offered:
-                command = spec.operations[value].command
-                command = "run-sql" if command == M.SQL_WRITE_TOOL else command
-                schemas[value] = M.operation_schema(spec.operations[value], entries.get(command, {}),
-                                                    fills=request_fill.FILLS.get(command, ()))
-            tool["request_schema"] = M.tool_schema(name, schemas, catalogue)
-            for value in offered:
-                command = spec.operations[value].command
-                for field in M.SQL_TIME_LIMITS.get("run-sql" if command == M.SQL_WRITE_TOOL else command, ()):
-                    prop = tool["request_schema"]["properties"].get(field)
-                    if isinstance(prop, dict):
-                        prop["maximum"] = settings.timeout_seconds
+        # One model of its operations' own (2.7.0.38), and its schema: what is offered is what holds the call. A
+        # statement may run as long as the node lets it, and no longer.
+        capped = {field for operation in chosen for field in M.SQL_TIME_LIMITS.get(
+            "run-sql" if operation.command == M.SQL_WRITE_TOOL else operation.command, ())}
+        request = mcp_schema.request_model(name, tuple(offered), tools=catalogue, limits=tuple(
+            (field, settings.timeout_seconds) for field in sorted(capped)))
+        tool["request_schema"] = request.model_json_schema() if spec.kind == "command" else None
+        tool["input_schema"] = mcp_schema.input_model(name, request, catalogue).model_json_schema()
         tools.append(tool)
     return tools
 
@@ -108,23 +138,48 @@ def takes_a_secret_only_here(entries: dict[str, dict[str, Any]], command: str) -
     return entry is not None and M.takes_a_secret_only(command, entry, filled=request_fill.FILLS.get(command, ()))
 
 
-def own_fields(settings: M.McpSettings, entries: dict[str, dict[str, Any]], tool: str) -> dict[str, set[str]]:
-    """Each operation's own field names - what its command's request entry takes (a field of an entry several
-    commands share only where it is that command's), and the server it is named by."""
+def own_fields(settings: M.McpSettings, tool_entries: dict[str, dict[str, Any]], tool: str) -> dict[str, set[str]]:
+    """Each operation's own field names - what its own entry declares (2.7.0.27), the choosing field aside."""
+    spec = settings.tools[tool]
+    return {value: {str(field.get("field")) for field in
+                    tool_entries[M.operation_key(tool, value, settings.tools)].get("fields") or []} - {spec.field}
+            for value in spec.operations}
 
-    def entry_of(command: str) -> str:
-        # run-sql-write is run-sql kept by commit: its fields are run-sql's.
-        return "run-sql" if command == M.SQL_WRITE_TOOL else command
 
-    return {value: {str(field.get("field")) for field in M.fields_for(
-                entry_of(operation.command), entries.get(entry_of(operation.command), {})).get("fields") or []}
-            | {"server_id", "target"} for value, operation in settings.tools[tool].operations.items()}
+def refuse_what_it_carries(command: str, request: dict[str, Any]) -> None:
+    """:class:`McpToolError` for a request carrying what never enters through MCP - a secret, the login of the host a
+    server runs on, how a server is reached - said as what it is, before the operation's model refuses the same field
+    as one it does not declare (and without echoing what was sent, 0.39.0)."""
+    carried = M.secrets_carried(command, request)
+    if carried:
+        raise McpToolError(f"no secret enters through MCP - this request carries {', '.join(carried)}. "
+                           f"{TYPE_IT_AT_THE_NODE}")
+    stated = M.route_filled_stated(command, request)
+    if stated:
+        raise McpToolError(
+            f"{', '.join(stated)} is this node's to fill - the login of the host a server runs on comes from its "
+            "inventory's cmd_access. Name the server_id.")
+    routes = M.routes_stated(request)
+    if routes:
+        raise McpToolError(
+            f"how a server is reached is this node's inventory's to say - this request states {', '.join(routes)}. "
+            "Name the server_id: a server the inventory reaches through a bridge is still reached that way.")
+
+
+def refuse_beside_its_request(spec: M.Tool, tool: str, arguments: dict[str, Any]) -> None:
+    """:class:`McpToolError` for an argument beside a command tool's ``request`` (2.7.0.38): ``{"request": {...},
+    "server_id": "X"}`` ran without the server it named - the SDK drops an argument a tool does not take and says
+    nothing. A store tool's own fields are its arguments: its model refuses one it does not declare (:func:`hold`)."""
+    beside = [] if spec.kind == "store" else sorted(set(arguments) - {mcp_schema.REQUEST})
+    if beside:
+        raise McpToolError(f"{tool} takes one argument, `{mcp_schema.REQUEST}` - this call states "
+                           f"{', '.join(beside)} beside it. Put every field inside `{mcp_schema.REQUEST}`. Nothing ran.")
 
 
 def store_arguments(settings: M.McpSettings, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
     """A store tool's arguments, also when wrapped as a command tool's are (``{"request": {...}}``). A client sends
     them flat, as the tool's schema has them; a person at ``mcp call`` wraps them as the help shows for every other
-    tool - and read-store answered `got None` for a `view` it had been given (ORD 535 P09, the tanthanhkaka02 run).
+    tool - and read-store answered `got None` for a `view` it had been given (ORD 535 P09, a first-install run).
     Both now mean the same; a call naming the field flat is left as it is."""
     spec = settings.tools.get(tool)
     wrapped = arguments.get("request")
@@ -134,9 +189,11 @@ def store_arguments(settings: M.McpSettings, tool: str, arguments: dict[str, Any
 
 
 def resolve(settings: M.McpSettings, entries: dict[str, dict[str, Any]], tool: str,
-            arguments: dict[str, Any]) -> tuple[M.Tool, M.Operation, dict[str, Any], str]:
+            arguments: dict[str, Any], *,
+            tool_entries: dict[str, dict[str, Any]]) -> tuple[M.Tool, M.Operation, dict[str, Any], str]:
     """The operation a call runs - ``(tool spec, operation, request, server_id)`` - or :class:`McpToolError` saying
-    why nothing runs: a name that is not a tool, a tool or a value switched off, a secret only it takes."""
+    why nothing runs: a name that is not a tool, a tool or a value switched off, a secret only it takes. Its own
+    model holds it right before it runs (:func:`hold`)."""
     tools = settings.tools
     if tool not in tools and takes_a_secret_only_here(entries, tool):
         # Not offered - and called by name anyway it is the secret it takes that is refused (0.39.0).
@@ -147,25 +204,54 @@ def resolve(settings: M.McpSettings, entries: dict[str, dict[str, Any]], tool: s
         raise McpToolError(f"the tool {tool} is switched off in {M.FILE_NAME}"
                            + ("" if settings.enabled else " (enabled is false)") + ".")
     spec = tools[tool]
+    refuse_beside_its_request(spec, tool, arguments)
     server_id = ""
     if spec.kind == "store":
         value, operation, request = M.choose(tool, {spec.field: arguments.get(spec.field)}, {}, tools)
     else:
-        request = arguments.get("request") or {}
-        if not isinstance(request, dict):
+        sent = arguments.get("request") or {}
+        if not isinstance(sent, dict):
             raise McpToolError("`request` is the command's JSON request - an object.")
-        server_id = str(request.get("server_id") or request.get("target") or "")
-        value, operation, request = M.choose(tool, request, own_fields(settings, entries, tool), tools)
+        server_id = str(sent.get("server_id") or sent.get("target") or "")
+        value, operation, request = M.choose(tool, sent, own_fields(settings, tool_entries, tool), tools)
+        refuse_what_it_carries(operation.command, sent)
     if not settings.offers_operation(tool, value):
         raise McpToolError(f"{tool} {spec.field} {value!r} is switched off in {M.FILE_NAME} - {operation.command} "
                            "or a name it had is in disabled_tools.")
     return spec, operation, request, server_id
 
 
+def hold(settings: M.McpSettings, tool_entries: dict[str, dict[str, Any]], tool: str,
+         arguments: dict[str, Any]) -> None:
+    """:class:`lib.mcp_tools.McpCallRefused` for a call its operation's own model does not hold (``lib.mcp_requests``,
+    2.7.0.27): a field it does not declare, a value of the wrong type, a field it requires left out. Run on a call
+    :func:`resolve` passed, right before anything runs - after the node's own refusals (switched off, no registration
+    certificate), which say what to do first; the request as the agent sent it, its choosing field in."""
+    spec = settings.tools[tool]
+    if spec.kind == "store":
+        # The SDK sends every parameter, an empty one included: only a value given counts as sent.
+        sent = {name: given for name, given in arguments.items() if name == spec.field or given not in (None, "", 0)}
+    else:
+        sent = arguments.get("request") or {}
+    value = str(sent.get(spec.field) or "") if spec.field else ""
+    try:
+        mcp_requests.checked(M.operation_key(tool, value, settings.tools), sent)
+    except mcp_requests.McpRequestRefused as exc:
+        raise M.McpCallRefused(str(exc)) from None
+
+
 # --------------------------------------------------------------------------- #
 # A command tool, before and after its process
 # --------------------------------------------------------------------------- #
-def read_only_sql_request(request: dict[str, Any], *, reads_files: bool = False) -> dict[str, Any]:
+def engine_of(request: dict[str, Any], *, data_dir: Path) -> str:
+    """The engine of the server a request names, as the inventory states it - the one its connection is filled in with
+    after. Each engine reads quotes and comments its own way (``lib.sql_reading``)."""
+    from dbabrain.lib.data_sources.target_resolve import normalize_db_type, resolve_target_instance
+
+    return normalize_db_type(resolve_target_instance(str(request["server_id"]), data_dir=data_dir).get("db_type"))
+
+
+def read_only_sql_request(request: dict[str, Any], *, db_type: str, reads_files: bool = False) -> dict[str, Any]:
     """``run-sql``'s checked half - ``lib.mcp_tools.read_only_request``. A ``sql_file`` is read here and its text
     checked as ``sql_text`` would be: refused unread, an agent with a report file to read (Claude bench S08,
     2026-12-03) wrote a script to put the file into a JSON string, or ran it through run-sql-write.
@@ -174,8 +260,9 @@ def read_only_sql_request(request: dict[str, Any], *, reads_files: bool = False)
     that switches read-file off - a public connector, a demo - keeps refusing a file, unread."""
     path = str(request.get("sql_file") or "")
     if path and reads_files and not request.get("sql_text"):
-        if M.is_secret_file(path):
-            raise McpToolError("no secret leaves through MCP - this path is one of a node's own secret files.")
+        why = secret_file_refusal(path, on_node=Path.cwd())
+        if why:
+            raise McpToolError(f"no secret leaves through MCP - sql_file: {why}.")
         file = Path(path)
         try:
             if file.stat().st_size > MAX_SQL_FILE_BYTES:
@@ -185,24 +272,7 @@ def read_only_sql_request(request: dict[str, Any], *, reads_files: bool = False)
             raise McpToolError(f"sql_file {path} cannot be read ({type(exc).__name__}): give an absolute path on "
                                "this machine, or the statement as `sql_text`.") from exc
         request = {**{k: v for k, v in request.items() if k != "sql_file"}, "sql_text": text}
-    return M.read_only_request(request)
-
-
-def metric_batch_request(settings: M.McpSettings, request: dict[str, Any]) -> dict[str, Any]:
-    """``metric-batch`` on the node's own terms (1.1.0, 1.415): **what is switched off by name stays off whatever
-    tool asks for it**. Its items run a program here or a script on a host - what ``run-cmd`` is - and SQL that is
-    committed as it runs - what ``run-sql-write`` is. With those tools on, nothing is held back."""
-    from dbabrain.lib.read_only_sql import read_only_sql
-
-    items = request.get("items")
-    for index, item in enumerate(items if isinstance(items, list) else []):
-        kind = str(item.get("kind") or "") if isinstance(item, dict) else ""
-        if kind in ("local", "script") and not settings.offers_command("run-cmd"):
-            raise McpToolError(f"items[{index}] is a {kind} item: it runs a command, and run-cmd is switched off in "
-                               f"{M.FILE_NAME}.")
-        if kind == "sql" and not settings.offers_command(M.SQL_WRITE_TOOL):
-            read_only_sql(str(item.get("sql") or ""))
-    return request
+    return M.read_only_request(request, db_type)
 
 
 def answers_a_secret(envelope: dict[str, Any], secrets: dict[str, str]) -> bool:
@@ -215,7 +285,7 @@ def answers_a_secret(envelope: dict[str, Any], secrets: dict[str, str]) -> bool:
         content = base64.b64decode(str((data or {}).get("base64") or "") if isinstance(data, dict) else "")
     except (binascii.Error, ValueError):
         return True
-    return M.holds_a_secret(content, secrets)
+    return M.holds_a_secret(content, secrets) or M.holds_a_private_key(content)
 
 
 #: ``spawn(command, request, timeout_seconds=...) -> (result | None, why)`` - the transport's ``common_cli.spawn``.
@@ -224,48 +294,56 @@ Spawn = Callable[..., Any]
 
 def command_call(settings: M.McpSettings, entries: dict[str, dict[str, Any]], operations: set[str], command: str,
                  request: dict[str, Any], *, data_dir: Path, secrets: Callable[[], dict[str, str]],
-                 spawn: Spawn) -> tuple[dict[str, Any], bool]:
+                 spawn: Spawn, admin: bool = False) -> tuple[dict[str, Any], bool]:
     """Run one command tool's operation: its refusals, its request completed from the node, the process the caller's
-    ``spawn`` starts, and the envelope as a model reads it. ``(envelope, ok)``; a refusal raises :class:`McpToolError`."""
+    ``spawn`` starts, and the envelope as a model reads it. ``(envelope, ok)``; a refusal raises :class:`McpToolError`.
+
+    ``admin``: who asks is this node's admin. Below that a secret file is not hashed and not named in a listing either
+    (the review of 2026-12-22, N-12); a caller that does not say is held as below it."""
     # run-sql writes its result file where a tool that only reads would: its own output folders.
     tool_reads_only = M.is_read_only(command, operations) or command == "run-sql"
-    carried = M.secrets_carried(command, request)
-    if carried:
-        # Refused before anything runs, and without echoing what was sent (0.39.0).
-        raise McpToolError(f"no secret enters through MCP - this request carries {', '.join(carried)}. "
-                           f"{TYPE_IT_AT_THE_NODE}")
-    unstated = M.unstated(command, request)
-    if unstated:
-        raise McpToolError(f"{command} takes {', '.join(unstated)} stated over MCP - true answers what it would do and "
-                           "changes nothing, false does it. There is no default.")
-    stated = M.route_filled_stated(command, request)
-    if stated:
-        raise McpToolError(
-            f"{', '.join(stated)} is this node's to fill - the login of the host a server runs on comes from its "
-            "inventory's cmd_access. Name the server_id.")
-    routes = M.routes_stated(request)
-    if routes:
-        raise McpToolError(
-            f"how a server is reached is this node's inventory's to say - this request states {', '.join(routes)}. "
-            "Name the server_id: a server the inventory reaches through a bridge is still reached that way.")
+    # Held already where the call was resolved (:func:`resolve`); said again here for a caller that runs a command
+    # it resolved itself, so nothing that never enters through MCP reaches a process.
+    refuse_what_it_carries(command, request)
     keep_plan = False
     if command == "query-plan":
         # The plan document only when asked for (lib.result_format.slim_plan_envelope); the command never sees it.
         request = dict(request)
         keep_plan = bool(request.pop("plan_xml", False))
-    if command == "run-sql":
-        request = read_only_sql_request(request, reads_files=settings.offers_command("read-file"))
-    elif command == M.SQL_WRITE_TOOL:
+    selecting = command == "run-sql"
+    if selecting:
+        # run-select's own model first (lib.mcp_select): a field it does not declare is refused by name.
+        try:
+            request = mcp_select.checked_request(request)
+        except mcp_select.RunSelectRefused as exc:
+            raise McpToolError(str(exc)) from None
+        request = read_only_sql_request(request, db_type=engine_of(request, data_dir=data_dir),
+                                        reads_files=settings.offers_command("read-file"))
+    writing = command == M.SQL_WRITE_TOOL
+    if writing:
         command = "run-sql"
     over = M.over_the_limit(command, request, settings.timeout_seconds)
     if over:
         raise McpToolError(f"{', '.join(over)} is over this node's MCP limit of {settings.timeout_seconds} seconds "
                            f"(timeout_seconds of {M.FILE_NAME}): a call past it is stopped whole, and its answer "
                            "cannot say what the statement had done. 300 or less is advised.")
-    elif command == "metric-batch":
-        request = metric_batch_request(settings, request)
-    elif command == "read-file" and M.is_secret_file(str(request.get("path") or "")):
-        raise McpToolError("no secret leaves through MCP - this path is one of a node's own secret files.")
+    root = Path(data_dir).parent
+    if command == "read-file":
+        why = secret_file_refusal(str(request.get("path") or ""), on_node=_opened_here(request, root))
+        if why:
+            raise McpToolError(f"no secret leaves through MCP - path: {why}.")
+    # Whoever asks, an admin too: a secret file read into a table or a statement leaves as rows (2.7.0.59, ORD 572 N-04).
+    secret = {name: why for name, value in M.node_files_named(entries.get(command), request)
+              if (why := secret_file_refusal(value, on_node=root))}
+    if secret:
+        raise McpToolError("no secret file of the node is read or written through MCP - "
+                           + "; ".join(f"{name}: {why}" for name, why in sorted(secret.items())) + ".")
+    if not admin:
+        refuse_a_secret_listed(command, request, root)
+    moved = M.secret_files_moved(command, request)
+    if moved:
+        raise McpToolError(f"no secret file is moved through MCP - {', '.join(moved)[:200]} is one (a private key, a password "
+                           "file): read under another name it would leave as an ordinary file.")
     if tool_reads_only and M.written_outside(request):
         raise McpToolError(f"{', '.join(M.written_outside(request))}: a tool that only reads writes its file under "
                            f"{' or '.join(M.OUTPUT_FOLDERS)} of the node's root - a relative path there.")
@@ -277,13 +355,17 @@ def command_call(settings: M.McpSettings, entries: dict[str, dict[str, Any]], op
         raise McpToolError(f"{command} is not a common.cli command (list-targets, run-sql, db-status, ...).")
     from dbabrain.lib.data_sources import request_fill
 
+    # run-select and run-sql-write answer run-sql's envelope as their own (2.7.0.27: run-sql-write too).
+    sql_tool = "run-select" if selecting else M.SQL_WRITE_TOOL if writing else ""
     needs = request_fill.FILLS.get(command, ())
     filled = request_fill.fill_request(command, request, data_dir=data_dir, secrets=secrets() if needs else None)
+    filled = mcp_requests.for_its_command(filled, request, entries[command])
     # The command reads the tool root the caller was started for (DBABRAIN_HOME), not its own guess.
     margin = M.SQL_CALL_MARGIN_SECONDS if command in M.SQL_TIME_LIMITS else 0
     result, why = spawn(command, filled, timeout_seconds=settings.timeout_seconds + margin)
     if result is None:
-        return {"success": False, "operation": command, "error": why}, False
+        failed = M.marked_untrusted(command, {"success": False, "operation": command, "error": why})
+        return (mcp_select.answer(failed, request, tool=sql_tool) if sql_tool else failed), False
     try:
         envelope = json.loads(result.stdout)
         if not isinstance(envelope, dict):
@@ -299,14 +381,42 @@ def command_call(settings: M.McpSettings, entries: dict[str, dict[str, Any]], op
     if command == "query-plan":
         envelope = result_format.slim_plan_envelope(envelope, keep_plan=keep_plan)
     if command == "read-file" and answers_a_secret(envelope, secrets()):
-        return {"success": False, "operation": command, "error":
-                "no secret leaves through MCP - the file holds a value of this node's secret store."}, False
+        return M.marked_untrusted(command, {"success": False, "operation": command, "error":
+                "no secret leaves through MCP - the file holds a value of this node's secret store, or a private key."}), False
     # The error once - not again in `message`, not twice as a driver printed it (ORD 526).
     envelope = result_format.said_once(envelope)
+    if not admin:
+        envelope = M.without_secret_files(command, envelope)
     disabled = disabled_target(request, data_dir=data_dir)
     if disabled:
-        envelope["warning"] = disabled
-    return M.marked_untrusted(command, envelope), bool(envelope.get("success"))
+        envelope["warning"] = " ".join(said for said in (envelope.get("warning"), disabled) if said)
+    envelope = M.marked_untrusted(command, envelope)
+    if sql_tool:
+        # Named as the tool that was called, and held to its model before it is sent (lib.mcp_select) - marked again,
+        # because an answer that breaks its model is replaced by a failure that quotes it.
+        envelope = M.marked_untrusted(command, mcp_select.answer(envelope, request, tool=sql_tool))
+    return envelope, bool(envelope.get("success"))
+
+
+def _opened_here(request: dict[str, Any], root: Path) -> Path | None:
+    """``root`` when the request names no machine - its files are then this node's - else None."""
+    return None if any(request.get(name) for name in ("server_id", "target", "host")) else root
+
+
+def refuse_a_secret_listed(command: str, request: dict[str, Any], root: Path) -> None:
+    """:class:`McpToolError` for a hash of a secret file, or a listing of a folder that holds nothing else, asked below the
+    admin level: a hash says whether a guess is right, and a name says what to go for (N-12)."""
+    here = _opened_here(request, root)
+    if command == "file-checksum":
+        for path in request.get("paths") or []:
+            why = secret_file_refusal(str(path), on_node=here)
+            if why:
+                raise McpToolError(f"no secret file is hashed below the admin level - paths: {why}.")
+    asked = "/".join(str(request[name]) for name in M.LISTING_COMMANDS.get(command, ()) if request.get(name))
+    why = secret_file_refusal(asked, on_node=here, folder=True, windows=command == "smb-list") if asked else ""
+    if why:
+        raise McpToolError("no secret file is named below the admin level - "
+                           f"{' / '.join(M.LISTING_COMMANDS[command])}: {why}.")
 
 
 def disabled_target(request: dict[str, Any], *, data_dir: Path) -> str:

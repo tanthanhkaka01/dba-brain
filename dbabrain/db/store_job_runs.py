@@ -14,20 +14,36 @@ from datetime import datetime, timedelta, timezone
 
 from dbabrain.db.job_runs import JobRun
 from dbabrain.lib import node_identity, run_claim
+from dbabrain.lib import scheduler_lease as scheduler_lease_rule
 from dbabrain.db import backend as backend_mod
+from dbabrain.db import scheduler_lease as scheduler_lease_store
 from dbabrain.db.store_base import RunAlreadyClaimed, _JOB_RUN_ARCHIVE_COLUMNS, _archive_requests_for_runs, _claim_pid, _claim_started, latest_row_per_key_sql, utc_now_text
 
 
 class JobRunsMixin:
 
-    def insert_job_run(self, item: JobRun) -> int:
+    def insert_job_run(self, item: JobRun, *, lease: scheduler_lease_rule.LeaseToken | None = None) -> int:
         """Append a run row. A ``RUNNING`` row is a **claim** and may be refused.
 
         Raises :class:`RunAlreadyClaimed` when ``ux_job_runs_claim`` says this job_code is already
         running on this host. That is an answer, not a failure: a second restore started 47 minutes
         into the first on 2026-09-14 because the only thing standing between them was a SELECT.
+
+        **A run started under the scheduler lease counts as started only while the lease still names it**
+        (2.7.0.20). ``lease`` is the scheduler's own - held to its node, that number, and a lease that
+        has not ended on the store's clock. A process its daemon started under a lease
+        (``DBABRAIN_SCHEDULER_LEASE``) is held to the node and the number. The lease is read in the row's
+        own transaction - no row is written under a lease already gone - and **read again after the
+        commit**, which is what closes the window: a lease that still names this node then was not taken
+        before the row was committed, so whichever node takes it next reads this row in every pass it
+        starts. A lease that moved in between closes the row as not started.
+        :class:`~dbabrain.db.scheduler_lease.LeaseNotHeld` - a ``RunAlreadyClaimed`` - says so, and the
+        caller starts nothing. A process a person started is handed no lease, and its rows are written
+        as they always were.
         """
         self.initialize()
+        token = lease or scheduler_lease_rule.token_from_env()
+        fenced = token is not None and str(item.status or "").strip().lower() == "running"
         created_at = utc_now_text()
         # A row claims its key only when it says which key, and only while it is running. An
         # `async` app command deliberately passes none: the daemon is meant to start it again
@@ -42,50 +58,54 @@ class JobRunsMixin:
             metadata.update(run_claim.claim_fields(pid=_claim_pid(metadata), host=host_name,
                                                    node=node_identity.current(),
                                                    started=_claim_started(metadata)))
+        if fenced:
+            metadata = scheduler_lease_store.metadata_with_lease(metadata, token)
         metadata_json = json.dumps(metadata, ensure_ascii=False, sort_keys=True)
+        values = (
+            created_at,
+            item.started_at,
+            item.finished_at,
+            item.job_code,
+            item.level,
+            item.status,
+            item.message,
+            None if item.duration_ms is None else max(0, int(item.duration_ms)),
+            item.error_text,
+            column_host,
+            claim_key,
+            metadata_json,
+        )
+        columns = ("created_at, started_at, finished_at, job_code, level, status, message, duration_ms, "
+                   "error_text, host_name, claim_key, metadata_json")
+        still_named = True
         try:
             with self.connect() as conn:
+                if fenced and not scheduler_lease_store.lease_names(
+                        conn, token, live=lease is not None, now_sql=self.scheduler_now_sql):
+                    raise scheduler_lease_store.LeaseNotHeld(
+                        f"{item.job_code} was not started: the scheduler lease does not name node "
+                        f"{token.node} under number {token.number} any more.")
                 cursor = conn.execute(
-                    """
-                    INSERT INTO job_runs
-                    (
-                        created_at,
-                        started_at,
-                        finished_at,
-                        job_code,
-                        level,
-                        status,
-                        message,
-                        duration_ms,
-                        error_text,
-                        host_name,
-                        claim_key,
-                        metadata_json
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                    """,
-                    (
-                        created_at,
-                        item.started_at,
-                        item.finished_at,
-                        item.job_code,
-                        item.level,
-                        item.status,
-                        item.message,
-                        None if item.duration_ms is None else max(0, int(item.duration_ms)),
-                        item.error_text,
-                        column_host,
-                        claim_key,
-                        metadata_json,
-                    ),
-                )
-                return int(cursor.lastrowid)
+                    f"INSERT INTO job_runs ({columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);", values)
+                log_id = int(cursor.lastrowid)
+                if fenced:
+                    # Committed first, read second: only a lease read AFTER the row is there says that no
+                    # other node took it before the row could be seen (the docstring).
+                    conn.commit()
+                    still_named = scheduler_lease_store.lease_names(
+                        conn, token, live=False, now_sql=self.scheduler_now_sql)
         except Exception as exc:  # noqa: BLE001 - re-raised unless the claim index refused it.
             if running and backend_mod.is_unique_violation(exc):
                 raise RunAlreadyClaimed(
                     f"{item.job_code} is already running "
                     + ("on another node" if item.claim_global else f"on {host_name}")) from None
             raise
+        if not still_named:
+            self.scheduler_run_not_started(table="job_runs", run_id=log_id, token=token)
+            raise scheduler_lease_store.LeaseNotHeld(
+                f"{item.job_code} was not started: the scheduler lease moved from node {token.node} "
+                f"(number {token.number}) while its row was being written.")
+        return log_id
 
     def fetch_recent_job_runs(self, limit: int = 20) -> list[sqlite3.Row]:
         self.initialize()

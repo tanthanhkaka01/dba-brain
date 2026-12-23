@@ -19,6 +19,9 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import run_locally_as_an_admin
+from run_sql_answer import run_sql_stdout
+
+from answer_samples import command_answer
 
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib import shared_objects
@@ -41,7 +44,8 @@ def ran(monkeypatch):
     calls = []
     monkeypatch.setattr(S, "_log", lambda node, **row: None)
     monkeypatch.setattr(S.common_cli, "spawn", lambda command, request, **_k: (calls.append((command, request)) or (
-        SimpleNamespace(stdout=json.dumps({"success": True, "operation": command}), stderr="", returncode=0), "")))
+        SimpleNamespace(stdout=run_sql_stdout(request) if command == "run-sql" else
+                        json.dumps(command_answer(command)), stderr="", returncode=0), "")))
     return calls
 
 
@@ -86,6 +90,7 @@ def test_a_request_carrying_a_password_is_refused_before_it_runs_and_says_where_
 def test_the_same_registration_by_its_reference_runs(tmp_path, ran):
     answer = json.loads(S.call_tool(_node(tmp_path), "manage-instance",
                                     {"request": {"operation": "add", "server_id": "S", "db_type": "sqlserver",
+                                                 "ip": "10.0.0.5", "site": "HQ", "environment": "PROD",
                                                  "password_ref": "S_SQL_PASSWORD"}}))
 
     assert answer["success"] is True and [command for command, _r in ran] == ["instance-add"]
@@ -96,6 +101,7 @@ def test_a_login_the_node_completes_is_not_one_the_model_sent(tmp_path, ran, mon
 
     monkeypatch.setattr(request_fill, "fill_request", lambda command, request, **_k: {
         **request, "connection": {"host": "h", "username": "u", "password": "filled-by-the-node"}})
+    monkeypatch.setattr("dbabrain.lib.mcp_calls.engine_of", lambda _request, **_k: "sqlserver")
 
     answer = json.loads(S.call_tool(_node(tmp_path), "run-select", {"request": {"server_id": "S", "sql_text": "SELECT 1"}}))
 
@@ -126,7 +132,8 @@ def test_every_request_field_that_looks_like_a_secret_is_judged():
     """A field named like a secret is either one (``SECRET_KEYS``, refused over MCP) or named here as
     not one - so a command added later with a ``token`` or a ``private_key`` cannot pass unseen."""
     unjudged = set()
-    for entry in M.command_entries(shared_objects.load(REPO / "data")).values():
+    # The objects inside a request as well (2.7.0.38): a host's `key_passphrase` was in no entry until it stated its own.
+    for entry in (item for item in shared_objects.load(REPO / "data") if item.get("kind") == "input"):
         for field in entry.get("fields") or []:
             name = str(field.get("field"))
             if any(word in name.lower() for word in _LOOKS) and name not in M.SECRET_KEYS and name not in NOT_SECRETS \

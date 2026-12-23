@@ -9,9 +9,11 @@ from __future__ import annotations
 import datetime
 import re
 from pathlib import Path
-from dbabrain.lib import health_areas as area_table, health_model, interval_rates, page_rules as rule_table
+from dbabrain.lib import backup_policy, health_areas as area_table, health_model, interval_rates
+from dbabrain.lib import page_rules as rule_table
 from dbabrain.lib import severity_map, target_flags
 from dbabrain.lib.coerce import as_epoch, as_float
+from dbabrain.lib.inventory_render import named_by_folder
 from dbabrain.lib.json_io import load_json_file
 from dbabrain.reports import page_texts
 from dbabrain.reports.server_series import (
@@ -19,6 +21,7 @@ from dbabrain.reports.server_series import (
     _is_percent_unit,
     metric_catalog,
     metric_label,
+    metric_summary_items,
     severity_of,
 )
 
@@ -105,6 +108,9 @@ def _engine_key(db_type: object) -> str:
 
 
 def series_severity(entry: dict) -> str:
+    # No value to grade: the status is what the metric makes of a reading that failed.
+    if entry.get("unread"):
+        return health_model.severity_of(entry.get("status"))
     return health_model.current_severity(
         code=entry["code"], item=str(entry.get("item") or ""), status=entry.get("status"), value=entry.get("last"),
         rules=page_texts.page_rules())
@@ -122,6 +128,37 @@ def mark_silenced(series: list[dict], metrics_config: dict | None) -> list[dict]
         silenced = health_model.silenced_to(entry.get("status"), alert)
         out.append({**entry, "silencedTo": silenced} if silenced else entry)
     return out
+
+
+def leave_to_the_policy(series: list[dict], backup: dict | None) -> list[dict]:
+    """Each backup age graded by ``backup_policy.json`` - its newest point by what the policy says of it now, the earlier
+    ones by the same limits - and not by the hours its collector's SQL carries (``backup_policy.rule_of_row``).
+
+    ``byPolicy`` marks them: the verdict counts the policy's databases (:func:`build_findings`), so the problem list
+    leaves these rows to it, or one late database was counted on two lines and by two limits."""
+    out = []
+    for entry in series:
+        rule = backup_policy.rule_of_row(backup, entry["code"], entry.get("item"))
+        if rule is not None:
+            held = rule["state"] != backup_policy.NOT_REQUIRED
+            entry = {**entry, "byPolicy": True, "status": rule["state"] if held else "OK",
+                     "points": [[epoch, value, _by_limits(value, status, rule) if held else "OK"]
+                                for epoch, value, status in entry["points"]]}
+            if not rule["asked"]:
+                entry.update(silencedTo="", message=f"{backup_policy.NOT_ASKED_TEXT} | {entry.get('message') or ''}".rstrip(" |"))
+        out.append(entry)
+    return out
+
+
+def _by_limits(hours: float | None, status: str, rule: dict) -> str:
+    """One earlier reading of a backup's age by the policy's limits. A reading that failed, or a rule without limits (a
+    system database), keeps the reading's own grade."""
+    if rule.get("critical_hours") is None or str(status or "").upper() in ("NO_DATA", "ERROR"):
+        return status
+    # -1 is the collectors' word for a backup that never was.
+    if hours is None or hours < 0 or hours >= float(rule["critical_hours"]):
+        return "CRITICAL"
+    return "WARNING" if rule.get("warn_hours") is not None and hours >= float(rule["warn_hours"]) else "OK"
 
 
 def series_downgraded(entry: dict) -> str:
@@ -607,7 +644,10 @@ def _memory_capacity(series: list[dict]) -> str:
 
 
 def _volume_key(item: str) -> str:
-    return str(item or "").strip().rstrip("\\/").rstrip(":").upper()
+    """``C:\\`` and ``C:`` are one volume. A Linux root is ``/`` and not nothing: stripped, the volume that is most of the host
+    was left out of the tile's line, and one named by a folder of it would have stood alone for it (2.7.0.74)."""
+    text = str(item or "").strip()
+    return text.rstrip("\\/").rstrip(":").upper() or text[:1]
 
 
 def _volume_sizes(entry: dict) -> tuple[float, float, float] | None:
@@ -631,6 +671,7 @@ def _disk_capacity(worst: dict, members: list[tuple[int, dict]]) -> str:
     """The worst volume as ``used / total`` and its free space, then every volume together."""
     volumes: dict[str, tuple[str, tuple[float, float, float]]] = {}
     seen_at: dict[str, float] = {}
+    os_read: list[float] = []
     stopped = page_texts.page_rules()["stale_after_seconds"]["volume"]
     # The newer reading of a volume wins when the other collector has stopped (audit 2026-11-05,
     # B5). A container's volume is named by its mount, not by the
@@ -643,6 +684,10 @@ def _disk_capacity(worst: dict, members: list[tuple[int, dict]]) -> str:
             key = _volume_key(entry.get("item"))
             name = _message_fields(entry).get("mount") or str(entry.get("item") or "")
             at = float(entry.get("lastAt") or 0)
+            if code == "OS_DISK_USAGE" and sizes:
+                os_read.append(at)
+            elif named_by_folder(entry.get("message")) and any(at - read <= stopped for read in os_read):
+                continue                    # one of the OS's volumes, named by a folder of its files: not a second one
             # A later collector replaces an earlier one only when that one has stopped (older by
             # more than ``stale_after_seconds.volume``); within one cycle OS_DISK_USAGE, read first, is kept.
             if sizes and key and (key not in volumes or at - seen_at[key] > stopped):
@@ -678,8 +723,9 @@ def _backup_area_state(backup: dict | None, *, damaged: list[dict] | None = None
         # policy says of the newest backups - they may all be on time while a chain of the past days is broken.
         summary = (backup or {}).get("summary") or {}
         first = damaged[0]
-        policy = (f" · policy: {summary.get('compliant', 0)}/{summary.get('eligible', 0)} compliant"
-                  if backup and backup.get("databases") else "")
+        said = ("no backup asked" if summary.get("status") == backup_policy.NOT_REQUIRED else
+                f"{summary.get('compliant', 0)}/{summary.get('eligible', 0)} compliant")
+        policy = f" · policy: {said}" if backup and backup.get("databases") else ""
         return {"status": "CRITICAL", "value": f"{len(damaged)} damaged",
                 "detail": damaged_said(first) + (f" (+{len(damaged) - 1} more damaged)" if len(damaged) > 1 else "")
                 + policy,
@@ -690,10 +736,15 @@ def _backup_area_state(backup: dict | None, *, damaged: list[dict] | None = None
                 "sourceCode": "", "sourceItem": "", "collectedAt": None, "stale": False,
                 "downgradedFrom": ""}
     summary = backup.get("summary") or {}
+    unasked = summary.get("status") == backup_policy.NOT_REQUIRED
     return {
         "status": str(summary.get("status") or "UNKNOWN"),
-        "value": f"{summary.get('compliant', 0)}/{summary.get('eligible', 0)} compliant",
-        "detail": str(summary.get("reason") or ""),
+        "value": "not required" if unasked else f"{summary.get('compliant', 0)}/{summary.get('eligible', 0)} compliant",
+        # Where the copies are, on a green tile too (2.7.0.39); a red one is its reason alone.
+        "detail": " · ".join(part for part in (
+            str(summary.get("reason") or ""),
+            f"{summary['notRequired']} database(s) no backup is asked of" if summary.get("notRequired") and not unasked else "",
+            "" if summary.get("status") == "CRITICAL" else str(summary.get("kept") or "")) if part),
         "sourceCode": "BACKUP_LAST_RESULT", "sourceItem": "policy",
         "collectedAt": summary.get("collectedAt"), "stale": False,
         # The backup tile is decided by policy, not by a metric row, so no severity_map ever
@@ -767,15 +818,32 @@ def unwatched_said(unwatched: dict) -> str:
             f"{'reason: ' + unwatched['why'] if unwatched.get('why') else 'no reason recorded'}")
 
 
-def build_findings(*, damaged: list[dict] | None = None, unwatched: dict | None = None) -> list[dict]:
+#: The most databases a finding names of one reason; the tile and the Backups page have the rest.
+FINDING_NAMES = 5
+
+
+def build_findings(*, damaged: list[dict] | None = None, unwatched: dict | None = None, backup: dict | None = None,
+                   metrics_config: dict | None = None) -> list[dict]:
     """The facts the verdict counts that no metric row carries (2.4.0.2): each damaged backup file inside its restore
     window, CRITICAL; an OS nobody watches, WARNING - neither OK nor a state of its own (Q2). A metric's problem has
     its row; these come from the backup catalog and the inventory's switches, and until 2.4.0.2 a server
-    read HEALTHY with a broken LOG chain and its OS collector off."""
-    out = [{"severity": "CRITICAL", "area": "backup", "text": damaged_said(item)} for item in damaged or ()]
+    read HEALTHY with a broken LOG chain and its OS collector off.
+
+    And the databases outside the backup policy (2.7.0.51), which the Backup tile alone said: a server read WARNING, no
+    critical, over a tile that was CRITICAL. ``count`` is how many things a line stands for."""
+    out = [{"severity": "CRITICAL", "area": "backup", "text": damaged_said(item), "count": 1, "silencedTo": "",
+            "fromCatalog": True} for item in damaged or ()]
+    out += backup_policy.verdict(backup, metrics_config=metrics_config, most=FINDING_NAMES)
     if unwatched:
-        out.append({"severity": "WARNING", "area": "os", "text": unwatched_said(unwatched)})
+        out.append({"severity": "WARNING", "area": "os", "text": unwatched_said(unwatched), "count": 1, "silencedTo": ""})
     return out
+
+
+def all_silenced(found: list[dict]) -> bool:
+    """Is every CRITICAL among ``found`` (problem items and findings) one whose alert a ``severity_map`` lowers? The grade
+    stays CRITICAL (2.4.0.3); the page says beside it that nobody is told, or it reads as one nobody has seen."""
+    critical = [item for item in found if item["severity"] == "CRITICAL"]
+    return bool(critical) and all(item.get("silencedTo") for item in critical)
 
 
 _age_hint = health_model.age_hint
@@ -839,6 +907,8 @@ def build_problems(series: list[dict], *, now: int | None = None, platform: obje
                         if entry.get("windowSummary") else entry.get("message", "")),
             "lastText": entry.get("lastText", ""),
             "silencedTo": entry.get("silencedTo", ""),
+            "unread": bool(entry.get("unread")),
+            "sumsUp": health_model.sums_up(entry["item"], metric_summary_items().get(entry["code"])),
             **_action_fields(entry["code"], platform=platform, db_type=db_type),
             "collectedAt": entry.get("lastAt"),
         }
@@ -914,29 +984,35 @@ def build_health(series: list[dict], problems: list[dict], *, now: int,
 
     # Counted per failing item, not per group: grouping is how the page is *read*, but "3
     # databases offline" must not score the same as one.
-    items = [row for problem in problems for row in problem["items"]]
+    # A standing debt (page_rules.standing_debt, 2.7.0.47) is counted apart: patch age alone held 47 of 77 servers
+    # CRITICAL, and the server that broke this morning stood among them.
+    debt_codes = rule_table.debt_metrics(rules)
+    debt = [row for problem in problems if problem["code"] in debt_codes for row in problem["items"]]
+    items = [row for problem in problems if problem["code"] not in debt_codes for row in problem["items"]]
     # And the facts no metric carries (:func:`build_findings`). A damaged backup is read from the catalog, not from a
     # sample, so it is current however old the samples are: CRITICAL even on a stale page.
     findings = list(findings or [])
-    critical = sum(1 for row in items if row["severity"] == "CRITICAL") + sum(
-        1 for row in findings if row["severity"] == "CRITICAL")
-    warning = sum(1 for row in items if row["severity"] == "WARNING") + sum(
-        1 for row in findings if row["severity"] == "WARNING")
 
-    if any(row["severity"] == "CRITICAL" for row in findings):
+    def counted(severity: str, *, silenced: bool = False) -> int:
+        return sum(row.get("count", 1) for row in [*items, *findings]
+                   if row["severity"] == severity and (row.get("silencedTo") or not silenced))
+
+    critical, warning = counted("CRITICAL"), counted("WARNING")
+
+    if any(row["severity"] == "CRITICAL" and row.get("fromCatalog") for row in findings):
         status = "CRITICAL"
     elif stale:
         status = "UNKNOWN"
     elif critical:
         status = "CRITICAL"
-    elif warning:
+    elif warning or (debt and rules["standing_debt"]["verdict_at_most"] == "WARNING"):
         status = "WARNING"
     else:
         status = "HEALTHY"
 
-    cost = rules["score"]
-    score = max(0, 100 - min(cost["critical_most"], cost["critical"] * critical)
-                - min(cost["warning_most"], cost["warning"] * warning))
+    cost, owed = rules["score"], {level: sum(1 for row in debt if row["severity"] == level) for level in ("CRITICAL", "WARNING")}
+    score = max(0, 100 - min(cost["critical_most"], cost["critical"] * (critical + owed["CRITICAL"]))
+                - min(cost["warning_most"], cost["warning"] * (warning + owed["WARNING"])))
     if stale:
         score = min(score, cost["stale_most"])   # a server nobody is collecting from is not a healthy server
 
@@ -947,6 +1023,12 @@ def build_health(series: list[dict], problems: list[dict], *, now: int,
         "score": score,
         "critical": critical,
         "warning": warning,
+        # Of them, the ones a severity_map tells lower; and whether that is every critical there is (2.7.0.51).
+        "criticalSilenced": counted("CRITICAL", silenced=True),
+        "warningSilenced": counted("WARNING", silenced=True),
+        "silenced": status == "CRITICAL" and all_silenced([*items, *findings]),
+        # Findings of the metrics the operator calls a standing debt: in the list and the score, not in the two counts.
+        "standingDebt": len(debt),
         "lastCollected": last_at,
         "ageSeconds": age,
         "stale": stale,

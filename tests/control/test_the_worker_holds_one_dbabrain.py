@@ -26,7 +26,9 @@ def test_what_stays_is_read_from_the_running_container():
 
     assert "keep=$(docker inspect -f '{{.Image}}' dbabrain" in script
     assert "docker image inspect -f '{{.Id}}' \"$ref\"" in script
-    assert "if [ \"$id\" != \"$keep\" ]" in script
+    # A list since 2.7.0.20 - the other container of a two-node host runs an image that stays too - so the
+    # test is "is this id among the kept ones", and still nothing but an id read from a container keeps one.
+    assert "case \" $keep \" in *\" $id \"*) ;;" in script
     assert "sort -V" not in script and "--format '{{.Tag}}'" not in script, "no version list decides"
 
 

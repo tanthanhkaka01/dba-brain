@@ -16,6 +16,12 @@
 -- (2008 RTM/SP and 2008 R2 RTM) do not have this DMV and a static reference would fail compilation
 -- at bind time. The existence check and dynamic SQL prevent compile failures on older builds while
 -- reporting LOGGING ("not readable on this build").
+-- 0 grades a stopped Agent whose start type is Manual or Disabled OK; 1, CRITICAL like any stopped Agent (2.7.0.50; why it
+-- is a setting: the file of 2012 and later).
+-- RECOVERING with is_auto_close_on = 1 may be a database opening for its next connection: read again after ten seconds, and
+-- judged by what it is then (2.7.0.74; why: the file of 2012 and later). collation_name is NULL while a database is not open, and with + it emptied the whole
+-- message of exactly the rows that need one.
+DECLARE @agent_not_automatic_is_down int = 1;
 DECLARE @status TABLE (
     metric_item varchar(256),
     metric_value varchar(32),
@@ -24,6 +30,9 @@ DECLARE @status TABLE (
     message varchar(max),
     sort_order int IDENTITY(1,1)
 );
+
+IF EXISTS (SELECT 1 FROM sys.databases WHERE state_desc = 'RECOVERING' AND is_auto_close_on = 1)
+    WAITFOR DELAY '00:00:10';
 
 INSERT INTO @status (metric_item, metric_value, metric_unit, status, message)
 SELECT
@@ -41,10 +50,13 @@ SELECT
         + ', read_only=' + CAST(d.is_read_only AS varchar(8))
         + ', compatibility_level=' + CAST(d.compatibility_level AS varchar(8))
         + ', database_id=' + CAST(d.database_id AS varchar(10))
-        + ', collation_name=' + CAST(d.collation_name AS VARCHAR(100))
+        + ', collation_name=' + ISNULL(CAST(d.collation_name AS VARCHAR(100)), 'not open')
         + ', is_auto_shrink_on=' + CAST(d.is_auto_shrink_on AS VARCHAR(100))
         + ', is_broker_enabled=' + CAST(d.is_broker_enabled AS VARCHAR(100))
         + ', service_broker_guid=' + CAST(d.service_broker_guid AS VARCHAR(100))
+        + ', is_auto_close_on=' + CAST(d.is_auto_close_on AS VARCHAR(1))
+        + CASE WHEN d.state_desc = 'RECOVERING' AND d.is_auto_close_on = 1
+               THEN ', note=AUTO_CLOSE is on, and it was still recovering when read again after 10 s' ELSE '' END
         AS message
 FROM sys.databases AS d
 ORDER BY d.database_id;
@@ -83,6 +95,7 @@ BEGIN
         CAST(NULL AS varchar(32)) AS metric_unit,
         CASE
             WHEN status_desc = ''Running'' THEN ''OK''
+            WHEN @not_automatic_is_down = 0 AND startup_type_desc IN (''Manual'', ''Disabled'') THEN ''OK''
             ELSE ''CRITICAL''
         END AS status,
         ''service_name='' + CAST(servicename AS varchar(256))
@@ -93,7 +106,7 @@ BEGIN
     WHERE servicename LIKE ''SQL Server Agent%'';';
 
     INSERT INTO @status (metric_item, metric_value, metric_unit, status, message)
-    EXEC sys.sp_executesql @agent_sql;
+    EXEC sys.sp_executesql @agent_sql, N'@not_automatic_is_down int', @not_automatic_is_down = @agent_not_automatic_is_down;
 
     IF NOT EXISTS (SELECT 1 FROM @status WHERE metric_item = 'sql_agent_service')
     BEGIN

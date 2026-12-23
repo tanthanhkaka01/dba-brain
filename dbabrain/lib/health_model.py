@@ -27,7 +27,7 @@ from __future__ import annotations
 import datetime
 import re
 
-from dbabrain.lib import page_rules
+from dbabrain.lib import event_policy, page_rules
 
 # ``ERROR`` is the collector failing, ``CRITICAL`` is the collector succeeding and not liking what
 # it found. Both are red on a page: a metric that cannot be read is not a healthy metric.
@@ -48,6 +48,32 @@ COLLECTOR_ITEM = "__collector__"
 COLLECTOR_FAILURE_ACTION = ("Nothing was read, so this says nothing about the server: fix what the "
                             "error names - the credential or its auth type, the host's access, a "
                             "permission or the network path - and the next run fills it in.")
+
+#: The code and the name of the one line a server's unread checks share (:func:`group_findings`). Not a metric's.
+UNREAD_CODE = "CHECKS_NOT_READ"
+UNREAD_LABEL = "Checks not read"
+#: How much of an error one unread check quotes; the whole of it is in its own entry.
+UNREAD_REASON_CHARS = 200
+
+
+def is_unread(*, status: object, item: object = "", value: object = None, error_type: object = "") -> bool:
+    """Does this row only say that nothing was read? The collector filed it as its own failure (``error_type``), or got
+    no row where one was due (``NO_DATA``), or it names neither an item nor a value. A reading with an item or a value is
+    a finding whatever its message says: a login check is about permissions, and it was read. A row that is no finding
+    (``SQL returned no rows``, OK: the condition cleared) was read too."""
+    if severity_of(str(status or "")) == "OK":
+        return False
+    if str(status or "").upper() == "NO_DATA" or str(error_type or "").upper() in event_policy.COLLECTOR_FAILURE_ERROR_TYPES:
+        return True
+    return str(item or COLLECTOR_ITEM) == COLLECTOR_ITEM and str(value if value is not None else "") == ""
+
+
+def sums_up(item: object, names: object) -> bool:
+    """Is ``item`` a row that only sums up its metric's others? ``names`` is the metric's ``report_policy.summary_items``;
+    one that begins with ``*`` is an ending (``* :: dead_tuple_backlog``, a row a database)."""
+    text = str(item or "")
+    return any(text.endswith(name[1:]) if name.startswith("*") else text == name for name in names or ())
+
 
 def severity_of(status: str) -> str:
     upper = str(status or "").upper()
@@ -163,6 +189,53 @@ def age_hint(text: str, *, now: int) -> str:
     return f"{round(days)} days ago"
 
 
+def without_sums(findings: list[dict]) -> list[dict]:
+    """``findings`` without each row that only sums up others of its metric that are here themselves (``sumsUp``).
+
+    ``databases`` WARNING over one database WARNING is one thing to do and counted as two: 17 rows of the estate's pages on
+    2026-12-23 (2.7.0.74), an expired certificate three CRITICALs where there were two. Kept where it is the finding - its
+    own items are inventory at LOGGING (login health, the age of statistics), or graded below it, as twenty failed
+    logins none of which failed twenty times are: a count that dropped the graver of two rows would hide it."""
+    def rank(finding: dict) -> int:
+        return SEVERITY_RANK.get(str(finding.get("severity") or ""), 0)
+
+    worst: dict[str, int] = {}
+    for finding in findings:
+        if not finding.get("sumsUp") and not finding.get("unread"):
+            code = str(finding.get("code") or "")
+            worst[code] = max(worst.get(code, 0), rank(finding))
+    return [finding for finding in findings if not finding.get("sumsUp") or rank(finding) <= SEVERITY_RANK["OK"]
+            or worst.get(str(finding.get("code") or ""), 0) < rank(finding)]
+
+
+def _unread_group(unread: list[dict]) -> dict:
+    """The one line of every check of a server that could not be read, each named in it by the reason it gives."""
+    reasons: dict[str, dict] = {}
+    for finding in unread:
+        # One refused login is one reason however many checks it stopped; the seconds it waited are not another.
+        why = " ".join(str(finding.get("message") or "").split()) or "no reason was given"
+        held = reasons.setdefault(event_policy.normalize_error_signature(why), {"why": why, "names": []})
+        held["names"].append(str(finding.get("label") or finding.get("code") or ""))
+    count = len(unread)
+    said = f"{count} check{'' if count == 1 else 's'} could not be read"
+    stamps = [finding["collectedAt"] for finding in unread if finding.get("collectedAt") is not None]
+    told = {str(finding.get("silencedTo") or "") for finding in unread}
+    detail = " | ".join(
+        f"{', '.join(held['names'])}: {held['why'][:UNREAD_REASON_CHARS]}{'…' if len(held['why']) > UNREAD_REASON_CHARS else ''}"
+        for held in sorted(reasons.values(), key=lambda held: -len(held["names"])))
+    newest = max(stamps, key=str) if stamps else None
+    return {
+        "code": UNREAD_CODE, "label": UNREAD_LABEL, "severity": "WARNING", "action": COLLECTOR_FAILURE_ACTION,
+        "actionFor": "", "count": 1, "headline": said, "collectedAt": newest,
+        # Silenced only where nobody is told of any of them.
+        "items": [{"item": said, "value": "", "age": "", "severity": "WARNING", "detail": detail, "collectedAt": newest,
+                   "silencedTo": max(told, key=lambda level: SEVERITY_RANK.get(severity_of(level), 0)) if "" not in told else ""}],
+        "checks": [{"code": str(finding.get("code") or ""), "label": finding.get("label") or finding.get("code") or "",
+                    "detail": finding.get("message") or "", "collectedAt": finding.get("collectedAt"),
+                    "silencedTo": finding.get("silencedTo") or ""} for finding in unread],
+    }
+
+
 def group_findings(findings: list[dict], *, now: int) -> list[dict]:
     """Group per-item findings by metric code - CRITICAL first, then by name - each saying what to do.
 
@@ -175,7 +248,16 @@ def group_findings(findings: list[dict], *, now: int) -> list[dict]:
     Both callers build that shape: the server page from its chart series, the fleet page from the
     store's current-snapshot query. ``collectedAt`` rides along because a fleet card that does not
     say when the sample was taken is how a two-day-old incident passed for a present one.
+
+    Two kinds of rows are not one finding each (2.7.0.74). One that sums up others here (``sumsUp``) is left out
+    (:func:`without_sums`). The WARNINGs that only say a check could not be read (``unread``) are one finding of the server,
+    ``code`` :data:`UNREAD_CODE`, with every check named in it: a host whose SSH did not answer had twenty amber lines, one a
+    metric, and one thing wrong. Never none - what nobody could read is not healthy - and a CRITICAL about not reading, a
+    metric whose ``connection_error_severity`` says the silence is the outage, stays its own.
     """
+    findings = without_sums(findings)
+    unread = [finding for finding in findings if finding.get("unread") and finding.get("severity") == "WARNING"]
+    findings = [finding for finding in findings if not (finding.get("unread") and finding.get("severity") == "WARNING")]
     groups: dict[str, dict] = {}
     for finding in findings:
         severity = str(finding.get("severity") or "")
@@ -228,6 +310,8 @@ def group_findings(findings: list[dict], *, now: int) -> list[dict]:
         stamps = [row["collectedAt"] for row in group["items"] if row["collectedAt"] is not None]
         group["collectedAt"] = max(stamps, key=str) if stamps else None
         out.append(group)
+    if unread:
+        out.append(_unread_group(unread))
     # CRITICAL before WARNING, then by name. The count came second, and put a failing disk - one item - under every
     # metric that happens to have many (the operator, 2026-12-19: *no hard-coded order but critical first*).
     out.sort(key=lambda group: (-SEVERITY_RANK[group["severity"]], str(group["label"]).lower()))

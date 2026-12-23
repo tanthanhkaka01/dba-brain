@@ -147,6 +147,36 @@ class ReportsMixin:
                 (metadata_json, report_id),
             )
 
+    def told_since(self, *, report_code: str, since: str) -> dict[tuple[str, str, str], str]:
+        """``{(target_id, metric_code, metric_item): when}`` - each finding the reports of ``report_code`` since ``since`` say
+        they told (``metadata.told``), and the newest moment one did."""
+        self.initialize()
+        found: dict[tuple[str, str, str], str] = {}
+        with self.connect() as conn:
+            for row in conn.execute("SELECT created_at, metadata_json FROM reports WHERE report_code = ? AND created_at >= ? "
+                                    "ORDER BY created_at", (report_code, since)).fetchall():
+                stored = row["metadata_json"]
+                for key in (json.loads(stored) if isinstance(stored, (str, bytes)) else stored or {}).get("told") or []:
+                    found[tuple(key)] = str(row["created_at"])
+        return found
+
+    def newest_metadata(self, *, report_code: str) -> dict[str, Any]:
+        """What the newest stored report of ``report_code`` keeps about itself; ``{}`` when there is none."""
+        self.initialize()
+        with self.connect() as conn:
+            row = conn.execute("SELECT metadata_json FROM reports WHERE report_code = ? ORDER BY created_at DESC, report_id DESC LIMIT 1",
+                               (report_code,)).fetchone()
+        stored = row["metadata_json"] if row else None
+        return (json.loads(stored) if isinstance(stored, (str, bytes)) else stored) or {}
+
+    def report_exists(self, *, report_code: str, source_id: str, since: str) -> bool:
+        """Has a report of this very source been stored since ``since`` (UTC text)? For a report that is of one reading,
+        not of one day: nothing of it is older than the reading, which keeps the question to a day's rows."""
+        self.initialize()
+        with self.connect() as conn:
+            return conn.execute("SELECT 1 FROM reports WHERE report_code = ? AND created_at >= ? AND source_id = ? LIMIT 1",
+                                (report_code, since, source_id)).fetchone() is not None
+
     def report_exists_on_local_date(self, *, report_code: str, local_date: str,
                                     utc_offset_minutes: int) -> bool:
         """Has this report already been produced on the given **local** calendar day?

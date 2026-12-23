@@ -53,11 +53,12 @@ def node(tmp_path, monkeypatch):
     data = tmp_path / "data"
     data.mkdir()
     store = DbaBrainStore(tmp_path / "store.sqlite")
-    nc.hold(store, key=PASSPHRASE, node_token=TOKEN, account=ADMIN)
+    signer = CertSigner()
+    # A link is kept whole: the token, its account and the signed address that binds the node to one key (ORD 577).
+    nc.hold(store, key=PASSPHRASE, node_token=TOKEN, account=ADMIN, server_record=signer.record())
     mcp_requests.user_upsert_tied(store, {"user_id": "owner", "level": 100, "roles": [], "grants": [],
                                           "allowed_apps": [], "tunnel_key_seconds": None, "active": True,
                                           "added_by": "owner", "note": "the node's admin"}, ADMIN, by="test")
-    signer = CertSigner()
     monkeypatch.setattr(nr, "SIGNING_PUBLIC_KEYS", signer.keys)
     # gate_here resolves the store from the node's config.json; here it is the test's SQLite store.
     monkeypatch.setattr(nc, "open_store", lambda data_dir, *, key=None: store)

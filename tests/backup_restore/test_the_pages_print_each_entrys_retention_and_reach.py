@@ -60,7 +60,9 @@ def test_the_backups_page_has_a_retention_column_in_days_and_each_entry_in_full_
     a line per entry under the instance's name made the table three times as tall."""
     catalog = _catalog(tmp_path)
     _run(catalog, _job_with({"FULL": 14 * DAY, "LOG": 7 * DAY, "default": 14 * DAY}), 1)
-    html = backup_restore_report.render_backups(catalog, minutes=0)
+    records = {server.lower(): {"server_id": server} for server in catalog.catalogued_servers()}
+    instances = backup_catalog_sections.build_instances(catalog.coverage(), judged={}, proofs=[], records=records)
+    html = backup_restore_report.render_backups(instances, retention=catalog.retention_by_entry(), records=records, minutes=0)
     assert "<th>Retention</th>" in html and "reach 7.0 days" in html
     assert "ACME_250_APPDB" in html and "point-in-time reach 604800s (7.0 days)" in html, "the title keeps the record"
 

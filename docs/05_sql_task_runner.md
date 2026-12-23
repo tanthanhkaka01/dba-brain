@@ -48,7 +48,7 @@ with *Target database not found in database-inventory.json*, a file that was nev
 
 SQL files live under `assets/tasks/`, and a task fed by a program keeps that program in `assets/tasks/python/` (see `input_type` below). `script_type=array` runs multiple files in the configured order, `script_type=folder` runs discovered `*.sql` files sorted by filename, and execution stops at the first failed file. Folder tasks treat filenames as execution order: schema or table-structure changes that stored procedures depend on must have an earlier prefix such as `001_...`. Before running or approving a folder task, use dry-run output to inspect `file_order=[...]`, not just the file count.
 
-## Where the rows come from: `input_type` (2026-09-14)
+## Where the rows come from: `input_type`
 
 `script_type` says what the SQL half is. **`input_type` says where the task's rows come from**, and
 the two are separate fields on purpose:
@@ -87,20 +87,19 @@ feeding a *folder* of scripts is a sentence the config can now say.
 }
 ```
 
-The program lives in `assets/tasks/python/` — see [that folder's README](../assets/tasks/python/README.md)
-for the contract in full. Its four rules:
+The program lives in `assets/tasks/python/`. Its contract is four rules:
 
 1. **One JSON object on stdout**, and nothing else there. A file would need a path both sides agree
    on, cleanup nobody does, and a rule about last run's leftovers; stdout has none of that.
 2. **The rows are a list**, under `input.rows_path` (default `data`). Every other top-level key —
-   `status`, `total`, `errors` — is kept in `sql_runs.metadata.input.envelope`.
+   `status`, `total`, `errors` — is kept in `sql_runs.metadata_json`, under `input.envelope`.
 3. **Progress goes to stderr**, which is captured (tail, 4000 chars) and never parsed.
 4. **Exit 0**, or the task fails having sent nothing. `accept_exit_codes: [0, 1]` opts into a
    partial pull — the case this feature invites, because a fetcher that gives up on half its pages
    and still prints what it got produces a load that looks exactly like a complete one.
 
-**The program is never handed the passphrase.** `DBABRAIN_SECRET_KEY`, `DBABRAIN_KEY_BASE64` and
-`SQLCMDPASSWORD` are taken out of its environment (review 0.25.0, F4.2): a fetcher is an HTTP client
+**The program is never handed the passphrase.** `DBABRAIN_SECRET_KEY`, `DBABRAIN_KEY_BASE64`,
+`DBABRAIN_SECRET_SOCKET` and `SQLCMDPASSWORD` are taken out of its environment: a fetcher is an HTTP client
 or vendor code and never needs the key to every credential. A program that does the database work
 itself - SQLSERVER-030, `calculate_working_hour_queue.py`, which runs a stored procedure per queue
 row on ten connections - asks for **its target's connection** instead:
@@ -111,7 +110,7 @@ inherit it). The program hands it to `sql_run.resolve_stated_connection` and con
 which had neither, such a program failed every run with *No decryption key provided*. Only `true`
 counts; anything but a boolean is refused, by `sql-command-add` and by the runner.
 
-**A program that reads a second database names it: `input.source_connection`** (2026-10-27). The
+**A program that reads a second database names it: `input.source_connection`**. The
 attendance tasks read an open API (SQL029) and a clock-in device (SQL036) and needed no login; an
 asset system on MariaDB feeding a SQL Server table does, and the program had no way to hold one but
 a password in a file. So the command names the source the way a target is named, and never with a
@@ -133,7 +132,7 @@ before the program starts. `sql-command-add` refuses a `source_connection` missi
 `db_type` or `credential_name`, one carrying any other key (a `password` above all), and one whose
 instance is not in `db_instances.json`.
 
-**`input.payload_format: "xml"` for a SQL Server older than 2016** (2026-10-27). `OPENJSON` arrived
+**`input.payload_format: "xml"` for a SQL Server older than 2016**. `OPENJSON` arrived
 in 2016, and the first source-fed task writes to a SQL Server 2008 R2. With `xml` each batch is
 `<rows><row McSerialNumber="COMP0001" Factory="F1" .../></rows>` - one element per row, one
 attribute per key, a `None` left out so `value()` reads NULL - and the SQL reads it on any version:
@@ -176,8 +175,7 @@ session's server process is a thread inside oracle.exe, and `KILL SESSION` alone
                {"name": "min_idle_seconds", "type": "int", "default": "86400"}]
 ```
 
-**Such a task is a spec, not a program** (the operator, 2026-12-12: *no hard-coding; a similar task
-that runs WMI and SQL must need no code change*). `assets/tasks/python/sql_and_host_steps.py` is
+**Such a task is a spec, not a program**. `assets/tasks/python/sql_and_host_steps.py` is
 generic: its spec names a list query and the steps each listed row goes through - a SQL file or a
 host command, with the regex its output must (`expect`) and must not (`refuse`) match, how often to
 try (`attempts`), what to keep (`record`), and whether a dry run runs it. `{name}` in a SQL file, a
@@ -243,7 +241,7 @@ configuration that can run any file on the machine).
 
 SQL command config + target config + credentials + SQL files -> due/time-window check -> SQL execution -> `sql_runs` row -> optional Telegram queue row for logging or error alerts.
 
-**The SQL itself runs in `python -m dbabrain.common.cli run-sql`** (2026-08-16), one request object
+**The SQL itself runs in `python -m dbabrain.common.cli run-sql`**, one request object
 per task target, not on a connection this app opens. It used to open one — and therefore carried
 its own opinion on driver choice, the ODBC→pymssql fallback, batch splitting and which transport
 an Oracle 8i target uses. `execute_on_target` now states the run and reads the answer:
@@ -330,7 +328,7 @@ A **rehearsal is never asked** (`--dry-run`), and neither is the scheduled scan:
 authorized when the operator wrote it, and a daemon at 03:00 has nobody to ask. Nothing else
 proceeds without an answer — a run whose confirmation is missing exits 1 having executed nothing.
 
-**A forced run started in the background no longer hangs** (2026-09-16, a known limitation in the
+**A forced run started in the background no longer hangs** (a known limitation in the
 v0.17.0 notes). Backgrounded or piped, it used to select the task and then wait for ever on an
 answer nobody could give: no `sql_runs` row, no output, discovered later as "the task never ran".
 The cause is that **on Windows nothing distinguishes a human from a scheduler** — a fully detached
@@ -369,7 +367,7 @@ the script says `:name` instead - see
 ```json
 {
   "sql_id": 12, "sql_code": "SQLSERVER-012", "db_type": "sqlserver",
-  "script_path": "tasks/sqlserver/kill_report.sql",
+  "script_type": "single", "script_path": "sqlserver/kill_report.sql",
   "parameters": [
     {"name": "spid", "type": "int", "required": true},
     {"name": "db",   "type": "nvarchar(128)", "default": "SALESDB"}
@@ -527,8 +525,8 @@ asked **by** operators and reports, not by the app that performs the work. `sql_
 and records them in `sql_runs`; `dbabrain.db.sql_run_history` reads that record, and the two never
 import each other. `/spbot_list_sql_runs` is the same command from Telegram.
 
-The output is lines rather than JSON because its first reader is a person who has just been paged.
-A failed run carries the first line of its reason, so the answer does not require opening the store.
+It answers the JSON envelope; `"format": "txt"` gives lines for a person (what the bot sends). 10 runs unless `limit` says
+otherwise, 100 at most. A failed run carries the first line of its reason, so the answer does not require opening the store.
 
 ### A task another scan finished is not run again
 
@@ -547,10 +545,11 @@ Each run's `metadata_json` says how it started (2.2): `trigger` `scheduled` (the
 
 Every scan begins with `mark_stale_running_sql_runs`. A run row still `running` past its target's
 `timeout` is closed as `error` with `metadata_json` = `{"stale_running": true}`, so the run_key is
-free and the task can be scheduled again — `due_sql_tasks` refuses to start a target whose latest
+free and the task can be scheduled again (a run of **another node** of the same store is never closed from here:
+`close-run`, or `dbabrain db scheduler-node-gone`) — `due_sql_tasks` refuses to start a target whose latest
 run is `running`, so without this one dead process would stop the task for good.
 
-**A run of a task no longer configured is swept too - when this node left it (2026-10-03, 1.86).**
+**A run of a task no longer configured is swept too - when this node left it (1.86).**
 A task removed from `sql_commands.json` is never scanned, so a run it left `running` stayed open for
 ever (three September runs on the 0.26 soak store, closed by hand). Such a row is judged like any
 other, with the default timeout (`DEFAULT_SQL_TIMEOUT_SECONDS`), and its message says the task is
@@ -588,7 +587,7 @@ deadline of Ns and was stopped*. Twice, not once, because the timeout bounds the
 task of several batches may legitimately take longer in total. Killing the child closes its
 connection; the next bullet still applies to what the server does with a statement in flight.
 
-**A run past its timeout is over (0.26.0, the operator, 2026-10-02).** The deadline above stops a
+**A run past its timeout is over (0.26.0).** The deadline above stops a
 run that nothing else is looking at. When the task is looked at again - the scheduled scan sweeps
 every task at its start, and `run-sql-id` sweeps the task it is about to run - a run of it still
 `running` past its target's `timeout` is closed: `status=error`, *error by timeout*, with the two
@@ -602,7 +601,7 @@ as its process was alive, and the row is the claim, so the target did not run ag
   process that still carries the start time its claim recorded (`claim_started`): a pid alone is
   whoever holds the number now.
 - **What the message says about the process:** *was stopped*; *had already ended*; *is on
-  another host and cannot be stopped from here*; or *was left running - the claim records no
+  another host and cannot be stopped from here* (a host that names no node); or *was left running - the claim records no
   start time* (a run claimed by 0.25.0 or earlier).
 - **`timeout` therefore bounds the whole run of a target** - every file of a `folder` task
   together - not each statement. A task whose runs legitimately take longer needs a larger
@@ -627,8 +626,7 @@ following cycle.
 
 The message carries **two** times, because a reap is reported on the next scan and can be hours
 after the fact: the run's own `started at ...`, and a `time:` line for the moment the message was
-written. Both are rendered by `lib.text_format.format_message_time`, in UTC unless
-`DBABRAIN_MESSAGE_UTC_OFFSET_HOURS` says otherwise (`7` for UTC+07:00, `5.5` for UTC+05:30), and both
+written. Both are in the `timezone` of `config.json`, and both
 always name their offset — a bare local time cannot be compared with `sql_runs.started_at`. The
 same `time:` line is on every SQL task message, not only the error ones.
 
@@ -641,25 +639,27 @@ The SQL task runner resolves its config file using this chain:
 3. `config.sql_tasks.json` next to `config.json`, or in the current working directory.
 4. `config.json` shared fallback.
 
-The selected source is printed to stderr on startup.
-
 App-specific config file: `config.sql_tasks.json`
 
 ## Standalone Mode vs Full-Suite Mode
 
 **Full-suite mode** (default): the runner reads `config.json`, resolves `REPO_ROOT` paths for secrets and inventory, and queues Telegram alerts into the shared runtime store.
 
-**Standalone mode**: copy `config.sql_tasks.json`, `data/sql_commands.json`, `data/sql_targets.json`, and relevant `assets/tasks/` files into the folder the runner is started from. Point the store at a local path - a standalone layout is the one where `sqlite_path` is still the natural setting, because it has no shared server. Credential and inventory files must also be co-located or the runner will attempt connections without them (gracefully returning empty results).
+**Standalone mode**: copy `config.sql_tasks.json`, `data/sql_commands.json`, `data/sql_targets.json`, and relevant `assets/tasks/` files into the folder the runner is started from. Point the store at a local path - a standalone layout is the one where `sqlite_path` is still the natural setting, because it has no shared server. Credential and inventory files must be there too: a server or a login that is not found fails its task by name, without them (gracefully returning empty results).
 
 Required config keys: `log_dir`, plus a resolvable runtime store (`store_config_file`, an inline `store` block, or `sqlite_path`).
 
 ## Optional Integrations
 
-**Telegram alerts**: each SQL target carries two notify switches, `logging_on_run` (fired on run start/finish) and `alert_on_error` (fired on failure). Each is an object:
+**Telegram alerts**: every SQL target states a `notify` object; one without it is refused. The runner reads
+`logging_on_run` (a run's start and finish) and `alert_on_error` (a failure):
 
 ```json
-"logging_on_run": { "enabled": true, "telegram_chat": "logging", "chat_id": "" },
-"alert_on_error": { "enabled": true, "telegram_chat": "error",   "chat_id": "" }
+"notify": {
+  "logging_on_run":   { "enabled": true, "telegram_chat": "logging", "chat_id": "" },
+  "alert_on_warning": { "enabled": true, "telegram_chat": "warning", "chat_id": "" },
+  "alert_on_error":   { "enabled": true, "telegram_chat": "error",   "chat_id": "" }
+}
 ```
 
 - `enabled` — whether to notify at all.
@@ -677,8 +677,8 @@ Use `python -m dbabrain.telegram.cli groups` to print the whole level -> chat_id
 
 ## Running Outside the Repository
 
-- Credentials come from `data/encrypted_secret_text.json` (decrypted with the `--key_base64`/`--key` passphrase or `DBABRAIN_SECRET_KEY`) and targets from `data/db_instances.json`, both resolved through `dbabrain/lib/data_sources/`. Provide the `data/` directory and supply the key, or tasks will run without credentials.
-- SQL file paths in `sql_commands.json` are resolved relative to `TOOL_ROOT` and `REPO_ROOT`. Use absolute paths when the SQL files live elsewhere.
+- Credentials come from `data/encrypted_secret_text.json` (decrypted with the `--key_base64`/`--key` passphrase or `DBABRAIN_SECRET_KEY`) and targets from `data/db_instances.json`, both resolved through `dbabrain/lib/data_sources/`. Provide the `data/` directory and supply the key: without it the scan stops, and a server or login that is not found fails its task by name.
+- SQL file paths in `sql_commands.json` are resolved under the tool root, then its `assets/tasks/`, then the data folder. Use absolute paths when the SQL files live elsewhere.
 
 ## Adding a SQL task at runtime (add-sql admin)
 
@@ -705,30 +705,29 @@ CLI — a JSON object, like every other `common` command:
 ```bash
 python -m dbabrain.common.cli add-sql '{"db_type": "sqlserver",
   "server_id": "ACME-192-0-2-250", "instance_name": "APPDB",
+  "credential_name": "<the login in users.json the task connects with>",
   "display_name": "Nightly cleanup", "from_hour": 20, "to_hour": 23,
   "repeat_interval": 3600, "timeout": 600, "sql_file": "./cleanup.sql"}'
 ```
+
+**`credential_name` is required**: no task connects with the instance's default login by itself, and a request that names
+none is refused before anything is written.
 
 The flag form (`add-sql --db-type ... --sql-file ...`) is still accepted so pasted runbook lines
 keep working; every flag is the same key without the dashes - each of its spellings, so
 `display_name` and the older `sql_name` both name the task. Until 0.25.0 only a flag's argparse
 dest was a key, and `display_name` (dest `sql_name`) was refused: this example, and every
-registration from the Telegram bot, failed (1.66). `"inactive": true` registers without
+registration from the Telegram bot, failed. `"inactive": true` registers without
 enabling, `"manual_only": true` is a shortcut for `"repeat_interval": -1`, and
 `"output": "none|plain|xlsx|csv|txt|xml|json"` sets the delivery format.
 
-A task reports its runs and its failures at the levels its request names - `logging_chat` /
-`error_chat` (or a `notify` block), `output.telegram_chat` for the result - and **at no other**:
-a stream switched on with no chat named is written blank, is not sent, and the answer says so under
-`warnings` (and in `message`). `sql-target-add` does the same. Until 0.25.0 both wrote `sql`
-regardless, and a new install - no such group - refused its own default (1.67); from then until
-2026-12-14 they wrote `logging` / `error`, levels a new install has no group for either, so a node
-that followed the guide failed `check-references` with two DANGLING pointers (ORD 535 F14). Give the
-level once a group carries it: `dbabrain telegram group-add --group-id <id> --level sql`, then
-`"logging_chat": "sql", "error_chat": "sql"`.
+A task reports at the levels its request names - `logging_chat` for its runs, `error_chat` for its failures (or a `notify`
+block), `output_chat` for the result - and **at no other**: a stream switched on with no chat named is written blank, is not
+sent, and the answer says so under `warnings`. Give a level once a group carries it: `dbabrain telegram group-add --group-id
+<id> --level sql`, then `"logging_chat": "sql", "error_chat": "sql"`. `sql-target-add` does the same.
 
 **Both forms answer in the standard response envelope** (`success` / `operation` / `message` /
-`error` / `data` / `metrics`), and invalid input — unknown `db_type`, empty name, bad time window,
+`error` / `error_kind` / `data` / `metrics`), and invalid input — unknown `db_type`, empty name, bad time window,
 unknown output, a misspelled request key — comes back as `success: false` with the reason in
 `error`, before any file is touched. Until 2026-08-15 a refusal printed `ERROR: …` on **stderr**
 with exit 2 and nothing on stdout, which is why nothing could call this command programmatically.
@@ -800,14 +799,8 @@ Prints one JSON object: `sql_tasks[]` with each task's `parameters` / `parameter
 `required_parameter_names`, its `targets` (server, schema, output format, time window,
 `sql_access_method`), plus `command_count`, `target_count` and `hidden_count`.
 
-**This is how other apps ask.** It needs no runtime store and no secret key, so a caller can
-list tasks while the database is down. The Telegram bot uses it for `/spbot_list_sql_tasks` and
-to decide whether `/spbot_run_sql_task` must ask for parameters — it used to read
-`sql_commands.json` itself and re-implement which tasks count as runnable, so it could answer
-differently from the runner, and a task's declared parameters were not part of its picture at
-all: `/spbot_run_sql_task` never asked for one, and every run of a task that required a
-parameter failed telling the operator to pass a `--param` they were never asked for. The
-listing is built from the same loaders the runner executes with, so it cannot drift from what
+It needs no runtime store and no secret key, so a caller can list tasks while the database is down. The listing is built by the
+same loaders the runner executes with (`lib.sql_task_catalog`), which the Telegram bot reads too, so it cannot drift from what
 running the task would do.
 
 ### `close-run` — release one run left `running` by hand
@@ -816,14 +809,14 @@ running the task would do.
 python -m dbabrain.sql_tasks.cli close-run --sql-run-id 92697 --reason "killed by the worker upgrade" --confirm yes
 ```
 
-For the row the sweep will not close yet - another host's, inside its timeout plus an hour - when
-the operator knows its process is gone. The call the sweep makes, with its guard: the row becomes
+For the row the sweep does not close - another node's, or another host's inside its timeout plus an hour - when
+you know its process is gone. The call the sweep makes, with its guard: the row becomes
 `error` with `metadata_json` `{"stale_running": true, "closed_by": "operator", "close_reason": ...}`
 **only if it is still `running`**, so a run that ended meanwhile keeps its own ending. A row that is
 not running is refused. `--confirm yes` is required and never prompted for: closing a row whose
 process is in fact alive lets the next scan start a second copy on top of it. Prints one JSON object
 (`closed`, `sql_code`, `target_no`, the claim's pid and host, the reason written); exit code 1 when
-nothing was closed. Until 0.26.0 this was a script calling `update_sql_run` (2026-09-30).
+nothing was closed. Until 0.26.0 this was a script calling `update_sql_run`.
 
 ### `run-sql-adhoc` — SQL that is not a task, against one `server_id` (0.30.0)
 
@@ -851,11 +844,11 @@ stdin. Global options (`--key`, `--key-base64`, `--data-dir`, `--dry-run`) go be
 | `sql_text` / `sql_file` | exactly one. `sql_file` is read **here** (a leading `@` is allowed), so the request `run-sql` receives is the whole of what runs; `"sql_file": "-"` reads the SQL from stdin as it is (`... '{"server_id": ..., "sql_file": "-"}' < q.sql`) - no JSON escaping, and no Git Bash `/tmp` path that Windows Python cannot open |
 | `commit` / `autocommit` | `true` keeps what the SQL changed. **Omitted, everything is rolled back** - `run-sql`'s contract, and what it does not undo is in `dbabrain/common/sql_run.py` |
 | `confirm`, `assume_yes`, `reason` | the answer to the write's question, when nobody is at a terminal |
-| `confirm_target` | the second answer - the target's `server_id` typed back - where the node's ladder prices the write at two (0.41.0, 1.403; refused as unknown before, so such a write could never be answered off a terminal) |
+| `confirm_target` | the second answer - the target's `server_id` typed back - where the node's ladder prices the write at two (0.41.0; refused as unknown before, so such a write could never be answered off a terminal) |
 | `format`, `output_path`, `max_rows`, `capture`, `timeout_seconds`, `connect_timeout_seconds`, `max_result_sets` | passed to `run-sql` as they are |
 | `verbose` | `true` keeps all of `run-sql`'s answer - the login, the driver it chose, the engine's profile |
-| `check` | `true` compiles the SQL under `SET NOEXEC ON` and runs none of it (2.89.59, SQL Server). Not with `commit` / `autocommit` |
-| `expect` | `{"server_name": "SALES-DB\\SALES", "database": "SALES_Prod"}`, either key or both: `@@SERVERNAME` and `DB_NAME()` are read first through the same login, rolled back, and a mismatch (case ignored) answers `refused` before anything runs or is asked (2.89.59, SQL Server) |
+| `check` | `true` compiles the SQL under `SET NOEXEC ON` and runs none of it (SQL Server). Not with `commit` / `autocommit` |
+| `expect` | `{"server_name": "SALES-DB\\SALES", "database": "SALES_Prod"}`, either key or both: `@@SERVERNAME` and `DB_NAME()` are read first through the same login, rolled back, and a mismatch (case ignored) answers `refused` before anything runs or is asked (SQL Server) |
 
 Any other field is refused: a misspelt `comit` read as "not asked" would roll back what the operator
 meant to keep, and still say success.
@@ -878,7 +871,7 @@ an operator reading a server must not be blocked by the store being down; the st
 lines in the app's log file. `--dry-run` resolves the login and prints the request with the password
 masked, runs nothing and asks nothing.
 
-**check, expect, archive** (2.89.59). Runs against production went through runner scripts with their own login
+**check, expect, archive**. Runs against production went through runner scripts with their own login
 for three things this command lacked. `check` wraps the SQL as `SET NOEXEC ON; GO <sql> GO SET NOEXEC OFF;`:
 every batch is parsed and its names bound, nothing executes, and a `CREATE PROCEDURE` that opens the script is
 still first in its batch. `expect` exists because two instances here hold a database called `SALES_Prod`: the
@@ -1142,6 +1135,16 @@ with PLS-00103 on every run ([13](13_common.md), `run-sql`). A task that sleeps 
 procedure needs a block, so this was every such task.
 
 ## The credential a target runs as (0.23.0)
+
+**A target runs with the login it names, and only that one.** Until then a target that named
+no `credential_name` ran with its instance's `default_credential_name` - a login nobody had chosen for the task,
+which changed under it when the instance's default did, and which the operator had ruled out (*no fallback in
+dbabrain*). Now `credential_name` is required on `sql_target` and on `sql-target-add`; a target without one fails
+its run by name (*names no credential_name*), and `check-credentials` names it before a deploy. `upgrade-config`'s
+`stated-sql-target-login` step writes, on each target that names none, the login it ran with until then; a target
+whose instance names no default, or whose server runs several instances it does not choose between, is a
+conflict, named, and the file is not written. The bot's `spbot_add_sql` still fills the login from the server's
+record - into the target, where it is read and can be changed - not at run time.
 
 `credential_name` is looked up in `users.json` by `server_id` and `db_type`, then by `instance_name`
 (SID on Oracle). **On SQL Server `service_name` does not narrow the lookup** - it is a label there,

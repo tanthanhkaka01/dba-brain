@@ -38,6 +38,7 @@ OWNER, ALICE = "owner@example.com", "alice@example.com"
 TOKEN = "token-1"
 HASH = "c" * 64
 NODE_ID = "11111111-1111-4111-8111-111111111111"
+SERVER = "https://relay.example"
 
 
 def _b64(data: bytes) -> str:
@@ -59,8 +60,13 @@ class _Worker:
         now = int(time.time())
         payload = {"v": 1, "id": fid, "user": user, "account": OWNER, "node": fp.sha256_hex(TOKEN),
                    "body": fp.sha256_hex(body), "iat": now, "exp": now + 120, "skid": self.skid, "node_id": NODE_ID,
-                   "request_id": str(uuid.uuid4())}
+                   "request_id": str(uuid.uuid4()), "server": SERVER}
         return {"id": fid, "headers": {"x-dbabrain-user": user}, "body": body, "pass": self.sign(payload), **extra}
+
+    def record(self) -> str:
+        payload = {"v": 1, "skid": self.skid, "server": SERVER, "node": fp.sha256_hex(TOKEN), "issued_at": 1797494400}
+        head = f"dbbu1.{_b64(json.dumps(payload).encode())}"
+        return f"{head}.{_b64(self.private.sign(head.encode()))}"
 
     def invitation(self, *, fid="inv-1", email=ALICE, digest=HASH, body=None) -> dict:
         text = body if body is not None else relay.invite_body(email, digest)
@@ -102,7 +108,8 @@ class _Socket:
 
 @pytest.fixture
 def worker() -> _Worker:
-    return _Worker()
+    LINKED["worker"] = _Worker()
+    return LINKED["worker"]
 
 
 @pytest.fixture
@@ -131,11 +138,18 @@ def local(monkeypatch):
     return seen
 
 
+#: The Worker of the test that runs now: the node it is linked to holds its server record.
+LINKED: dict[str, _Worker] = {}
+
+
 def _node(tmp_path, node_id=NODE_ID):
     from dbabrain.db.node_certificate import Held
 
+    record = LINKED["worker"].record() if LINKED.get("worker") else ""
+
     return type("N", (), {"secrets": lambda self: {}, "data_dir": Path(tmp_path), "node_id": node_id,
-                          "registration": lambda self: Held(node_id=node_id, account=OWNER)})()
+                          "registration": lambda self: Held(node_id=node_id, account=OWNER, node_token=TOKEN,
+                                                            server_record=record)})()
 
 
 #: Why the node's registration does not hold ('' while it does) - the test's word; the relay's own tests hold the check.
@@ -154,6 +168,8 @@ def _shared_node_id(monkeypatch):
     REGISTRATION["why"] = ""
     monkeypatch.setattr(relay, "node_id_of", node_id_of)
     monkeypatch.setattr(relay, "registration_why", lambda _node, **_k: REGISTRATION["why"])
+    monkeypatch.setattr(relay, "accepts", lambda _node, _account: True)
+    monkeypatch.setattr(relay, "frame_answered", lambda _node, _frame_id: False)
 
 
 #: What every relay is given (2.3: required) - a test states its own where it is about them.
@@ -321,6 +337,78 @@ def _redeemed(worker, tmp_path, frame, **kwargs) -> dict:
     _serve(worker, tmp_path, socket, **kwargs)
     [answer] = socket.of_type("invite-result")
     return answer
+
+
+class _RoutingSocket(_Socket):
+    """dbabrain.dev's end as it is: an email is routed only ``after`` that many statements since its invitation was
+    answered, and each statement is answered with the terms of those routed."""
+
+    def __init__(self, frames, *, routed, after: int = 1, **kwargs) -> None:
+        super().__init__(frames, **kwargs)
+        self.routed, self.after, self.taken = set(routed), after, None
+
+    async def __anext__(self):
+        if not self.frames:
+            deadline = time.monotonic() + self.last_wait
+            while not self.frames and time.monotonic() < deadline:
+                await asyncio.sleep(0.005)
+        if not self.frames:
+            raise StopAsyncIteration
+        return self.frames.pop(0)
+
+    async def send(self, text):
+        await super().send(text)
+        message = self.sent[-1]
+        if message.get("type") == "invite-result" and message["ok"]:
+            self.taken = 0
+        if message.get("type") == "accounts":
+            if self.taken is not None:
+                self.taken += 1
+                if self.taken >= self.after:
+                    self.routed.add(ALICE)
+            here = [entry["account"] for entry in message["accounts"] if entry["account"] in self.routed]
+            self.frames.append(json.dumps({
+                "type": "accounts-ok", "routed": here,
+                "accounts": [{"account": a, "tunnel_key_seconds": 1_209_600, "tunnel_key_seconds_stated": 1_209_600} for a in here],
+                "refused": [{"account": entry["account"], "why": "not routed to this node"} for entry in message["accounts"]
+                            if entry["account"] not in self.routed]}))
+
+
+@pytest.mark.parametrize("after", [1, 3])
+def test_whoever_takes_an_invitation_has_their_key_term_at_once(worker, local, tmp_path, capsys, after):
+    """2026-12-23: a user tied to the node before opened a new invitation. The node's list had not changed, so nothing
+    was stated, dbabrain.dev's term for the account never came, and each of the person's calls was refused."""
+    terms = []
+    socket = _RoutingSocket([json.dumps(worker.invitation())], routed=[OWNER], after=after, last_wait=0.5)
+
+    _serve(worker, tmp_path, socket, accounts_of=lambda: ACCOUNTS, state_every=0.02,
+           redeem_invite=lambda *_a: {"ok": True, "why": "", "user": "alice"},
+           accounts_answered=lambda said: terms.append([term["account"] for term in said]))
+
+    assert terms[0] == [OWNER] and terms[-1] == [OWNER, ALICE]
+    stated = len(socket.of_type("accounts"))
+    assert stated - (1 + after) in (0, 1), "stated until it is routed; one turn may pass before the answer is read"
+    assert capsys.readouterr().err.count("did not route alice@example.com") == 1, "said of the first connection alone"
+
+
+def test_an_invitation_dbabrain_dev_never_routes_is_said_and_given_up(monkeypatch, worker, local, tmp_path, capsys):
+    monkeypatch.setattr(relay, "ROUTE_AWAITED_SECONDS", 0.1)
+    socket = _RoutingSocket([json.dumps(worker.invitation())], routed=[OWNER], after=10_000, last_wait=0.5)
+
+    _serve(worker, tmp_path, socket, accounts_of=lambda: ACCOUNTS, state_every=0.02,
+           redeem_invite=lambda *_a: {"ok": True, "why": "", "user": "alice"})
+
+    assert 2 < len(socket.of_type("accounts")) < 12, "a few turns, not for ever"
+    assert "did not route alice@example.com within" in capsys.readouterr().err
+
+
+def test_a_refused_invitation_states_nothing_again(worker, local, tmp_path):
+    socket = _RoutingSocket([json.dumps(worker.invitation())], routed=[OWNER], last_wait=0.2)
+
+    _serve(worker, tmp_path, socket, accounts_of=lambda: ACCOUNTS, state_every=0.02,
+           redeem_invite=lambda *_a: {"ok": False, "why": "the invitation ended"})
+
+    assert len(socket.of_type("accounts")) == 1
 
 
 def test_an_invitation_the_node_takes_is_answered_ok_with_its_user(worker, local, tmp_path):

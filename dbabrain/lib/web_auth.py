@@ -225,4 +225,5 @@ def token_fingerprint(token: str) -> str:
 
 def tokens_match(candidate: str, expected: str) -> bool:
     """Constant-time comparison for CSRF tokens and other short-lived secrets."""
-    return hmac.compare_digest(str(candidate or ""), str(expected or ""))
+    # As bytes: two strings are compared only when both are ASCII, and what a form sent may be anything.
+    return hmac.compare_digest(str(candidate or "").encode("utf-8"), str(expected or "").encode("utf-8"))

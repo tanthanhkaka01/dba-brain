@@ -85,7 +85,7 @@ def test_a_restore_run_ends_on_the_clock_it_started_on(catalog, monkeypatch):
 
     catalog.set_restore_run(run_id, phase="done", end=True)
 
-    assert catalog.drill_runs(since="2026-01-01T00:00:00Z")[0]["ended_at"] == AFTER
+    assert catalog.drill_runs()[0]["ended_at"] == AFTER
 
 
 def test_an_offload_run_keeps_its_microseconds_and_ends_after_them(catalog, tmp_path):

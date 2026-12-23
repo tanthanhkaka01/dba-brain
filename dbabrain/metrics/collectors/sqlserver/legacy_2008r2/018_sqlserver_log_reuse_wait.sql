@@ -3,6 +3,11 @@ SELECT
     CAST(d.log_reuse_wait_desc COLLATE DATABASE_DEFAULT AS varchar(256)) AS metric_value,
     CAST('desc' AS varchar(32)) AS metric_unit,
     CASE
+        -- An AUTO_CLOSE database is shut after its last connection and recovered again at the next one, so a
+        -- collection that falls into that second reads RECOVERING (2.7.0.74: one test database, 37 CRITICAL readings
+        -- in six days, each gone at the next). Every other state, and RECOVERING without AUTO_CLOSE, is as below.
+        WHEN d.state_desc = 'RECOVERING' AND d.is_auto_close_on = 1 THEN 'LOGGING'
+
         WHEN d.state_desc <> 'ONLINE' THEN 'CRITICAL'
 
         WHEN d.log_reuse_wait_desc IN (
@@ -33,6 +38,9 @@ SELECT
         + ', state=' + d.state_desc COLLATE DATABASE_DEFAULT
         + ', recovery_model=' + d.recovery_model_desc COLLATE DATABASE_DEFAULT
         + ', log_reuse_wait=' + d.log_reuse_wait_desc COLLATE DATABASE_DEFAULT
+        + ', auto_close=' + CAST(d.is_auto_close_on AS varchar(1))
+        + CASE WHEN d.state_desc = 'RECOVERING' AND d.is_auto_close_on = 1
+               THEN ', note=AUTO_CLOSE is on: read while the database opens for its next connection' ELSE '' END
         AS varchar(4000)
     ) AS message
 FROM sys.databases d

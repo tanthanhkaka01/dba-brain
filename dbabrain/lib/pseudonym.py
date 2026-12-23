@@ -294,7 +294,7 @@ class Mapping:
 
         ``loose`` is for a term the **operator named by hand**, where that reasoning does not
         apply - they are naming it precisely because it is buried somewhere the shapes do not
-        reach. Measured 2026-09-12: `tanthanh_dba` inside `sqlserver_113.155_MSSQLSERVER_tanthanh_
+        reach. Measured 2026-09-12: `jane_dba` inside `sqlserver_2.10_MSSQLSERVER_jane_
         dba`, and the organisation label `ORG1` inside every `ORG1-…-MSSQLAG-1533` the page built
         for itself. Both survived a clean certification, because `_` is a word character.
         """

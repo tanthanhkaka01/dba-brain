@@ -35,6 +35,7 @@ Import direction is a separate rule with its own file — see ``tests/tree/test_
 from __future__ import annotations
 
 import ast
+import functools
 from pathlib import Path
 
 import pytest
@@ -132,6 +133,8 @@ def _lib_file(dotted: str) -> Path | None:
     return None
 
 
+# Kept once read: a module is reached by every path that imports it, and `models.py` alone was parsed 1,700 times.
+@functools.lru_cache(maxsize=None)
 def _lib_imports(path: Path) -> set[str]:
     names: set[str] = set()
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):

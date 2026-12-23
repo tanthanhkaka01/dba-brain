@@ -97,6 +97,8 @@ from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from dbabrain.lib import errors
+
 #: The columns, in the order a receipt's ``chain=`` field lists them.
 COLUMNS = ("chain_first", "chain_last", "chain_checkpoint", "chain_base", "chain_diff_base", "chain_timeline",
            "chain_sequence_first", "chain_sequence_last")
@@ -329,7 +331,11 @@ NONE = Coordinates()
 
 
 def of(row: dict[str, Any]) -> Coordinates:
-    """A catalog row's coordinates."""
+    """A catalog row's coordinates. A row read without the columns is refused: read as empty ones, a query that forgot
+    them said *has no LSN in the catalog* of a file whose LSNs the catalog holds (2026-12-22)."""
+    if not any(column in row for column in COLUMNS):
+        raise errors.OperationFailed(f"backup file {row.get('file_name') or row.get('file_id') or '?'} was read without "
+                                     f"its chain columns ({', '.join(COLUMNS)}): its place in the log is not known here.")
     return _of_values(*(row.get(column) for column in COLUMNS))
 
 
@@ -784,12 +790,15 @@ def restore_set(engine: str, full: tuple[Any, Coordinates], diffs: list[tuple[An
                           reached=True, still=tuple(at_end), unplaced=unplaced, threads=ends)
     end = None
     on_line = [(item, log_c) for item, log_c, _valid in logs if log_c.is_log and same_line(tip_c, log_c)]
+    # Two logs beginning at the same number: the first of them as ``logs`` lists them (2.7.0.40). The tie was broken
+    # by the row's address in memory, so two builds of the same catalog named different files after the same gap.
     if why == "none":
         if not any(log_c.last > point for _item, log_c in on_line):
             why = ""      # every log the catalog holds ends before the point: none is needed yet
         else:
             end = point
-            beyond = sorted((log_c.first, id(item), item) for item, log_c in on_line if log_c.first > point)
+            beyond = sorted((log_c.first, index, item) for index, (item, log_c) in enumerate(on_line)
+                            if log_c.first > point)
             stopped = beyond[0][2] if beyond else None
     elif why == "gap":
         by_item = {id(item): log_c for item, log_c, _valid in logs}
@@ -797,11 +806,12 @@ def restore_set(engine: str, full: tuple[Any, Coordinates], diffs: list[tuple[An
         if str(engine or "").lower() == "oracle":
             # The log beyond a gap is the thread's next sequence there is (2.6.0.4), not the next SCN.
             tip_log = by_item[id(walked[-1])]
-            beyond = sorted((log_c.seq_first, id(item), item) for item, log_c in on_line
+            beyond = sorted((log_c.seq_first, index, item) for index, (item, log_c) in enumerate(on_line)
                             if log_c.has_sequence and thread_of(engine, log_c) == thread_of(engine, tip_log)
                             and log_c.seq_first > tip_log.seq_last)
         else:
-            beyond = sorted((log_c.first, id(item), item) for item, log_c in on_line if log_c.first > end)
+            beyond = sorted((log_c.first, index, item) for index, (item, log_c) in enumerate(on_line)
+                            if log_c.first > end)
         stopped = beyond[0][2] if beyond else None
     if blank_logs and why in ("", "gap", "none"):
         # A log with no range may be the one that continues the chain: where the numbers stop, the chain stops, and

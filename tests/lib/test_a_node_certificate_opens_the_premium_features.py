@@ -97,6 +97,14 @@ class CertSigner:
         head = f"{prefix}.{_b64(json.dumps(payload).encode())}"
         return f"{head}.{_b64(self.private.sign(head.encode()))}"
 
+    def record(self, *, token: str = TOKEN, server: str = "https://relay.example", **override) -> str:
+        """The server record a link answers with (``dbbu1``): the address, for this token - what binds the node to
+        this signer and to that address (2.7.0.62, ORD 577)."""
+        payload = {"v": 1, "skid": self.skid, "server": server, "node": sha256_hex(token), "issued_at": 1797494400,
+                   **override}
+        head = f"{nr.SERVER_PREFIX}.{_b64(json.dumps(payload).encode())}"
+        return f"{head}.{_b64(self.private.sign(head.encode()))}"
+
 
 ACTIVE_ADMIN = {"user_id": "owner", "account": ADMIN, "active": True, "level": ADMIN_LEVEL}
 
@@ -116,7 +124,7 @@ def registered_node(data, monkeypatch, *, passphrase: str, **certificate) -> Cer
     # its clock past the certificate's N keeps a newer one: keep_status).
     status = signer.status(cert_id=certificate.get("cert_id", "cert-1"), checked=certificate.get("issued", NOW))
     signer.held = {"node_token": TOKEN, "account": ADMIN, "certificate": signer.certificate(**certificate),
-                   "status": status}
+                   "status": status, "server_record": signer.record()}
     monkeypatch.setattr(node_certificate, "store_facts", lambda *_a, **_k: {
         "held": node_certificate.Held(node_id=NODE_ID, **signer.held), "users": [ACTIVE_ADMIN],
         "admin_level": ADMIN_LEVEL, "data_key_ids": DATA_KEY_IDS})

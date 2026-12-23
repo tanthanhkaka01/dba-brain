@@ -13,6 +13,11 @@ The two directions are deliberately not symmetrical, and these tests pin both:
   caller's bug and must not be delivered with a character silently swapped;
 * **back** — the answer is decoded with ``errors="replace"``, because the child's stdout is not only
   the JSON: whatever it shells out to writes there too, in whatever code page the machine has.
+
+Since 2.7.0.34 the transport starts its process with ``subprocess.Popen`` and hands it the request
+with ``communicate`` - the two steps ``subprocess.run`` took for it - because the same start also
+serves a process that stays (``transport.standing``). What is pinned here did not move: bytes both
+ways, and nothing left to the machine's code page.
 """
 
 from __future__ import annotations
@@ -35,16 +40,39 @@ def _child_that_prints(prelude: bytes, answer: dict) -> str:
     )
 
 
+class _Child:
+    """Stands in for a started process: what it prints, how it exits, and what it was handed."""
+
+    def __init__(self, returncode: int, stdout: bytes, stderr: bytes, seen: dict | None = None) -> None:
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+        self.seen = {} if seen is None else seen
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return None
+
+    def communicate(self, input=None, timeout=None):
+        self.seen["input"] = input
+        return self.stdout, self.stderr
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self):  # pragma: no cover - nothing here runs past a deadline
+        pass
+
+
 def test_a_cp1252_byte_on_stdout_no_longer_costs_the_answer(monkeypatch):
     """0x97 is an em dash in cp1252 and not valid UTF-8. It is noise; the JSON beside it is not."""
     answer = {"success": True, "data": {"authorized": True}, "error": ""}
-    real_run = subprocess.run  # bound before the patch: the stand-in runs a real child
+    real_popen = subprocess.Popen  # bound before the patch: the stand-in starts a real child
 
-    def fake_run(args, **kwargs):
-        return real_run([sys.executable, "-c", _child_that_prints(b"\x97 done\n", answer)],
-                        capture_output=True)
+    def fake_popen(args, **kwargs):
+        return real_popen([sys.executable, "-c", _child_that_prints(b"\x97 done\n", answer)], **kwargs)
 
-    monkeypatch.setattr(transport_process.subprocess, "run", fake_run)
+    monkeypatch.setattr(transport_process.subprocess, "Popen", fake_popen)
 
     completed, error = common_cli.spawn("authorize", {"run_key": "k"})
 
@@ -58,16 +86,16 @@ def test_the_request_is_written_as_bytes_and_encoded_strictly(monkeypatch):
     """Strict on the way out: a substituted character in a request is a wrong request, silently."""
     seen = {}
 
-    def fake_run(args, **kwargs):
+    def fake_popen(args, **kwargs):
         seen.update(kwargs)
-        return subprocess.CompletedProcess(args, 0, b'{"success": true}', b"")
+        return _Child(0, b'{"success": true}', b"", seen)
 
-    monkeypatch.setattr(transport_process.subprocess, "run", fake_run)
+    monkeypatch.setattr(transport_process.subprocess, "Popen", fake_popen)
 
     common_cli.spawn("secret-check", {"note": "an em dash — here"})
 
     assert isinstance(seen["input"], bytes)
-    assert "encoding" not in seen and "errors" not in seen, (
+    assert not {"encoding", "errors", "text", "universal_newlines"} & set(seen), (
         "the streams carry bytes so each direction can state its own handling")
     assert "—".encode("utf-8") in seen["input"]
 
@@ -75,10 +103,10 @@ def test_the_request_is_written_as_bytes_and_encoded_strictly(monkeypatch):
 def test_stderr_is_decoded_the_same_way(monkeypatch):
     """The error path reads stderr, and a failing native tool is exactly where odd bytes appear."""
 
-    def fake_run(args, **kwargs):
-        return subprocess.CompletedProcess(args, 1, b"", b"\x97 could not connect")
+    def fake_popen(args, **kwargs):
+        return _Child(1, b"", b"\x97 could not connect")
 
-    monkeypatch.setattr(transport_process.subprocess, "run", fake_run)
+    monkeypatch.setattr(transport_process.subprocess, "Popen", fake_popen)
 
     completed, error = common_cli.spawn("db-status", {})
 
@@ -90,10 +118,10 @@ def test_the_caller_is_told_what_happened_when_the_answer_really_is_missing(monk
     """Nothing here should hide a child that printed no JSON at all — that message is correct and
     stays. What changed is that a decodable-byte failure no longer produces it falsely."""
 
-    def fake_run(args, **kwargs):
-        return subprocess.CompletedProcess(args, 0, b"nothing to say\n", b"")
+    def fake_popen(args, **kwargs):
+        return _Child(0, b"nothing to say\n", b"")
 
-    monkeypatch.setattr(transport_process.subprocess, "run", fake_run)
+    monkeypatch.setattr(transport_process.subprocess, "Popen", fake_popen)
 
     try:
         common_cli.run("authorize", {})

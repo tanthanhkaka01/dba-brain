@@ -74,10 +74,14 @@ def test_the_plan_refuses_a_hole_before_any_step(monkeypatch):
 
     monkeypatch.setattr(restore_by_id, "_list_backup_files", listed)
     monkeypatch.setattr(restore_by_id, "_visible_dir", lambda job: "/b")
-    # The chain the copy read by position (2.2.0, 1.592).
-    monkeypatch.setattr(restore_by_id, "_position_members",
-                        lambda job, **kw: ["20261020T010000Z_FULL", "20261021T010000Z_INCR"])
+    # The line the one choice read by position (2.2.0, 1.592; 2.7.0.11): the bases, then the WAL from the last start.
+    from conftest import chain_read_by_position
+
+    chain_read_by_position(monkeypatch, ["base/20261020T010000Z_FULL", "base/20261021T010000Z_INCR"]
+                           + [f"wal/{seg(0, n)}" for n in (5, 6, 7, 8)], engine="postgresql")
     job = SimpleNamespace(restore_id="PG_DRILL", env={}, env_secrets={}, listing_timeout_seconds=300)
+    # Every segment of the line is staged or the restore is refused (a segment's name is its position).
     with pytest.raises(restore_by_id.RestoreByIdError,
-                       match="the WAL chain is broken - WAL segment 000000010000000000000007 is missing"):
+                       match="the WAL chain is broken - 1 segment\\(s\\) of the chain read by LSN are not staged "
+                             "under /b/wal \\(000000010000000000000007\\)"):
         restore_by_id._plan_postgresql(job, {}, point_in_time="", host={"host": "192.0.2.40"}, data_dir=None)

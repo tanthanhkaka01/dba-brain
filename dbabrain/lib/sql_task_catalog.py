@@ -21,8 +21,10 @@ from typing import Any, Callable
 from dbabrain.lib import data_sources, field_names, sql_access, task_input
 from dbabrain.lib.data_sources import _server_id_from_instance
 from dbabrain.lib.json_io import load_json_file
-from dbabrain.lib.notify import NotifyConfig, NotifyRule, parse_notify_config
+from dbabrain.lib.notify import NotifyConfig, NotifyRule, levels_read_once, parse_notify_config
 from dbabrain.lib.paths import TOOL_ROOT, asset_candidates
+from dbabrain.lib.sql_target_logins import (  # noqa: F401 - one definition
+    _AMBIGUOUS_CREDENTIAL, _opt_str, _target_default_key, load_default_credential_names)
 from dbabrain.lib.sql_text import DEFAULT_MAX_ROWS as SQL_RUN_MAX_ROWS
 from dbabrain.lib.task_input import PythonSource
 from dbabrain.lib.task_output import (FILE_OUTPUT_FORMATS, MAX_INLINE_MAX_ROWS, OUTPUT_FORMATS,
@@ -207,28 +209,6 @@ class SqlTarget:
             self.credential_name,
         ]
         return "|".join(parts)
-
-
-# Marks "this server_id alone does not identify one instance". Stored in the loose credential
-# index instead of a name, so the failure is reported as the ambiguity it is rather than as a
-# missing credential the operator would go looking for.
-_AMBIGUOUS_CREDENTIAL = "\x00ambiguous"
-
-
-def _opt_str(value: Any) -> str:
-    """JSON ``null`` -> ``""``, not the literal ``"None"``.
-
-    ``str(item.get(key, ""))`` returns ``"None"`` when the key is present and null, which is
-    what a bot-created target has for the fields the operator skipped. A target then carried
-    ``instance_name == "None"``, and because that string is truthy,
-    :func:`find_database_inventory` compared it against every real instance and matched none —
-    the task failed at run time with "Target database not found ... /None" while its config
-    looked fine. An absent value must stay absent.
-    """
-    if value is None:
-        return ""
-    text = str(value).strip()
-    return "" if text.lower() in {"none", "null"} else text
 
 
 def collect_sql_tasks(
@@ -457,11 +437,11 @@ def load_input_definition(item: dict[str, Any], *, command_name: str) -> dict[st
     return {"input_type": input_type, "python_source": source}
 
 
+@levels_read_once()
 def load_sql_targets(path: Path, *, on_warning: Callable[[str], None] | None = None) -> list[SqlTarget]:
     data = load_json_file(path)
     # Read once, through the one reader that owns db_instances.json (common.data_sources).
     instances = data_sources.load_db_instances(path.parent)
-    default_credentials = load_default_credential_names(instances)
     sql_access_by_server = load_sql_access_by_server(instances)
     targets: list[SqlTarget] = []
     for item in data.get("sql_targets", []):
@@ -486,18 +466,11 @@ def load_sql_targets(path: Path, *, on_warning: Callable[[str], None] | None = N
                 db_type=_opt_str(item.get("db_type")),
                 service_name=_opt_str(item.get("service_name")),
                 instance_name=_opt_str(item.get("instance_name")),
-                credential_name=_opt_str(
-                    item.get("credential_name")
-                    or default_credentials.get(
-                        _target_default_key(
-                            server_id=_opt_str(item.get("server_id")),
-                            db_type=_opt_str(item.get("db_type")),
-                            service_name=_opt_str(item.get("service_name")),
-                            instance_name=_opt_str(item.get("instance_name")),
-                        ),
-                        "",
-                    )
-                ),
+                # The target's own login, and only it (2.7.0.28, the operator 2026-12-21: *no fallback in
+                # dbabrain*): until then a target that named none ran with its instance's
+                # default_credential_name, a login nobody had chosen for the task. upgrade-config
+                # (stated-sql-target-login) writes it on each target once, where it can be read.
+                credential_name=_opt_str(item.get("credential_name")),
                 time_window=parsed_time_window.time_window,
                 active=bool(item.get("active", True)),
                 # One read of the shared notify object (dbabrain.lib.notify): it takes the
@@ -575,44 +548,6 @@ def _target_output(item: dict[str, Any]) -> dict[str, str]:
         "output_chat_id": parsed["chat_id"],
         "output_max_rows": parsed["max_rows"],
     }
-
-
-def load_default_credential_names(instances: list[dict[str, Any]]) -> dict[tuple[str, str, str, str], str]:
-    """Takes the already-read records: reading db_instances.json is common.data_sources' job."""
-    defaults: dict[tuple[str, str, str, str], str] = {}
-    for item in instances or []:
-        default_credential_name = str(item.get("default_credential_name") or "").strip()
-        if not default_credential_name:
-            continue
-        key = _target_default_key(
-            server_id=str(item.get("server_id") or _server_id_from_instance(item)),
-            db_type=str(item.get("db_type", "")),
-            service_name=str(item.get("service_name") or ""),
-            instance_name=str(item.get("instance_name", "")),
-        )
-        defaults[key] = default_credential_name
-        # A target that names only its server_id (everything /spbot_add_sql no longer asks for)
-        # still has to find its credential. Index it a second time under an empty
-        # service/instance, but only while that stays unambiguous: on a server running two
-        # instances the operator has to say which one, and a guess would silently run the SQL
-        # against the wrong database.
-        loose = _target_default_key(
-            server_id=key[0], db_type=key[1], service_name="", instance_name="",
-        )
-        if loose in defaults and defaults[loose] != default_credential_name:
-            defaults[loose] = _AMBIGUOUS_CREDENTIAL
-        else:
-            defaults.setdefault(loose, default_credential_name)
-    return defaults
-
-
-def _target_default_key(*, server_id: str, db_type: str, service_name: str, instance_name: str) -> tuple[str, str, str, str]:
-    return (
-        server_id.strip(),
-        db_type.strip().lower(),
-        service_name.strip().lower(),
-        instance_name.strip().lower(),
-    )
 
 
 def resolve_sql_folder(folder_name: str, *, data_dir: Path) -> Path:

@@ -11,7 +11,9 @@ import sqlite3
 import socket
 
 from dbabrain.lib import node_identity, run_claim
+from dbabrain.lib import scheduler_lease as scheduler_lease_rule
 from dbabrain.db import backend as backend_mod
+from dbabrain.db import scheduler_lease as scheduler_lease_store
 from dbabrain.db.store_base import RunAlreadyClaimed, _claim_pid, _claim_started, latest_row_per_key_sql
 
 
@@ -53,57 +55,60 @@ class SqlRunsMixin:
             metadata.update(run_claim.claim_fields(pid=_claim_pid(metadata), host=host_name,
                                                    node=node_identity.current(),
                                                    started=_claim_started(metadata)))
+        # A scan its daemon started under the scheduler lease claims a target only while the lease still
+        # names that node and number (2.7.0.20): read in the row's transaction, and read again after the
+        # commit - `store_job_runs.insert_job_run` says why. A scan a person started is handed no lease.
+        token = scheduler_lease_rule.token_from_env() if running else None
+        if token is not None:
+            metadata = scheduler_lease_store.metadata_with_lease(metadata, token)
         metadata_json = json.dumps(metadata, ensure_ascii=False, sort_keys=True)
+        values = (
+            run_key,
+            sql_id,
+            sql_code,
+            target_no,
+            server_id,
+            db_type,
+            service_name,
+            instance_name,
+            database_name,
+            credential_name,
+            status,
+            level,
+            message,
+            started_at,
+            host_name,
+            metadata_json,
+        )
+        columns = ("run_key, sql_id, sql_code, target_no, server_id, db_type, service_name, instance_name, "
+                   "database_name, credential_name, status, level, message, started_at, host_name, metadata_json")
+        still_named = True
         try:
             with self.connect() as conn:
+                if token is not None and not scheduler_lease_store.lease_names(
+                        conn, token, live=False, now_sql=self.scheduler_now_sql):
+                    raise scheduler_lease_store.LeaseNotHeld(
+                        f"{run_key} was not started: the scheduler lease does not name node {token.node} "
+                        f"under number {token.number} any more.")
                 cursor = conn.execute(
-                    """
-                    INSERT INTO sql_runs
-                    (
-                        run_key,
-                        sql_id,
-                        sql_code,
-                        target_no,
-                        server_id,
-                        db_type,
-                        service_name,
-                        instance_name,
-                        database_name,
-                        credential_name,
-                        status,
-                        level,
-                        message,
-                        started_at,
-                        host_name,
-                        metadata_json
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                    """,
-                    (
-                        run_key,
-                        sql_id,
-                        sql_code,
-                        target_no,
-                        server_id,
-                        db_type,
-                        service_name,
-                        instance_name,
-                        database_name,
-                        credential_name,
-                        status,
-                        level,
-                        message,
-                        started_at,
-                        host_name,
-                        metadata_json,
-                    ),
-                )
-                return int(cursor.lastrowid)
+                    f"INSERT INTO sql_runs ({columns}) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);", values)
+                sql_run_id = int(cursor.lastrowid)
+                if token is not None:
+                    conn.commit()
+                    still_named = scheduler_lease_store.lease_names(
+                        conn, token, live=False, now_sql=self.scheduler_now_sql)
         except Exception as exc:  # noqa: BLE001 - re-raised unless the claim index refused it.
             if running and backend_mod.is_unique_violation(exc):
                 raise RunAlreadyClaimed(
                     f"{run_key} is already running on {host_name}") from None
             raise
+        if not still_named:
+            self.scheduler_run_not_started(table="sql_runs", run_id=sql_run_id, token=token)
+            raise scheduler_lease_store.LeaseNotHeld(
+                f"{run_key} was not started: the scheduler lease moved from node {token.node} "
+                f"(number {token.number}) while its row was being written.")
+        return sql_run_id
 
 
     def update_sql_run(

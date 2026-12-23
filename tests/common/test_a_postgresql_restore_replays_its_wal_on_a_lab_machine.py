@@ -129,11 +129,58 @@ def test_the_target_is_started_again_when_the_rebuild_fails(container_run):
 def test_the_step_waits_until_recovery_has_ended(container_run):
     _, calls = container_run(wal_dir="/in/wal")
 
-    assert "pg_is_in_recovery" in calls[-1]
+    assert "pg_is_in_recovery" in calls[-2] and calls[-1].endswith("'rm -rf /var/lib/postgresql/dbabrain_wal'")
+
+
+def test_the_plain_copy_of_the_wal_is_removed_once_recovery_has_ended(container_run):
+    """6.9 GB of WAL in the clear stayed in the target's volume under a run that ended *plain files cleared*
+    (2026-12-23, run 26414, ORD 531). Removed by the helper, as the database user - never by `docker exec`."""
+    _, calls = container_run(wal_dir="/in/wal")
+
+    removed = calls[-1]
+    assert "run --rm -u postgres --volumes-from c" in removed
+    assert "dbabrain_staging" not in removed and "18/docker" not in removed
+
+
+def test_a_wal_copy_that_could_not_be_removed_is_said_with_the_database_open(container_run, monkeypatch):
+    from dbabrain.common.restorestep import RestoreStepError, postgresql
+
+    answered = postgresql.run
+
+    def refuse(host, command, **kwargs):
+        result = answered(host, command, **kwargs)
+        if command.endswith("'rm -rf /var/lib/postgresql/dbabrain_wal'"):
+            return {"exit_code": 1, "stdout": "", "stderr": "rm: Read-only file system"}
+        return result
+
+    monkeypatch.setattr(postgresql, "run", refuse)
+    with pytest.raises(RestoreStepError, match="restored and open, but the plain copy of its WAL.*Read-only"):
+        container_run(wal_dir="/in/wal")
+
+
+def test_a_recovery_that_did_not_end_keeps_the_wal_it_reads(container_run, monkeypatch):
+    from dbabrain.common.restorestep import RestoreStepError, postgresql
+
+    def never(*_args, **_kwargs):
+        raise RestoreStepError("c did not finish recovery within 1800 s")
+
+    monkeypatch.setattr(postgresql, "_wait_for_recovery", never)
+    with pytest.raises(RestoreStepError, match="did not finish recovery"):
+        container_run(wal_dir="/in/wal")
+
+    assert not [c for c in container_run.calls if c.endswith("'rm -rf /var/lib/postgresql/dbabrain_wal'")]
+
+
+def test_a_restore_with_no_wal_removes_nothing(container_run):
+    _, calls = container_run()
+
+    assert not [c for c in calls if c.endswith("'rm -rf /var/lib/postgresql/dbabrain_wal'")]
 
 
 def test_a_planned_restore_into_a_container_has_no_separate_log_step(monkeypatch):
-    monkeypatch.setattr(restore_by_id, "_position_members", lambda job, **kw: ["a_FULL"])
+    from conftest import chain_read_by_position
+
+    chain_read_by_position(monkeypatch, ["base/a_FULL"], engine="postgresql")
     monkeypatch.setattr(restore_by_id, "_list_backup_files", lambda request: {
         "files": [{"path": "/in/base/a_FULL"}] if "full" in request["kinds"] else [],
         "newest_finished_at": "2026-09-24T10:00:00Z"})
@@ -144,7 +191,7 @@ def test_a_planned_restore_into_a_container_has_no_separate_log_step(monkeypatch
     steps = restore_by_id._plan_postgresql(job, {}, point_in_time="", data_dir=None,
                                            host={"runtime": "docker", "host": "h", "container": "c"})
 
-    assert [s["op"] for s in steps] == ["restore-full", "verify-restore"]
+    assert [s["op"] for s in steps] == ["restore-full", "expect", "verify-restore"]
     assert steps[0]["request"]["wal_dir"] == "/in/wal"
 
 

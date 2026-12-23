@@ -27,6 +27,7 @@ USAGE = (
     "Fields:\n"
     "  data_dir   folder holding db_instances.json / users.json / sql_targets.json\n"
     "             (default: the folder data_sources resolves)\n"
+    "  server_ids only the targets on these servers; no Telegram command is read then\n"
     "\n"
     "The bare folder the root command took until 0.24.0 is refused with the JSON it became.\n"
 )
@@ -73,7 +74,7 @@ def run(argv: list[str], *, read_request: Any = None) -> int:
     from dbabrain.lib import response
 
     try:
-        audit = secret_check.check_credentials(requested_dir)
+        audit = secret_check.check_credentials(requested_dir, server_ids=request.get("server_ids"))
     except FileNotFoundError as exc:
         print(f"check-credentials: {exc}", file=sys.stderr)
         return 2

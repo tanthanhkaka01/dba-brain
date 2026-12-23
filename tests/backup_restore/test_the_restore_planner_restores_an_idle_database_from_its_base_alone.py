@@ -10,9 +10,9 @@ WITH RECOVERY, no log applied and no STOPAT, the plan line saying why no log is 
 log holding the point goes on as before (that log, with STOPAT); a log going past the point while none holds it still
 refuses the restore.
 
-The warning that a moment lies past the newest log - *what came after it is in no backup yet* - reads the still logs
-too: up to the newest of them nothing was written, so a moment there is in a backup though it is after the last log
-applied; only a moment past the newest still log is warned of.
+A moment after the last log applied but up to the newest still log is in a backup: nothing was written in between,
+so no STOPAT and no warning. Since 2.7.0.11 the chain is the one choice's (``position_chain``), the planner applies
+it: a moment past the newest still log is outside what the backups restore to and is refused, saying the range.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import landing_of
+from conftest import landing_of, listing_of
 from dbabrain.backup_restore import restore_by_id
 
 POINT = 76000000527000001
@@ -44,18 +44,8 @@ HOLDER = _log("2026-12-18 00:02:00", POINT, POINT + 500000)
 def _plan(monkeypatch, files: list[dict], *, point_in_time: str = "") -> list[dict]:
     kinds = {"FULL": "full", "DIFF": "diff", "LOG": "log"}
 
-    def listed(request):
-        found = [f for f in files if kinds[f["path"].split("/")[3]] == request["kinds"][0]]
-        if request.get("after"):
-            found = [f for f in found if f["finished_at"] > request["after"]]
-        if request.get("before"):
-            found = [f for f in found if f["finished_at"] <= request["before"]]
-        found.sort(key=lambda f: f["finished_at"])
-        if request.get("latest"):
-            found = found[-1:]
-        return {"files": found, "newest_finished_at": found[-1]["finished_at"] if found else None}
-
-    monkeypatch.setattr(restore_by_id, "_list_backup_files", listed)
+    by_kind = {kind: [f for f in files if kinds[f["path"].split("/")[3]] == kind] for kind in kinds.values()}
+    monkeypatch.setattr(restore_by_id, "_list_backup_files", listing_of(by_kind, database="RPA"))
     monkeypatch.setattr(restore_by_id, "_visible_dir", lambda job: "/b")
     monkeypatch.setattr(restore_by_id, "_sqlserver_port", lambda job, data_dir=None: 1433)
     job = SimpleNamespace(restore_id="RPA_DRILL", env={"MSSQL_USER": "dba"}, landing=landing_of("RPA"),
@@ -118,25 +108,31 @@ def test_a_moment_after_the_last_log_applied_but_inside_the_still_span_still_has
     assert _restores(steps)[-1] == ("RPA_LOG_000200.trn", True, ""), "a STOPAT past the last log applied (Msg 4326)"
 
 
-def test_a_moment_past_the_newest_still_log_is_warned_of_at_that_log(monkeypatch):
-    steps = _plan(monkeypatch, [FULL, DIFF, *STILL, HOLDER, *AFTER], point_in_time="2026-12-18 00:40:00")
+def test_a_moment_past_the_newest_still_log_is_refused_saying_the_range(monkeypatch):
+    """Until 2.7.0.11 the planner restored such a moment to the newest log's end and warned *what came after it is in
+    no backup yet*; the copy refused it, saying the range. The planner now applies the one choice, so the copy's
+    answer holds for both - which of the two is right is the operator's open question of 2.7.0.11."""
+    with pytest.raises(restore_by_id.RestoreByIdError,
+                       match="RPA: 2026-12-18 00:40:00 UTC is outside what the valid backups restore to - from "
+                             "2026-12-17 20:28:54 to 2026-12-18 00:32:00 UTC"):
+        _plan(monkeypatch, [FULL, DIFF, *STILL, HOLDER, *AFTER], point_in_time="2026-12-18 00:40:00")
 
-    assert _warnings(steps) == [
-        "RPA: the moment 2026-12-18 00:40:00 is at or after its newest log backup (finished 2026-12-18 00:32:00) - "
-        "restored to that log's end; what came after it is in no backup yet"]
 
-
-def test_a_moment_past_the_newest_still_log_with_no_log_applied_is_warned_of_at_that_log(monkeypatch):
-    steps = _plan(monkeypatch, [FULL, DIFF, *STILL], point_in_time="2026-12-18 01:00:00")
-
-    assert _warnings(steps) == [
-        "RPA: the moment 2026-12-18 01:00:00 is at or after its newest log backup (finished 2026-12-17 23:58:00) - "
-        "restored to that log's end; what came after it is in no backup yet"]
+def test_a_moment_past_the_newest_still_log_with_no_log_applied_is_refused_saying_the_range(monkeypatch):
+    with pytest.raises(restore_by_id.RestoreByIdError,
+                       match="RPA: 2026-12-18 01:00:00 UTC is outside what the valid backups restore to - from "
+                             "2026-12-17 20:28:54 to 2026-12-17 23:58:00 UTC"):
+        _plan(monkeypatch, [FULL, DIFF, *STILL], point_in_time="2026-12-18 01:00:00")
 
 
 def test_a_log_past_the_point_while_none_holds_it_still_refuses_the_restore(monkeypatch):
     beyond = _log("2026-12-18 00:02:00", POINT + 100000, POINT + 500000)
 
-    with pytest.raises(restore_by_id.RestoreByIdError, match="RPA: the backup chain is broken - a log backup is "
-                                                             "missing before RPA_LOG_000200.trn"):
+    # Refused by the one choice (2.7.0.11): to a moment past the still span it is outside what the backups restore to;
+    # to the newest, no log holds the point the chain rolls forward from.
+    with pytest.raises(restore_by_id.RestoreByIdError, match="RPA: 2026-12-18 00:05:00 UTC is outside what the "
+                                                             "valid backups restore to"):
         _plan(monkeypatch, [FULL, DIFF, *STILL, beyond], point_in_time="2026-12-18 00:05:00")
+    with pytest.raises(restore_by_id.RestoreByIdError, match=f"RPA: no log holds LSN {POINT}, where the chain's last "
+                                                             "base rolls forward from"):
+        _plan(monkeypatch, [FULL, DIFF, *STILL, beyond])

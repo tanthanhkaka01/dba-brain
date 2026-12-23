@@ -121,6 +121,16 @@ def emit(result: dict[str, Any]) -> int:
     return exit_code(result)
 
 
+def one_line(result: dict[str, Any]) -> str:
+    """The response :func:`emit` prints, as one line - for a command's standing form (2.7.0.34).
+
+    A process that stays answers many requests on one pipe, and the line is what tells one answer
+    from the next. The same response, held to the same answer model: only the whitespace differs,
+    and no reader of an envelope reads whitespace.
+    """
+    return json.dumps(held_to_its_answer(result), ensure_ascii=False, default=str)
+
+
 def held_to_its_answer(result: dict[str, Any]) -> dict[str, Any]:
     """``result``, or - when its ``data`` breaks the answer object its command declares - the failure of that command.
 

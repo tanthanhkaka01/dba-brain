@@ -151,6 +151,8 @@ def test_each_stated_env_number_is_the_scripts_own_fallback(metric):
         readers = {file: _script_fallbacks(text, name) for file, text in texts.items() if name in text}
         assert readers, f"{metric['metric_code']}.collector_env.{name}: no variant reads it"
         for file, fallbacks in readers.items():
+            if not fallbacks and "is not stated in the metric's collector_env" in texts[file]:
+                continue        # No number of its own at all: absent, it is refused by name (2.7.0.39).
             assert fallbacks == {str(value)}, f"{file}: {name} falls back to {fallbacks}, the JSON says {value}"
 
 

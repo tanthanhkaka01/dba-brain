@@ -46,7 +46,7 @@ import time
 from pathlib import PurePosixPath
 from typing import Any
 
-from dbabrain.common.hostcmd import DOCKER, Host, parse_host, run
+from dbabrain.common.hostcmd import DOCKER, Host, HostCommandError, parse_host, run
 from dbabrain.lib import container_state, pg_recovery
 from dbabrain.lib.shell import docker_cli
 from dbabrain.common.restorestep import DIFF, FULL, LOG, RestoreStepError, stated_seconds
@@ -209,12 +209,32 @@ def native_commands(data_dir: str, staging: str, build: str, *, wal_dir: str, ta
         # Stopped only when it runs: a target that was never started, or crashed, has nothing to stop.
         "stop": f"{ctl}; if \"$PGCTL\" -D {data_q} status >/dev/null 2>&1; then \"$PGCTL\" -D {data_q} -m fast -w "
                 "-t 300 stop; fi",
-        "build": build + (" && " + " && ".join(configure) if configure else ""),
+        # The data directory is made before the build, not found missing after it: a target that holds none yet is
+        # an empty target (``target_holds``: absent), and the swap's ``mv`` into a directory that is not there failed
+        # once the whole chain had been copied and combined (ORD 531: the lab's was removed after a drill).
+        "build": f"mkdir -p -m 700 {data_q} && {{ {build}; }}" + (" && " + " && ".join(configure) if configure else ""),
         "swap": (f"shopt -s dotglob nullglob 2>/dev/null; rm -rf {data_q}/* && mv {staging_q}/* {data_q}/ && "
                  f"rmdir {staging_q} && chmod 700 {data_q}"),
         # The log beside the data directory, not in it: a start that fails is read from it.
         "start": f"{ctl}; \"$PGCTL\" -D {data_q} -l {log_q} -w -t 300 start || {{ tail -30 {log_q} >&2; exit 1; }}",
     }
+
+
+#: One question of the recovery wait is given this long; the wait itself is the entry's recovery_timeout_seconds.
+_QUESTION_SECONDS = 60
+
+
+def _asked(host: Host, command: str) -> dict[str, Any]:
+    """One read-only question of the recovery wait. A host that did not answer it gave no answer - it is asked again
+    until the wait's own deadline, whose error names what the last question met.
+
+    Restore run 25956 (2026-12-22): PostgreSQL was replaying its WAL and went on to the moment asked, but the lab VM
+    was busy and one ``docker exec psql`` took over 60 s; that one question ended the whole run, 25 minutes before
+    the cluster opened exactly where it should. The server recovers whether or not it is watched."""
+    try:
+        return run(host, command, timeout=_QUESTION_SECONDS)
+    except HostCommandError as exc:
+        return {"exit_code": None, "stdout": "", "stderr": f"not answered - {exc}"}
 
 
 def _wait_for_native_recovery(host: Host, *, port: str, timeout: int) -> dict[str, Any]:
@@ -223,7 +243,7 @@ def _wait_for_native_recovery(host: Host, *, port: str, timeout: int) -> dict[st
     deadline = time.monotonic() + timeout
     answer = ""
     while time.monotonic() < deadline:
-        result = run(host, f"psql -U postgres {port_option}-tAXqc {shlex.quote(pg_recovery.SQL)}", timeout=60)
+        result = _asked(host, f"psql -U postgres {port_option}-tAXqc {shlex.quote(pg_recovery.SQL)}")
         recovery = pg_recovery.answered(result)
         answer = json.dumps(recovery) if recovery is not None else pg_recovery.unread(result)
         if recovery is not None and recovery["in_recovery"] is False:
@@ -277,16 +297,16 @@ def _wait_for_recovery(on_host: Host, host: Host, *, run_as: str, timeout: int) 
         # fail again - which looked like a long recovery for 30 minutes on 2026-09-24. A restart
         # or a stopped container ends the wait, with the server's own last words. Docker's own JSON
         # (2.2, 1.615): an inspect that answered nothing is no state, never a restart count of "".
-        container = container_state.read(run(on_host, state, timeout=60)["stdout"])
+        container = container_state.read(_asked(on_host, state)["stdout"])
         if container is not None:
             if first_restarts is None:
                 first_restarts = container["restart_count"]
             if container["status"] in {"restarting", "exited", "dead"} or container["restart_count"] > first_restarts:
-                tail = run(on_host, f"{docker_cli(host.sudo)} logs --tail 8 {shlex.quote(host.container)} 2>&1",
-                           timeout=60)["stdout"].strip()
+                last = _asked(on_host, f"{docker_cli(host.sudo)} logs --tail 8 {shlex.quote(host.container)} 2>&1")
+                tail = (last["stdout"] or last["stderr"]).strip()
                 raise RestoreStepError(
                     f"{host.container} stopped while recovering ({json.dumps(container)}); its log ends: {tail[-700:]}")
-        result = run(on_host, probe, timeout=60)
+        result = _asked(on_host, probe)
         recovery = pg_recovery.answered(result)
         answer = json.dumps(recovery) if recovery is not None else pg_recovery.unread(result)
         if recovery is not None and recovery["in_recovery"] is False:
@@ -334,10 +354,21 @@ def _is_tar(path: str) -> str:
     return f"ls {shlex.quote(path.rstrip('/'))}/base.tar* >/dev/null 2>&1"
 
 
+def _cleared_when_it_fails(*folders: str) -> str:
+    """The start of a build: whatever stops it, the folders it was making go with it.
+
+    Restore run 26467 (2026-12-23) ran out of disk while it combined and left 139 GB of unpacked, plain backups
+    on the target. Only the next restore would have removed them - of a disk with no room for one."""
+    named = "; ".join(f"left{number}={shlex.quote(folder)}" for number, folder in enumerate(folders))
+    removed = " ".join(f'"$left{number}"' for number in range(len(folders)))
+    return f"{named}; trap 'ended=$?; [ $ended -eq 0 ] || rm -rf {removed}; exit $ended' EXIT; "
+
+
 def _full_command(path: str, staging: str) -> str:
     """One base backup into ``staging``: unpacked when it is tar, copied when it is plain."""
     src, dst = shlex.quote(path.rstrip("/")), shlex.quote(staging)
-    return (f"rm -rf {dst} && mkdir -p {dst} && if {_is_tar(path)}; then "
+    return (_cleared_when_it_fails(staging.rstrip("/")) +
+            f"rm -rf {dst} && mkdir -p {dst} && if {_is_tar(path)}; then "
             f"{extract_command(path, staging, with_manifest=False)}; "
             f"else cp -a {src}/. {dst}/; fi")
 
@@ -348,19 +379,26 @@ def _combine_command(paths: list[str], staging: str, bin_dir: str) -> str:
               "|| ls -1 /usr/lib/postgresql/*/bin/pg_combinebackup 2>/dev/null | tail -1)")
     # pg_combinebackup reads plain directories only: a tar member of the chain is unpacked first,
     # with its manifest, into a work folder beside the staging one - removed once combined.
+    #
+    # The combined cluster takes the files no incremental changed by hard link (--link, PostgreSQL 18) instead of
+    # copying them: the store's chain of four was 139 GB unpacked and its 90 GB cluster was written again beside
+    # it (run 26467, 2026-12-23: the disk filled). Only when every member was unpacked here: those files are this
+    # step's own and go with the work folder, while a plain member IS the staged backup, and a cluster started
+    # on its files would write into the copy.
     work = staging.rstrip("/") + "_unpacked"
     work_q = shlex.quote(work)
     members = []
-    prepare = [f"rm -rf {work_q} && mkdir -p {work_q}"]
+    prepare = [f"rm -rf {work_q} && mkdir -p {work_q}",
+               '{ if "$BIN" --help | grep -q -e --link; then how=--link; else how=; fi; }']
     for index, path in enumerate(paths):
         unpacked = f"{work}/{index}"
         prepare.append(f"if {_is_tar(path)}; then {extract_command(path, unpacked, with_manifest=True)} "
-                       f"&& m{index}={shlex.quote(unpacked)}; else m{index}={shlex.quote(path.rstrip('/'))}; fi")
+                       f"&& m{index}={shlex.quote(unpacked)}; else m{index}={shlex.quote(path.rstrip('/'))}; how=; fi")
         members.append(f'"$m{index}"')
-    return (f"BIN={binary if bin_dir else binary}; "
+    return (_cleared_when_it_fails(staging.rstrip("/"), work) + f"BIN={binary}; "
             f'[ -x "$BIN" ] || {{ echo "pg_combinebackup not found" >&2; exit 127; }}; '
             f"rm -rf {shlex.quote(staging)} && " + " && ".join(prepare) + " && "
-            f'"$BIN" -o {shlex.quote(staging)} {" ".join(members)} && rm -rf {work_q}')
+            f'"$BIN" $how -o {shlex.quote(staging)} {" ".join(members)} && rm -rf {work_q}')
 
 
 def _target_holds(ask: Any, data_dir: str, *, overwrite: bool) -> dict[str, Any]:
@@ -577,6 +615,16 @@ def apply(level: str, request: dict[str, Any], paths: list[str]) -> dict[str, An
                                    timeout=stated_seconds(request, "recovery_timeout_seconds",
                                                           what="how long the WAL replay may take"))
                 if wal_dir else None)  # no WAL given: started at the end of the backup, nothing waited for
+    if wal_dir:
+        # Recovery has ended: nothing reads the copy again, and it is the WAL in the clear. It stayed until
+        # the target's next restore - 6.9 GB of the store's changes on a lab host, under a run whose last step
+        # said every plain file was gone (2026-12-23, run 26414, ORD 531). A recovery that did not end keeps
+        # it: the server is still reading it.
+        cleared = run(on_host, helper + shlex.quote(f"rm -rf {wal_q}"), timeout=300)
+        if cleared["exit_code"] != 0:
+            raise RestoreStepError(
+                f"{host.container} is restored and open, but the plain copy of its WAL could not be removed from "
+                f"{wal_copy}: {(cleared['stderr'] or cleared['stdout']).strip()[-300:]}")
 
     return {"db_type": "postgresql", "level": level, "applied": paths,
             "data_dir": data_dir, "action": action, "container": host.container,

@@ -971,12 +971,12 @@ def run_one_sql_task(
                 # server is what it belongs to, and a record without it read as "no such server".
                 records=[{**record, "server_id": server.get("server_id")}
                          for server in inventory for record in server.get("databases") or []]))
-        if target.credential_name == _AMBIGUOUS_CREDENTIAL:
+        if not target.credential_name:
+            # Every target states its login (2.7.0.28): no instance's login stands in for it.
             raise errors.InvalidConfig(
-                f"{target.server_id} runs more than one {target.db_type} instance, so server_id "
-                "alone does not say which one to run against. Set instance_name (and "
-                "credential_name) on this sql_targets entry."
-            )
+                f"sql_targets sql_id={target.sql_id} target_no={target.target_no} names no credential_name: "
+                "every SQL target states the login it runs with. `dbabrain common upgrade-config` writes the "
+                "one it ran with until 2.7.0.28 (its instance's default_credential_name); else state it.")
         if credential is None:
             # The lookup's own reason, not just the name: it says where the credential is when the
             # target does not match its group, which "Credential not found: <name>" hid (1.10).

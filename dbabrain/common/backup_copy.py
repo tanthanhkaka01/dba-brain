@@ -599,12 +599,17 @@ def finish_staging(target_session, target_dir: str, times: list[tuple[str, int |
     sftp = _files(target_session)
     timed = 0
     not_timed: list[dict[str, str]] = []
-    for rel, mtime in times:
-        if mtime is None:
-            continue
-        path = posixpath.join(target_dir, str(rel).replace("\\", "/"))
+    dated = [(posixpath.join(target_dir, str(rel).replace("\\", "/")), int(mtime))
+             for rel, mtime in times if mtime is not None]
+    # A WinRM target takes many files in one command; SFTP has one call a file, over one open connection.
+    many = getattr(sftp, "utime_many", None)
+    if many is not None:
+        refused = many(dated)
+        not_timed = [{"path": path, "reason": refused[path]} for path, _when in dated if path in refused]
+        timed, dated = len(dated) - len(not_timed), []
+    for path, mtime in dated:
         try:
-            sftp.utime(path, (int(mtime), int(mtime)))
+            sftp.utime(path, (mtime, mtime))
             timed += 1
         except OSError as exc:
             not_timed.append({"path": path, "reason": str(exc) or type(exc).__name__})

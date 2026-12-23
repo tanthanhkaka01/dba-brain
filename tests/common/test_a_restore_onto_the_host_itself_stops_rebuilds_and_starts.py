@@ -70,6 +70,15 @@ def test_a_cluster_that_does_not_run_is_not_stopped(native):
     assert "PGCTL=/pg/bin/pg_ctl;" in plan["stop"]
 
 
+def test_a_data_directory_that_is_not_there_yet_is_made_before_the_build():
+    """An absent directory is an empty target to the check before the restore; the swap then moved the cluster into a
+    directory that did not exist, after the whole chain had been copied and combined."""
+    plan = pg.native_commands("/pg/18/data", "/s", "COMBINE", wal_dir="", target_time="", port="", bin_dir="/pg/bin")
+
+    assert plan["build"].startswith("mkdir -p -m 700 /pg/18/data && { COMBINE; }")
+    assert "mv /s/* /pg/18/data/" in plan["swap"]
+
+
 def test_the_binaries_are_stated_never_looked_for():
     with pytest.raises(RestoreStepError, match="bin_dir is required"):
         pg.native_commands("/d", "/s", "true", wal_dir="", target_time="", port="", bin_dir="")
@@ -142,7 +151,9 @@ def test_the_restore_plan_hands_a_native_postgresql_target_its_recovery_and_port
         "files": [{"path": "/in/base/a_FULL"}] if "full" in request["kinds"] else [],
         "newest_finished_at": "2026-12-08T18:00:00Z"})
     # The chain the copy read by position (held by tests/lib/test_a_restore_copies_the_chain_its_positions_name.py).
-    monkeypatch.setattr(restore_by_id, "_position_members", lambda job, **kw: ["a_FULL"])
+    from conftest import chain_read_by_position
+
+    chain_read_by_position(monkeypatch, ["base/a_FULL"], engine="postgresql")
     job = SimpleNamespace(restore_timeout_seconds=7200, listing_timeout_seconds=300, recovery_timeout_seconds=1800,
                           verify_timeout_seconds=300, checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="R",
                           server_id="SRC", target_server_id="TGT", target_backup_dir="/in", target_visible_dir="",
@@ -154,7 +165,7 @@ def test_the_restore_plan_hands_a_native_postgresql_target_its_recovery_and_port
                                            host={"runtime": "linux", "host": "h", "username": "postgres"})
 
     # One rebuild that carries the WAL and the port - the separate log step started nothing and came too late.
-    assert [s["op"] for s in steps] == ["restore-full", "verify-restore"]
+    assert [s["op"] for s in steps] == ["restore-full", "expect", "verify-restore"]
     assert steps[0]["request"]["wal_dir"] == "/in/wal" and steps[0]["request"]["port"] == 5442
 
 

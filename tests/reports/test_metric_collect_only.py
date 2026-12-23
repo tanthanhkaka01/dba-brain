@@ -110,20 +110,3 @@ def test_only_the_huge_metric_loses_its_detail_in_a_chart_series():
     assert "MAINTENANCE_INDEX_USAGE" in chart_only
     assert "MAINTENANCE_INDEX_FRAGMENTATION" not in chart_only
     assert "MAINTENANCE_HEAP_FRAGMENTATION" not in chart_only
-
-
-def test_the_server_chart_series_keeps_fragmentation_but_drops_index_detail():
-    from dbabrain.reports.server_report import _drop_collect_only
-
-    rows = [
-        {"metric_code": "MAINTENANCE_INDEX_USAGE", "metric_unit": "user_updates"},   # detail
-        {"metric_code": "MAINTENANCE_INDEX_USAGE", "metric_unit": "summary"},        # aggregate
-        {"metric_code": "MAINTENANCE_INDEX_FRAGMENTATION", "metric_unit": "percent"},
-        {"metric_code": "BACKUP_AGE", "metric_unit": "hours"},
-    ]
-    kept = [(r["metric_code"], r["metric_unit"]) for r in _drop_collect_only(rows)]
-
-    assert ("MAINTENANCE_INDEX_USAGE", "user_updates") not in kept
-    assert ("MAINTENANCE_INDEX_USAGE", "summary") in kept
-    assert ("MAINTENANCE_INDEX_FRAGMENTATION", "percent") in kept
-    assert ("BACKUP_AGE", "hours") in kept

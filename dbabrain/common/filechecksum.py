@@ -40,6 +40,7 @@ from dbabrain.lib import errors
 # The algorithm list is the catalog's (lib.integrity), one definition.
 from dbabrain.lib.integrity import ALGORITHMS, SHA256  # noqa: E402,F401 - re-exported
 from dbabrain.lib.declared import declared
+from dbabrain.lib.powershell import quote_powershell
 
 #: The longest command one batch may build. Windows is the tight one: the script travels as
 #: UTF-16 base64 in ``-EncodedCommand`` (about 2.7 characters per character) and cmd.exe stops at
@@ -64,11 +65,6 @@ def _utc(epoch: float | int | None) -> str | None:
     return datetime.fromtimestamp(float(epoch), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _ps_literal(path: str) -> str:
-    # A PowerShell single-quoted string: only the quote itself needs escaping, by doubling it.
-    return "'" + path.replace("'", "''") + "'"
-
-
 def windows_script(paths: list[str]) -> str:
     """The PowerShell that hashes ``paths``: one tab-separated line per path, ``OK``, ``MISSING`` or ``UNREADABLE``.
 
@@ -80,7 +76,7 @@ def windows_script(paths: list[str]) -> str:
     (access denied, held by another process) is not damage: it is said ``NOTOPENED`` and fails the batch, as it
     always did. Its open is caught on its own: a .NET error outside a ``try`` ends only its statement, so the hash
     after it would read the stream left from the file before (or none) and call a refused file damaged."""
-    listed = ",".join(_ps_literal(p) for p in paths)
+    listed = ",".join(quote_powershell(p) for p in paths)
     return (
         "$sha=[System.Security.Cryptography.SHA256]::Create();"
         "$epoch=New-Object DateTime 1970,1,1,0,0,0,([DateTimeKind]::Utc);"
@@ -430,7 +426,7 @@ def _list_folder(host: Host | None, folder: str, *, timeout: int) -> list[str] |
             return None
         return lines
     if host.runtime == WINDOWS:
-        script = (f"$root = {_ps_literal(folder)}\n"
+        script = (f"$root = {quote_powershell(folder)}\n"
                   "if (-not (Test-Path -LiteralPath $root -PathType Container)) { 'NOFOLDER'; exit 0 }\n"
                   "Get-ChildItem -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue |"
                   " Where-Object { -not $_.PSIsContainer } | ForEach-Object { 'FILE|' + $_.FullName }\n")

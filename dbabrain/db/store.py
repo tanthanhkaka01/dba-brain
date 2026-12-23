@@ -31,6 +31,7 @@ from dbabrain.db.store_schema import (  # noqa: F401 - re-exported
     _close_duplicate_running,
     _redacted_raw_json,
     _table_columns,
+    add_invite_columns,
     add_relay_request_columns,
     ensure_metric_results_table,
     ensure_sqlite_column,
@@ -48,6 +49,7 @@ from dbabrain.db.store_job_runs import JobRunsMixin
 from dbabrain.db.store_telegram import TelegramMixin
 from dbabrain.db.store_reports import ReportsMixin
 from dbabrain.db.store_sql_runs import SqlRunsMixin
+from dbabrain.db.scheduler_lease import SchedulerLeaseMixin
 
 #: The key this store's schema version is kept under in ``schema_meta`` - the class's name before
 #: 0.29.0. It is a row in every existing store, not a name in the code: renamed, every store would
@@ -57,7 +59,7 @@ SCHEMA_OWNER = "DbOpsStore"
 SCHEMA_ROW = "db_ops"
 
 
-class DbaBrainStore(JobRunsMixin, TelegramMixin, ReportsMixin, SqlRunsMixin):
+class DbaBrainStore(JobRunsMixin, TelegramMixin, ReportsMixin, SqlRunsMixin, SchedulerLeaseMixin):
     """The dbabrain runtime store.
 
     Runs on SQLite or PostgreSQL, decided by ``data/store_config.json``. A bare path still means
@@ -184,6 +186,7 @@ class DbaBrainStore(JobRunsMixin, TelegramMixin, ReportsMixin, SqlRunsMixin):
             conn.executescript(mcp_schema_sql(self.target.store.backend))
             # 10 (2.3): dbabrain.dev's request id of a relayed call - a column added, never a table rebuilt.
             add_relay_request_columns(conn)
+            add_invite_columns(conn)
             # 12 (2.6.0.3): the store's own list CHECKs by a name of ours, held as the catalog's - never dropped here.
             if not self.target.is_sqlite:
                 from dbabrain.db.backup_catalog import hold_store_checks

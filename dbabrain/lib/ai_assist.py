@@ -22,9 +22,11 @@ import hashlib
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 from dbabrain.lib import errors
+from dbabrain.lib import web_auth
 
 FILE_NAME = "ai_assist.json"
 #: The level the guides give the assistant's group: the chat the assistant answers in is a group whose
@@ -38,6 +40,18 @@ RETIRED_CHAT_IDS = "chat_ids"
 #: bot_commands, backup_runbook), dropped in 2.6.0.5 - the operator, 2026-12-19: *drop the separate tools, keep the
 #: common MCP*. upgrade-config takes them out of a node's file; nothing reads them.
 RETIRED_TOOL_FIELDS = ("store_query_enabled", "store_query_max_rows", "store_query_timeout_seconds", "store_query_blocked_tables", "files_enabled", "file_roots", "file_denied", "file_max_chars", "grep_max_matches", "grep_max_file_bytes", "run_sql_enabled", "run_sql_server_ids", "run_sql_credential_name", "run_sql_max_rows", "run_sql_timeout_seconds", "bot_commands_enabled", "backup_runbook_enabled")
+#: Fields this version decides nothing by, each with why - passed over where the file is read (:func:`load_document`) and
+#: taken out by upgrade-config. ``store_admin_level`` (2.6.0.5) made an asker's Telegram or console level an admin's in
+#: ``read-store`` alone, while every other tool asked nobody; since 2.7.0.75 (ORD 572, N-05) each person's tools run as
+#: the MCP user they are, and that user's level decides the store as it decides the rest.
+RETIRED_FIELDS: dict[str, str] = {
+    "store_admin_level": "the level of the MCP user a person is (mcp_user_id) decides what read-store reads"}
+#: Where a person of the assistant is said to be an MCP user of the node: on their entry of ``users[]`` (Telegram) or of
+#: ``web_users[]`` (the report pages' box). ``dbabrain mcp user-list`` names the users there are.
+MCP_USER_FIELD = "mcp_user_id"
+#: The app the assistant is when it calls an MCP tool: what the decision is told, and what the call's row says it came
+#: from (``mcp_requests.oauth_client_name``, beside ``via`` ``local`` - it ran on the node, through no tunnel).
+MCP_APP = "dbabrain assistant"
 
 #: ``output_config.effort`` of the Messages API.
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -81,7 +95,7 @@ class AiAssistConfigError(errors.InvalidConfig):
 @dataclass(frozen=True)
 class FieldSpec:
     name: str
-    kind: str  # bool | str | name | str_list | level_or_levels | int | int_or_null | number | number_or_null | enum
+    kind: str  # bool | str | str_or_null | name | str_list | level_or_levels | int | int_or_null | number | number_or_null | enum
     shipped: Any
     minimum: float | None = None
     maximum: float | None = None
@@ -190,18 +204,15 @@ SETTINGS_FIELDS: tuple[FieldSpec, ...] = (
     # only tools - read-store among them, held to mcp_tools.json's lists as it is over MCP.
     _f("mcp_read_tools_enabled", "bool", True,
        "The assistant's tools: the MCP server's that only read (list-targets, list-objects, read-instance, "
-       "read-object, read-host, read-store, check-config, check-instance ...) - every tool data/mcp_tools.json offers "
-       "and marks read-only, run as the MCP server runs it. A tool that changes something is never offered."),
-    _f("store_admin_level", "int", 100,
-       "The asker's level - Telegram's, or the web console's for the report pages' box - from which read-store "
-       "reads every store table but the blocked ones; below it, mcp_tools.json's open tables only. The node's "
-       "operator at its command line always reads as an admin.", minimum=1),
+       "read-object, read-host, read-store, check-config, check-instance ...) - of those data/mcp_tools.json offers "
+       "and marks read-only, the ones the MCP user of the person who asks reaches, each call decided and recorded as "
+       "that user's. A tool that changes something is never offered."),
     # 2.1 (1.569), the operator, 2026-12-11: *attach the AI Q&A and the feedback box to the report pages*.
     _f("web_min_level", "int_or_null", 90,
        "The web console level a signed-in reader needs for the corner box on the report pages - ask the "
        "assistant, leave feedback, report a page's bug; the box is not drawn for a lower level and its routes "
-       "refuse one. null = no box. The assistant reads the estate's servers, logs and configuration, so the "
-       "shipped level is the console's admin level.", minimum=1, maximum=100),
+       "refuse one. null = no box. It decides who may ask; what is read for them is their MCP user's "
+       "(web_users).", minimum=1, maximum=100),
     _f("web_answer_wait_seconds", "int", 300,
        "How long the console waits for the assistant's job to answer a question asked in the box; a question "
        "not taken by then is withdrawn, and the reader is told.", minimum=10, maximum=3600),
@@ -221,8 +232,10 @@ def web_user(settings: "AiAssistSettings", username: str, name: str) -> "AiUser"
     """The limits of a console reader asking from the box: ``web_user_budget_usd_month``, nothing else stated -
     the system's limits and the question's own hold as for everyone."""
     return AiUser(telegram_user_id=WEB_PREFIX + str(username), name=str(name or username), active=True,
+                  mcp_user_id=settings.web_mcp_user_id(username),
                   budget_usd_month=settings.values["web_user_budget_usd_month"], budget_usd_day=None,
                   tokens_month=None, tokens_day=None, requests_day=None)
+
 
 PRICE_FIELDS: tuple[FieldSpec, ...] = (
     _f("model", "str", "", "The model this row prices."),
@@ -241,11 +254,24 @@ USER_FIELDS: tuple[FieldSpec, ...] = (
     _f("name", "str", "", "Who this is, for a reader of the file and of the usage report."),
     _f("active", "bool", False,
        "Whether this user may ask. Off unless stated: a user is switched on in this list, by name, never by default."),
+    _f(MCP_USER_FIELD, "str_or_null", None,
+       "The MCP user of this node this person is (`dbabrain mcp user-list`): every tool call of their questions is "
+       "decided by that user's level, roles and grants, and recorded under them. null = nobody - the assistant answers "
+       "them without tools, and says so."),
     _f("budget_usd_month", "number_or_null", 5.0, "This user's money per calendar month; null = none.", minimum=0),
     _f("budget_usd_day", "number_or_null", None, "This user's money per day; null = none.", minimum=0),
     _f("tokens_month", "int_or_null", None, "This user's tokens per month; null = none.", minimum=0),
     _f("tokens_day", "int_or_null", None, "This user's tokens per day; null = none.", minimum=0),
     _f("requests_day", "int_or_null", None, "This user's questions per day; null = none.", minimum=0),
+)
+
+#: Who a reader of the report pages' box is (2.7.0.75). A list here and not a column of the store's ``web_users``: that is
+#: a schema change every node's store would take before the code runs, and the two lists of who is who stay in one file.
+WEB_USER_FIELDS: tuple[FieldSpec, ...] = (
+    _f("username", "str", "", "The console account's username, as the console's Users page shows it."),
+    _f(MCP_USER_FIELD, "str_or_null", None,
+       "The MCP user of this node the account's holder is, as in users[]. null, or an account not listed = nobody - "
+       "the assistant answers them without tools, and says so. A username given to somebody else is changed here too."),
 )
 
 #: The prices shipped (claude-api skill, cached 2026-10-06). Cache write is 1.25 x input (5-minute
@@ -265,7 +291,19 @@ def shipped_document() -> dict[str, Any]:
     document: dict[str, Any] = {spec.name: _copy(spec.shipped) for spec in SETTINGS_FIELDS}
     document["prices"] = [dict(row) for row in SHIPPED_PRICES]
     document["users"] = []
+    document["web_users"] = []
     return document
+
+
+def load_document(path: Path) -> dict[str, Any]:
+    """``ai_assist.json`` as its readers get it: held to its models as every configuration file is, a field this version
+    retired (:data:`RETIRED_FIELDS`) passed over until ``upgrade-config`` takes it out: it decides nothing, and stating it
+    is no reason to refuse the file."""
+    from dbabrain.lib import config_check
+    from dbabrain.lib.json_io import load_json_file
+
+    document = load_json_file(path, raw=True)
+    return config_check.held(Path(path), {name: value for name, value in document.items() if name not in RETIRED_FIELDS})
 
 
 def shipped_user(telegram_user_id: str, name: str, *, active: bool) -> dict[str, Any]:
@@ -331,10 +369,11 @@ def state_ai_assist(document: Any) -> list[str]:
     if "prices" not in document:
         document["prices"] = [dict(row) for row in SHIPPED_PRICES]
         written.append("prices")
-    if "users" not in document:
-        document["users"] = []
-        written.append("users")
-    for list_name, specs in (("prices", PRICE_FIELDS), ("users", USER_FIELDS)):
+    for list_name in ("users", "web_users"):
+        if list_name not in document:
+            document[list_name] = []
+            written.append(list_name)
+    for list_name, specs in (("prices", PRICE_FIELDS), ("users", USER_FIELDS), ("web_users", WEB_USER_FIELDS)):
         for index, row in enumerate(document.get(list_name) or []):
             if not isinstance(row, dict):
                 continue
@@ -343,6 +382,19 @@ def state_ai_assist(document: Any) -> list[str]:
                     row[spec.name] = _copy(spec.shipped)
                     written.append(f"{list_name}[{index}].{spec.name}")
     return written
+
+
+def nobody_is(document: Any) -> list[str]:
+    """The people of a document who are named as no MCP user - what ``upgrade-config`` says after it wrote the field:
+    who is who is the admin's word, and a guess would be somebody else's rights."""
+    named = []
+    for row in (document or {}).get("users") or []:
+        if isinstance(row, dict) and row.get(MCP_USER_FIELD) is None:
+            named.append(f"{row.get('name') or 'no name'} (telegram_user_id {row.get('telegram_user_id')})")
+    for row in (document or {}).get("web_users") or []:
+        if isinstance(row, dict) and row.get(MCP_USER_FIELD) is None:
+            named.append(f"the console account {row.get('username')}")
+    return named
 
 
 # --------------------------------------------------------------------------- #
@@ -365,6 +417,7 @@ class AiUser:
     telegram_user_id: str
     name: str
     active: bool
+    mcp_user_id: str | None
     budget_usd_month: float | None
     budget_usd_day: float | None
     tokens_month: int | None
@@ -377,6 +430,8 @@ class AiAssistSettings:
     values: dict[str, Any]
     prices: dict[str, Price]
     users: tuple[AiUser, ...]
+    #: ``web_users[]``: a console account's username, normalised as the console does -> the MCP user it is.
+    web_users: dict[str, str | None]
 
     def __getattr__(self, name: str) -> Any:
         values = object.__getattribute__(self, "values")
@@ -398,6 +453,10 @@ class AiAssistSettings:
             if user.telegram_user_id == str(telegram_user_id):
                 return user
         return None
+
+    def web_mcp_user_id(self, username: str) -> str | None:
+        """The MCP user a console account is - None for one ``web_users`` does not name."""
+        return self.web_users.get(web_auth.normalize_username(username))
 
     @property
     def chat_levels(self) -> tuple[str, ...]:
@@ -437,6 +496,11 @@ def _check(spec: FieldSpec, value: Any, where: str) -> Any:
         if not isinstance(value, str):
             raise AiAssistConfigError(f"{where}{spec.name} must be a string; got {value!r}.")
         return value
+    if kind == "str_or_null":
+        # Blank is neither a name nor "nobody": null is how nobody is said.
+        if not isinstance(value, str) or not value.strip():
+            raise AiAssistConfigError(f"{where}{spec.name} must be a name, or null; got {value!r}.")
+        return value.strip()
     if kind == "name":
         # Said in a prompt, a reply's first line and a regular expression: one line, and never
         # empty - there is no name in code to say instead. A leading "/" would read as a bot
@@ -512,6 +576,18 @@ def parse_ai_assist(raw: Any) -> AiAssistSettings:
             raise AiAssistConfigError(f"users[{index}].telegram_user_id {parsed['telegram_user_id']} is listed twice.")
         seen.add(parsed["telegram_user_id"])
         users.append(AiUser(**parsed))
+    web_users: dict[str, str | None] = {}
+    if not isinstance(raw.get("web_users"), list):
+        raise AiAssistConfigError("web_users must be a list of console accounts, each with the MCP user it is.")
+    for index, row in enumerate(raw["web_users"]):
+        parsed = _parse_block(row, WEB_USER_FIELDS, f"web_users[{index}].")
+        try:
+            username = web_auth.normalize_username(parsed["username"])
+        except web_auth.WebAuthError as exc:
+            raise AiAssistConfigError(f"web_users[{index}].username: {exc}") from None
+        if username in web_users:
+            raise AiAssistConfigError(f"web_users[{index}].username {username} is listed twice.")
+        web_users[username] = parsed[MCP_USER_FIELD]
     if values["model"] not in prices:
         raise AiAssistConfigError(
             f"model {values['model']!r} has no row in prices - its cost could not be counted against any limit.")
@@ -524,7 +600,7 @@ def parse_ai_assist(raw: Any) -> AiAssistSettings:
         if wrong:
             raise AiAssistConfigError("provider dbabrain - the AI through dbabrain.dev's free plan - does not take "
                                       + "; ".join(wrong) + ".")
-    return AiAssistSettings(values=values, prices=prices, users=tuple(users))
+    return AiAssistSettings(values=values, prices=prices, users=tuple(users), web_users=web_users)
 
 
 # --------------------------------------------------------------------------- #

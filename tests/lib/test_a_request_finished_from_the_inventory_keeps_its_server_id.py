@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import pytest
 
+from conftest import whole
+
 from dbabrain.lib import model_rules, models
 from dbabrain.lib.data_sources import request_fill
 
@@ -47,11 +49,12 @@ def test_every_request_mcp_offers_a_server_id_in_is_a_request_whose_model_takes_
     schema offers, or the first call the schema invites is refused (run-cmd on the worker, 2026-12-16)."""
     from dbabrain.lib import mcp_tools as M
 
-    offered = {operation.command for tool in M.TOOLS.values() if tool.kind != "store"
-               for operation in tool.operations.values()
-               if "server_id" in (M.request_schema(operation.command, M.fields_for(operation.command, {}),
-                                                   fills=request_fill.FILLS.get(operation.command, ()))
-                                  .get("properties") or {})}
+    # Each operation's own request (2.7.0.27): the model MCP holds a call to before anything runs.
+    offered = {operation.command for name, tool in M.TOOLS.items() if tool.kind != "store"
+               for value, operation in tool.operations.items()
+               if operation.command not in M.ENTRY_COMMANDS
+               and "server_id" in model_rules.model_of(
+                   models.MCP_REQUESTS[M.operation_key(name, value)]).model_fields}
     refused = sorted(command for command in offered - CONSUMED
                      if "server_id" not in model_rules.model_of(
                          models.COMMAND_REQUESTS["run-sql" if command == M.SQL_WRITE_TOOL else command]).model_fields)
@@ -59,8 +62,32 @@ def test_every_request_mcp_offers_a_server_id_in_is_a_request_whose_model_takes_
     assert offered and refused == []
 
 
-def test_metric_batch_never_hands_its_command_a_server_id():
+def _inventory(tmp_path):
+    import json
+
+    (tmp_path / "db_instances.json").write_text(json.dumps({"db_instances": [whole("db_instance", {
+        "server_id": "X", "ip": "10.0.0.9", "port": 1433, "db_type": "sqlserver", "platform": "linux",
+        "instance_name": "MSSQLSERVER", "active": True})]}), encoding="utf-8")
+    return tmp_path
+
+
+def test_metric_batch_never_hands_its_command_a_server_id(tmp_path):
     """The reason CONSUMED holds it: what the command gets is the target object, not the key."""
-    filled = request_fill.fill_request("metric-batch", {"server_id": "X", "items": []}, secrets={})
+    filled = request_fill.fill_request("metric-batch", {"server_id": "X", "items": []}, secrets={},
+                                       data_dir=_inventory(tmp_path))
 
     assert "server_id" not in filled and filled["target"] == {"target_id": "X"}
+
+
+def test_metric_batch_names_a_server_the_inventory_holds(tmp_path):
+    """Until 2.7.0.23 a batch of local items under a server_id no target has ran, its results filed under it."""
+    with pytest.raises(request_fill.RequestFillError):
+        request_fill.fill_request("metric-batch", {"server_id": "NOWHERE", "items": [{"id": "A", "kind": "local"}]},
+                                  secrets={}, data_dir=_inventory(tmp_path))
+
+
+def test_metric_batch_left_without_its_items_is_not_given_an_empty_list(tmp_path):
+    """Its items are required: filled as [] the request passed its check and ran nothing."""
+    filled = request_fill.fill_request("metric-batch", {"server_id": "X"}, secrets={}, data_dir=_inventory(tmp_path))
+
+    assert "items" not in filled

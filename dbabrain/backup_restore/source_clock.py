@@ -1,8 +1,7 @@
 """The source database's clock, for an Oracle or PostgreSQL point in time (0.40.0, 1.385).
 
-A point in time is read in the source's clock: Oracle's ``UNTIL TIME`` against the times its own
-archived logs carry, PostgreSQL's ``recovery_target_time`` without an offset in the cluster's own
-``timezone``. Every lab and drill ran on UTC, so the restore took the database's clock to be UTC
+Oracle's ``UNTIL TIME`` is read against the times its own archived logs carry, so the moment asked - always
+stated with its offset (``lib.restore.moment.utc_moment_text``) - is turned into the source's clock. Every lab and drill ran on UTC, so the restore took the database's clock to be UTC
 ("every container target here runs on UTC") - from a source on +07 an Oracle restore would have stopped
 seven hours off and said it was done. The operator, 2026-11-16: *build it in 0.40.0* - ask the source
 database its offset, and read the moment by it.
@@ -10,7 +9,7 @@ database its offset, and read the moment by it.
 The database is asked, read only (``run-sql``: Oracle ``SYSTIMESTAMP``, PostgreSQL ``now()``), with
 the login the inventory names for it. An Oracle backup that records its RMAN chain records the offset
 beside it (``record_chain``), so a restore from the repository still has it when the source no longer
-answers. What could not be read is said: a moment that needs it is refused, never assumed UTC.
+answers. What could not be read is said: a restore that needs it is refused, never assumed UTC.
 """
 
 from __future__ import annotations

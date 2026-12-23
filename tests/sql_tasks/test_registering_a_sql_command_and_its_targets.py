@@ -47,7 +47,8 @@ def add_command(estate, **overrides):
 
 
 def add_target(estate, **overrides):
-    request = {"sql_id": 1, "server_id": "ACME-192-0-2-111", "database_name": "PAYROLL_Test"}
+    request = {"sql_id": 1, "server_id": "ACME-192-0-2-111", "database_name": "PAYROLL_Test",
+               "credential_name": "sqlserver_payroll_task"}
     request.update(overrides)
     return sql_task_admin.add_sql_target(request, data_dir=estate / "data")
 
@@ -168,6 +169,15 @@ def test_a_second_command_on_the_same_id_is_refused_unless_replace_is_asked_for(
     assert len(read(estate, "sql_commands.json")["sql_commands"]) == 1, "replaced, not appended"
 
 
+def test_a_target_that_names_no_login_is_refused_and_nothing_is_written(estate):
+    """2.7.0.28 (the operator, 2026-12-21: no fallback in dbabrain): the target names the login its task runs with. It
+    used to be written without one and run with its instance's default - a login nobody chose for the task."""
+    add_command(estate)
+    with pytest.raises(sql_task_admin.SqlTaskAdminError, match="credential_name is required"):
+        add_target(estate, credential_name="")
+    assert read(estate, "sql_targets.json")["sql_targets"] == []
+
+
 def test_a_target_for_a_command_that_does_not_exist_is_refused(estate):
     """It would be a row the runner never reads, and nothing else would ever say so."""
     with pytest.raises(sql_task_admin.SqlTaskAdminError, match="no SQL command with sql_id"):
@@ -223,7 +233,11 @@ def test_a_target_whose_request_names_no_chat_points_at_nothing_and_says_so(esta
     for name, payload in {
         "db_instances.json": {"db_instances": [whole("db_instance", {"server_id": "ACME-192-0-2-111",
                                                                      "db_type": "sqlserver", "active": True})]},
-        "users.json": {"database_credentials": [], "remote_credentials": []},
+        # The login the target names (2.7.0.28), held, so only the chats are left to dangle.
+        "users.json": {"database_credentials": [whole("database_credential_group", {
+            "server_id": "ACME-192-0-2-111",
+            "credentials": [whole("database_credential", {"credential_name": "sqlserver_payroll_task"})]})],
+            "remote_credentials": []},
         "restore_config.json": {"backup_restore": {"backups": [], "restores": []}},
         "telegram_groups.json": {"telegram_groups": []},
         "telegram_config.json": {"level_chat_map": {}},

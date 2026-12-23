@@ -1,0 +1,75 @@
+{
+ "operation": "read-host ports",
+ "samples": [
+  {
+   "called_on": "2026-12-21",
+   "call": {
+    "tool": "read-host",
+    "request": {
+     "view": "ports",
+     "server_id": "ACME-192-0-2-10-HOST",
+     "timeout_seconds": 5
+    }
+   },
+   "answer": {
+    "success": true,
+    "operation": "probe-host",
+    "message": "192.0.2.10 (192.0.2.10): manageable - a script can reach this host over ssh:22",
+    "error": null,
+    "error_kind": null,
+    "data": {
+     "server_id": "192.0.2.10",
+     "host": "192.0.2.10",
+     "profile": {
+      "db_type": "",
+      "major_version": null,
+      "platform": "",
+      "os": "",
+      "os_major": null,
+      "os_minor": null,
+      "runtime": "host",
+      "sources": {}
+     },
+     "verdict": "manageable",
+     "detail": "a script can reach this host over ssh:22",
+     "management_ports": [
+      22
+     ],
+     "open_ports": [
+      22,
+      1433,
+      1521
+     ],
+     "ports": [
+      {
+       "port": 22,
+       "service": "ssh",
+       "open": true,
+       "state": "open",
+       "elapsed_ms": 3
+      },
+      {
+       "port": 135,
+       "service": "msrpc",
+       "open": false,
+       "state": "refused",
+       "elapsed_ms": 0
+      },
+      {
+       "port": 1433,
+       "service": "sqlserver",
+       "open": true,
+       "state": "open",
+       "elapsed_ms": 0
+      }
+     ]
+    },
+    "metrics": {
+     "probed": 10,
+     "open": 3,
+     "management_ports": 1
+    }
+   }
+  }
+ ]
+}

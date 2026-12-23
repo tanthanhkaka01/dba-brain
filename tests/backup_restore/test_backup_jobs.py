@@ -412,7 +412,10 @@ def test_every_engine_script_job_states_its_level_and_its_days():
         assert job.time_window.repeat_interval < 86400, f"{job.label} repeats less often than daily"
         by_entry.setdefault(job.backup_id, []).append(job)
 
-    for backup_id, entry_jobs in by_entry.items():
+    for backup_id, stated in by_entry.items():
+        # Which days are covered is said by the jobs that run: the store's incremental is switched off and its FULL runs
+        # every night until its PostgreSQL is 18.7 (2.7.0.72). An entry switched off whole is read as it is stated.
+        entry_jobs = [job for job in stated if job.active] or stated
         levels = {job.env["BACKUP_LEVEL"] for job in entry_jobs}
         assert len(levels) == len(entry_jobs), f"{backup_id} repeats a level across its jobs"
 

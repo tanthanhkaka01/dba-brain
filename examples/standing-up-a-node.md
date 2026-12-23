@@ -234,20 +234,19 @@ Anything else in the object is passed through to the record: `cmd_access`, `sql_
 ```powershell
 dbabrain check-credentials                     # every target resolves to a real login
 dbabrain common check-secret '{}'              # each secret actually logs in
-$env:SQL01_MONITOR = "<password>"            # this shell only - never on a command line
-'{"target": "ACME-192-0-2-10-SQL01", "sql": "SELECT @@VERSION",
+'{"target": "ACME-192-0-2-10-SQL01", "sql_text": "SELECT @@VERSION",
   "connection": {"db_type": "sqlserver", "host": "192.0.2.10", "port": 1433,
-                 "username": "dbops_monitor", "password_ref": "SQL01_MONITOR"}}' | dbabrain common run-sql -
+                 "username": "monitor_user", "password": "<password>"}}' | dbabrain common run-sql -
 ```
 
 **Proves:** the credential resolves, the login works, and the driver can reach the instance. A target
 unreachable on the network is not a failure of this step; a target with no resolvable credential is.
 
-**`run-sql` takes the login, not the name.** `common.cli` reads no configuration (0.24.0), so from a
-shell the request states the connection itself; `password_ref` names an environment variable of
-this shell, and nothing else is looked up. The bot and the SQL tasks fill the login in from
-`server_id` for you - `/spbot_sql_export <server_id>` with the SQL attached as a file asks by
-name, and answers with the result as a file.
+**`run-sql` takes the login, not the name.** `common.cli` reads no configuration, no secret store and
+no environment, so from a shell the request states the connection itself, its `password` included - on
+stdin or in a file (`@file`), never on the command line; a `password_ref` is refused there. The bot and
+the SQL tasks fill the login in from `server_id` for you - `/spbot_sql_export <server_id>` with the SQL
+attached as a file asks by name, and answers with the result as a file.
 
 Add the rest **one at a time**, and check each before the next. A file with twenty targets and one
 mistake takes longer to debug than twenty files with one target.
@@ -341,8 +340,10 @@ then **where**, once per server.
   "sql_text": "SELECT COUNT(*) AS n FROM dbo.audit_log;"}' |
   dbabrain common sql-command-add -
 
-# WHERE it runs. One call per target; `sql_id` is the one the first call answered with.
+# WHERE it runs. One call per target; `sql_id` is the one the first call answered with, and
+# `credential_name` the login in data/users.json it runs with (step 7 named it) - required.
 '{"sql_id": 1, "server_id": "ACME-192-0-2-10-SQL01", "database_name": "PAYROLL_Test",
+  "credential_name": "MSSQL_ACME_192_0_2_10_SQL01_MONITOR",
   "time_window": {"repeat_interval": 300, "timeout": 600}}' |
   dbabrain common sql-target-add -
 
@@ -429,8 +430,8 @@ dbabrain common self-status '{"format":"txt"}'  # what this node is, and the add
 dbabrain common db-status @db_status.json   # is one instance, database or schema up and usable
 ```
 
-`db_status.json` is `{"target": "ACME-192-0-2-248", "connection": {...}}` - the same login
-`run-sql` takes in section 7, with its `password_ref` set in the shell.
+`db_status.json` is `{"target": "ACME-192-0-2-248", "connection": {...}}` - the same `connection` block
+`run-sql` takes in section 7, its `password` included: delete the file after.
 
 `db-status` answers at three depths — the instance, one database, one schema — for SQL Server,
 PostgreSQL and Oracle, and reports what that engine actually has rather than pretending the three

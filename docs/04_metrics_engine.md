@@ -81,10 +81,10 @@ and `oldest_days`, and the per-database row names its worst object. On 192.0.2.1
 out `NUMBERSEQUENCELIST(15778679 mods/330110 rows)` by itself — the table that appears by name in
 that instance's blocking chains.
 
-## A database replaced under its backup: `BACKUP_CHAIN_IDENTITY` (2.1, G-21; exact since 1.553)
+## A database replaced under its backup: `BACKUP_CHAIN_IDENTITY` (2.1; exact since 1.553)
 
 A database swapped for a restored copy, restored over, attached from copied files, or dropped and recreated keeps
-its name, and nothing said so the day it happened (ORD 504). This metric (SQL Server 2005 on, hourly, read only)
+its name, and nothing said so the day it happened. This metric (SQL Server 2005 on, hourly, read only)
 asks of each online user database: **will the next DIFF and the next LOG taken here build on this server's own
 backups?** It answers from what SQL Server itself records, never from a name:
 
@@ -94,7 +94,7 @@ backups?** It answers from what SQL Server itself records, never from a name:
 * a backup **taken here** is a `msdb.dbo.backupset` row no RESTORE wrote. A RESTORE copies the backup's header into
   msdb as a row of its own, with the source's server name and `database_guid`, and points `restorehistory` at it.
   Until 1.553 those rows were read as this server's FULLs, and a lab loaded by restores only - no backup ever taken
-  on it - was CRITICAL on every database (13 databases, 2026-12-10).
+  on it - was CRITICAL on every database (13 databases).
 
 | Seen | Status |
 | --- | --- |
@@ -137,7 +137,7 @@ The coverage half is now its own metric:
 | `QUERY_STORE_COVERAGE` | `sqlserver/070_...coverage.sql` | `repeat_interval` 72000, `from_hour` 8 → `to_hour` 10 | **every** database's Query Store state and settings — one row each, OK ones included |
 
 A metric's `from_hour`/`to_hour` are hours in the **configured timezone** (`config.json` →
-`timezone`), not on the host clock. That matters most for the 20 metrics declared `from_hour: 1,
+`timezone`), not on the host clock. That matters most for the 22 metrics declared `from_hour: 1,
 to_hour: 6` — the heavy overnight scans — which ran during the working day on any node whose OS
 clock was not the operator's. `collected_at` is stored in UTC and is unaffected. See "Timezone
 convention" in [`docs/13_common.md`](./13_common.md).
@@ -192,7 +192,7 @@ Both windows are printed in the message (`alert_window` / `alert_from` next to `
 `checked_from`), because a six-hour window shown alone next to a two-hour-old `last_execution_time`
 reads as an alert arriving late rather than as a baseline.
 
-### A small query on a worse plan, run often (2026-10-02)
+### A small query on a worse plan, run often
 
 Every finding above is about **one execution being huge** — the lowest thresholds are 300 M reads,
 1,800 s of CPU, 1,800 s elapsed. On 2026-10-02 four statements of a production calculation engine
@@ -208,7 +208,7 @@ execution is nowhere near any threshold even at a read ratio in the thousands.
 | CPU the query's **bad plans together** burned in the recent rows (`query_bad_cpu_sec`) | ≥ 300 s | ≥ 1,200 s |
 | its recent average CPU ÷ the cheapest **other** plan of the same query (`cpu_ratio`) | ≥ 5 | ≥ 10 |
 
-A *bad plan* is one with ≥ 20 recent executions at the warning ratio or worse; the CPU leg sums them, so a statement that flips between several bad plans is judged on what it burned in all of them (2026-10-03). Replayed on the 2026-10-02 production data at 13:05, one query burned 307 s on two bad plans (210 + 97) and was missed plan by plan. The finding is reported once per query, on its heaviest bad plan; the message carries `query_bad_plan_count` and `query_bad_cpu_sec` beside that plan's own `recent_total_cpu_sec`, and the server page's Query Store findings show the query's total when there is more than one plan. Replayed at 07:05, 08:05, 09:05 and 11:05 the sum changed no verdict.
+A *bad plan* is one with ≥ 20 recent executions at the warning ratio or worse; the CPU leg sums them, so a statement that flips between several bad plans is judged on what it burned in all of them. Replayed on the 2026-10-02 production data at 13:05, one query burned 307 s on two bad plans (210 + 97) and was missed plan by plan. The finding is reported once per query, on its heaviest bad plan; the message carries `query_bad_plan_count` and `query_bad_cpu_sec` beside that plan's own `recent_total_cpu_sec`, and the server page's Query Store findings show the query's total when there is more than one plan. Replayed at 07:05, 08:05, 09:05 and 11:05 the sum changed no verdict.
 
 Its baseline is not the six-hour scan. A flip that survives the night leaves no good plan inside six
 hours, the bad plan becomes its own best and the finding goes quiet while the query is still slow.
@@ -260,9 +260,9 @@ on that target, concatenating the rows.
 
 **It is opt-in per variant, not per engine.** Most PostgreSQL metrics are cluster-wide —
 `pg_database`, `pg_stat_replication`, `pg_settings` are the same from any connection — and
-iterating those would store identical rows once per database. The six that read a per-database
-catalog carry the flag (the four above, `MAINTENANCE_INDEX_USAGE` and `SECURITY_DATA_ENCRYPTION`);
-the rest deliberately do not.
+iterating those would store identical rows once per database. The nine that read a per-database
+catalog carry the flag (the four above, `MAINTENANCE_INDEX_USAGE`, `SECURITY_DATA_ENCRYPTION`, `DATABASE_KEY_EXHAUSTION`,
+`POSTGRES_AUTOVACUUM_DISABLED` and `POSTGRES_XID_OLDEST_TABLES`); the rest deliberately do not.
 
 **PostgreSQL only, enforced at load.** `definitions.py` rejects the flag on any other engine:
 SQL Server already iterates databases inside the SQL with a cursor and `USE`, so looping the
@@ -310,7 +310,7 @@ instance-wide: reporting it per database blamed 11 databases for one missing GRA
 are `DECLARE`d at the top of the SQL (the convention `063_login_health` already uses):
 `@stale_warn_days = 7`, `@stale_crit_days = 30`.
 
-**`tempdb` is excluded from the cursor (2026-08-13).** It is recreated from `model` at every
+**`tempdb` is excluded from the cursor.** It is recreated from `model` at every
 service start, so its DBINFO page — and with it `dbi_dbccLastKnownGood` — is new after every
 restart. Running CHECKDB on tempdb therefore never durably records a known-good, and the row came
 back `never` forever: 11 permanent WARNINGs, one per instance, that no action could clear. A check
@@ -335,7 +335,7 @@ up to eleven months.
 
 ## Truncation must never be silent
 
-The shared result cap is 100 rows (`sql_execution.MAX_RESULT_ROWS`), sized for a Telegram-shaped
+The shared result cap is 100 rows (`lib.sql_text.MAX_RESULT_ROWS`), sized for a Telegram-shaped
 answer. Inventory-shaped metrics exceed it, and a cut result set was **indistinguishable from a
 complete one**: `STORAGE_FILE_PLACEMENT` reporting exactly 100 rows meant "the first 100 of an
 unknown number".
@@ -445,21 +445,19 @@ Lock waits are deliberately **not** in the pressure list that raises WARNING. `L
 already alerts on blocking with the session, the chain and the SQL text. This metric's job for locks
 is to be the evidence, not a second siren.
 
-**PostgreSQL, sampled (1.162, 2026-10-16).** PostgreSQL keeps no cumulative wait counters - only
+**PostgreSQL, sampled.** PostgreSQL keeps no cumulative wait counters - only
 `wait_event` at the instant it is read - so `014_postgresql_wait_stats.sql` reads the active client
 sessions ten times, half a second apart, inside one statement, and counts: a session seen in
 `DataFileRead` at 7 of 10 samples spent about 70% of the sample reading pages (`metric_value` is that
 share of the span, in seconds). The samples are independent only because each one calls
 `pg_stat_get_activity()` with an argument that depends on the sample row, after its own `pg_sleep`
 and `pg_stat_clear_snapshot()`: a function in `FROM` with a constant argument - the
-`pg_stat_activity` view - is materialised once and rewound, which is why the first attempt (14 reads,
-2026-10-15) returned the first sample 14 times. The grading is SQL Server's: fewer than 2 sessions
+`pg_stat_activity` view - is materialised once and rewound, which is why the first attempt (14 reads) returned the first sample 14 times. The grading is SQL Server's: fewer than 2 sessions
 waiting on average is idle and OK (the floor's minimum - PostgreSQL cannot read its CPU count from
 SQL); WARNING when the top wait is I/O, `LWLock`, `BufferPin` or `SyncRep` and holds 50% of the
 sampled waits; `Lock` ranked as evidence, never graded; `Client`, `Timeout`, `Extension` not the
 server waiting; an active session with no wait event is on CPU, reported and not graded - there is no
-run queue to read. Run on the `.251` lab against a staged advisory-lock wait and on copies fed
-synthetic samples.
+run queue to read.
 
 `PERFORMANCE_IO_LATENCY` had the same defect and graded on the since-boot average until 2.1.0, when
 store metrics took the grading over (above). It was not given the in-query sample, because the answer turned out to be the section below instead: an
@@ -516,7 +514,7 @@ Four things about them are load-bearing:
   takes its totals with it, and an uncached ad-hoc batch was never in the sum. Both are reported so
   the page can divide them: query CPU far below pool CPU means the expensive work is not in the
   cache, and the plan-cache rows are a fragment of the hour rather than its total.
-- **…and only where the pools count it (2026-10-16).** Resource Governor is an Enterprise feature:
+- **…and only where the pools count it.** Resource Governor is an Enterprise feature:
   on Standard, Web and Express the DMV lists the internal pool alone and its total never moves (0, 0,
   0, 1 and 3 ms since startup on the five such instances measured), which put *CPU used 0.0%* on a
   busy ERP instance for weeks. `cpu_usage_ms` is written only when the `default` pool is listed
@@ -526,7 +524,7 @@ Four things about them are load-bearing:
   except on Linux, where SystemIdle reads 0. Those are gauges, listed in `workload.GAUGE_ITEMS` and
   never differenced. `schedulers_online` is the `VISIBLE ONLINE` count: Standard stops at 24 cores,
   so a 60-CPU host gives SQL Server 48, and a percentage of 60 reads 80 at full load.
-- **Oracle: CPU, then throughput (1.171, then 1.149's port, 2026-10-16).** From 10g
+- **Oracle: CPU, then throughput (then 1.149's port).** From 10g
   `v$sys_time_model` holds DB CPU and background cpu time in microseconds and `v$osstat` the host's
   BUSY_TIME and IDLE_TIME in hundredths of a second - in-memory V$ views, not AWR, so no Diagnostics
   Pack. 8i and 9i have only `v$sysstat` *CPU used by this session*, which counts a call when it ends.
@@ -536,9 +534,8 @@ Four things about them are load-bearing:
   `page_writes`, `log_bytes_flushed` (redo size), `log_flushes` (redo synch writes), `logins`,
   `deadlocks` (enqueue deadlocks), `sql_compilations` (hard parses), `workfiles_created` (disk sorts),
   `io_*` (physical read / write total requests and bytes, 10g+) - and under its own where SQL Server
-  has none: `user_calls`, `executions`. Run on the `.251` 26ai Free lab (2 of 4 CPUs, 19 rows); the
-  8i file run there too for its syntax, not on 8i - the bridge was down that day.
-- **PostgreSQL: `075_postgresql_workload_counters.sql` (1.149's port).** `pg_stat_database` summed
+  has none: `user_calls`, `executions`.
+- **PostgreSQL: `075_postgresql_workload_counters.sql`.** `pg_stat_database` summed
   over the cluster: `transactions`, `page_lookups` (blks_hit + blks_read), `page_reads`, `rows_read`,
   `rows_written`, `temp_files` / `temp_bytes`, `deadlocks`, `logins` (`sessions`, 14+, read through
   `to_jsonb` so 10 - 13 parse); `io_reads` / `io_stall_read_ms` only with `track_io_timing` on - off,
@@ -626,7 +623,7 @@ alert has no use for a series and a report cannot be built from an alert.
 
 ### Row caps are per metric
 
-`sql_execution.MAX_RESULT_ROWS` (100) is the shared default and is right for a signal metric: a
+`lib.sql_text.MAX_RESULT_ROWS` (100) is the shared default and is right for a signal metric: a
 hundred blocking sessions is already an incident and the rest is noise. An inventory metric is the
 opposite — truncating it to 100 turns a complete picture into an arbitrary sample that still looks
 complete. Set `"max_rows"` on the metric definition instead of raising the global constant, which
@@ -678,7 +675,7 @@ Critical Events: N
 
 `Raw ... Rows` counts every row in the window; `... Events` counts one per server / metric / item, printed at its
 newest reading with how many readings the window held. A metric runs every 150 s and the window is 900 s, so a state
-that held used to print the same line up to six times (2026-12-03).
+that held used to print the same line up to six times.
 
 ## Failure severity — `connection_error_severity` / `execution_error_severity`
 
@@ -727,19 +724,19 @@ execution failure**, never a connection one: the louder claim is never made on a
 or item-level in `db_instances.json`) decides the level a row's **alert** is told at, so an instance that is *expected*
 to refuse every connect — a mounted Data Guard physical standby answering ORA-01033 — can be told at `LOGGING` without
 weakening the metric for the rest of the estate. Since 2.4.0.3 the collector **stores the grade** and never reads the
-map (the operator, 2026-12-18: *a result the metric grades CRITICAL stays CRITICAL; only the alert is lowered*): the
+map: the
 map's one reader is `lib.severity_map`, called where an alert is decided - the warning / critical and backup health
 reports (`reports.metrics_reports._filter_rows_for_reports`), `metrics.cli alert-summary` and the pages' restart
 block - and by the server and fleet pages to mark a finding *silenced*. A row a map lowers is told as a copy at its
 alert level whose message ends with `Policy: severity remapped X->Y by metric_overrides.`, the words the collector
 wrote into rows until then. Rows stored before 2.4.0.3 keep their lowered status (no history is rewritten); the SLA
 reads the stored status, the grade for every row since. The target-level map is
-written by `common.cli metric-severity` with `"metric_code": "*"` (2026-10-22, for two lab VMs the
+written by `common.cli metric-severity` with `"metric_code": "*"` (for two lab VMs the
 operator switched off), with its reason in `metrics.severity_map_note`; a metric's or an item's own
 map still wins over it key by key.
 
-Today only `INSTANCE_STATUS` is `CRITICAL`/`CRITICAL`; every other metric in the catalog is
-`WARNING`/`WARNING`. `INSTANCE_STATUS` is one multi-engine metric with SQL Server, Oracle, MySQL
+`INSTANCE_STATUS` is `CRITICAL`/`CRITICAL` and `OS_SERVICE_INVENTORY` `LOGGING`/`LOGGING`; every other metric in the
+catalog is `WARNING`/`WARNING`. `INSTANCE_STATUS` is one multi-engine metric with SQL Server, Oracle, MySQL
 and PostgreSQL variants, so that setting covers every engine at once.
 
 ## Where a metric runs: `common.cli metric-batch` (0.24.0)
@@ -750,7 +747,7 @@ and what an answer means: the JSON-rows contract, the phase that grades a failur
 the stored row. Running is an operation, and operations are `common`'s (rules R03, R10): the
 driver connect, the per-database walk, the 8i bridge, a script over SSH/WinRM or on this machine.
 
-A target's due metrics go to `common.cli metric-batch` **as one process** - still one after
+A target's due metrics go to `common.cli metric-batch` **as one request** - still one after
 another, in catalog order, inside it - because a process per metric was measured at 43-138 s of
 interpreter start-up a pass (`tests/tree/test_app_common_imports.py`). **A windowed metric runs in a
 batch of its own**, so the minutes a CHECKDB takes never hold the quick metrics' rows back from the
@@ -759,11 +756,86 @@ answer at all - a driver hung below its own timeout - fails its items with the r
 bound well past what its items may take, where in-process it held that server's worker for the rest
 of the pass.
 
+### A pass keeps a few `metric-batch` processes
+
+Until 2.7.0.34 every batch was also a **process** of its own. On the worker that was about two
+hundred thousand starts a day - an interpreter, the tool's imports, the answer models and a driver -
+most of them to run one statement (`INSTANCE_STATUS`, every 30 s). 
+
+A pass now **keeps** `metric-batch` processes - the command's standing form,
+`metric-batch - --standing` ([13](./13_common.md)), reached through `transport.standing`
+([15](./15_transport.md)) - and hands them its batches one after another:
+
+- **It opens them at its first batch and closes them before it writes its run row**, whichever way
+  it ends. They are its children, reached over pipes only; nothing is kept from pass to pass.
+- **How many, for how long, and how long one is waited for on its way out, are the node's three
+  numbers**, in `data/metric_definitions.json`:
+
+  ```json
+  "collection": { "max_parallel_servers": 16, "batch_workers": 16, "batch_worker_max_batches": 200,
+                  "batch_worker_leave_seconds": 5 }
+  ```
+
+  `batch_workers` is the most processes a pass has at once; `batch_worker_max_batches` how many
+  batches one serves before it is ended and replaced (what bounds its memory);
+  `batch_worker_leave_seconds` how many seconds a process that was asked to leave - the pass closing,
+  its batches served - or was ended is waited for before it is ended by force. **None has a default
+  in code, and the code holds no other number for the kept processes.** A pass with a batch to run
+  and any of them missing fails before it writes anything - no run row, no archived rows - with the
+  field's name and the step that writes it: `upgrade-config` step **`batch-workers`**
+  (`batch_workers` = the node's own `max_parallel_servers`, 1 where it states none; the other two as
+  the shipped catalog states them - the step holds no number of its own; a node's own values are
+  kept). A pass with nothing due, and a dry run, start no process and read none of them.
+- **A process is started only when a batch finds none free, one start at a time**, so a pass of
+  short batches uses far fewer than `batch_workers`: while the second process imports, the first
+  has answered several batches. A pass runs `min(max_parallel_servers, batch_workers, batches)`
+  batches at once - never more than it keeps processes, so a batch that holds its
+  `(server, category)` claim always has a process to go to.
+- **A batch is answered exactly as before** - the same response, built by the same function, held
+  to the same request and answer models - and **a batch that got no answer costs only itself**:
+  its metrics fail with `metric-batch did not answer: <why>` (`ran past its deadline of Ns and was
+  stopped`, `exited N without a JSON response: ...`, `could not run: ...`) as they always did, the
+  process and everything it started is ended, and the next batch that needs one starts another.
+  **A batch is never sent a second time.** The deadline is the one a batch always had
+  (`_batch_timeout`), counted from the moment it is handed a process.
+- **Nothing of one batch is there for the next.** The standing process runs each request in a copy
+  of its first context, puts its environment, working directory and socket default timeout back,
+  and says when it must not be asked again (a thread still running - a WinRM call abandoned at its
+  timeout - or any of those three changed); the pass then ends it. A script a batch starts cannot
+  read the next request or write into an answer. `tests/common/test_metric_batch_standing_answers_as_the_one_shot_does.py`
+  sends two different targets to one process in a row and reads the second answer for anything of
+  the first.
+- **A kept process opens no store.** A metric does not read dbabrain's store: what a metric declares as `store_reads` is read by the pass and travels in the
+  batch's request, as it reached the one-shot. The rows are in the collector's environment, never
+  the process's own, so they are not there for the next batch
+  (`tests/common/test_a_standing_process_remembers_nothing_of_a_request.py`, its last test: the
+  real command in a node's folder whose `store_config.json` names a store nobody connects to).
+- **There is no going back to a process a batch.** If the processes cannot be started, the batches
+  that needed them fail and say so.
+
+The whole path - a node's files, a pass, real `metric-batch` processes, the rows and the run message
+a person reads - is `tests/metrics/test_a_collect_pass_from_the_nodes_files_to_its_rows_through_kept_processes.py`:
+it happens, the next pass, it must not happen (a catalog that states no number), it fails (a batch
+that stops answering).
+
+**The run message says what it cost**: a pass that started at least one process ends
+`metric_runs.message` with `metric-batch processes: 3 started for 17 batch(es) answered`, and with
+the reason for any process ended before the pass closed. That line is how the reuse is read on a
+node.
+
+Measured on the build PC, offline (25 batches a pass in the worker's mix, 16 at once, against an
+address that refuses at once - so the start and nothing else): 0.53 CPU seconds and 2.16 processes
+a batch before, 0.08 and 0.50 after; a pass used 5 processes for its 25 batches. What it saves on
+the worker is read there, from the line above. The pass itself - started every second by the
+daemon - is not changed by this.
+
+`metric-batch` by hand is the one-shot form and is unchanged.
+
 `tests/metrics/test_metric_outcomes_survive_the_batch.py` was written against the in-process code before
 the move, its 23 scenarios held to the rows that code stored; it holds 24 now. The request, the answer and the item
 kinds: [`13_common.md`](./13_common.md) → `metric-batch`.
 
-### A server that does not connect is one row, not one per metric (1.5.0, 1.457)
+### A server that does not connect is one row, not one per metric (1.5.0)
 
 A SQL Server at an address that answered nothing gave `INSTANCE_STATUS` CRITICAL and a WARNING
 `CONNECT_FAILED` row for every other SQL metric due - ~36 on a new install - each after its own
@@ -812,7 +884,7 @@ on a new install against an address that answers nothing: 36 rows and over 60 s 
 
 `data/db_instances.json` defines database targets, platform metadata, optional `cmd_access`, active flags, and credential references. `data/metric_definitions.json` defines metric codes, `collector_type`, variants, collection interval, and status rules. `data/metric_importance_overrides.json` can override severity/importance by target or metric.
 
-**Switching a definition on or off: `definition-active` (2.1, G-16).** A definition's `active` lived in three
+**Switching a definition on or off: `definition-active` (2.1).** A definition's `active` lived in three
 copies - the node's `data/metric_definitions.json`, `data/metric_definitions.example.json`, and the catalogue
 the package ships (`dbabrain/metrics/catalogue/`) - and switching INSTANCE_CLOCK back on was the same hand
 edit in each. `python -m dbabrain.metrics.cli definition-active '{"metric_codes": ["INSTANCE_CLOCK"],
@@ -821,14 +893,15 @@ catalogue are written when they held the node's flag before the call. A copy tha
 under `left` and not overwritten; the catalogue inside an installed package is never written. The files keep
 their formatting - one changed line per definition (`dbabrain/metrics/definition_active.py`).
 
-Metric files live under `dbabrain/metrics/collectors/`. SQL collectors execute `.sql` files. Command collectors execute script variants selected by `target.platform`; `target.cmd_access.method` decides whether execution is `local`, `ssh`, or `winrm`.
+Metric files live under `dbabrain/metrics/collectors/`. SQL collectors execute `.sql` files. Command collectors execute script variants selected by `target.platform`; `target.cmd_access.method` decides whether execution is `local`, `ssh`, `winrm` or `wmi`.
 
-Four collector transports are defined (a metric declares exactly one via `collector_type`):
+Five collector transports are defined (a metric declares exactly one via `collector_type`):
 
 | `collector_type` | What it collects | How it runs | File/variant |
 | --- | --- | --- | --- |
 | `sql` | Database-engine metrics (SQL Server, Oracle, MySQL, PostgreSQL, …) | Connects to the DB and runs the per-engine `.sql` variant (direct, or the legacy Oracle tool for `sql_access.method="api"`/`"subprocess"`) | per-engine `.sql` under `dbabrain/metrics/collectors/<engine>/` |
-| `cmd` | OS metrics, **Windows and Linux** | Runs the per-platform script (`.ps1`/`.sh`) `local`, `ssh`, or `winrm` per `cmd_access.method` | per-platform script under `dbabrain/metrics/collectors/os/{windows,linux}/` |
+| `cmd` | OS metrics, **Windows and Linux** | Runs the per-platform script (`.ps1`, `.sh`, or `.vbs` over WMI) per `cmd_access.method` | per-platform script under `dbabrain/metrics/collectors/os/{windows,linux,windows_wmi}/` |
+| `store` | Metrics graded from what dbabrain's own store already holds (17 of them) | A read of the runtime store; no server is contacted | a grader under `dbabrain/metrics/collectors/` |
 | `docker` | Per-**container** stats (CPU/memory/net/block IO, status, restarts) for a DB-in-Docker target | Runs the metric's script with the target's `container_name` in `$DOCKER_CONTAINER`; transport mirrors `cmd` — local against the worker's mounted `/var/run/docker.sock` by default, or shipped over **SSH** when the target declares an `ssh` `cmd_access` (a remote docker host, e.g. a cloud VM). `collector_type` stays `docker` (not `cmd`) so it is enable/disabled independently of OS metrics | a `.sh` script named by the metric's `file` - `docker/009_docker_container_stats.sh`, and the engines' own under `oracle/` and `postgresql/` (`ORACLE_BACKUP_HEALTH`, `ORACLE_RESTORE_VALIDATION`, `POSTGRES_BACKUP_LAST_RESULT`, `POSTGRES_SERVER_LOG`) - same JSON contract as `cmd` |
 | `k8s` | *(reserved)* Kubernetes pod/workload metrics | *not implemented yet* — the type is recognized and any `k8s` metric is skipped cleanly | a script directory alongside the others, not created yet |
 
@@ -841,15 +914,15 @@ three concerns, kept separate so nothing is double-collected:
    `cmd_access.method: ssh`) so CPU/RAM/disk/network/load are collected once for the whole host.
 2. **Per-container stats** — each DB-in-Docker target sets `container_name` and gets the
    `docker` metric (`DOCKER_CONTAINER_STATS`); a target with no `container_name` skips docker metrics
-   - except one that declares `"host_fallback": true` (2026-10-16), which on a target with no
+   - except one that declares `"host_fallback": true`, which on a target with no
    container and an **SSH** `cmd_access` runs the same script on that host, without
    `DOCKER_CONTAINER`, and is switched off with the target's `cmd` collectors since it logs into the
    host. `POSTGRES_SERVER_LOG` is the one: a container's `docker logs`, a host install's log files.
    Its `restart_count` row warns while a restart is news: Docker's count only grows, so it warned on
    every pass for months after one restart. Since 0.26.0 it is WARNING while the current run started
    less than `DOCKER_RESTART_WARN_MINUTES` ago (default 60; set it in the target's `collector_env`),
-   and OK after - the count still in the message (review 0.25.0, F3.4).
-   **What 100 % is, and the disk (2026-10-26).** `docker stats` counts CPU in CPUs, so the `:cpu`
+   and OK after - the count still in the message.
+   **What 100 % is, and the disk.** `docker stats` counts CPU in CPUs, so the `:cpu`
    row carries `cpus` and `cpus_basis` - the container's `--cpus`, its CPU quota, its cpuset, else
    the daemon's `NCPU` with no limit set (`limit_cpus` / `limit_cpu_quota` / `cpuset_<list>` /
    `host_no_limit`, one token so the message reads back) - and a `:cpu_share` row is that share,
@@ -928,14 +1001,14 @@ Deliberately narrow, because this writes into SQL text:
   which the cluster cannot say - is 0 in the catalog and a primary's own count there; the SQL grades it (fewer
   connected than expected CRITICAL on every primary row, none expected and none connected OK). Until 2.1.0
   it was `metrics.expected_replica_count`, read by the engine (`upgrade-config` `metric-inputs` moves it).
-- **Oracle and PostgreSQL** (2.1.0, 1.552) read no `DECLARE`: their files state a number in a
+- **Oracle and PostgreSQL** (2.1.0) read no `DECLARE`: their files state a number in a
   `params` CTE (on 8i, an inline view), **one setting a line** - `<number> AS name`, an optional
   `SELECT` before it, an optional comma and `--` comment after it. `SELECT 300 AS warn_seconds,
   3600 AS critical_seconds` on one line is not a setting; the count across both shapes must be one.
 
-### Thresholds stated in the definition (2.1.0, 1.552)
+### Thresholds stated in the definition (2.1.0)
 
-The operator, 2026-12-11: *config in JSON, no hard code.* A metric's numbers are stated in
+A metric's numbers are stated in
 `metric_definitions.json`, and the file keeps the same number as its default so it still runs by hand:
 
 | Collector | Where the JSON states it | Who writes over it |
@@ -1018,9 +1091,7 @@ cannot see is `log_can_grow=unknown` and graded as one that can grow, never page
 
 The two thresholds are declared at the top of the outer batch in the `sql_settings` shape (`DECLARE @name int = <number>;`),
 allowing configuration to override them without editing the shipped files.
-`tests/lib/test_a_log_that_cannot_grow_is_graded.py` holds the contract across both variants. Run on the `.251` lab
-(17.00, 2026-10-15), both files: a scratch database whose 8 MB log had `FILEGROWTH = 0`, filled to error 9002, read
-`CRITICAL`, `log_can_grow=0`, `log_reuse_wait=LOG_BACKUP`; the growable logs beside it read `OK`, `log_can_grow=1`.
+`tests/lib/test_a_log_that_cannot_grow_is_graded.py` holds the contract across both variants.
 
 ### Oracle collectors and ADR incident grading (0.30.0)
 
@@ -1069,9 +1140,7 @@ The grading rules enforce that only genuine DBA-actionable emergencies page:
   `adr_summary` row from `v$diag_info`; if active unresolved problems exist without recent 24-hour incidents,
   the summary reports `WARNING`, and `OK` otherwise.
 
-Contract and grading are held offline by `tests/metrics/test_oracle_collectors_are_wired_and_graded.py`. Run on the
-`.251` lab (Oracle AI Database 26ai, 23.26, from the PDB `FREEPDB1`, 2026-10-15): all six files compile and
-answer, and the five wired metrics run through `collect --test-run` on the `oracle_11g_plus` variants.
+Contract and grading are held offline by `tests/metrics/test_oracle_collectors_are_wired_and_graded.py`.
 `LOG_REUSE_WAIT` reads unarchived groups only in `ARCHIVELOG` mode: a `NOARCHIVELOG` database never archives,
 and its `ACTIVE` group after each log switch would otherwise read as a stuck archiver.
 `ORACLE_ADR_INCIDENTS` is in `data/metric_definitions.json` as well as the catalogue, which the two files must
@@ -1135,7 +1204,7 @@ is unchanged, including the two rules worth keeping in sight: an `unsupported` v
 rather than selected, and with no `major_version` stated the metric's own `path` wins, then the
 **last** supported variant (the catalog is written oldest-first).
 
-**A scan never guesses a version (2.2, ORD 535 P17).** That "last supported variant" is a guess, and on a
+**A scan never guesses a version (2.2).** That "last supported variant" is a guess, and on a
 PostgreSQL 18.6 target registered without `major_version` it handed POSTGRES_CHECKPOINT_PRESSURE the pre-17 query
 (`column "checkpoints_timed" does not exist`), graded WARNING as if the server had the problem. A target that states
 no version now skips each metric whose variants are bounded by version, the reason naming `major_version`
@@ -1166,59 +1235,57 @@ the guard holds every collector whose live SQL writes `host=` to write `client_i
 Verify with `run-sql` and `"autocommit": true` against a real instance of that version — see
 [`13_common.md`](./13_common.md).
 
-### Availability and capacity checks added in 0.30.0 (items 1.135 - 1.150, 1.155, 1.159 - 1.161, 1.164 - 1.166)
+### Availability and capacity checks added in 0.30.0
 
-Thresholds approved by the operator on 2026-10-15 (1.135 - 1.145; the rest built as the plan
+Thresholds approved by the operator on 2026-10-15 (the rest built as the plan
 proposed them when the operator said to go on, the same day); each is a `DECLARE` (SQL Server)
 or a `params` / `thresholds` CTE (Oracle, PostgreSQL) on its own, never a literal in a `CASE`.
 
 | Metric | Engine | What is graded |
 | --- | --- | --- |
-| `DATABASE_STATUS` | SQL Server | **The system databases too** (`master`, `model`, `msdb`, `tempdb` were left out by `database_id > 4`): not `ONLINE` = CRITICAL. One more row, `sql_agent_service`, from `sys.dm_server_services`: not `Running` = CRITICAL; Express (no Agent) and builds before 2008 R2 SP1 (no DMV - read through dynamic SQL) are LOGGING. **On Linux** Agent is off until `mssql-conf` enables it and still reads `Stopped`; what the OS leaves out is not an outage (the operator, 2026-10-15), so a Linux instance (`@@VERSION`) whose Agent is not running is OK, `Not enabled` - unless an enabled job with an enabled schedule waits for it, which never runs and stays CRITICAL. A login that cannot read msdb leaves it OK with `scheduled_jobs=unreadable` |
+| `DATABASE_STATUS` | SQL Server | **The system databases too** (`master`, `model`, `msdb`, `tempdb` were left out by `database_id > 4`): not `ONLINE` = CRITICAL. One more row, `sql_agent_service`, from `sys.dm_server_services`: not `Running` = CRITICAL (the setting `agent_not_automatic_is_down`, 1 unless a target's `metric_overrides` says 0: with 0 a stopped Agent whose start type is Manual or Disabled is OK); Express (no Agent) and builds before 2008 R2 SP1 (no DMV - read through dynamic SQL) are LOGGING. **On Linux** Agent is off until `mssql-conf` enables it and still reads `Stopped`; what the OS leaves out is not an outage, so a Linux instance (`@@VERSION`) whose Agent is not running is OK, `Not enabled` - unless an enabled job with an enabled schedule waits for it, which never runs and stays CRITICAL. A login that cannot read msdb leaves it OK with `scheduled_jobs=unreadable`. **An AUTO_CLOSE database caught while it opens** (`RECOVERING`, `is_auto_close_on` 1) is read again after 10 seconds and is what it is then: it is shut after its last connection and recovered at the next, and a collection that fell into that second called it down - 37 times in six days on one test database. One that still recovers is CRITICAL like any other database that is not open; `LOG_REUSE_WAIT` calls the moment LOGGING and leaves the state to this metric |
 | `SQL_AGENT_JOB_INVENTORY` | all | No job at all is OK (`empty_result_is_ok`), not NO_DATA: no Agent on Linux or Express, and many Oracle schemas schedule nothing |
 | `INSTANCE_CONNECTIONS` | SQL Server | A second row, `connection_limit_ratio`: user sessions against `user connections` - >= 90 % CRITICAL, >= 80 % WARNING; `0` (the engine's own 32,767) is no ceiling and LOGGING. Graded on that row alone; the `server` row grades blocking as before |
-| `LOG_RECENT_CRITICAL` | SQL Server | Severities **19 and 20** join the critical class (21 - 25, 823 / 824 / 825, corruption, stack dumps, out of memory), declared once in `@critical_types`. **CRITICAL only within `@critical_recent_minutes` (120)** of the error - the metric runs hourly and read 24 h, so one error paged all day; older but inside the 24 h it is WARNING, still in the report. `critical_errors_recent=` and `recent_window_minutes=` follow `critical_errors_24h=` in the message. Two types sit outside the critical class, ahead of the severity tests, and are WARNING within the day (0.36.0). `ERROR_18056_SESSION_RESET` is a pooled session the engine could not reset, severity 20 but no server fault. `RECOVERY_SET_SIMPLE` is message 5084, a database set to SIMPLE recovery: its LOG backups leave the backup policy without a word and point-in-time restore is gone (1.219) |
+| `LOG_RECENT_CRITICAL` | SQL Server | Severities **19 and 20** join the critical class (21 - 25, 823 / 824 / 825, corruption, stack dumps, out of memory), declared once in `@critical_types`. **CRITICAL only within `@critical_recent_minutes` (120)** of the error - the metric runs hourly and read 24 h, so one error paged all day; older but inside the 24 h it is WARNING, still in the report. `critical_errors_recent=` and `recent_window_minutes=` follow `critical_errors_24h=` in the message. Two types sit outside the critical class, ahead of the severity tests, and are WARNING within the day (0.36.0). `ERROR_18056_SESSION_RESET` is a pooled session the engine could not reset, severity 20 but no server fault. `RECOVERY_SET_SIMPLE` is message 5084, a database set to SIMPLE recovery: its LOG backups leave the backup policy without a word and point-in-time restore is gone |
 | `PERFORMANCE_WAIT_STATS` | SQL Server | **Worker starvation on its own row, `threadpool`, at any rank** - it was CRITICAL only as the top wait. THREADPOOL waiters and the schedulers' work queue are read at both ends of the 5 s sample: any THREADPOOL wait, or a queued task at either read, WARNING; waiters or a queue at both reads, or THREADPOOL time >= `@threadpool_sustained_pct` (100) % of the sample, CRITICAL. Always emitted, so it clears. The top-wait row no longer grades THREADPOOL (`graded_on=threadpool`): one condition, one alert |
 | `MEMORY_GRANTS_PENDING` (102) | SQL Server | Queries waiting for workspace memory, read twice 5 s apart inside one run (`WAITFOR`), because a collector remembers nothing between runs: > 0 in both samples WARNING, > 5 in the second CRITICAL; `RESOURCE_SEMAPHORE` waiters now in the message |
-| `PERFORMANCE_IO_LATENCY_INTERVAL` (104) | SQL Server | **I/O latency now**, not since the engine started: the file stats read twice 10 s apart inside one run (014's pattern), per database and file type, at least 20 operations to be graded. A log is graded on its writes - every commit waits for them - >= 50 ms CRITICAL, >= 20 ms WARNING; a data file on its reads - a buffer-pool miss waits for each - >= 200 / 50 ms. Data-file writes are in the message and not graded: the checkpoint issues them in bursts nobody waits for, and their stall measures the queue. `PERFORMANCE_IO_LATENCY` keeps its cumulative per-file rows, which the reports difference |
+| `PERFORMANCE_IO_LATENCY_INTERVAL` (104) | SQL Server | **I/O latency now**, not since the engine started: the file stats read twice 10 s apart inside one run (014's pattern), per database and file type, at least 20 operations to be graded. A log is graded on its writes - every commit waits for them - >= 50 ms CRITICAL, >= 20 ms WARNING; a data file on its reads - a buffer-pool miss waits for each - >= 200 / 50 ms. Data-file writes are in the message and not graded: the checkpoint issues them in bursts nobody waits for, and their stall measures the queue. `PERFORMANCE_IO_LATENCY` keeps its cumulative per-file rows, which the reports difference. Ten seconds are a moment: the row is CRITICAL only when the newest `SUSTAIN_SAMPLES` (2) samples of the file were, and a burst is `BURST_AT_MOST` (WARNING), by `graders/sustained_latency.py` (*Graders*) |
 | `POSTGRES_XID_WRAPAROUND` | PostgreSQL | Two rows per database, `<db> :: xid` and `<db> :: multixact` (`mxid_age(datminmxid)` against `autovacuum_multixact_freeze_max_age`); re-graded in 2.1.0 - past 110 % of the freeze max age WARNING, 1 billion or the failsafe age CRITICAL (*Against the standard set*, below) |
 | `POSTGRES_REPLICATION` | PostgreSQL | The primary's view of each standby (`pg_stat_replication`): replay lag in bytes >= 1 GB CRITICAL, >= 100 MB WARNING; `sent_lsn` in the message. Since 2.1.0 the standby grades its lag by the same numbers, reads its WAL receiver, and both sides grade seconds too (*Against the standard set*, below). A primary with fewer connected standbys than `expected_replica_count` (`sql_settings`; a target's own in `metric_overrides`) is CRITICAL, with none expected and none connected OK |
 | `POSTGRES_CHECKPOINT_PRESSURE` (103) | PostgreSQL | **Recorded, not graded.** The requested share of checkpoints, from `pg_stat_checkpointer` (17+) or `pg_stat_bgwriter` (10 - 16), two variants by version. The counters run since `stats_reset` (`counters_since`), and a share since a reset weeks ago says nothing about now; the approved rule (>= 40 % WARNING, >= 70 % CRITICAL) applies to an interval - two collections subtracted - which `POSTGRES_CHECKPOINT_INTERVAL` (350, *Store reads*) grades since 2.1.0. `collect_only` |
 | `PROCESS_LIMIT` | Oracle 9i+ | `v$resource_limit` for `processes` and `sessions`: >= 90 % CRITICAL, >= 80 % WARNING, `UNLIMITED` not graded. **Inside a PDB that view answers no rows**: the limits are read from `v$parameter` and `v$process` / `v$session` are counted (no high-water mark), and `source=` says which |
-| `REDO_LOG_SWITCHES` (120) | Oracle, 8i to 26ai | **How often the redo logs switch** (2.1.0, 1.538) - Oracle sizes them to fill in 15 to 20 minutes; smaller, each switch checkpoints and sessions wait on `checkpoint not complete` / `log file switch`, every commit stalling, while `LOG_REUSE_WAIT` reads green. One row a redo thread (`v$thread`, one a RAC instance), `thread_<n>`: switches in the last hour from `v$log_history`, >= 12 CRITICAL (every 5 minutes), >= 6 WARNING (every 10; 30 / 12 until 2.1.0 - the audit of 2026-12-11 read them as three times Oracle's own sizing); none in the hour is OK. The busiest clock hour of the last 24 (`peak_hour_24h`), the groups and their size (`v$log`) and the minutes between switches in the message - the busy hour not graded, or one nightly load would hold it WARNING all day. Hourly; the 8i file has the same rows without `WITH` |
-| `TRANSACTION_PREPARED_IN_DOUBT` (121) | PostgreSQL, Oracle 8i to 26ai | **A two-phase transaction left between its phases** (2.1.0, 1.539): it has no session, so `POSTGRES_LONG_TRANSACTIONS` and the blocking metrics never see it, while it holds its locks (Oracle `ORA-01591`) and on PostgreSQL the xmin horizon - vacuum removes nothing newer. One row each, by its age: PostgreSQL `pg_prepared_xacts` since `PREPARE` (`prepared :: <db> :: <gid>`, the xid age in the message), Oracle `dba_2pc_pending` since `fail_time` (`in_doubt :: <local_tran_id>`); >= 1 hour CRITICAL, >= 5 minutes WARNING; Oracle's `forced commit` / `forced rollback` hold nothing - OK, named to purge. One summary row always (`max_prepared_transactions = 0` named: none can exist). Every 15 minutes; one Oracle file for every version (`DECODE`, no `WITH`). SQL Server and MySQL have no variant: not applicable |
-| `DATABASE_SAFETY_SETTINGS` (124) | SQL Server, PostgreSQL, Oracle 8i to 26ai | **The settings that trade the detection of a damaged page, or a committed transaction, for speed** (2.1.0, 1.542) - DATABASE_STATUS printed `page_verify` and `auto_shrink` at OK and compared them with nothing. SQL Server, per database (sp_Blitz's checks): `page_verify` NONE CRITICAL (a damaged page is read back as data, 824 never fires), TORN_PAGE_DETECTION, AUTO_CLOSE, AUTO_SHRINK, TRUSTWORTHY (msdb aside; the owner named, `(sysadmin)` when it is one) WARNING; one summary row `databases` always, snapshots left out; one file from 2005 on. PostgreSQL (`pg_settings`): `fsync` / `full_page_writes` off or `zero_damaged_pages` on CRITICAL, `ignore_checksum_failure` on WARNING, `synchronous_commit` off - the server's, or a database's / role's in `pg_db_role_setting` - WARNING, `data_checksums` reported (DATABASE_SUSPECT_PAGES grades it). Oracle (`v$parameter`, `DECODE` for 8i): `db_block_checksum` FALSE / OFF WARNING (8i's default, graded all the same: changed online), `commit_wait` / `commit_write` NOWAIT WARNING, `db_block_checking` reported. Every 6 hours. First runs: five production databases on TORN_PAGE_DETECTION, one with AUTO_CLOSE on, both 8i databases without block checksums |
-| `CONTROL_REDO_MULTIPLEXING` (126) | Oracle, 8i to 26ai | **The control file and each online redo group kept twice, in two places** (2.1.0, 1.545) - Oracle's Administrator's Guide and MAA since 7: lose the only control file and the instance stops; lose the only member of the current redo group and its transactions are gone. `controlfiles` (`v$controlfile`): fewer than 2, or all in one location, WARNING. `redo_members` (`v$logfile` of the online groups in `v$log`, standby logs left out): groups with a single member not on ASM, or multiplexed in one directory, WARNING - a single member on ASM is mirrored by its disk group (external redundancy is the operator's to know). A location is a file's directory (`/` or `\`) or an ASM name's disk group; two directories on one disk read as two. Every 6 hours; one `DECODE` file. First runs: both production 8i databases keep three control files in one directory and every redo group once |
-| `POSTGRES_AUTOVACUUM_DISABLED` (127) | PostgreSQL 9.4+, per database | **Autovacuum turned off** (2.1.0, 1.546) - for the cluster, for the statistics it reads, or table by table: nothing removes dead rows or refreshes the statistics, and only the forced anti-wraparound vacuum still runs - late, all at once. `POSTGRES_VACUUM_HEALTH` reads the dead rows that result; nothing read the switch. `<db> :: autovacuum` a row a database, always: WARNING when `autovacuum` or `track_counts` is off or a table here has `autovacuum_enabled` off (its own or its TOAST table's, read with `pg_options_to_table` in any spelling), their count and oldest xid age in the message. `<db> :: <table>` a WARNING row each, dead rows the value, xid age and last vacuum in the message, the 50 oldest. Every 6 hours. Checked on the lab inside a transaction rolled back: both kinds named |
-| `SQL_MEMORY_CONFIG` (128) | SQL Server, every version | **Max server memory against the RAM** (2.1.0, 1.548) - the first line of every SQL Server checklist: at its default 2147483647 MB, or close to the RAM, the buffer pool grows until the OS pages and everything else on the host starves; the inventory report printed "uncapped" and nothing graded it. `max_server_memory`: WARNING when the RAM left to the OS (`sys.dm_os_sys_memory` less the setting) is under the larger of 2 GB and 10 % of the RAM (DECLAREs); uncapped reads as none left; the RAM, what is left and the memory state in the message. `memory_model` (locked pages, 2016 SP1+) and `instant_file_init` (2012 SP4 / 2016 SP1+; the engine's service is `MSSQLSERVER` on Linux) reported, not graded, read through dynamic SQL so one file runs everywhere. One instance's view: two instances on one host each read the whole RAM. Every 6 hours. First runs: three production instances uncapped, a dev instance capped past its RAM |
-| `UNDO_HEALTH` (129) | Oracle 10g and later | **Undo that failed a query or a write, or is about to** (2.1.0, 1.550) - `v$undostat`, a row a 10 minutes, over the last 24 hours (params): `snapshot_too_old` ORA-01555s WARNING on any (a query failed), `undo_space_errors` ORA-30036s CRITICAL on any (writes failing), `undo_retention` the intervals whose longest query outran `tuned_undoretention` WARNING (an ORA-01555 waiting to happen); undo settings, the retention range and the longest query in each message. Manual undo (rollback segments) one OK row saying so; 8i has no variant. Hourly. Checked on the 23ai lab with `v$undostat` replaced by made-up intervals (read only) |
-| `SQL_AGENT_JOB_OWNER` (130) | SQL Server, one file 2008 R2 onward | **An enabled Agent job whose owner cannot run it** (2.1.0, 1.551) - Agent runs a job as its owner; a dropped login (the SID matches no principal), a disabled one (sa excepted: disabling sa is the usual hardening and Agent runs its jobs all the same) or one denied CONNECT SQL fails the job at its next run. One `job_owner\<job>` WARNING row each, the last outcome from `sysjobhistory` (a monitoring login is often refused `sysjobservers`); disabled jobs left out. Summary `job_owners` always, with the jobs owned by a person's Windows login counted, not graded. Without VIEW ANY DEFINITION (or sysadmin) other logins are invisible and would read as dropped: the summary says `owners=skipped` instead. Every 6 hours |
+| `REDO_LOG_SWITCHES` (120) | Oracle, 8i to 26ai | **How often the redo logs switch** (2.1.0) - Oracle sizes them to fill in 15 to 20 minutes; smaller, each switch checkpoints and sessions wait on `checkpoint not complete` / `log file switch`, every commit stalling, while `LOG_REUSE_WAIT` reads green. One row a redo thread (`v$thread`, one a RAC instance), `thread_<n>`: switches in the last hour from `v$log_history`, >= 12 CRITICAL (every 5 minutes), >= 6 WARNING (every 10; 30 / 12 until 2.1.0 - the audit of 2026-12-11 read them as three times Oracle's own sizing); none in the hour is OK. The busiest clock hour of the last 24 (`peak_hour_24h`), the groups and their size (`v$log`) and the minutes between switches in the message - the busy hour not graded, or one nightly load would hold it WARNING all day. Hourly; the 8i file has the same rows without `WITH` |
+| `TRANSACTION_PREPARED_IN_DOUBT` (121) | PostgreSQL, Oracle 8i to 26ai | **A two-phase transaction left between its phases** (2.1.0): it has no session, so `POSTGRES_LONG_TRANSACTIONS` and the blocking metrics never see it, while it holds its locks (Oracle `ORA-01591`) and on PostgreSQL the xmin horizon - vacuum removes nothing newer. One row each, by its age: PostgreSQL `pg_prepared_xacts` since `PREPARE` (`prepared :: <db> :: <gid>`, the xid age in the message), Oracle `dba_2pc_pending` since `fail_time` (`in_doubt :: <local_tran_id>`); >= 1 hour CRITICAL, >= 5 minutes WARNING; Oracle's `forced commit` / `forced rollback` hold nothing - OK, named to purge. One summary row always (`max_prepared_transactions = 0` named: none can exist). Every 15 minutes; one Oracle file for every version (`DECODE`, no `WITH`). SQL Server and MySQL have no variant: not applicable |
+| `DATABASE_SAFETY_SETTINGS` (124) | SQL Server, PostgreSQL, Oracle 8i to 26ai | **The settings that trade the detection of a damaged page, or a committed transaction, for speed** (2.1.0) - DATABASE_STATUS printed `page_verify` and `auto_shrink` at OK and compared them with nothing. SQL Server, per database (sp_Blitz's checks): `page_verify` NONE CRITICAL (a damaged page is read back as data, 824 never fires), TORN_PAGE_DETECTION, AUTO_CLOSE, AUTO_SHRINK, TRUSTWORTHY (msdb aside; the owner named, `(sysadmin)` when it is one) WARNING; one summary row `databases` always, snapshots left out; one file from 2005 on. PostgreSQL (`pg_settings`): `fsync` / `full_page_writes` off or `zero_damaged_pages` on CRITICAL, `ignore_checksum_failure` on WARNING, `synchronous_commit` off - the server's, or a database's / role's in `pg_db_role_setting` - WARNING, `data_checksums` reported (DATABASE_SUSPECT_PAGES grades it). Oracle (`v$parameter`, `DECODE` for 8i): `db_block_checksum` FALSE / OFF WARNING (8i's default, graded all the same: changed online), `commit_wait` / `commit_write` NOWAIT WARNING, `db_block_checking` reported. Every 6 hours. First runs: five production databases on TORN_PAGE_DETECTION, one with AUTO_CLOSE on, both 8i databases without block checksums |
+| `CONTROL_REDO_MULTIPLEXING` (126) | Oracle, 8i to 26ai | **The control file and each online redo group kept twice, in two places** (2.1.0) - Oracle's Administrator's Guide and MAA since 7: lose the only control file and the instance stops; lose the only member of the current redo group and its transactions are gone. `controlfiles` (`v$controlfile`): fewer than 2, or all in one location, WARNING. `redo_members` (`v$logfile` of the online groups in `v$log`, standby logs left out): groups with a single member not on ASM, or multiplexed in one directory, WARNING - a single member on ASM is mirrored by its disk group (external redundancy is the operator's to know). A location is a file's directory (`/` or `\`) or an ASM name's disk group; two directories on one disk read as two. Every 6 hours; one `DECODE` file. First runs: both production 8i databases keep three control files in one directory and every redo group once |
+| `POSTGRES_AUTOVACUUM_DISABLED` (127) | PostgreSQL 9.4+, per database | **Autovacuum turned off** (2.1.0) - for the cluster, for the statistics it reads, or table by table: nothing removes dead rows or refreshes the statistics, and only the forced anti-wraparound vacuum still runs - late, all at once. `POSTGRES_VACUUM_HEALTH` reads the dead rows that result; nothing read the switch. `<db> :: autovacuum` a row a database, always: WARNING when `autovacuum` or `track_counts` is off or a table here has `autovacuum_enabled` off (its own or its TOAST table's, read with `pg_options_to_table` in any spelling), their count and oldest xid age in the message. `<db> :: <table>` a WARNING row each, dead rows the value, xid age and last vacuum in the message, the 50 oldest. Every 6 hours. Checked on the lab inside a transaction rolled back: both kinds named |
+| `SQL_MEMORY_CONFIG` (128) | SQL Server, every version | **Max server memory against the RAM** (2.1.0) - the first line of every SQL Server checklist: at its default 2147483647 MB, or close to the RAM, the buffer pool grows until the OS pages and everything else on the host starves; the inventory report printed "uncapped" and nothing graded it. `max_server_memory`: WARNING when the RAM left to the OS (`sys.dm_os_sys_memory` less the setting) is under the larger of 2 GB and 10 % of the RAM (DECLAREs); uncapped reads as none left; the RAM, what is left and the memory state in the message. `memory_model` (locked pages, 2016 SP1+) and `instant_file_init` (2012 SP4 / 2016 SP1+; the engine's service is `MSSQLSERVER` on Linux) reported, not graded, read through dynamic SQL so one file runs everywhere. One instance's view: two instances on one host each read the whole RAM. Every 6 hours. First runs: three production instances uncapped, a dev instance capped past its RAM |
+| `UNDO_HEALTH` (129) | Oracle 10g and later | **Undo that failed a query or a write, or is about to** (2.1.0) - `v$undostat`, a row a 10 minutes, over the last 24 hours (params): `snapshot_too_old` ORA-01555s WARNING on any (a query failed), `undo_space_errors` ORA-30036s CRITICAL on any (writes failing), `undo_retention` the intervals whose longest query outran `tuned_undoretention` WARNING (an ORA-01555 waiting to happen); undo settings, the retention range and the longest query in each message. Manual undo (rollback segments) one OK row saying so; 8i has no variant. Hourly. Checked on the 23ai lab with `v$undostat` replaced by made-up intervals (read only) |
+| `SQL_AGENT_JOB_OWNER` (130) | SQL Server, one file 2008 R2 onward | **An enabled Agent job whose owner cannot run it** (2.1.0) - Agent runs a job as its owner; a dropped login (the SID matches no principal), a disabled one (sa excepted: disabling sa is the usual hardening and Agent runs its jobs all the same) or one denied CONNECT SQL fails the job at its next run. One `job_owner\<job>` WARNING row each, the last outcome from `sysjobhistory` (a monitoring login is often refused `sysjobservers`); disabled jobs left out. Summary `job_owners` always, with the jobs owned by a person's Windows login counted, not graded. Without VIEW ANY DEFINITION (or sysadmin) other logins are invisible and would read as dropped: the summary says `owners=skipped` instead. Every 6 hours |
 | `LOG_FILE_SPACE` | Oracle | Configured archive destinations (`v$archive_dest`): not `VALID` = CRITICAL with the error; `INACTIVE` / `DEFERRED` are not failures. 10g+ inside `007` beside the FRA; 9i in `110` |
 | `DATABASE_STATUS` | Oracle 12c+ | A PDB not open `READ WRITE` (but `PDB$SEED`) = CRITICAL on a primary; on a standby `MOUNTED` / `READ ONLY` is normal. `session_container=` names the container the session is in. 9i - 11g have their own variant, with no `v$pdbs` |
 | `STORAGE_TEMP_SPACE` | Oracle 9i+ | Temp space **in use now**, from `v$tempseg_usage`, against the temp files' size to `maxbytes`: >= 95 % CRITICAL, >= 85 % WARNING. It read `v$temp_space_header`, whose "used" is extents allocated and never handed back - near 100 % for good |
-| `STORAGE_TEMP_SPACE` | PostgreSQL 12+ | **Temp files in use now** (1.149's port, 2026-10-16): PostgreSQL has no temp area to be full - a spill goes to `pgsql_tmp` on the data filesystem - so the same 95 / 85 % are read against what it does enforce, `temp_file_limit`, **per process**: the backend with the most temp files (`pg_ls_tmpdir` per tablespace, its pid from the file name `pgsql_tmp<pid>.<n>`). With no limit (-1, the default) one OK row with the total, the backend count and the largest backend. A parallel query's shared file sets are directories `pg_ls_tmpdir` does not list - undercounted. The cumulative side (temp files and bytes per hour) is the Workload table's. Before 12, unsupported. Needs `pg_monitor` |
+| `STORAGE_TEMP_SPACE` | PostgreSQL 12+ | **Temp files in use now**: PostgreSQL has no temp area to be full - a spill goes to `pgsql_tmp` on the data filesystem - so the same 95 / 85 % are read against what it does enforce, `temp_file_limit`, **per process**: the backend with the most temp files (`pg_ls_tmpdir` per tablespace, its pid from the file name `pgsql_tmp<pid>.<n>`). With no limit (-1, the default) one OK row with the total, the backend count and the largest backend. A parallel query's shared file sets are directories `pg_ls_tmpdir` does not list - undercounted. The cumulative side (temp files and bytes per hour) is the Workload table's. Before 12, unsupported. Needs `pg_monitor` |
 | `STORAGE_DATA_FILE_SPACE` | Oracle 9i+ | **The tablespace is graded, not the file**: Oracle puts an extent in any file of a tablespace with room, so one full file beside two that can grow is no incident. One graded row per tablespace (`scope=tablespace, name=`, 95 / 85 % of the capacity to `maxbytes`), and the per-file rows as before, LOGGING - the server page lists each tablespace's datafiles from them and the fleet page sums their `current_mb` into the database's size, so the tablespace row carries neither `tablespace=` nor `current_mb` |
 | `DATABASE_USER_PERMISSIONS` | Oracle 12c+ | Oracle's own accounts are left out by `dba_users.oracle_maintained`, not by a list of names: the list missed every account added since (`GGSHAREDCAP`, `SYSBACKUP` read WARNING on 26ai). 9i - 11g have no such column and keep the list (`061_..._11g.sql`) |
 | `DATABASE_SUSPECT_PAGES` | PostgreSQL 12+, Oracle 10g+ | **Corruption on every engine**, not SQL Server's only. PostgreSQL: `pg_stat_database.checksum_failures` per database (the shared catalogs named) - the counter only grows, so graded by `checksum_last_failure`: within 30 days (SQL Server's own window) CRITICAL, older LOGGING; a cluster without data checksums is one LOGGING row. Oracle: `v$database_block_corruption` - what RMAN found and has not seen repaired - per file and type: NOLOGGING WARNING (unrecoverable from an older backup, not damaged), every other type CRITICAL. No row when nothing is corrupt |
-| `LOCK_TRANSACTION_HOLDERS` | PostgreSQL 10+, Oracle 10g+ | **The session holding the locks**, SQL Server's contract ported (1.149): a row only for a finding - a transaction open 5 min, or blocking anyone, or a session-scope lock (`pg_advisory_lock`; Oracle `DBMS_LOCK`, type `UL`) held by an idle session 5 min; CRITICAL when old (15 min) **and** somebody waits, or that lock idle 60 s while blocking, or 30 min idle; everything else one LOGGING `holders_summary`. No scan guard on PostgreSQL: its lock table is sized at start and row locks never enter `pg_locks`. Oracle reads `v$` (this instance on RAC). The SQL Server lock-scan limits are `sql_settings` of the SQL Server variants only |
+| `LOCK_TRANSACTION_HOLDERS` | PostgreSQL 10+, Oracle 10g+ | **The session holding the locks**, SQL Server's contract ported: a row only for a finding - a transaction open 5 min, or blocking anyone, or a session-scope lock (`pg_advisory_lock`; Oracle `DBMS_LOCK`, type `UL`) held by an idle session 5 min; CRITICAL when old (15 min) **and** somebody waits, or that lock idle 60 s while blocking, or 30 min idle; everything else one LOGGING `holders_summary`. No scan guard on PostgreSQL: its lock table is sized at start and row locks never enter `pg_locks`. Oracle reads `v$` (this instance on RAC). The SQL Server lock-scan limits are `sql_settings` of the SQL Server variants only |
 | `LOCK_SLEEPING_OPEN_TRANSACTION` | PostgreSQL | **Not ported, on purpose**: `POSTGRES_LONG_TRANSACTIONS` (53) already grades every client transaction open 5 / 30 min, `idle in transaction` named by its state; a variant here would page twice for one session |
-| `JOB_FAILED` | Oracle 8i+ | **DBMS_JOB too** (2.1.0): `dba_jobs` with `failures` > 0 WARNING, broken with none LOGGING (switched off by hand), item `dbms_job:<job>` - a leg of the 10g file, and the whole of `legacy_8i/010_oracle_dbms_job_failed.sql` on 8i / 9i, which had no variant. **Failed scheduler jobs** (1.149): `dba_scheduler_job_run_details` over 24 h, graded by SQL Server's own rule - a fail rate of 70 % CRITICAL, 50 % WARNING, any failure LOGGING - with the last ORA- error; STOPPED runs counted, not graded; the owners Oracle maintains left out as `SQL_AGENT_JOB_INVENTORY` leaves them out. Before it, the inventory listed a job failing every run at OK. A job the DBA has since disabled is left out, as SQL Server leaves out a disabled Agent job; a one-off `auto_drop` job that failed is not (review, 2026-10-16) |
-| `SQL_AGENT_JOB_RUNTIME` | Oracle 10g+ | **Scheduler jobs running now and the next run** (1.149's port, 2026-10-16): `dba_scheduler_running_jobs` and `dba_scheduler_jobs`, in SQL Server's words and graded as SQL Server grades it - not at all - except a job past the `max_run_duration` it declares itself (when Oracle raises `JOB_OVER_MAX_DUR`): WARNING. No threshold of ours; a long statement inside a job is `QUERY_LONG_RUNNING`'s. The owners Oracle maintains left out |
-| `LOCK_DEADLOCK_RECENT` | Oracle 11g+ | **Deadlocks** (1.149's port, 2026-10-16): ORA-00060 lines in the alert log over 24 h through `v$diag_alert_ext`, at any message level (ORA-00060 is level 16, which `LOG_RECENT_CRITICAL` never reads), by SQL Server's rule - the day's count the value, the status judged on the deadlocks new in the variant's own hour: any WARNING, CRITICAL when the day holds 5 (2.1.0, see *A deadlock is bad once* below). **The variant runs hourly** (`repeat_interval` 3600 on the variant, the scheduler reads it for the target it runs on): the view scans the whole XML alert log, and the metric's 150 s is SQL Server's read of system_health (its `event_file` target, the `ring_buffer` only where the session has no file - the ring buffer alone had dropped a busy server's deadlocks: 0 at every collection of three days against 39 in the files' last 24 h, 2026-12-03; the read took 1.75 s there). PostgreSQL's deadlocks are in `POSTGRES_SERVER_LOG` below |
-| `AVAILABILITY_DATABASE_HEALTH` | SQL Server, 2008 R2 too | **Database mirroring and log shipping** beside Availability Groups (1.148) - an AG-only metric was blind to them, and on 2008 R2 the metric did not run at all. Mirroring: SYNCHRONIZED OK, SYNCHRONIZING WARNING - but OK on an asynchronous mirror (safety OFF), which never leaves it - SUSPENDED / DISCONNECTED / PENDING_FAILOVER / UNSYNCHRONIZED CRITICAL. Log shipping from msdb's monitor tables, against **the thresholds log shipping is configured with** (`backup_threshold`, `restore_threshold`): past it, or never run, CRITICAL. msdb unreadable: one LOGGING `log_shipping` row, the AG and mirror rows kept. Nothing configured: one OK `availability` row |
-| `SERVER_DIAGNOSTICS` (105) | SQL Server | SQL Server's own incidents, the nearest it has to Oracle's ADR (1.164). A memory dump (`sys.dm_server_memory_dumps`) within 120 minutes CRITICAL, within 7 days WARNING, older not listed. `sp_server_diagnostics` with `@repeat_interval = 0` (2012+): one row per component - error CRITICAL, warning WARNING, unknown LOGGING - with the attributes that explain it (access violations, non-yielding tasks, out-of-memory, pending tasks, long I/Os). The 2008 R2 file reads the dumps only, guarded before SP1 |
-| `AVAILABILITY_DATABASE_HEALTH` | SQL Server 2012+ | **Availability Group queues** (1.161): a HEALTHY replica whose log send queue plus redo queue reaches 100 MB is WARNING - Redgate SQL Monitor's default "replication falling behind" (one reading here; the metric's interval repeats it, where Redgate holds it 120 s). The message carries the queues, the rates, `est_redo_seconds` (redo queue / redo rate: what a failover to it waits for) and `est_data_loss_seconds` (the primary's last commit time against the secondary's - Microsoft's estimate). The item names the replica, `<database> :: <replica>`: on a primary every replica of a database shared one item |
-| `PERFORMANCE_WAIT_STATS` | SQL Server | **tempdb allocation contention** (1.161): a `tempdb_allocation` row, always emitted - tasks waiting on a tempdb PFS / GAM / SGAM page (page 1 or every 8088th; 2 or every 511232nd; 3 or the next) at both ends of the 5 s sample, or a waiter while `PAGELATCH_UP` / `EX` are at least 5 % of the sample's wait time (Netdata's guide), is WARNING - never CRITICAL: the remedy is more equally sized tempdb files, and the message counts them beside the CPUs |
-| `POSTGRES_SERVER_LOG` (106) | PostgreSQL in a container | **The server log** (1.165), through the docker collector: a day of `docker logs`, streamed through one `grep` of the patterns that matter. PANIC, corrupt pages, disk full, out of memory, a backend killed by a signal: CRITICAL within 120 minutes (`PG_LOG_CRITICAL_RECENT_MINUTES`), WARNING after - 1.140's short window. Other FATALs and connection exhaustion WARNING; failed logins and routine FATALs counted. **PostgreSQL's own checkpoint alarm** - "checkpoints are occurring too frequently", logged when they come within `checkpoint_warning` (30 s by default) - is WARNING (1.145's alert, from the engine). **Deadlocks** ("ERROR:  deadlock detected") by `LOCK_DEADLOCK_RECENT`'s rule over the window: any WARNING, `PG_LOG_DEADLOCK_CRITICAL` (5) CRITICAL however old - the day is the rule, as on SQL Server. One graded summary row, LOGGING detail rows per class. **A host install** (2026-10-16, `host_fallback`): no container, an SSH `cmd_access` - the same script reads the log files on the host, `PG_LOG_FILE` (a file or a glob) or `PG_LOG_DIRECTORY` from the target's `collector_env`, else the packagings' places (`/var/log/postgresql`, the RPMs' and the source build's `data/log`); files changed inside the window only, each line cut by its own `log_line_prefix` time and zone; through `sudo -n` where only `postgres` may read (WARNING, naming the file, where that is not allowed); **two clusters found on one host are named and not read** until one of the two settings says which. A line whose time cannot be read grades WARNING, never pages. Not read: a container logging to a file (`logging_collector = on`), and a server logging to syslog or journald |
-| `SECURITY_LOGIN_HEALTH` | SQL Server | A **SYSADMIN** signal (1.148): an enabled login in the sysadmin role other than the login the check runs as (dbabrain's own - the operator's one sysadmin) and SQL Server's own (`sa` by id, `NT SERVICE\*`, `NT AUTHORITY\SYSTEM`, `##...##`) - sp_Blitz's exclusions; on Linux also the Windows principals setup adds, which log nobody in. Runs only when the login is sysadmin (it alone sees the whole role); otherwise the summary says `sysadmin=skipped`. Each member a LOGGING row, the summary WARNING, as the other signals |
-| `SECURITY_LOGIN_HEALTH` | Oracle, 8i to 26ai | **The accounts about to stop logging in** (2.1.0, 1.547; the variant was "not authored yet"): since 11g the DEFAULT profile expires a password after 180 days, and an application account fails one morning with ORA-28001 after grace days whose ORA-28002 no application reads. From `dba_users`, WARNING-only as on SQL Server: `password_expiring\<user>` (OPEN, expiring within 14 days, the days left), `password_grace\<user>` (EXPIRED(GRACE)), `password_expired\<user>` (EXPIRED, not locked), `locked_by_failed_logins\<user>` (LOCKED(TIMED)); an account locked on purpose (LOCKED, EXPIRED & LOCKED - Oracle's own and the sample schemas) is left out by its status, no name list; no expiry date never expires. One summary row always. One `DECODE` file; failed logins over time need the audit trail and are not read |
-| `ORACLE_ADR_INCIDENTS` | Oracle 11g+ | Health Monitor too (1.166): an open `CRITICAL` finding in `v$hm_finding` is a WARNING row `hm_finding=<id>`; `hm_open_critical=` in the summary |
-| `SHARED_POOL_FREE`, `LIBRARY_CACHE`, `BUFFER_CACHE_HIT` | Oracle 10g+ | **They existed for 8i only** (1.150), so `ORACLE_PERFORMANCE_24H` measured nothing on a modern Oracle. From 10g each reads `v$sysmetric`'s 60-second interval - current, where the 8i files divide counters since startup - graded **at most WARNING** since 2.1.0 (the 2026-12-11 audit: a ratio is a symptom, never a page; check_oracle_health's 98 / 95 % CRITICAL paged on healthy minutes): hit ratios below 95 % (`warning_below_pct`) WARNING, below 98 % (`logging_below_pct`) LOGGING; shared pool free below 5 % WARNING, 10 % LOGGING. The 8i files the same way: buffer cache below 90 % WARNING, shared pool free below 10 MB WARNING, 25 MB LOGGING. `v$sysmetric` is an in-memory view, not one Oracle's licensing guide puts in the Diagnostics Pack. Inside a PDB it answers nothing: shared pool and library cache are the instance's, one LOGGING row says to read them from the root; from 18c the buffer cache ratio is the PDB's own (`v$con_sysmetric`, group 18). **A minute with under 100 logical reads a second is not graded for the buffer cache** (OK, the message says so, the value kept): a PDB that read nothing answers 0, and the idle `.251` 23ai lab read CRITICAL for it the minute it was switched on (1.179). `ORACLE_TABLESPACE_CAPACITY_24H` reads `STORAGE_DATA_FILE_SPACE` beside 8i's `TABLESPACE_FREE_SPACE` |
+| `JOB_FAILED` | Oracle 8i+ | **DBMS_JOB too** (2.1.0): `dba_jobs` with `failures` > 0 WARNING, broken with none LOGGING (switched off by hand), item `dbms_job:<job>` - a leg of the 10g file, and the whole of `legacy_8i/010_oracle_dbms_job_failed.sql` on 8i / 9i, which had no variant. **Failed scheduler jobs**: `dba_scheduler_job_run_details` over 24 h, graded by SQL Server's own rule - a fail rate of 70 % CRITICAL, 50 % WARNING, any failure LOGGING - with the last ORA- error; STOPPED runs counted, not graded; the owners Oracle maintains left out as `SQL_AGENT_JOB_INVENTORY` leaves them out. Before it, the inventory listed a job failing every run at OK. A job the DBA has since disabled is left out, as SQL Server leaves out a disabled Agent job; a one-off `auto_drop` job that failed is not (review) |
+| `SQL_AGENT_JOB_RUNTIME` | Oracle 10g+ | **Scheduler jobs running now and the next run**: `dba_scheduler_running_jobs` and `dba_scheduler_jobs`, in SQL Server's words and graded as SQL Server grades it - not at all - except a job past the `max_run_duration` it declares itself (when Oracle raises `JOB_OVER_MAX_DUR`): WARNING. No threshold of ours; a long statement inside a job is `QUERY_LONG_RUNNING`'s. The owners Oracle maintains left out |
+| `LOCK_DEADLOCK_RECENT` | Oracle 11g+ | **Deadlocks**: ORA-00060 lines in the alert log over 24 h through `v$diag_alert_ext`, at any message level (ORA-00060 is level 16, which `LOG_RECENT_CRITICAL` never reads), by SQL Server's rule - the day's count the value, the status judged on the deadlocks new in the variant's own hour: any WARNING, CRITICAL when the day holds 5 (2.1.0, see *A deadlock is bad once* below). **The variant runs hourly** (`repeat_interval` 3600 on the variant, the scheduler reads it for the target it runs on): the view scans the whole XML alert log, and the metric's 150 s is SQL Server's read of system_health (its `event_file` target, the `ring_buffer` only where the session has no file - the ring buffer alone had dropped a busy server's deadlocks: 0 at every collection of three days against 39 in the files' last 24 h; the read took 1.75 s there). PostgreSQL's deadlocks are in `POSTGRES_SERVER_LOG` below |
+| `AVAILABILITY_DATABASE_HEALTH` | SQL Server, 2008 R2 too | **Database mirroring and log shipping** beside Availability Groups - an AG-only metric was blind to them, and on 2008 R2 the metric did not run at all. Mirroring: SYNCHRONIZED OK, SYNCHRONIZING WARNING - but OK on an asynchronous mirror (safety OFF), which never leaves it - SUSPENDED / DISCONNECTED / PENDING_FAILOVER / UNSYNCHRONIZED CRITICAL. Log shipping from msdb's monitor tables, against **the thresholds log shipping is configured with** (`backup_threshold`, `restore_threshold`): past it, or never run, CRITICAL. msdb unreadable: one LOGGING `log_shipping` row, the AG and mirror rows kept. Nothing configured: one OK `availability` row |
+| `SERVER_DIAGNOSTICS` (105) | SQL Server | SQL Server's own incidents, the nearest it has to Oracle's ADR. A memory dump (`sys.dm_server_memory_dumps`) within 120 minutes CRITICAL, within 7 days WARNING, older not listed. `sp_server_diagnostics` with `@repeat_interval = 0` (2012+): one row per component - error CRITICAL, warning WARNING, unknown LOGGING - with the attributes that explain it (access violations, non-yielding tasks, out-of-memory, pending tasks, long I/Os). The 2008 R2 file reads the dumps only, guarded before SP1 |
+| `AVAILABILITY_DATABASE_HEALTH` | SQL Server 2012+ | **Availability Group queues**: a HEALTHY replica whose log send queue plus redo queue reaches 100 MB is WARNING - Redgate SQL Monitor's default "replication falling behind" (one reading here; the metric's interval repeats it, where Redgate holds it 120 s). The message carries the queues, the rates, `est_redo_seconds` (redo queue / redo rate: what a failover to it waits for) and `est_data_loss_seconds` (the primary's last commit time against the secondary's - Microsoft's estimate). The item names the replica, `<database> :: <replica>`: on a primary every replica of a database shared one item |
+| `PERFORMANCE_WAIT_STATS` | SQL Server | **tempdb allocation contention**: a `tempdb_allocation` row, always emitted - tasks waiting on a tempdb PFS / GAM / SGAM page (page 1 or every 8088th; 2 or every 511232nd; 3 or the next) at both ends of the 5 s sample, or a waiter while `PAGELATCH_UP` / `EX` are at least 5 % of the sample's wait time (Netdata's guide), is WARNING - never CRITICAL: the remedy is more equally sized tempdb files, and the message counts them beside the CPUs |
+| `POSTGRES_SERVER_LOG` (106) | PostgreSQL in a container | **The server log**, through the docker collector: a day of `docker logs`, streamed through one `grep` of the patterns that matter. PANIC, corrupt pages, disk full, out of memory, a backend killed by a signal: CRITICAL within 120 minutes (`PG_LOG_CRITICAL_RECENT_MINUTES`), WARNING after - 1.140's short window. Other FATALs and connection exhaustion WARNING; failed logins and routine FATALs counted. **PostgreSQL's own checkpoint alarm** - "checkpoints are occurring too frequently", logged when they come within `checkpoint_warning` (30 s by default) - is WARNING (1.145's alert, from the engine). **Deadlocks** ("ERROR:  deadlock detected") by `LOCK_DEADLOCK_RECENT`'s rule over the window: any WARNING, `PG_LOG_DEADLOCK_CRITICAL` (5) CRITICAL however old - the day is the rule, as on SQL Server. One graded summary row, LOGGING detail rows per class. **A host install** (`host_fallback`): no container, an SSH `cmd_access` - the same script reads the log files on the host, `PG_LOG_FILE` (a file or a glob) or `PG_LOG_DIRECTORY` from the target's `collector_env`, else the packagings' places (`/var/log/postgresql`, the RPMs' and the source build's `data/log`); files changed inside the window only, each line cut by its own `log_line_prefix` time and zone; through `sudo -n` where only `postgres` may read (WARNING, naming the file, where that is not allowed); **two clusters found on one host are named and not read** until one of the two settings says which. A line whose time cannot be read grades WARNING, never pages. Not read: a container logging to a file (`logging_collector = on`), and a server logging to syslog or journald |
+| `SECURITY_LOGIN_HEALTH` | SQL Server | A **SYSADMIN** signal: an enabled login in the sysadmin role other than the login the check runs as (dbabrain's own - the operator's one sysadmin) and SQL Server's own (`sa` by id, `NT SERVICE\*`, `NT AUTHORITY\SYSTEM`, `##...##`) - sp_Blitz's exclusions; on Linux also the Windows principals setup adds, which log nobody in. Runs only when the login is sysadmin (it alone sees the whole role); otherwise the summary says `sysadmin=skipped`. Each member a LOGGING row, the summary WARNING, as the other signals |
+| `SECURITY_LOGIN_HEALTH` | Oracle, 8i to 26ai | **The accounts about to stop logging in** (2.1.0; the variant was "not authored yet"): since 11g the DEFAULT profile expires a password after 180 days, and an application account fails one morning with ORA-28001 after grace days whose ORA-28002 no application reads. From `dba_users`, WARNING-only as on SQL Server: `password_expiring\<user>` (OPEN, expiring within 14 days, the days left), `password_grace\<user>` (EXPIRED(GRACE)), `password_expired\<user>` (EXPIRED, not locked), `locked_by_failed_logins\<user>` (LOCKED(TIMED)); an account locked on purpose (LOCKED, EXPIRED & LOCKED - Oracle's own and the sample schemas) is left out by its status, no name list; no expiry date never expires. One summary row always. One `DECODE` file; failed logins over time need the audit trail and are not read |
+| `ORACLE_ADR_INCIDENTS` | Oracle 11g+ | Health Monitor too: an open `CRITICAL` finding in `v$hm_finding` is a WARNING row `hm_finding=<id>`; `hm_open_critical=` in the summary |
+| `SHARED_POOL_FREE`, `LIBRARY_CACHE`, `BUFFER_CACHE_HIT` | Oracle 10g+ | **They existed for 8i only**, so `ORACLE_PERFORMANCE_24H` measured nothing on a modern Oracle. From 10g each reads `v$sysmetric`'s 60-second interval - current, where the 8i files divide counters since startup - graded **at most WARNING** since 2.1.0 (the 2026-12-11 audit: a ratio is a symptom, never a page; check_oracle_health's 98 / 95 % CRITICAL paged on healthy minutes): hit ratios below 95 % (`warning_below_pct`) WARNING, below 98 % (`logging_below_pct`) LOGGING; shared pool free below 5 % WARNING, 10 % LOGGING. The 8i files the same way: buffer cache below 90 % WARNING, shared pool free below 10 MB WARNING, 25 MB LOGGING. `v$sysmetric` is an in-memory view, not one Oracle's licensing guide puts in the Diagnostics Pack. Inside a PDB it answers nothing: shared pool and library cache are the instance's, one LOGGING row says to read them from the root; from 18c the buffer cache ratio is the PDB's own (`v$con_sysmetric`, group 18). **A minute with under 100 logical reads a second is not graded for the buffer cache** (OK, the message says so, the value kept): a PDB that read nothing answers 0, and the idle `.251` 23ai lab read CRITICAL for it the minute it was switched on. `ORACLE_TABLESPACE_CAPACITY_24H` reads `STORAGE_DATA_FILE_SPACE` beside 8i's `TABLESPACE_FREE_SPACE` |
 
-Run on the `.251` labs (SQL Server 2025, PostgreSQL 18.6, Oracle 26ai PDB `FREEPDB1`) with
-`collect --test-run`; the 2008 R2 SQL Server variants were run there directly.
 
-### `DATABASE_KEY_EXHAUSTION`: a key close to the end of its range (2.1.0, 1.529)
+### `DATABASE_KEY_EXHAUSTION`: a key close to the end of its range (2.1.0)
 
 Every engine's list of DBA checks has it; dbabrain had it on none. An int `IDENTITY` at 2,147,483,647
 (SQL Server error 8115), a `NOCYCLE` sequence at `MAXVALUE` (Oracle ORA-08004), a PostgreSQL sequence
@@ -1240,19 +1307,13 @@ with its value and limit. One LOGGING row per key from 50 % (`detail_percent`), 
 as `DATABASE_CONSTRAINT_HEALTH` splits them. A SQL Server database the login cannot read is one
 ERROR row. An 8i is not applicable (no variant before 9i).
 
-Run 2026-12-10 with `collect --test-run --include-windowed` on SQL Server 2022 (the 100.118 lab),
-2008 R2 (50.253, 21 databases), 18.99.41 (a smallint `IDENTITY` at 3918 of 32767 - 12 %), Oracle
-23ai (`FREEPDB1`) and the store's PostgreSQL 18 (three databases): every row OK, no error, no right
-missing.
 
-### SQL Server against published practice (2.1.0, the 2026-12-11 audit)
+### SQL Server against published practice (2.1.0)
 
-The operator, 2026-12-11: *continue 2.1, do all of it as recommended*. The recommendation is
-`audits/20261211_audit_metrics_sqlserver_gap.md`: its top-10 gaps and every threshold it reads as
-wrong. Every number below is a `DECLARE` the metric states as `sql_settings` (all three copies of
+Every number below is a `DECLARE` the metric states as `sql_settings` (all three copies of
 `metric_definitions.json`). Everything is read from the instance in one collection - its ring buffers,
 DMVs and msdb history - never from dbabrain's stored samples: grading against earlier collections waits
-for a mechanism designed for it (the operator, 2026-12-11). Held by
+for a mechanism designed for it. Held by
 `tests/metrics/test_sql_server_is_graded_as_published_practice_grades_it.py`.
 
 New metrics (ids 200 - 206, no new app or command - each batches into an existing category):
@@ -1261,9 +1322,9 @@ New metrics (ids 200 - 206, no new app or command - each batches into an existin
 | --- | --- | --- |
 | `PERFORMANCE_WORKER_THREADS` (200, performance, 5 min) | `117`, every version | Workers in use against `max_workers_count`, read twice 5 s apart and graded on the lower: >= 60 % WARNING (Azure's alert), >= 90 % CRITICAL. `runnable_queue` recorded, not graded (no source gives a number) |
 | `SQL_SCHEDULERS_OFFLINE` (201, configuration, 6 h) | `118`, every version | `VISIBLE OFFLINE` schedulers, memory nodes offline (DAC node left out): any WARNING - usually an edition's core limit on a VM (sp_Blitz 101 / 110) |
-| `MEMORY_PRESSURE_HISTORY` (202, performance, 15 min) | `119`, every version | Low-memory notifications in `RING_BUFFER_RESOURCE_MONITOR` over 4 h, by who raised them: the OS WARNING; the engine alone WARNING only at `engine_at_target_pct` (95) of Target Server Memory, below it LOGGING - caches trimmed with memory still to grow into, not a shortage (2.2, 1.595); the message says `graded_on` and how far back the ring buffer reaches. Total below 80 % of Target Server Memory after 24 h up: LOGGING |
+| `MEMORY_PRESSURE_HISTORY` (202, performance, 15 min) | `119`, every version | Low-memory notifications in `RING_BUFFER_RESOURCE_MONITOR` over 4 h, by who raised them: the OS WARNING; the engine alone WARNING only at `engine_at_target_pct` (95) of Target Server Memory, below it LOGGING - caches trimmed with memory still to grow into, not a shortage (2.2); the message says `graded_on` and how far back the ring buffer reaches. A record has a third indicator, a resource pool's (`raised_by_pool`): events of a pool alone read *raised by the engine* with both counts 0. They are named now and graded as they were - no Microsoft source says whether they mean the instance is short. An indicator counts where it has a LOW bit (2, 4); 1 says memory is high. Total below 80 % of Target Server Memory after 24 h up: LOGGING |
 | `STORAGE_VERSION_STORE` (203, capacity, 15 min) | `120`, every version | The oldest snapshot transaction, named with its session and client address: 1 h WARNING, 4 h CRITICAL. tempdb's version store and, on 2019+, each ADR database's persistent version store recorded (dynamic SQL where the view exists) |
-| `STORAGE_DAYS_TO_FULL` (204, capacity, 6 h) | `121`, 2012+ (2008 R2 unsupported: no volume per file) | Per volume holding data files: free MB over the MB a day its databases grew, from their FULL backups' `backup_size` in msdb over 30 days (>= 7 between two; the database there now, by `database_guid`): < 14 days WARNING (Redgate), < 7 CRITICAL. A database without a rate is named. Free space inside the files is not counted, so it errs early |
+| `STORAGE_DAYS_TO_FULL` (204, capacity, 6 h) | `121`, 2012+ (2008 R2 unsupported: no volume per file) | Per volume holding data files: free MB over the MB a day its databases grew, from their FULL backups' `backup_size` in msdb over 30 days (>= 7 between two; the database there now, by `database_guid`): < 14 days WARNING (Redgate), < 7 CRITICAL. A database without a rate is named. Free space inside the files is not counted, so it errs early. A volume SQL Server cannot name (Linux) is named by the folder of its files; until then the metric answered nothing there |
 | `BACKUP_INTEGRITY` (205, backup, 1 h) | `122`, every version | Over 30 days: a backup msdb marks `is_damaged` CRITICAL; the newest FULL without page checksums LOGGING (sp_Blitz names it at priority 200); a certificate protecting a TDE key or a backup whose private key was never backed up WARNING (2012+, columns looked for first). A `summary` row always |
 | `SQL_BUILD_SUPPORT` (206, configuration, daily) | `123`, every version | Past Microsoft's end of extended support (dates as `end_of_support_<major>` yyyymmdd; 2025 is `0`, not stated) or below the oldest supported service pack (2012 SP4, 2014 SP3, 2016 SP3) WARNING; within 180 days LOGGING |
 
@@ -1273,7 +1334,7 @@ Existing metrics changed (old -> new, and the source):
 | --- | --- |
 | `SYSTEM_CPU_MEMORY` CPU | The newest ring-buffer minute -> the **average of the last 10** (Azure: average over 10 min; Redgate: 600 s); newest, min and max in the message. Both variants, Linux's SQL share too |
 | `SYSTEM_CPU_MEMORY` `sql_memory` | >= 75 % of RAM WARNING -> **LOGGING** - Microsoft's own max server memory starting point is about 75 %; pressure pages (the flags, `MEMORY_GRANTS_PENDING`, `MEMORY_PRESSURE_HISTORY`) |
-| `BACKUP_AGE` | `master`, `model`, `msdb` aged too (tempdb never): none in 168 h (sp_Blitz's 7 days) or none at all WARNING, never CRITICAL; `include_system_databases: 0` leaves them out. `BACKUP_LAST_RESULT` - what the SLA's `backup_rpo` reads - still leaves them out, so nothing else judged them |
+| `BACKUP_AGE` | `master`, `model`, `msdb` aged too (tempdb never): none in 168 h (sp_Blitz's 7 days) or none at all WARNING, never CRITICAL; `include_system_databases: 0` leaves them out. `BACKUP_LAST_RESULT` - what the SLA's `backup_rpo` reads - still leaves them out, so nothing else judged them. The pages' backup policy takes this grade for the databases its `system_databases` names, WARNING at most (docs/06) |
 | `STORAGE_DATA_FILE_SPACE` | Growth off or at `max_size` CRITICAL at any fullness -> graded by the **filegroup**: when no file of it can grow (`max_size` 0, `growth` 0, or at `max_size`), its used share >= 95 % CRITICAL, >= 85 % WARNING (as `LOG_FILE_SPACE`; Azure 95 %); a growable filegroup keeps its LOGGING notes. Per-file rows kept; `filegroup=`, `filegroup_used_pct=`, `filegroup_can_grow=` in the message |
 | `LOCK_BLOCKING_SESSIONS` | Any blocking WARNING, 10 victims CRITICAL -> the longest wait >= 60 s WARNING (Redgate), >= 300 s, or 10 victims once 60 s, CRITICAL; shorter LOGGING |
 | `INSTANCE_CONNECTIONS` `server` row | Blocked sessions WARNING -> LOGGING: one blocking event paged twice |
@@ -1291,16 +1352,14 @@ over two collections* is `PERFORMANCE_LOG_WRITE_INTERVAL` since 2.1.0 (*Store re
 answers on every version); sp_Blitz's known-bad builds (a curated list); days-to-full per filegroup
 that cannot grow (`STORAGE_DATA_FILE_SPACE` grades its fullness now).
 
-### Oracle against published practice (2.1.0, the 2026-12-11 audit)
+### Oracle against published practice (2.1.0)
 
-The operator, 2026-12-11: *continue 2.1, do all of it as recommended*. The recommendation is
-`audits/20261211_audit_metrics_oracle_gap.md`: its top-10 gaps and every collector or threshold it reads as
-wrong. Every number below is a `params` line the metric states as `sql_settings` (or, for a script, a
+Every number below is a `params` line the metric states as `sql_settings` (or, for a script, a
 `collector_env` fallback), in all three copies of `metric_definitions.json`. Nothing reads a view of the
 Diagnostics or Tuning Pack (`DBA_HIST_*`, `V$ACTIVE_SESSION_HISTORY`, ADDM, SQL Monitor); what Oracle keeps
 over time in memory - `v$sysmetric_history`'s 60-second figures, `v$filemetric` - is read in one collection.
 Nothing is graded against dbabrain's own earlier samples: that waits for a mechanism designed for it (the
-operator, 2026-12-11). A file 8i runs uses no `WITH`, ANSI join or `REGEXP`. Held by
+operator). A file 8i runs uses no `WITH`, ANSI join or `REGEXP`. Held by
 `tests/metrics/test_oracle_checks_added_from_the_2026_12_11_audit_are_wired.py` and one test file a metric.
 
 New metrics (ids 230 - 237, no new app or command - each batches into an existing category):
@@ -1404,14 +1463,14 @@ Oracle metrics under `dbabrain/metrics/collectors/oracle/legacy_8i/`. Two rules 
   `DATABASE_USER_PERMISSIONS`, `DATABASE_CONSTRAINT_HEALTH`, `MAINTENANCE_INDEX_FRAGMENTATION` and
   `MAINTENANCE_STATISTICS_AGE` all running and failing every cycle. Set it; the four version-bounded
   ones then skip cleanly.
-- **The RMAN metrics skip an instance older than 10g (0.34.0).** `BACKUP_AGE` /
-  `BACKUP_LAST_RESULT` read `v$rman_backup_job_details`, which exists from 10g Release 2. Their
-  one Oracle variant used to claim every release, so the SQL failed with ORA-00933 / ORA-00900
-  every cycle on 8i and each 8i record switched the two metrics off for itself. The catalogue now
-  bounds `oracle_rman` to `min_major_version` 10 and gives older releases an unsupported variant
-  with its reason, as `JOB_FAILED` had before its DBMS_JOB file (2.1.0) - every 8i skips them with nothing to set. (The estate's
-  three 8i records also carry `metric_overrides.<CODE>.enabled: false` with a `disabled_reason`,
-  written before the bound; it is harmless.)
+- **`BACKUP_LAST_RESULT` has a file of its own before 10g, `BACKUP_AGE` none.** Their one Oracle
+  variant used to claim every release, so the SQL failed with ORA-00933 / ORA-00900 every cycle on 8i and
+  each 8i record switched the two metrics off for itself; from 0.34.0 the catalogue said both unsupported
+  there. So a server dbabrain exports every night had no backup verdict at all: UNKNOWN on its page, NO_DATA
+  in the SLA. `legacy_8i/022_oracle_last_backup_result.sql` reads the same views (RMAN's record is in the
+  control file since 8.0) in 8i's own spelling - no `WITH`, no `JOIN`, `DECODE` for `CASE` - and the grader
+  answers from the catalog. A record that still carries `metric_overrides.BACKUP_LAST_RESULT.enabled: false`
+  with the old reason has to lose it, or it stays unread.
 
 Beyond the ported core, these exist only for 8i because the failure they describe only exists
 there: `SEGMENT_EXTENT_LIMIT` (a dictionary-managed segment hits `MAX_EXTENTS` and fails with
@@ -1445,7 +1504,7 @@ PostgreSQL support (added for the SRE lab DBs) began with a core set: `INSTANCE_
 
 | Switch | Where | Use it for |
 |---|---|---|
-| `metrics.enabled: false` | `db_instances.json` | Collect nothing at all from this target. `metric-toggle` writes why and since when beside it (`metrics.off_notes.all`: `reason`, `at`; 2.1, G-15), and clears it when switched on. |
+| `metrics.enabled: false` | `db_instances.json` | Collect nothing at all from this target. `metric-toggle` writes why and since when beside it (`metrics.off_notes.all`: `reason`, `at`; 2.1), and clears it when switched on. |
 | `metrics.disabled_collector_types: ["cmd"]` | `db_instances.json` | **A whole class of collector.** `cmd` = every OS metric, `sql` = every database metric. Use it when the target has no OS to log into (a database in a container) — listing the OS metric codes one by one means every OS metric added *later* starts producing noise until someone remembers to extend the list. An unknown value (`["command"]`) raises rather than silently collecting everything. |
 | `metric_overrides.<CODE>.enabled: false` | `db_instances.json` | One named metric, next to its other overrides. Say why with `disabled_reason` (`metric-toggle` with `reason`, 0.34.0); since when is `disabled_at` (2.1). Switching it on clears both. A collector class switched off keeps its note in `metrics.off_notes.collector:<type>`. |
 
@@ -1458,8 +1517,10 @@ worked, and its CPU tile could name no socket and its memory tile not the host's
 1.189). The six records whose lists were collection switches were rewritten through `metric-toggle`
 the same day: the `OS_*` codes taken off (a target without host access skips them by itself) and
 the Oracle 8i records' `BACKUP_AGE` / `BACKUP_LAST_RESULT` switched off with their reason.
-`reports.metrics_reports._filter_rows_for_reports` applies the list; the SLA app still leaves a
-policy out of scope on a target where every metric it reads is listed.
+`reports.metrics_reports._filter_rows_for_reports` applies the list, read by `lib.report_policy`;
+`["*"]` names every metric of the target, one added to the catalogue later included, and must be the
+only element. The SLA does not read the list: a target kept out of the alerts is
+still graded - only a metric not collected takes it out of a policy's scope.
 
 A `cmd` metric is also skipped automatically when the target has no `cmd_access` at all — an OS metric needs a way onto the host, and not having one is "not applicable", not a failure.
 
@@ -1501,7 +1562,7 @@ notices in 0.26.0.
 
 ## Data Flow
 
-Target config + metric definitions + metric files + secrets -> collector dispatch -> one `common.cli metric-batch` per target (SQL, script or local items) -> the answers graded -> normalized `MetricResult` rows -> `metric_runs`, `metric_results`, and `target_health` in the runtime store -> reports/SLA/manual CLI reads.
+Target config + metric definitions + metric files + secrets -> collector dispatch -> one `common.cli metric-batch` request per target (SQL, script or local items), to a process the pass keeps -> the answers graded -> normalized `MetricResult` rows -> `metric_runs`, `metric_results`, and `target_health` in the runtime store -> reports/SLA/manual CLI reads.
 
 ## How to Run
 
@@ -1534,7 +1595,7 @@ not; runs every metric its engine has (the interval does not apply; a window sti
 metric=... status=... rows=N`, then one line per row. Nothing is written: no run row, no results,
 no health rebuild, nothing for an alert to read.
 
-**A trial is also the readiness check** (2.1, G-13). It ends with `READINESS target=... rights the login lacks: N`,
+**A trial is also the readiness check** (2.1). It ends with `READINESS target=... rights the login lacks: N`,
 one line per right with the metrics that need it - `SELECT on msdb.sysjobservers <- SQL_AGENT_JOB_INVENTORY`,
 `a user in database X <- LOG_FILE_SPACE, STORAGE_DATA_FILE_SPACE` - read off each row's error by
 `lib.rights_gaps` (or `none`). A production server was switched on and seven WARNINGs followed that were all rights its login
@@ -1575,7 +1636,7 @@ walk every database on the instance.
 | --- | --- | --- | --- |
 | `MAINTENANCE_INDEX_FRAGMENTATION` | sqlserver, oracle, mysql | SQL Server: indexes >1000 pages at ≥30% fragmentation (LIMITED mode). Oracle: UNUSABLE indexes/partitions. MySQL: InnoDB `data_free` as % of the tablespace | nightly |
 | `MAINTENANCE_HEAP_FRAGMENTATION` | sqlserver | **Heaps** — tables with no clustered index, which `MAINTENANCE_INDEX_FRAGMENTATION` cannot see (it filters `index_id > 0`). Forwarded records and page fullness | nightly |
-| `MAINTENANCE_STATISTICS_AGE` | sqlserver, oracle, mysql | Statistics never gathered, older than 30 days, or invalidated by modifications since the last gather. Oracle 8i reads `dba_tables.last_analyzed` (ANALYZE, not DBMS_STATS) and reports "never analyzed" as its own case, because on 8i that means the optimizer is on the rule-based path for that table | ~daily |
+| `MAINTENANCE_STATISTICS_AGE` | sqlserver, oracle, mysql | Statistics never gathered, older than 30 days, or invalidated by modifications since the last gather. Oracle 8i reads `dba_tables.last_analyzed` (ANALYZE, not DBMS_STATS) and reports "never analyzed" as its own case, because on 8i that means the optimizer is on the rule-based path for that table | nightly |
 | `INDEX_UNUSABLE` | oracle (all releases) | Indexes **and index partitions** the optimizer cannot use. Not a slow index — an absent one: queries silently full-scan and DML raises ORA-01502. Checks `dba_ind_partitions` too, because a partitioned index carries its state per partition and reads `N/A` at the index level, which is exactly what partition maintenance breaks | hourly |
 | `INVALID_OBJECTS` | oracle (all releases) | Stored code that will not compile, grouped by owner and object type. `collect_only`: the first real run found 76 already-invalid objects in one schema, and a standing backlog that alerts every cycle is the pattern `collect_only` exists to stop. Turn `collect_only` off once a schema is clean and a newly invalidated object becomes a real alert | hourly |
 | `TOP_SEGMENT_SIZE` | oracle (all releases) | The largest tables and indexes by allocated size. `TABLESPACE_FREE_SPACE` answers "is there room left"; this answers "what used the room", which had no metric on any Oracle release. Status always OK — the value is the trend across runs | 6-hourly |
@@ -1612,9 +1673,23 @@ Size vs space are different questions and both exist: `DATABASE_DATA_SIZE` is wh
 **occupy**, `STORAGE_DATA_FILE_SPACE` is how **full** those files are. Reading them together is
 what shows free space trapped inside a file.
 
+## Metrics described nowhere else on this page
+
+| Metric | Engine | What it reads |
+| --- | --- | --- |
+| `BACKUP_JOB_STATUS` | SQL Server, Oracle | recent outcomes of the instance's own backup jobs: Agent job history; RMAN runs and scheduler jobs named for a backup |
+| `DATABASE_CONFIG` | SQL Server | each database's recovery model, compatibility level, page verify and state; recorded, never alerts |
+| `QUERY_LONG_WAITING_OR_ROLLBACK_REQUESTS` | SQL Server | per database, the requests that roll back, are blocked, wait long or run long, naming the one that decided the grade |
+| `SECURITY_CERTIFICATE_EXPIRY` | SQL Server | certificates in `master` and in each database: CRITICAL once expired, WARNING within 30 days |
+| `SECURITY_FAILED_LOGINS` | SQL Server | failed logins of the last 24 hours from the error log; needs EXECUTE on `xp_readerrorlog` |
+| `SECURITY_SERVER_PRINCIPALS` | SQL Server | every login with its server roles, notable permissions and password age; recorded, never alerts |
+| `INDEX_INVENTORY` | Oracle | every index on a user table. Not a usage metric: Oracle keeps no per-index usage unless it is switched on for each |
+| `PROCESS_DEAD_WEIGHT` | Oracle 8i | how much of `processes` and `sessions` is held by killed sessions and orphaned threads |
+| `TOP_BUFFER_GETS_SQL` / `TOP_DISK_READ_SQL` | Oracle | the statements with the most logical reads (CPU) and the most physical reads (storage) |
+
 ## OS Metrics
 
-Fourteen OS metric codes exist under `category: "os"`:
+The OS metrics (`category: "os"`), the ones a reader meets most:
 
 | Code | Rows it returns |
 | --- | --- |
@@ -1627,26 +1702,24 @@ Fourteen OS metric codes exist under `category: "os"`:
 | `OS_PROCESS_TOP_MEMORY` | one row per process name, ranked by resident memory; processes with the same name are summed (`process_count` in the message). WARNING at `OS_PROCESS_MEMORY_WARN_PERCENT` (60) of RAM, except a database engine's process (`OS_DB_PROCESS_NAMES`: sqlservr, oracle, postgres, mysqld ...) - LOGGING, it holds memory by design (2.1.0) |
 | `OS_CPU_COUNTERS` | cumulative, ungraded (`collect_only`): `host_busy_ms` / `host_idle_ms` since boot (Windows `GetSystemTimes`, Linux `/proc/stat` with iowait as idle), and `db_cpu_ms` for the database process - see below |
 | `OS_SERVICE_STATUS` | one row per configured service (see `collector_env` below). Since 2.1.0 also **Linux `failed_units`** (every systemd unit in the failed state, WARNING from one, `system_state` from `systemctl is-system-running`, `OS_FAILED_UNITS_IGNORE` patterns left out) and **Windows `auto_services`** (automatic services not running, WARNING once the host has been up `OS_SERVICE_BOOT_GRACE_SECONDS` (600), LOGGING before; delayed-start and trigger-start services and `OS_AUTO_SERVICES_IGNORE` - Zabbix's list by default - left out; the 2003 `.vbs` has neither kind) |
-| `OS_SERVICE_INVENTORY` | every **running** service, LOGGING only - for watching, never an alert (2.1.0, 1.527). Windows: one row per `Win32_Service`, value = working set (MB) of its **process tree** - the service's process and every process it started, a child taken only when created after its parent - with the tree's CPU % (1-second delta over logical CPUs) and the process's own figures beside (`process_memory_mb`, `process_cpu_percent`, `largest_child`); a Dynamics 365 on-premises AOS runs its load as Service Fabric children (`AXService.exe`, 29 GB under `FabricHostSvc`'s 30 MB), which the process alone would miss. Linux: one row per running systemd unit from its cgroup (`MemoryCurrent`, `CPUUsageNSec` over one second), the main process where accounting is off (`read_from=main process`). One `services` row counts the rest and names the auto-start services not running (Windows) or the failed units (Linux). Hourly, about 150 rows a Windows host |
-| `OS_CPU_SATURATION` | Linux only (2.1.0, 1.528) - the USE method's **saturation** for CPU, which `OS_CPU_USAGE` does not show. `run_queue`: runnable tasks (`/proc/stat` `procs_running`, less the reader) averaged over a 2-second sample, WARNING above `OS_RUN_QUEUE_WARN_PER_CPU` (2) a logical CPU; load average is not used, as it counts tasks blocked on disk. `cpu_steal`: % of CPU time the hypervisor gave another guest, WARNING at `OS_STEAL_WARN_PERCENT` (10). `cpu_iowait` and PSI `cpu_pressure` (some avg60, kernel 4.20+) are reported, not graded |
-| `OS_MEMORY_PRESSURE` | Linux (1.528) and Windows (1.535) - memory **saturation and errors**. `swapping`: pages in + out a second (`/proc/vmstat`) over 2 s, WARNING at `OS_SWAP_WARN_PAGES_PER_SEC` (100). `oom_kills`: the OOM killer's kills in the last `OS_OOM_WINDOW_SECONDS` (3600, the interval) from `journalctl -k`, WARNING on any, the victims named; a login outside `systemd-journal` / `adm` gets an empty answer and exit 0 from journalctl, so an empty kernel log reads *cannot be read* (`n/a`), never *no kill*; the since-boot `oom_kill` counter in the message. `major_faults` and PSI `memory_pressure` not graded. **Windows** (raw `Win32_PerfRawData_PerfOS_Memory`, differenced over the counters' own clock): `swapping` is `Memory\Pages/sec` - hard faults, which count memory-mapped file reads too, so its limit is `OS_PAGES_WARN_PER_SEC` (1000), and since 2.2 (1.595) it is a WARNING only while the page file holds memory (`Paging File(_Total)\% Usage` at `OS_PAGEFILE_WARN_PERCENT`, 5, or more): fast file reads with an empty page file are not swapping, and say so; `commit_charge` committed over the commit limit (RAM + page files), WARNING at `OS_COMMIT_WARN_PERCENT` (90) - at 100 every allocation fails; `low_memory_events`: Resource-Exhaustion-Detector event 2004 in the System log over `OS_OOM_WINDOW_SECONDS`, WARNING from one (Windows' OOM, the event names the biggest users); `available_mb` WARNING below `OS_AVAILABLE_MB_WARN` (256, 2.1.0); `low_memory`: the low-memory resource notification SQL Server itself obeys (`QueryMemoryResourceNotification`), CRITICAL while signalled (2.1.0, not on the 2003 `.vbs`); `free_system_ptes` WARNING below `OS_FREE_PTES_WARN` (5000) with the paged and non-paged pools in the message (2.1.0; a 32-bit host runs out of PTEs first). Linux: an unreadable kernel log with `/proc/vmstat` `oom_kill` = 0 is *no kill since boot* OK; with a non-zero counter the row is `n/a` LOGGING, never OK |
-| `OS_DISK_LATENCY` | **Windows 2003 (WMI) only since 2.1.0:** on Linux and Windows over PowerShell the variants are `supported: false`, superseded by `OS_DISK_LATENCY_INTERVAL` (the operator, 2026-12-11: an instant metric an interval metric replaces is marked unused); a WMI host has no counters script. Linux (1.528) and Windows (1.535) - **await**, ms an I/O took, over a 2-second sample. Since 2.1.0 **reads and writes are graded apart**, each from `OS_DISK_MIN_IOS` (10) I/Os of its kind in the sample - one slow I/O on an idle disk is not a finding - WARNING at `OS_DISK_AWAIT_WARN_MS` (20), CRITICAL at `OS_DISK_AWAIT_CRITICAL_MS` (50) (Microsoft's SQL Server guidance: under 10-20 ms good, over 50 ms a problem); the value is the worse graded one (`graded_on`). Linux: whole disks (`sd*`, `nvme*n*`, `vd*`, `xvd*`) from `/proc/diskstats`, `r_await_ms`, `w_await_ms`, `iops`, `util_percent`, `avg_queue` and the since-boot `reads_total` / `read_ms_total` / `writes_total` / `write_ms_total` in the message. **Windows**: one row per volume from `Win32_PerfRawData_PerfDisk_LogicalDisk` (`_Total` and unlettered `HarddiskVolume*` left out) - `Avg. Disk sec/Read` and `/Write` are average timers, ms = (Δ timer / `Frequency_PerfTime`) / Δ `_Base` × 1000; the totals carry `timer_bits=32` (the ms totals wrap). A spot reading: grading over the interval waits for the engine (below) |
-| `OS_TCP_HEALTH` | Linux (1.528) and Windows (1.535) - TCP **errors and saturation**. `tcp_retransmit`: `RetransSegs` as % of `OutSegs` over 2 s (`/proc/net/snmp`), WARNING at `OS_TCP_RETRANS_WARN_PERCENT` (5) from `OS_TCP_MIN_SEGMENTS` (200) sent. `tcp_listen_overflows`: connections dropped on a full accept queue in the sample (`/proc/net/netstat` `ListenOverflows`), WARNING on any, since boot in the message. `tcp_established` and `tcp_sockets` (in use, TIME_WAIT, orphaned) not graded. `conntrack_table` (1.544), where netfilter tracks connections (Docker, NAT, a firewall): `nf_conntrack_count` of `nf_conntrack_max` - full, the kernel drops every new connection's first packet with nothing but timeouts to show - WARNING at `OS_CONNTRACK_WARN_PERCENT` (80), CRITICAL at `OS_CONNTRACK_CRITICAL_PERCENT` (95), packets conntrack dropped in the sample (`/proc/net/stat/nf_conntrack`'s `drop`, hex per CPU) WARNING, since boot in the message - where the kernel has that file (Ubuntu's 6.x kernels do not: the message says the drops were not read, the fill is the signal); no row without the module. Read in the login's network namespace: a database in a container has its own. **Windows**: `tcp_retransmit` from the raw `Tcpip_TCPv4` and `TCPv6` counters together, same limits; `tcp_connection_failures` and `tcp_resets` in the sample and `tcp_established` not graded (no accept-queue counter) |
-| `OS_FILE_LIMITS` | Linux only (1.528) - the limits a full disk is not. `<mount> inodes`: % used (`df -iP`), WARNING 85, CRITICAL 95 as `OS_DISK_USAGE` holds space; a filesystem that allocates inodes as it goes (btrfs, `IUse%` `-`) is left out. `file_handles`: allocated against `fs.file-max` (`/proc/sys/fs/file-nr`), WARNING 80, CRITICAL 90 |
-| `OS_FILESYSTEM_HEALTH` | Linux and Windows (2.1.0, 1.540) - **a filesystem that met errors it could not mend**, which `OS_DISK_USAGE` never shows. Linux: each block filesystem mounted (ext2/3/4, xfs, btrfs, jfs, f2fs, zfs; `/proc/mounts`, a mount point once; tmpfs, squashfs, overlay left out), value `rw` / `ro`: **`ro` CRITICAL** - ext4 and xfs turn read-only on an I/O or metadata error (`errors=remount-ro`) and every write of the database fails from then - unless the target's `collector_env` `OS_RO_MOUNTS_EXPECTED` names the mount point; ext4's `errors_count` since mkfs (`/sys/fs/ext4/<dev>/`, with the first and last error's time) WARNING on a writable one. Windows: each local volume (`Win32_Volume`, DriveType 3, answered on 2008 R2), value `dirty` / `clean`: the **NTFS dirty bit WARNING** - corruption NTFS could not mend online, chkdsk at the next boot. No block filesystem (a container) is one OK row. Linux since 2.1.0: a mount `/etc/fstab` asks for that is **not mounted** is a row `missing` - WARNING, CRITICAL when `OS_REQUIRED_MOUNTS` names it (noauto, swap and the kernel's own filesystems left out). Every 15 minutes |
-| `OS_PATCH_AGE` | Linux and Windows (2.1.0, 1.541) - **days since the host last installed an update**, graded on the age and not on what waits (updates are published daily: a graded count is WARNING on every host for ever). `last_patch`: Linux dpkg's newest `/var/lib/dpkg/info/*.list` or rpm's newest `INSTALLTIME`; Windows its Windows Update history (`QueryHistory`, read locally - the search for what waits fails over WinRM and takes minutes, so it is not made), installs that succeeded only, **Defender's daily definitions and Store apps left out** (counted, every host read 0 days), else `Get-HotFix`. WARNING at `OS_PATCH_WARN_DAYS` (45), CRITICAL at `OS_PATCH_CRITICAL_DAYS` (90), from `collector_env`. Debian / Ubuntu `pending_updates`: security and all updates waiting (update-notifier's `apt-check`, else `apt-get -s upgrade`) and the package lists' age, not graded. Every 6 hours. First runs: an estate Windows Server 2019 at build 17763.3532 (October 2022) read 1507 days |
-| `OS_KERNEL_DB_SETTINGS` | Linux (2.1.0, 1.543) - **the kernel memory settings every database vendor's Linux checklist reads** (Oracle's preinstall, PostgreSQL's *Managing Kernel Resources*, SQL Server on Linux): each wrong costs stalls or a killed postmaster with no error of its own. WARNING: transparent huge pages `enabled` or `defrag` = always (khugepaged and compaction stall the database's threads; never or madvise - Ubuntu's default - are right), `vm.overcommit_memory` = 1 (the OOM killer answers a shortage; PostgreSQL's docs ask 2), `vm.zone_reclaim_mode` not 0 (a NUMA node's cache dropped), huge pages reserved and none taken (`HugePages_Total` all free, none reserved: held for an SGA that started without them). Reported, not graded: `vm.swappiness`, `vm.dirty_ratio`, `vm.dirty_background_ratio` - each vendor advises its own, the defaults would read WARNING everywhere. RHEL 6's `redhat_transparent_hugepage` read too. **On a SQL Server host** (2.1.0: `OS_THP_ADVICE` = sqlserver, else `DBABRAIN_DB_TYPE` through `target_env`, else a `sqlservr` process) THP follows Microsoft's `mssql` TuneD profile - `always` / `madvise` OK, `never` LOGGING (whether to follow the profile is the operator's call) - and `vm.max_map_count` below `OS_MAX_MAP_COUNT_MIN` (262144) and `kernel.numa_balancing` = 1 on more than one NUMA node are WARNING. Every 6 hours |
-| `OS_EVENTLOG_CRITICAL` | Since 2.1.0 graded by **what an event says, not how many there are**: `signal:storage`, `signal:filesystem`, `signal:hardware` and (Windows) `signal:service_crash` over `OS_EVENT_SIGNAL_WINDOW_SECONDS` (3600), value the count, WARNING from one, CRITICAL from `OS_EVENT_SIGNAL_CRITICAL_COUNT` (10). Windows by provider and id at Warning or worse (disk 7/11/51/153/157, storport 129/153, iScsiPrt 9/39/129, Ntfs 50/55/98/140, WHEA-Logger, Service Control Manager 7031/7034): an uncorrected WHEA error (Error / Critical) and a database service's crash (`OS_DB_SERVICE_WORDS`) are CRITICAL at once. **What does not heal is held for a day** (2.5.0.2; ACME-192-0-2-53, 2026-12-18: 492 disk 7 *has a bad block* in a day, SQL Server's read of a backup on F: failing with OS error 23, and every hourly run OK because the storm was more than an hour old): a bad block or a filesystem that found its own structure corrupt - Windows disk 7, Ntfs 55 / 98; the 2003 `.vbs` the same ids; Linux the kernel's medium errors and filesystem corruption - is read again over `OS_EVENT_LASTING_WINDOW_SECONDS` (86400), asked by id so no other event crowds it out, and **one is CRITICAL in every run while it is in that window**; those older than the hour are added to the value, and the message adds *Lasting: N event(s) in the last 86400s, ..., newest_at=... - CRITICAL while one is in that window* with what to do (Windows names the ids, `ids=disk/7 xN`). Linux reads it from the kernel lines of every boot the journal keeps (`_TRANSPORT=kernel`, not `-k`, which is this boot only): a disk that went bad yesterday is no better for a reboot; a journal kept in memory only has this boot alone. A timeout, a reset or a path failure is still told in its hour only. **A storage row names what the damaged disk holds** (2.5.0.2; the operator: *nothing hard-coded*): Windows logs the disk (`\Device\Harddisk2\DR2`), so the row reads each `HarddiskN` its events name and asks the host at run time which lettered volumes that disk's partitions are (`Win32_DiskDrive` by `Index`, its `Win32_DiskPartition`, their `Win32_LogicalDisk`) - *disks: Harddisk2 = F:*; several volumes `F: + G:`, a disk with none *no lettered volume*, one the host no longer lists *not on this host now*, a read that failed *not read - <why>*. Linux names the kernel device's mount points the same way (`lsblk`). Linux from the kernel log (`journalctl -k -p 4`): I/O errors and SCSI / NVMe timeouts, EXT4 / XFS / BTRFS errors, machine checks and EDAC, hung tasks. The per-log rows (Windows one per log, Critical/Error; Linux `journal`, priority ≤ 3) are LOGGING context with their top ids. A Linux login that cannot read the journal gets one `journal` row `n/a` LOGGING *not read*, never *0 events OK*. At most `OS_EVENTLOG_MAX_EVENTS` (500) newest events — see below The lasting read is capped at `OS_EVENTLOG_MAX_EVENTS` (500) too: a capped one says so and how far back it goes (*at least: the newest 500 read, back to 2026-12-17T04:10:00Z*, 2.5) - it is not the count of the whole window. |
+| `OS_SERVICE_INVENTORY` | every **running** service, LOGGING only - for watching, never an alert (2.1.0). Windows: one row per `Win32_Service`, value = working set (MB) of its **process tree** - the service's process and every process it started, a child taken only when created after its parent - with the tree's CPU % (1-second delta over logical CPUs) and the process's own figures beside (`process_memory_mb`, `process_cpu_percent`, `largest_child`); a Dynamics 365 on-premises AOS runs its load as Service Fabric children (`AXService.exe`, 29 GB under `FabricHostSvc`'s 30 MB), which the process alone would miss. Linux: one row per running systemd unit from its cgroup (`MemoryCurrent`, `CPUUsageNSec` over one second), the main process where accounting is off (`read_from=main process`). One `services` row counts the rest and names the auto-start services not running (Windows) or the failed units (Linux). Hourly, about 150 rows a Windows host |
+| `OS_CPU_SATURATION` | Linux only (2.1.0) - the USE method's **saturation** for CPU, which `OS_CPU_USAGE` does not show. `run_queue`: runnable tasks (`/proc/stat` `procs_running`, less the reader) averaged over a 2-second sample, WARNING above `OS_RUN_QUEUE_WARN_PER_CPU` (2) a logical CPU; load average is not used, as it counts tasks blocked on disk. `cpu_steal`: % of CPU time the hypervisor gave another guest, WARNING at `OS_STEAL_WARN_PERCENT` (10). `cpu_iowait` and PSI `cpu_pressure` (some avg60, kernel 4.20+) are reported, not graded |
+| `OS_MEMORY_PRESSURE` | Linux and Windows - memory **saturation and errors**. `swapping`: pages in + out a second (`/proc/vmstat`) over 2 s, WARNING at `OS_SWAP_WARN_PAGES_PER_SEC` (100). `oom_kills`: the OOM killer's kills in the last `OS_OOM_WINDOW_SECONDS` (3600, the interval) from `journalctl -k`, WARNING on any, the victims named; a login outside `systemd-journal` / `adm` gets an empty answer and exit 0 from journalctl, so an empty kernel log reads *cannot be read* (`n/a`), never *no kill*; the since-boot `oom_kill` counter in the message. `major_faults` and PSI `memory_pressure` not graded. **Windows** (raw `Win32_PerfRawData_PerfOS_Memory`, differenced over the counters' own clock): `swapping` is `Memory\Pages/sec` - hard faults, which count memory-mapped file reads too, so its limit is `OS_PAGES_WARN_PER_SEC` (1000), and since 2.2 it is a WARNING only while the page file holds memory (`Paging File(_Total)\% Usage` at `OS_PAGEFILE_WARN_PERCENT`, 5, or more): fast file reads with an empty page file are not swapping, and say so; `commit_charge` committed over the commit limit (RAM + page files), WARNING at `OS_COMMIT_WARN_PERCENT` (90) - at 100 every allocation fails; `low_memory_events`: Resource-Exhaustion-Detector event 2004 in the System log over `OS_OOM_WINDOW_SECONDS`, WARNING from one (Windows' OOM, the event names the biggest users); `available_mb` WARNING below `OS_AVAILABLE_MB_WARN` (256, 2.1.0); `low_memory`: the low-memory resource notification SQL Server itself obeys (`QueryMemoryResourceNotification`), CRITICAL while signalled (2.1.0, not on the 2003 `.vbs`); `free_system_ptes` WARNING below `OS_FREE_PTES_WARN` (5000) with the paged and non-paged pools in the message (2.1.0; a 32-bit host runs out of PTEs first). Linux: an unreadable kernel log with `/proc/vmstat` `oom_kill` = 0 is *no kill since boot* OK; with a non-zero counter the row is `n/a` LOGGING, never OK |
+| `OS_DISK_LATENCY` | **Windows 2003 (WMI) only since 2.1.0:** on Linux and Windows over PowerShell the variants are `supported: false`, superseded by `OS_DISK_LATENCY_INTERVAL` (an instant metric an interval metric replaces is marked unused); a WMI host has no counters script. Linux and Windows - **await**, ms an I/O took, over a 2-second sample. Since 2.1.0 **reads and writes are graded apart**, each from `OS_DISK_MIN_IOS` (10) I/Os of its kind in the sample - one slow I/O on an idle disk is not a finding - WARNING at `OS_DISK_AWAIT_WARN_MS` (20), CRITICAL at `OS_DISK_AWAIT_CRITICAL_MS` (50) (Microsoft's SQL Server guidance: under 10-20 ms good, over 50 ms a problem); the value is the worse graded one (`graded_on`). Linux: whole disks (`sd*`, `nvme*n*`, `vd*`, `xvd*`) from `/proc/diskstats`, `r_await_ms`, `w_await_ms`, `iops`, `util_percent`, `avg_queue` and the since-boot `reads_total` / `read_ms_total` / `writes_total` / `write_ms_total` in the message. **Windows**: one row per volume from `Win32_PerfRawData_PerfDisk_LogicalDisk` (`_Total` and unlettered `HarddiskVolume*` left out) - `Avg. Disk sec/Read` and `/Write` are average timers, ms = (Δ timer / `Frequency_PerfTime`) / Δ `_Base` × 1000; the totals carry `timer_bits=32` (the ms totals wrap). A spot reading: grading over the interval waits for the engine (below) |
+| `OS_TCP_HEALTH` | Linux and Windows - TCP **errors and saturation**. `tcp_retransmit`: `RetransSegs` as % of `OutSegs` over 2 s (`/proc/net/snmp`), WARNING at `OS_TCP_RETRANS_WARN_PERCENT` (5) from `OS_TCP_MIN_SEGMENTS` (200) sent. `tcp_listen_overflows`: connections dropped on a full accept queue in the sample (`/proc/net/netstat` `ListenOverflows`), WARNING on any, since boot in the message. `tcp_established` and `tcp_sockets` (in use, TIME_WAIT, orphaned) not graded. `conntrack_table`, where netfilter tracks connections (Docker, NAT, a firewall): `nf_conntrack_count` of `nf_conntrack_max` - full, the kernel drops every new connection's first packet with nothing but timeouts to show - WARNING at `OS_CONNTRACK_WARN_PERCENT` (80), CRITICAL at `OS_CONNTRACK_CRITICAL_PERCENT` (95), packets conntrack dropped in the sample (`/proc/net/stat/nf_conntrack`'s `drop`, hex per CPU) WARNING, since boot in the message - where the kernel has that file (Ubuntu's 6.x kernels do not: the message says the drops were not read, the fill is the signal); no row without the module. Read in the login's network namespace: a database in a container has its own. **Windows**: `tcp_retransmit` from the raw `Tcpip_TCPv4` and `TCPv6` counters together, same limits; `tcp_connection_failures` and `tcp_resets` in the sample and `tcp_established` not graded (no accept-queue counter) |
+| `OS_FILE_LIMITS` | Linux only - the limits a full disk is not. `<mount> inodes`: % used (`df -iP`), WARNING 85, CRITICAL 95 as `OS_DISK_USAGE` holds space; a filesystem that allocates inodes as it goes (btrfs, `IUse%` `-`) is left out. `file_handles`: allocated against `fs.file-max` (`/proc/sys/fs/file-nr`), WARNING 80, CRITICAL 90 |
+| `OS_FILESYSTEM_HEALTH` | Linux and Windows (2.1.0) - **a filesystem that met errors it could not mend**, which `OS_DISK_USAGE` never shows. Linux: each block filesystem mounted (ext2/3/4, xfs, btrfs, jfs, f2fs, zfs; `/proc/mounts`, a mount point once; tmpfs, squashfs, overlay left out), value `rw` / `ro`: **`ro` CRITICAL** - ext4 and xfs turn read-only on an I/O or metadata error (`errors=remount-ro`) and every write of the database fails from then - unless the target's `collector_env` `OS_RO_MOUNTS_EXPECTED` names the mount point; ext4's `errors_count` since mkfs (`/sys/fs/ext4/<dev>/`, with the first and last error's time) WARNING on a writable one. Windows: each local volume (`Win32_Volume`, DriveType 3, answered on 2008 R2), value `dirty` / `clean`: the **NTFS dirty bit WARNING** - corruption NTFS could not mend online, chkdsk at the next boot. No block filesystem (a container) is one OK row. Linux since 2.1.0: a mount `/etc/fstab` asks for that is **not mounted** is a row `missing` - WARNING, CRITICAL when `OS_REQUIRED_MOUNTS` names it (noauto, swap and the kernel's own filesystems left out). Every 15 minutes |
+| `OS_PATCH_AGE` | Linux and Windows (2.1.0) - **days since the host last installed an update**, graded on the age and not on what waits (updates are published daily: a graded count is WARNING on every host for ever). `last_patch`: Linux dpkg's newest `/var/lib/dpkg/info/*.list` or rpm's newest `INSTALLTIME`; Windows its Windows Update history (`QueryHistory`, read locally - the search for what waits fails over WinRM and takes minutes, so it is not made), installs that succeeded only, **Defender's daily definitions and Store apps left out** (counted, every host read 0 days), else `Get-HotFix`. WARNING at `OS_PATCH_WARN_DAYS` (45), CRITICAL at `OS_PATCH_CRITICAL_DAYS` (90), from `collector_env`. Debian / Ubuntu `pending_updates`: security and all updates waiting (update-notifier's `apt-check`, else `apt-get -s upgrade`) and the package lists' age, not graded. Every 6 hours. First runs: an estate Windows Server 2019 at build 17763.3532 (October 2022) read 1507 days |
+| `OS_KERNEL_DB_SETTINGS` | Linux (2.1.0) - **the kernel memory settings every database vendor's Linux checklist reads** (Oracle's preinstall, PostgreSQL's *Managing Kernel Resources*, SQL Server on Linux): each wrong costs stalls or a killed postmaster with no error of its own. WARNING: transparent huge pages `enabled` or `defrag` = always (khugepaged and compaction stall the database's threads; never or madvise - Ubuntu's default - are right), `vm.overcommit_memory` = 1 (the OOM killer answers a shortage; PostgreSQL's docs ask 2), `vm.zone_reclaim_mode` not 0 (a NUMA node's cache dropped), huge pages reserved and none taken (`HugePages_Total` all free, none reserved: held for an SGA that started without them). Reported, not graded: `vm.swappiness`, `vm.dirty_ratio`, `vm.dirty_background_ratio` - each vendor advises its own, the defaults would read WARNING everywhere. RHEL 6's `redhat_transparent_hugepage` read too. **On a SQL Server host** (2.1.0: `OS_THP_ADVICE` = sqlserver, else `DBABRAIN_DB_TYPE` through `target_env`, else a `sqlservr` process) THP follows Microsoft's `mssql` TuneD profile - `always` / `madvise` OK, `never` LOGGING (whether to follow the profile is the operator's call) - and `vm.max_map_count` below `OS_MAX_MAP_COUNT_MIN` (262144) and `kernel.numa_balancing` = 1 on more than one NUMA node are WARNING. Every 6 hours |
+| `OS_EVENTLOG_CRITICAL` | Since 2.1.0 graded by **what an event says, not how many there are**: `signal:storage`, `signal:filesystem`, `signal:hardware` and (Windows) `signal:service_crash` over `OS_EVENT_SIGNAL_WINDOW_SECONDS` (3600), value the count, WARNING from one, CRITICAL from `OS_EVENT_SIGNAL_CRITICAL_COUNT` (10). Windows by provider and id at Warning or worse (disk 7/11/51/153/157, storport 129/153, iScsiPrt 9/39/129, Ntfs 50/55/98/140, WHEA-Logger, Service Control Manager 7031/7034): an uncorrected WHEA error (Error / Critical) and a database service's crash (`OS_DB_SERVICE_WORDS`) are CRITICAL at once. **`signal:app_crash` is a program that ended on a fault, whoever started it** (ACME-192-0-2-102, 2026-12-20: a program run by a cluster agent, not a Windows service, crashed about once a minute for two days after a driver update while `signal:service_crash` read 0 OK and the log's count was LOGGING): Windows Application Error 1000 from the Application log, the `.vbs` the same; Linux the kernel's segfault / trap lines, `systemd-coredump` and systemd units whose main process died on a fault signal, one crash counted once. The row names up to five programs, on Windows with the module and the code: *crashed=app.exe in ucrtbase.dll c0000409 x19*. **What does not heal is held for a day** (ACME-192-0-2-53, 2026-12-18: 492 disk 7 *has a bad block* in a day, SQL Server's read of a backup on F: failing with OS error 23, and every hourly run OK because the storm was more than an hour old): a bad block or a filesystem that found its own structure corrupt - Windows disk 7, Ntfs 55 / 98; the 2003 `.vbs` the same ids; Linux the kernel's medium errors and filesystem corruption - is read again over `OS_EVENT_LASTING_WINDOW_SECONDS` (86400), asked by id so no other event crowds it out, and **one is CRITICAL in every run while it is in that window**; those older than the hour are added to the value, and the message adds *Lasting: N event(s) in the last 86400s, ..., newest_at=... - CRITICAL while one is in that window* with what to do (Windows names the ids, `ids=disk/7 xN`). Linux reads it from the kernel lines of every boot the journal keeps (`_TRANSPORT=kernel`, not `-k`, which is this boot only): a disk that went bad yesterday is no better for a reboot; a journal kept in memory only has this boot alone. A timeout, a reset or a path failure is still told in its hour only. **A storage row names what the damaged disk holds** (the operator: *nothing hard-coded*): Windows logs the disk (`\Device\Harddisk2\DR2`), so the row reads each `HarddiskN` its events name and asks the host at run time which lettered volumes that disk's partitions are (`Win32_DiskDrive` by `Index`, its `Win32_DiskPartition`, their `Win32_LogicalDisk`) - *disks: Harddisk2 = F:*; several volumes `F: + G:`, a disk with none *no lettered volume*, one the host no longer lists *not on this host now*, a read that failed *not read - <why>*. Linux names the kernel device's mount points the same way (`lsblk`). Linux from the kernel log (`journalctl -k -p 4`): I/O errors and SCSI / NVMe timeouts, EXT4 / XFS / BTRFS errors, machine checks and EDAC, hung tasks. The per-log rows (Windows one per log, Critical/Error; Linux `journal`, priority ≤ 3) are LOGGING context with their top ids. A Linux login that cannot read the journal gets one `journal` row `n/a` LOGGING *not read*, never *0 events OK*. At most `OS_EVENTLOG_MAX_EVENTS` (500) newest events — see below The lasting read is capped at `OS_EVENTLOG_MAX_EVENTS` (500) too: a capped one says so and how far back it goes (*at least: the newest 500 read, back to 2026-12-17T04:10:00Z*, 2.5) - it is not the count of the whole window. |
 | `OS_REBOOT_PENDING`, `OS_UPTIME` | as before |
 | `OS_TIME_SYNC` | `time_sync`: the source (WARNING when free-running or w32tm fails), the stratum in the message. Windows since 2.1.0: `last_sync_age` hours since the last successful sync, WARNING above `OS_TIME_SYNC_MAX_AGE_HOURS` (24), and `time_service_events` (Time-Service warnings and errors over `OS_TIME_EVENT_WINDOW_SECONDS`, LOGGING). A 2003 host (`.vbs`) reads its source from the W32Time registry and says the last sync is *not read* - its w32tm has no `/query` |
 | `OS_CERTIFICATE_EXPIRY` | Windows only (2.1.0, metric 290, every 6 hours): `cert:<thumbprint>` for each certificate in `Cert:\LocalMachine\My` with a private key and Server Authentication, value days left, WARNING when expired or within `OS_CERT_WARN_DAYS` (30), LOGGING when a newer one of the same subject is valid and SQL Server does not name the old one; `sql:<instance>` for the certificate each SQL Server instance's `SuperSocketNetLib\Certificate` names - expired CRITICAL, soon WARNING, absent from the store WARNING. No WMI variant: a 2003 host has no `Cert:` drive |
 | `OS_TCP_PORT_STATUS` | one row per configured port: `OPEN` / `LOOPBACK_ONLY` / `CLOSED` (see below) |
 
-### The OS audit of 2026-12-11 (2.1.0): what is graded now, and over the interval
+### The OS metrics (2.1.0): what is graded, and over the interval
 
-`audits/20261211_audit_metrics_os_windows_gap.md` and `..._linux_gap.md` compared the OS collectors with
-Microsoft's, Zabbix's, Datadog's, node_exporter's and Brendan Gregg's practice. What they found wrong is
-fixed in the table above: the event log by id, disk latency by read and by write at 20 / 50 ms, the disk
+The OS collectors follow Microsoft's, Zabbix's, Datadog's, node_exporter's and Brendan Gregg's practice: the event log by id, disk latency by read and by write at 20 / 50 ms, the disk
 queue reported only, network errors in the sample, SQL Server's memory share LOGGING, THP by SQL Server's
 own profile, an unreadable journal *not read*. New: failed units and stopped automatic services, fstab
 mounts missing, a stale network mount, the time sync's age, Windows' low-memory signal and PTEs, server
@@ -1669,8 +1742,7 @@ sample; a counters metric stores the since-boot totals every 15 minutes, read on
 ### `SYSTEM_CPU_MEMORY` on SQL Server on Linux: its own share, and its own limit (0.34.0)
 
 SQL Server on Linux sees the machine through SQLPAL, and two of its readings are of SQLPAL rather
-than of the host. Measured on 2026-10-23 on both Linux instances of the estate (0.31.0 sheet 1.190,
-1.191):
+than of the host. Measured on 2026-10-23 on both Linux instances of the estate (0.31.0 sheet 1.190):
 
 | Reading | What it said | What the host said |
 | --- | --- | --- |
@@ -1696,7 +1768,7 @@ Tried with `collect --test-run` on the two Linux instances (both 2025) and three
 2019 and 2017); the estate's one 2012 instance did not answer from the master. The
 server page and the inventory read the new fields (`docs/06`).
 
-### `OS_CPU_COUNTERS`: the host's CPU, and the database process's, as totals (2026-10-16)
+### `OS_CPU_COUNTERS`: the host's CPU, and the database process's, as totals
 
 `OS_CPU_USAGE` is three one-second samples once an hour - right for "is it busy now", no use for
 "how busy was the last hour". These are the kernel's own totals, so the report differences two
@@ -1765,7 +1837,7 @@ against them produced four permanent WARNINGs on the first collection. They run 
 the handshake proves the listener is serving TLS without assuming anything about routing. Use
 `/https` only where a root request is known to answer, or against a real health path.
 
-**The certificate the listener serves is graded** (2.1.0, 1.549): a `/tls` or `/https` probe compares its end date with today - expired, or within `OS_CERT_WARN_DAYS` (30, `collector_env`), WARNING with `cert_days_left=` or `cert_expired N days ago` in the message. It is the certificate a client is handed, not what a store holds, and "certificate expired" takes every TLS client of the endpoint down on one day. WARNING like the rest of the deeper probe. The four ERP AOS nodes read 35054 days on the first run.
+**The certificate the listener serves is graded** (2.1.0): a `/tls` or `/https` probe compares its end date with today - expired, or within `OS_CERT_WARN_DAYS` (30, `collector_env`), WARNING with `cert_days_left=` or `cert_expired N days ago` in the message. It is the certificate a client is handed, not what a store holds, and "certificate expired" takes every TLS client of the endpoint down on one day. WARNING like the rest of the deeper probe. The four ERP AOS nodes read 35054 days on the first run.
 
 **A deep-probe failure is WARNING, never CRITICAL**, and the row stays `OPEN`: the socket *is*
 open, so the finding is "open but not serving". TLS and HTTP bring their own ways to fail that
@@ -1824,7 +1896,7 @@ read and write await say whether the disk keeps up; the queue is the history cha
 
 `OS_TOP_PROCESSES` is **retired** (`active: false`): it returned a single row whose `metric_value` was a JSON blob, which cannot be queried, thresholded, or reported per process. `OS_PROCESS_TOP_CPU` and `OS_PROCESS_TOP_MEMORY` replace it. Its history stays in `metric_results`.
 
-These are `collector_type: "cmd"` metrics. Each has two variants — `windows_powershell` (`.ps1`) and `linux_bash` (`.sh`) — selected by `target.platform`. Scripts live under `dbabrain/metrics/collectors/os/windows/` and `dbabrain/metrics/collectors/os/linux/`.
+These are `collector_type: "cmd"` metrics. Each has two variants, some a third (below) — `windows_powershell` (`.ps1`) and `linux_bash` (`.sh`) — selected by `target.platform`. Scripts live under `dbabrain/metrics/collectors/os/windows/` and `dbabrain/metrics/collectors/os/linux/`.
 
 **A Windows host reached over WMI** (`cmd_access.method: "wmi"`, 2026-12-07 - Windows Server 2003, the Oracle 8i hosts) has no PowerShell. Fifteen metrics carry a third variant, `windows_wmi_vbscript`, with `"method": "wmi"`: `OS_CPU_USAGE`, `OS_MEMORY_USAGE`, `OS_DISK_USAGE`, `OS_SERVICE_STATUS`, `OS_REBOOT_PENDING`, `OS_UPTIME`, `OS_INFO`, `OS_CLOCK`, and since 2.1.0 (audit 20261211, Windows gap 5) `OS_TIME_SYNC`, `OS_NETWORK`, `OS_EVENTLOG_CRITICAL` (`Win32_NTLogEvent`, EventType warning / error), `OS_MEMORY_PRESSURE` (no `low_memory`: VBScript cannot ask the notification), `OS_DISK_LATENCY`, `OS_FILESYSTEM_HEALTH` and `HOST_RESTART` (EventLog 6005 / 6006 / 6008, USER32 1074), in `dbabrain/metrics/collectors/os/windows_wmi/*.vbs` - VBScript run by `cscript` on the host, reading WMI locally, printing the same rows, items and thresholds as the `.ps1`. A variant's `method` decides who runs it: a target reached over WMI runs only `method: wmi` variants and **skips** a metric that has none ("no WMI variant" - not applicable, not a failure every cycle); every other target never runs them. A `.vbs` file is refused by the catalog unless its variant says `method: wmi`. Two things the `.vbs` files learned on the hosts: name the WQL columns (`SELECT * FROM Win32_Processor` took 16 s on a 16-CPU 2003 guest, `SELECT Name` milliseconds), and a property 2003 lacks (`NumberOfCores` without KB932370, `OSArchitecture`, `DNSHostName`) fails the whole query, so it is asked apart and left out of the row when absent.
 
@@ -1838,7 +1910,7 @@ These are `collector_type: "cmd"` metrics. Each has two variants — `windows_po
 
 **Per-target collector input (`collector_env`)**
 
-Written with `python -m dbabrain.common.cli metric-env '{"server_id": ..., "env": {NAME: value}}'` (a value of `null` removes NAME; `metric_code` writes the metric's own block). The folder a PostgreSQL base backup is read from is one of these, `PG_BACKUP_DIR`, and the metrics app's own: it does not read `restore_config.json` - backup and metrics are separate apps and never read each other's configuration (the operator, 2026-10-19). A target that states none is read at the default folder, and its FULL reads never backed up (1.183).
+Written with `python -m dbabrain.common.cli metric-env '{"server_id": ..., "env": {NAME: value}}'` (a value of `null` removes NAME; `metric_code` writes the metric's own block). The folder a PostgreSQL base backup is read from is one of these, `PG_BACKUP_DIR`, and the metrics app's own: it does not read `restore_config.json` - backup and metrics are separate apps and never read each other's configuration. A target that states none is read at the default folder, and its FULL reads never backed up.
 
 A cmd script reads its inputs from environment variables. They are declared per target in `db_instances.json` and injected into the script before it runs (as `$env:NAME = '...'` for PowerShell, `export NAME='...'` for bash), so the same script serves every host:
 
@@ -1892,6 +1964,7 @@ needs the store key (`--key-base64`, or `DBABRAIN_SECRET_KEY`, which the daemon 
 | `ssh` | windows | SSH to target (OpenSSH Server); the script is written over SFTP to a private file in the login's home and run with `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File`, then removed |
 | `ssh` | linux | SSH to target; the script is written over SFTP to a private file in the login's home and run as `bash <file> < /dev/null`, then removed |
 | `winrm` | windows | **Legacy.** `pypsrp` if installed; otherwise `Invoke-Command` via local `powershell.exe`. Prefer `ssh`. |
+| `wmi` | windows | DCOM, for a host with no PowerShell: the `.vbs` runs under `cscript`. |
 
 **SSH transport (primary for Windows and Linux remote targets):** Uses `paramiko` (listed in `requirements.txt`). Supports `auth_type: password` or `auth_type: key`, and the target must state which: an SSH `cmd_access` with no `auth_type` fails its host metrics, naming the field (rules R50, `lib/stated_facts.py`). Since 0.25.0 the script travels as a file, never inline: it is written to `.dbabrain_script_<uuid>.ps1` / `.sh` in the login's home, run with stdin closed, and removed (`common/remote_exec.py`) - a bash script on stdin was read by any command in it that reads stdin, and `-EncodedCommand` ran out of command line past ~8 KB. SSH requires OpenSSH Server on Windows targets; see the setup subsections below.
 
@@ -1899,7 +1972,7 @@ needs the store key (`--key-base64`, or `DBABRAIN_SECRET_KEY`, which the daemon 
 
 **Script output contract:** Each script must output a JSON array of objects with `metric_item`, `metric_value`, `metric_unit`, `status`, and `message` fields. On error, scripts should catch the exception and output a single row with `status: "UNKNOWN"` rather than exiting non-zero. `status` is one of the stored six (below) or `UNKNOWN`; the scripts print `WARNING`, never `WARN`.
 
-### One status vocabulary, held by the store (2.1.0, 1.530)
+### One status vocabulary, held by the store (2.1.0)
 
 A result is stored as `OK`, `LOGGING`, `WARNING`, `CRITICAL`, `ERROR` or `NO_DATA` (`dbabrain.lib.metric_status`) - the six a metric's `connection_error_severity` / `execution_error_severity` and a `severity_map` already named. Until 2.1.0 the OS scripts printed `WARN` and the store kept it: 4072 of the live table's 27 million rows on 2026-12-10, beside 66697 `WARNING`, so a query for `status = 'WARNING'` missed them and every reader carried its own aliases.
 
@@ -1957,12 +2030,12 @@ Key-based auth: `ssh-keygen -t ed25519 && ssh-copy-id user@target-host`
 
 | Field | Required | Default | Description |
 | --- | --- | --- | --- |
-| `enabled` | yes | — | `true` to enable OS metric collection. |
-| `method` | yes | — | `ssh` (primary) \| `local` \| `winrm` (legacy) |
+| `enabled` | no | `true` | `false` switches the host's collection off. |
+| `method` | yes | — | `ssh` (primary) \| `local` \| `winrm` (legacy) \| `wmi` (a host with no PowerShell) |
 | `host` | no | target `ip` | Hostname or IP for SSH. |
-| `port` | no | `22` (ssh), `5985` (winrm) | Port number. |
+| `port` | no | `22` (ssh), `5985` (winrm) | Port number; WMI is always 135. |
 | `shell` | no | inferred from `platform` | `powershell` or `bash`. |
-| `shell_version` | no | not stated | The version of that shell on the host, dotted numbers (`3.0`, `5.1`); needs `shell`. A script stating a higher minimum (PowerShell's `#Requires -Version`) is refused before it is shipped - `lib.cmd_access.script_refusal`, read by the backup request (2.88.81, ORD 518). Not stated is never refused. |
+| `shell_version` | no | not stated | The version of that shell on the host, dotted numbers (`3.0`, `5.1`); needs `shell`. A script stating a higher minimum (PowerShell's `#Requires -Version`) is refused before it is shipped - `lib.cmd_access.script_refusal`, read by the backup request. Not stated is never refused. |
 | `auth_type` | yes (ssh) | — | `password` or `key`. Stated, never defaulted (rules R50): an SSH target without it fails its host metrics. |
 | `key_file` | no | — | Private key path (key auth). Omit to use SSH agent / default key. |
 | `credential_name` | cond. | — | Entry in `users.json` (`remote_credentials`). Required for `auth_type=password` and WinRM. |
@@ -2055,10 +2128,13 @@ Both are per-metric and optional in `data/metric_definitions.json`'s `time_windo
 so the real cadence is the interval **plus** however long the pass takes to come round again.
 
 The pass therefore groups work into **batches by `(server_id, category)` running in parallel**, capped
-by `collection.max_parallel_servers` in `data/metric_definitions.json`:
+by `collection.max_parallel_servers` in `data/metric_definitions.json` - and, since 2.7.0.34, by
+`collection.batch_workers`, the `metric-batch` processes the pass keeps for them
+([above](#a-pass-keeps-a-few-metric-batch-processes)):
 
 ```json
-"collection": { "max_parallel_servers": 16 }
+"collection": { "max_parallel_servers": 16, "batch_workers": 16, "batch_worker_max_batches": 200,
+                "batch_worker_leave_seconds": 5 }
 ```
 
 A metric's `category` (`availability`, `performance`, `capacity`, `os`, `maintenance`, ...) forms its
@@ -2079,7 +2155,8 @@ own category of its own server. A server may get one session per category at a t
 that, and the reason the unit is the category and not the metric.
 
 Set `max_parallel_servers` to `1` to run all batches sequentially; a missing or malformed `collection`
-block also defaults to 1.
+block also defaults to 1. `batch_workers`, `batch_worker_max_batches` and `batch_worker_leave_seconds`
+have no default: a pass with a batch to run fails by the field's name until all three are stated.
 
 #### Batch claiming and `run_mode: async`
 
@@ -2145,7 +2222,7 @@ Measured on the same host and metric: 490.1 s before, **exactly 60.0 s** after, 
 operator — the host's event log genuinely is slow to query (26,152 events of one id), and that is
 now a visible WARNING every pass instead of an invisible eight-minute stall for the whole estate.
 
-## A deadlock is bad once; the engine's maintenance is not a stuck query (2.1.0, 1.525)
+## A deadlock is bad once; the engine's maintenance is not a stuck query (2.1.0)
 
 `LOCK_DEADLOCK_RECENT` graded the rolling 24-hour count, so one deadlock kept every collection of the next day bad: on
 2026-12-10 a production SQL Server's 40 deadlocks of a day were **586 bad samples**, and its blocking SLO read 48 %
@@ -2163,6 +2240,15 @@ that were all one nightly DBCC, and every FULL backup longer than five minutes c
 page with their elapsed time; the `server` OK row says no *user* request is long. The command names are SQL Server's
 own, written in the file, not configuration.
 
+## `STORAGE_DISK_FREE_SPACE`: a volume SQL Server cannot name
+
+On Linux `sys.dm_os_volume_stats` returns `volume_mount_point` NULL, always (Microsoft Learn). The row had no item, and the
+pages printed `__collector__` - what they call a collector that failed - over a true reading; two volumes would have been one
+row. Such a volume is named by what is read, **the folder of the files on it** (`/var/opt/mssql/data`), and its message ends in
+`named_by=folder`. Folders whose volumes have the same size, and free space within 1 % of it, are taken for one volume, named
+by the first. A volume with a name, so every Windows drive, reads as before; what is stored under the empty item stays. Where
+the operating system's own volumes are read too, the pages do not list or add up the folder's beside them.
+
 ## `STORAGE_FILE_PLACEMENT`: backups beside the data are graded (0.35.0)
 
 The metric listed where each data, log and backup file lies and alerted on nothing. From 0.35.0
@@ -2171,19 +2257,35 @@ backup in the last two days gets one graded row, `PLACEMENT | <db>`:
 
 | Status | When | Why |
 | --- | --- | --- |
-| **CRITICAL** (`same drive`) | a backup on the same drive as one of that database's data or log files | the drive failing, or encrypted, takes the data and its backup together |
-| **WARNING** (`same host`) | every backup on the database host | another drive survives a failed disk, not ransomware, which encrypts every drive the host has |
-| OK (`off host`) | a backup on a UNC share or a URL | |
+| **CRITICAL** (`same drive`) | no copy known elsewhere, and every copy of its FULL - or DIFF, or LOG - on a drive with that database's data or log files | the drive failing, or encrypted, takes the data and that backup together |
+| **WARNING** (`not read`) | beside the copy on the data's drive, another went to a virtual device (backup software) or a tape | msdb names the device, never where its files are kept: the row says that, and never *off the host* |
+| **WARNING** (`same host`) | no copy known elsewhere, and every backup on the database host | another drive survives a failed disk, not ransomware, which encrypts every drive the host has |
+| OK (`off host`) | a backup on a UNC share or a URL; or every backup dbabrain took of it in those days verified on the backup repository | *staged on D:, kept on \<repository\>* |
 
-The message carries `same_drive_as_data`, `off_host` and one example path. A Linux path cannot be
+**The SQL grades where msdb says a backup was first written, and an offloaded one is only staged there**.
+Until 2026-12-22 a server whose 1,475 files of three days were all verified on the repository read *same drive*,
+CRITICAL. `graders/file_placement.py` has the last word: it is handed the server's backups of the same two days from
+the catalog (`store_reads`, `max_age_seconds` 172800 - the variant's `sql_settings.recent_days`, 2), and a database's
+row is OK when each is verified there or has been on its way for at most `OFFLOAD_PENDING_MAX_MINUTES` (180). A copy
+that failed, one that waits longer, an entry that copies nothing off the host and a database dbabrain does not back up
+keep the SQL's grade, the reason in the row (`offload=failed` / `pending` / `not_configured`,
+`evidence=server_history`); a catalog that could not be read is `catalog_state`, and no copy is assumed. A database
+has one `BACKUP | <db>` row per drive, not one per file: a log backup every 15 minutes was 490 KB of rows.
+
+**The best copy decides, never the worst**. One file on the data's drive made a database CRITICAL although another
+copy of the same backup lay elsewhere: eight databases of one server, whose backup software takes its own every night. The
+copies are compared per kind - a log backup on E: is no copy of a FULL on the data's drive - and the worst kind decides,
+named in `judged_on`; `kept` says where, `example` the copy it went by. A kind that went to devices only is not graded, as
+before, and a backup to `NUL` is a copy of nothing.
+
+The message carries `same_drive_as_data`, `off_host`, `judged_on`, `kept` and one example path. A Linux path cannot be
 compared by drive letter: on the host only, it is WARNING with `mount_points_compared=0`. The file
 and backup rows stay as they were (status OK), so the inventory's disk block reads them unchanged.
 Read on the estate when it was written: 7 of 12 instances CRITICAL, every one at least WARNING.
 
 ## Who can take a database's files - two inventories and their changes (0.38.0)
 
-The operator, 2026-11-11: *the backups are protected now, but anyone who gets onto the VM can copy
-the database's own data files and open them on their machine.* Encryption at rest protects a copied
+Encryption at rest protects a copied
 file and a stolen disk, never against an administrator on the running machine - so there are two
 readings, both detection only (nothing is installed or changed on a host), both in the `security`
 category, hourly:
@@ -2206,7 +2308,7 @@ Root's `authorized_keys` needs root: the script uses `sudo -n` and never prompts
 login has no passwordless sudo the row reads *needs root: dbadmin is not root and sudo without a
 password is not allowed*. `read_as` (unit `summary`) says which account read and whether it had root.
 
-### `SECURITY_HOST_ADMINS_CHANGE`, `SECURITY_DATA_ENCRYPTION_CHANGE` - a change between two reads is the event (1.324; store metrics since 2.1.0)
+### `SECURITY_HOST_ADMINS_CHANGE`, `SECURITY_DATA_ENCRYPTION_CHANGE` - a change between two reads is the event (store metrics since 2.1.0)
 
 Each inventory has a change metric of its own, a `store` metric (see *Store reads* below) in one file,
 `collectors/store/inventory_change.py`. It runs right after its inventory's read in the same pass, is
@@ -2244,9 +2346,7 @@ items are renamed by an upgrade reports each once on the first read after it. `S
 
 ## Store reads: a metric that reads earlier results (2.1.0)
 
-Plan `audits/20261211_plan_metrics_read_from_the_store.md`; the operator, 2026-12-11: *metrics have always
-been read instantaneously; a metric reading its own earlier results from the store must be designed first*,
-then *after standardizing this, fix the metrics that need the previous result*. A question about two reads -
+A question about two reads -
 how busy a CPU was over the interval between two counter reads, what changed in an inventory - is answered
 by the metric's own file, never by the engine (R58):
 
@@ -2281,13 +2381,16 @@ by the metric's own file, never by the engine (R58):
    handed over is cut, with its pairs, and the run line says `[METRIC][SOURCES]` - the collector's mistake, to
    fix in its file.
 
-**A catalog read** (`source: backup_catalog`, 2.2.0, ORD 559). A backup collector reads the server's own disk
+**A catalog read** (`source: backup_catalog`, 2.2.0). A backup collector reads the server's own disk
 or msdb; once an offload moved a FULL to the repository and deleted it at its source, POSTGRES_BACKUP_LAST_RESULT
 said "no FULL backup on record" over a FULL done and verified three days before, and the store's Backup tile went
 CRITICAL. The operator, 2026-12-16: the metric reads the catalog itself - never a page or `lib.backup_policy`
 adding evidence the metric did not write. A catalog read states `metric_code` null and `target` `same_server`
 (the catalog is kept by `server_id`); `items` are backup levels (`full`, `diff`, `log`) or null; `fields` from
-`database_name`, `level`, `file_types`, `backup_id`, `started_at`, `ended_at`; `statuses` a run's (`DONE` ...);
+`database_name`, `level`, `file_types`, `backup_id`, `started_at`, `ended_at`, and where the copies are:
+`offload_state` (the worst of the run's files - `verified` only when every one is; null when the entry copies nothing
+off the host), `unverified_files`, `offload_server_id`, `newest_verified_at` (the newest run of that database and level
+that is whole on the repository); `statuses` a run's (`DONE` ...);
 `reads` the newest per database and level. `MetricStore.fetch_catalog_reads` (`db.backup_catalog.held_backup_reads`)
 answers the runs that ended in a listed status and still hold a file - on the server, or a copy verified on the
 repository - through `ix_backup_runs_server`, and hands `{"state", "source": "backup_catalog", "server_id",
@@ -2317,16 +2420,15 @@ with `counter_clock_s` (the host's up time when read) beside the totals, so the 
 and never by the node. Every one of them also states `FRESH_READ_SECONDS` (600): when this pass's read of the
 counters failed, the newest handed read is the last pass's and the interval is not graded again.
 
-**A clock set back is not a boot** (2.1.0, 1.584). `counters_since` is the host's wall clock less its up time
-(Linux `btime`, Windows `LastBootUpTime`), so a clock set back moves it: the worker 100.115 is set back about a
-minute at 12:00Z every day, and its CPU, disk and network intervals said *the host booted* and were dropped;
-`OS_OOM_KILLS_INTERVAL` would have told the whole `oom_kill` total as new kills. So the Linux counter scripts
+**A clock set back is not a boot** (2.1.0). `counters_since` is the host's wall clock less its up time
+(Linux `btime`, Windows `LastBootUpTime`), so a clock set back moves it, and the
+intervals would say *the host booted*. So the Linux counter scripts
 (015, 029, 030, 031) also send `boot_id` (`/proc/sys/kernel/random/boot_id`, one per boot, untouched by the
 clock), and each of the four store metrics compares it where it compared `counters_since`: the same `boot_id`
 is one boot, two different ones two. A read without one - Windows has none, and the reads stored before the fix
 - is told by `counters_since` as before, so a Windows host whose clock is set back still loses that interval
 (none seen; the up-time rule that would cover it is shared by four files, so it would belong in `lib`, and this
-fix was to the metric files only - the operator, 2026-12-12).
+fix was to the metric files only).
 
 - **`OS_DISK_LATENCY_INTERVAL`** (341) on **`OS_DISK_COUNTERS`** (340; Linux `/proc/diskstats` per whole disk,
   Windows `Win32_PerfRawData_PerfDisk_LogicalDisk` per volume): rows `<disk> read` and `<disk> write`, value ms
@@ -2450,14 +2552,33 @@ five columns; a collector that failed or read no row is not graded. Runs by hand
 `DBABRAIN_READING='{"rows": [...], "window": {...}}' python graders/clock.py`.
 
 A grader follows a `sql`, `cmd` or **`docker`** collector (2.2.0): a docker script reads the container and
-cannot see what this node knows. **POSTGRES_BACKUP_LAST_RESULT** names `graders/backup_last_result.py`
-(`node_reads` empty) with a catalog read of `full` and `diff` over 35 days: each FULL / DIFF row of the script
-is answered by the newest held catalog backup of that level and database (`cluster` answers every row) that
-wrote a file type of `collector_env` `CATALOG_FILE_TYPES` (`FULL_BASE,INCR_BASE`), where the row has no finish or
-an older one - the row then carries the catalog's finish (UTC, as the script writes it) and age,
-`evidence=backup_catalog` and its source pairs. A catalog not read is said in every row (`catalog_state`), never
-a silent fallback. `upgrade-config`'s `store-reads` step states `source: metric_results` on a declaration made
-before 2.2.0 and gives a node's POSTGRES_BACKUP_LAST_RESULT the shipped grader.
+cannot see what this node knows. `upgrade-config`'s `store-reads` step states `source: metric_results` on a
+declaration made before 2.2.0 and gives a node's POSTGRES_BACKUP_LAST_RESULT the shipped grader.
+
+**BACKUP_LAST_RESULT** and **POSTGRES_BACKUP_LAST_RESULT** name `graders/backup_last_result.py`
+(`node_reads` empty) with a catalog read of `full`, `diff` and `log` over 35 days, and **the catalog decides**, on every
+engine: each type dbabrain backs up of a database (`cluster` answers every row of a PostgreSQL target) is answered by
+the catalog's newest run that wrote a file type of `collector_env` `CATALOG_FILE_TYPES` - its age in minutes
+(`age_minutes`), where its copy stands (`offload`, `kept_on`, `copy_age_minutes`) and the oldest backup still owed a
+copy (`waiting_state`, `waiting_minutes`), with `evidence=backup_catalog` and its source pairs; a newer backup dbabrain
+did not take is `server_age_minutes`. A database or a type the catalog does not hold is the server's own history, and
+says `evidence=server_history`. An export (`CATALOG_EXPORT_TYPES`: `EXP_DUMP,EXPDP_DUMP`) counts for a database dbabrain
+takes no other backup of, and the row says `taken_as=export`; beside an RMAN backup it answers nothing, because no log
+rolls onto a dump. A catalog that could not be read, or a declaration that does not name `offload_state`, is said in
+every row (`catalog_state`), never a silent fallback. Both are collected every 30 minutes: the policy holds a log backup
+to 90. Which age is late, and what a failed copy is, are `backup_policy.json`'s (docs/06) - the metric's status stays OK.
+
+**PERFORMANCE_IO_LATENCY_INTERVAL** names `graders/sustained_latency.py` and reads its own earlier samples.
+In the week before, seven servers were CRITICAL in sixteen samples, one of them on 29 log writes, and never twice
+running. A row keeps the grade of its own ten seconds in its message (`sample_level`), which the next run reads; its
+status is the level the newest `SUSTAIN_SAMPLES` samples all reached, or `BURST_AT_MOST` where that is all a burst may be.
+`store_reads.reads` must be at least `SUSTAIN_SAMPLES` - 1. Both numbers are the metric's, and one not stated fails it
+by name.
+
+**No collector file opens the store**: it imports
+`dbabrain.lib` and nothing else of dbabrain, and is handed what it needs - held by
+`tests/metrics/test_a_collector_never_reads_the_store_itself.py`. `upgrade-config`'s `backup-evidence` step gives a
+node's metrics these declarations and `backup_policy.json` its judgement fields.
 
 ## `LOCK_SLEEPING_OPEN_TRANSACTION`: sleeping is an instant, not a duration
 
@@ -2506,7 +2627,7 @@ LOGGING, saying so; a reference that did not answer is said the same way, with e
 before 2008 is an unsupported variant (no UTC function). An hourly reading shows a clock that stays wrong; it can
 miss a two-minute step.
 
-**Read both ways - by SQL and by the OS** (2.88.82; the operator, 2026-12-09). `OS_CLOCK` reads the same host's
+**Read both ways - by SQL and by the OS**. `OS_CLOCK` reads the same host's
 clock with its own operating system, hourly, against the same reference, and writes the same two rows:
 `os/windows/018_os_clock.ps1` (`[DateTime]::UtcNow`, written for PowerShell 3.0), `os/linux/018_os_clock.sh`
 (`date -u`), `os/windows_wmi/018_os_clock.vbs` (`Win32_OperatingSystem.LocalDateTime` under cscript, a host with no
@@ -2522,7 +2643,7 @@ zone is not known and why rather than guessing it. First readings, 2026-12-09 fr
 0.21 s on a Windows Server 2012 host (-4.90 s and -5.11 s; its Windows Time service was not started) and read within 0.4 s on
 two others. Tests `test_a_host_s_clock_is_read_both_by_sql_and_by_its_os.py`.
 
-## Restarts: `HOST_RESTART` and `INSTANCE_RESTART` - one event per start, told once (2.1.0, 1.557)
+## Restarts: `HOST_RESTART` and `INSTANCE_RESTART` - one event per start, told once (2.1.0)
 
 The operator, 2026-12-11: a Windows Server of the estate installed Windows Update and restarted twice in working
 hours (down 08:40, up 08:42, down 08:43, up 08:46 +07); Telegram carried *Connection failed* on metric after metric
@@ -2538,11 +2659,11 @@ seconds it was down (empty when not readable), status CRITICAL, the facts as `ke
 | --- | --- | --- |
 | `HOST_RESTART` Windows | System log: up = Kernel-General 12 (else EventLog 6005, else `LastBootUpTime`); down = Kernel-General 13 (else 6006) before it; unexpected = 6008 / Kernel-Power 41 after it; who = the newest User32 1074 before it (process, user, reason, type, comment) | `OS_RESTART_LOOKBACK_HOURS` 24 (collector_env) |
 | `HOST_RESTART` Linux | `journalctl --list-boots` (each boot's first entry is its up, the boot before's last its down), the last 400 lines of the boot before (clean: `Journal stopped` / a shutdown target; who: sudo's `COMMAND=`, unattended-upgrades, systemd-logind); `/proc/stat` btime for the current boot when the journal holds no earlier boot or this login cannot read it (root, adm or systemd-journal) | the same |
-| `INSTANCE_RESTART` SQL Server | `sqlserver_start_time`; host start from `ms_ticks` (`with_host_start`); in the first `errorlog_read_minutes` (30) after the newest start, the error logs (`xp_enumerrorlogs` / `xp_readerrorlog`, securityadmin or sysadmin): each log opened by *starting at normal priority* is a start, the log before it ends with *terminating* / *shutdown has been initiated* (clean) or with nothing (unexpected: the down time is then not known - a quiet instance writes nothing for days, so the log's last write is told as `last_log`, never as the down time; 1.561, found on the lab) | `lookback_hours` 24 (sql_settings) |
+| `INSTANCE_RESTART` SQL Server | `sqlserver_start_time`; host start from `ms_ticks` (`with_host_start`); in the first `errorlog_read_minutes` (30) after the newest start, the error logs (`xp_enumerrorlogs` / `xp_readerrorlog`, securityadmin or sysadmin): each log opened by *starting at normal priority* is a start, the log before it ends with *terminating* / *shutdown has been initiated* (clean) or with nothing (unexpected: the down time is then not known - a quiet instance writes nothing for days, so the log's last write is told as `last_log`, never as the down time, found on the lab) | `lookback_hours` 24 (sql_settings) |
 | `INSTANCE_RESTART` PostgreSQL / Oracle 9i+ | `pg_postmaster_start_time()` / `v$instance.startup_time` (turned to UTC by the database host's own offset): the current start only, down unknown | the same |
 
 **Told once, by the report.** A start stays in the window for a day and is read - and stored - on every pass. The
-level report tells it once (2.1.0; the operator, 2026-12-11: *telling an event once is the report side's job*):
+level report tells it once (2.1.0):
 `metrics_reports._events_not_told` leaves out an `event` row whose item an earlier report marked told
 (`MetricStore.reported_event_items`) and marks the repeat too; `lib.restart_events.in_window` counts a restart
 stored several times as one. A store that cannot answer keeps the row: told twice beats never.
@@ -2618,7 +2739,7 @@ Without `pg_monitor`, the three metrics that list server directories - `LOG_FILE
 (`pg_ls_archive_statusdir`) - answer an OK row saying what was unread and to grant `pg_monitor`
 (2.2.0). Each call is made inside `query_to_xml`, from its text: PostgreSQL checks `EXECUTE` on
 every function of a plan when the plan starts, so a `CASE` around a plain call still failed the
-whole statement with 42501 (ORD 535 FIX-01).
+whole statement with 42501.
 
 ### Catalog
 
@@ -2632,7 +2753,7 @@ not collected.
 | `POSTGRES_REPLICATION` | Primary streams or standby replay health | bytes/status | `pg_stat_replication`, recovery functions | both | 10 | pg_monitor | LIGHT | enabled | replication |
 | `POSTGRES_REPLICATION_SLOTS` | Activity and retained WAL | bytes | `pg_replication_slots` | primary | 10 | pg_monitor | LIGHT | enabled | replication/capacity |
 | `POSTGRES_WAL_ARCHIVE` | Archive successes and failures | count | `pg_stat_archiver` | both | 10 | pg_monitor | LIGHT | enabled | data protection |
-| `POSTGRES_BACKUP_LAST_RESULT` | Newest FULL / DIFF / LOG backup, one row per type | hours | `$PG_BACKUP_DIR/base/*_FULL\|_INCR` + `pg_stat_archiver` | primary | 10 | docker + pg_monitor | NORMAL | enabled/60m | backup |
+| `POSTGRES_BACKUP_LAST_RESULT` | Newest FULL / DIFF / LOG backup, one row per type | hours | `$PG_BACKUP_DIR/base/*_FULL\|_INCR` + `pg_stat_archiver` | primary | 10 | docker + pg_monitor | NORMAL | enabled/30m | backup |
 | `INSTANCE_CONNECTIONS` | Connection saturation | sessions | `pg_stat_activity` | both | 10 | pg_monitor | LIGHT | enabled | capacity |
 | `LOCK_BLOCKING_SESSIONS` | Bounded blocking detail | seconds | `pg_stat_activity` | both | 10 | pg_monitor | LIGHT | enabled | performance |
 | `POSTGRES_LONG_TRANSACTIONS` | Bounded old transaction detail | seconds | `pg_stat_activity` | both | 10 | pg_monitor | LIGHT | enabled | operational health |
@@ -2646,21 +2767,20 @@ not collected.
 
 High-cardinality queries are bounded and normal collection does not expose query text. Disable any
 metric per target with `metrics.metric_overrides.<CODE>.enabled=false`;
-`report_policy.disabled_metric_codes` keeps a metric's alerts out of the reports and no longer stops
-its collection (0.34.0). Numeric
+`report_policy.disabled_metric_codes` keeps a metric's alerts out of the reports (`["*"]`: every
+metric) and no longer stops its collection (0.34.0). Numeric
 defaults can be replaced per target with `warning_threshold`, `critical_threshold`, and
 `higher_is_worse` under the same override. They grade the number of a row the metric left at OK, LOGGING or
 WARNING, and **never overrule a CRITICAL, ERROR or NO_DATA the metric decided itself** (0.26.0): a
 database offline that reports `0`, or a failed check, became OK once any threshold existed for the
-metric (review 0.25.0, F3.2). To lower the alert of such a verdict, say so with `severity_map`, read where alerts
-are decided (2.4.0.3). The PostgreSQL statement timeout is set from the metric
+metric. To lower the alert of such a verdict, say so with `severity_map`, read where alerts
+are decided. The PostgreSQL statement timeout is set from the metric
 definition's timeout before the SQL runs.
 
-### Against the standard set (2.1.0, audit 2026-12-11)
+### Against the standard set (2.1.0)
 
-`audits/20261211_audit_metrics_postgresql_gap.md` held these metrics against the PostgreSQL docs, Crunchy
-pgMonitor, awesome-prometheus-alerts, check_postgres and pgwatch. What it read as wrong, and the gaps it ranked, as
-built - every number a `params` line stated in the variant's `sql_settings`, every column newer than 12 read through
+These metrics follow the PostgreSQL docs, Crunchy pgMonitor, awesome-prometheus-alerts, check_postgres and pgwatch -
+every number a `params` line stated in the variant's `sql_settings`, every column newer than 12 read through
 `to_jsonb` or `current_setting(name, true)` so 10 - 19 parse alike
 (`tests/metrics/test_postgresql_metrics_follow_the_standard_set.py`):
 
@@ -2708,6 +2828,8 @@ alone does not prove recoverability.
   job writes to in `restore_config.json`. A mismatch makes the metric report "never backed up" for
   a cluster that is backed up nightly — the ACME lab uses `/opt/pgbackup/dbops`, the CLOUD lab
   `/var/lib/postgresql/backup/dbops`.
+- A cluster dbabrain backs up is answered by the backup catalog, base backups and WAL alike (*Graders*
+  above); the directory and the archiver's last moment are the evidence where it takes none.
 - It is turned **off** on streaming replicas
   (`metric_overrides.POSTGRES_BACKUP_LAST_RESULT.enabled: false`). A replica holds no base backup
   of its own, so it would truthfully report "never backed up" and paint the fleet card critical

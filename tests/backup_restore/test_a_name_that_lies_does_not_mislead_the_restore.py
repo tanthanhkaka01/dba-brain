@@ -41,7 +41,7 @@ def _wal_name(segment: int) -> str:
 
 
 def _row(name: str, file_type: str, run: int, *, ended: str = "", **chain) -> dict:
-    row = {"file_name": name, "file_type": file_type, "backup_run_id": run, "verdict": "ok",
+    row = {**dict.fromkeys(coords.COLUMNS), "file_name": name, "file_type": file_type, "backup_run_id": run, "verdict": "ok",
            "offload_state": "verified", "state": "present", "backup_started_at": "", "backup_ended_at": ended}
     row.update({column: (str(value) if value is not None else None) for column, value in chain.items()})
     return row
@@ -221,20 +221,10 @@ def test_an_archivelog_whose_name_sorts_first_is_walked_where_its_scn_puts_it():
 def _sql_plan(monkeypatch, files: list[dict], *, point_in_time: str = "") -> list[str]:
     """The planner over a listing that answers as ``list-backup-files`` does: each file's kind, time and LSNs
     from its own header (``RESTORE HEADERONLY``), whatever its folder or name says."""
-    from conftest import landing_of
+    from conftest import landing_of, listing_of
 
-    def listed(request):
-        found = [f for f in files if f["kind"] == request["kinds"][0]]
-        if request.get("after"):
-            found = [f for f in found if f["finished_at"] > request["after"]]
-        if request.get("before"):
-            found = [f for f in found if f["finished_at"] <= request["before"]]
-        found.sort(key=lambda f: f["finished_at"])
-        if request.get("latest"):
-            found = found[-1:]
-        return {"files": found, "newest_finished_at": found[-1]["finished_at"] if found else None}
-
-    monkeypatch.setattr(rbi, "_list_backup_files", listed)
+    by_kind = {kind: [f for f in files if f["kind"] == kind] for kind in ("full", "diff", "log")}
+    monkeypatch.setattr(rbi, "_list_backup_files", listing_of(by_kind, database="SALES"))
     monkeypatch.setattr(rbi, "_visible_dir", lambda job: "/b")
     monkeypatch.setattr(rbi, "_sqlserver_port", lambda job, data_dir=None: 1433)
     job = SimpleNamespace(restore_id="SALES_DRILL", env={"MSSQL_USER": "dba"}, landing=landing_of("SALES"),
@@ -288,7 +278,7 @@ def _catalogued(item: dict, database: str = "SALES") -> dict:
     """A listed SQL Server backup as the catalog holds it: its header's LSNs as chain coordinates, its host path on
     the source (a Windows drive), its end in UTC - what the copy to another machine chooses from (2.2.0)."""
     rest = item["path"].split("/b/SALES/", 1)[1]
-    return {"file_name": posixpath.basename(rest), "file_type": item["kind"].upper(), "database_name": database,
+    return {**dict.fromkeys(coords.COLUMNS), "file_name": posixpath.basename(rest), "file_type": item["kind"].upper(), "database_name": database,
             "host_path": "C:\\SQLBK\\" + database + "\\" + rest.replace("/", "\\"), "state": "present",
             "verdict": "ok", "backup_ended_at": item["finished_at"].replace(" ", "T") + "Z",
             "chain_first": item.get("first_lsn"), "chain_last": item.get("last_lsn"),

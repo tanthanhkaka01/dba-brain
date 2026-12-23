@@ -16,13 +16,14 @@ import re
 from datetime import datetime, timezone
 
 from dbabrain.lib import backup_policy, time_window
+from dbabrain.lib import chain_coordinates
 from dbabrain.reports import backup_restore_report as report
 
 NOW = datetime(2026, 12, 11, 6, 0, tzinfo=timezone.utc)
 
 
 def _row(kind: str, at: str, database: str, **chain) -> dict:
-    return {"file_type": kind, "ended_at": at, "verdict": "ok", "offload_state": "verified",
+    return {**dict.fromkeys(chain_coordinates.COLUMNS), "file_type": kind, "ended_at": at, "verdict": "ok", "offload_state": "verified",
             "engine": "sqlserver", "database_name": database,
             **{f"chain_{key}": str(value) for key, value in chain.items()}}
 
@@ -71,7 +72,7 @@ def test_the_rpo_is_the_longest_gap_the_configured_schedules_allow():
 def test_a_database_without_logs_is_not_given_the_log_jobs_rpo_and_the_instance_shows_both_apart(monkeypatch):
     _limits(monkeypatch)
     head, lines = report._objectives("S1", _units("APP", "SIMPLE_DB"), {}, now=NOW, minutes=0, policy={},
-                                     target=7200.0, schedule=SCHEDULE)
+                                     objective=(7200.0, ""), schedule=SCHEDULE)
     assert ">RPO 900s<" in lines["APP"] and ">RPO 86,400s<" in lines["SIMPLE_DB"]
     assert "RPO 900s: APP · 86,400s: SIMPLE_DB" in head
     assert "Objective RPO 7,200s (log) / 172,800s (no log) · RTO 7,200s" in head, "the objectives, in a badge apart"
@@ -82,10 +83,10 @@ def test_the_numbers_follow_the_config_and_say_when_none_covers_a_database(monke
     _limits(monkeypatch)
     hourly = [{**SCHEDULE[1], "window": _window(repeat_interval=3600)}, SCHEDULE[0]]
     _head, lines = report._objectives("S1", _units("APP", "SIMPLE_DB"), {}, now=NOW, minutes=0, policy={},
-                                      target=7200.0, schedule=hourly)
+                                      objective=(7200.0, ""), schedule=hourly)
     assert ">RPO 3,600s<" in lines["APP"], "a changed schedule is the next page's RPO"
     _head, lines = report._objectives("S1", _units("APP", "SIMPLE_DB"), {}, now=NOW, minutes=0, policy={},
-                                      target=7200.0, schedule=[])
+                                      objective=(7200.0, ""), schedule=[])
     assert "RPO - now" in lines["APP"] and "no active backup job in restore_config.json covers it" in lines["APP"]
 
 
@@ -93,13 +94,13 @@ def _drill() -> list[dict]:
     """One restore of two databases: the job began at 00:30, its run row (after the copy) at 01:00."""
     common = {"restore_run_id": 7, "restore_id": "S1_TO_LAB", "source_server_id": "S1", "target_server_id": "LAB",
               "started_at": "2026-12-11T01:00:00Z", "ended_at": "2026-12-11T01:30:00Z",
-              "job_started_at": "2026-12-11T00:30:00Z", "run_bytes": 1000.0, "check_seconds": 600.0,
+              "job_started_at": "2026-12-11T00:30:00Z", "copy_seconds": 1800.0, "run_bytes": 1000.0, "check_seconds": 600.0,
               "clear_seconds": 60.0}
     return [
-        {**common, "database_name": "APP", "online_at": "2026-12-11T01:10:00Z", "full_at": "2026-12-11T01:05:00Z",
-         "diff_at": "2026-12-11T01:08:00Z", "logs": 2, "db_bytes": 900.0},
+        {**common, "database_name": "APP", "online_at": "2026-12-11T01:10:00Z", "full_seconds": 300.0,
+         "diff_seconds": 180.0, "log_seconds": 120.0, "logs": 2, "db_bytes": 900.0},
         {**common, "database_name": "SIMPLE_DB", "online_at": "2026-12-11T01:12:00Z",
-         "full_at": "2026-12-11T01:12:00Z", "diff_at": None, "logs": 0, "db_bytes": 100.0},
+         "full_seconds": 120.0, "diff_seconds": 0.0, "log_seconds": 0.0, "logs": 0, "db_bytes": 100.0},
     ]
 
 
@@ -108,7 +109,7 @@ def test_the_rto_counts_the_copy_from_the_repository_and_shares_it_by_bytes(monk
     runs = report._online_runs(_drill(), "S1")
     assert runs[7]["copy"] == 1800.0, "00:30 to 01:00: the copy and decryption before the run row"
     head, lines = report._objectives("S1", _units("APP", "SIMPLE_DB"), runs, now=NOW, minutes=0, policy={},
-                                     target=7200.0, schedule=SCHEDULE)
+                                     objective=(7200.0, ""), schedule=SCHEDULE)
     assert re.search(r">RTO 2,520s[ <(]", head), "the copy (1,800s) and the last database back 12 minutes after it"
     # APP: 90% of the copy (1,620s) and its own 10 minutes; SIMPLE_DB: 10% (180s) and the 2 minutes after APP.
     assert re.search(r">RTO 2,220s[ <(]", lines["APP"]) and re.search(r">RTO 300s[ <(]", lines["SIMPLE_DB"])
@@ -117,7 +118,7 @@ def test_the_rto_counts_the_copy_from_the_repository_and_shares_it_by_bytes(monk
 def test_the_check_and_the_clearing_after_the_restore_are_shown_beside_the_rto_not_in_it(monkeypatch):
     _limits(monkeypatch)
     head, _lines = report._objectives("S1", _units("APP", "SIMPLE_DB"), report._online_runs(_drill(), "S1"),
-                                      now=NOW, minutes=0, policy={}, target=7200.0, schedule=SCHEDULE)
+                                      now=NOW, minutes=0, policy={}, objective=(7200.0, ""), schedule=SCHEDULE)
     assert "check 600s · clear files 60s · job 3,600s" in head
     assert re.search(r">RTO 2,520s[ <(]", head), "the RTO stops when the databases are back"
 

@@ -323,6 +323,8 @@ const pleClass = s => s.ple==null?"b-idle" : s.pleSev==="CRITICAL"?"b-crit" : s.
 /* ---------- Scope KPIs ---------- */
 const critCount = SERVERS.filter(s=>s.status==="crit").length;
 const warnCount = SERVERS.filter(s=>s.status==="warn").length;
+/* Critical, and every critical of it one whose alert a severity_map lowers: nobody is told of it (2.7.0.51). */
+const quietCount = SERVERS.filter(s=>s.status==="crit"&&s.silencedOnly).length;
 const idleCount = SERVERS.filter(s=>s.status==="idle").length;
 const onlineDBs = SERVERS.reduce((a,s)=>a+(s.online||0),0);
 document.getElementById("kpiStrip").innerHTML = `
@@ -330,7 +332,8 @@ document.getElementById("kpiStrip").innerHTML = `
   <div class="kpi"><div class="num">${SCOPE.sqlserver}/${SCOPE.oracle}/${SCOPE.postgresql || 0}</div><div class="lbl">SQL Server / Oracle / PostgreSQL</div></div>
   <div class="kpi"><div class="num">${SCOPE.os_only || 0}</div><div class="lbl">OS only (no DB)</div></div>
   <div class="kpi good"><div class="num">${onlineDBs}</div><div class="lbl">Databases online</div></div>
-  <div class="kpi alert"><div class="num">${critCount}</div><div class="lbl">Critical</div></div>
+  <div class="kpi alert"><div class="num">${critCount}</div><div class="lbl">Critical${
+    quietCount ? ` - ${quietCount} with every alert silenced` : ""}</div></div>
   <div class="kpi warnum"><div class="num">${warnCount}</div><div class="lbl">Warnings</div></div>
   <div class="kpi"><div class="num">${idleCount}</div><div class="lbl">Unreachable / no data</div></div>
   <div class="kpi ${SCOPE.damaged_files ? "alert" : ""}"><div class="num">${SCOPE.damaged_files || 0}</div><div class="lbl">Damaged backup files (${SCOPE.damaged_servers || 0} server(s))</div></div>
@@ -371,7 +374,8 @@ const staticTag = (s, field) => (s.staticFields||[]).includes(field)
 const sorted = [...SERVERS].sort((a,b)=>(a.server_order-b.server_order)||String(a.server_id||"").localeCompare(String(b.server_id||"")));
 const statusBadge = s => ({crit:'<span class="badge b-crit">Critical</span>',
   warn:'<span class="badge b-warn">Warning</span>', ok:'<span class="badge b-ok">Healthy</span>',
-  idle:'<span class="badge b-idle">No data</span>'}[s]);
+  idle:'<span class="badge b-idle">No data</span>'}[s.status])
+  + (s.status==="crit"&&s.silencedOnly ? ' <span class="badge b-idle" title="graded critical; a severity_map in db_instances.json lowers the alert of every critical finding it has">all silenced</span>' : "");
 /* A disk its host's own log reports errors of comes first in the cell: how full it is says nothing of it (2.5.0.6). */
 const failingDisk = s => !s.failingDisk ? "" : `<span class="badge ${s.failingDisk.status==='CRITICAL'?'b-crit':'b-warn'}" title="${esc(s.failingDisk.said)}">${
   esc(Object.keys(s.failingDisk.volumes).join(", ") || "a disk")} ${s.failingDisk.status==='CRITICAL'?'disk failing':'disk errors'}</span> `;
@@ -426,7 +430,7 @@ document.querySelector("#matrix tbody").innerHTML = sorted.map(s=>`
     <td class="center">${s.cfg.warns?`<span class="badge ${s.cfg.warns>=5?'b-warn':'b-idle'}">${s.cfg.warns}</span>`:'<span style="color:var(--faint)">0</span>'}</td>
     <td class="center">${damagedCell(s)}</td>
     <td class="center">${unwatchedCell(s)}</td>
-    <td>${statusBadge(s.status)}${freshBadge(s) ? '<div>'+freshBadge(s)+'</div>' : ''}${s.silenced
+    <td>${statusBadge(s)}${freshBadge(s) ? '<div>'+freshBadge(s)+'</div>' : ''}${s.silenced
       ? `<div><span class="badge b-idle" title="current findings whose alert a severity_map in db_instances.json lowers - graded as shown, told lower">${s.silenced} silenced</span></div>` : ''}</td>
   </tr>`).join("");
 
@@ -441,14 +445,15 @@ const bkAssess = s => {
   if(s.backup.status==="CRITICAL") return `<span class="badge b-crit" title="${esc((s.backup.worstDatabases||[]).join(', '))}">Policy violated · ${n}</span>`;
   if(s.backup.status==="WARNING") return `<span class="badge b-warn" title="${esc((s.backup.worstDatabases||[]).join(', '))}">Aging · ${n}</span>`;
   if(s.backup.status==="OK") return `<span class="badge b-ok">Compliant · ${n}</span>`;
+  if(s.backup.status==="NOT_REQUIRED") return `<span class="badge b-idle" title="${esc(s.backup.note||"")}">Not required</span>`;
   return '<span class="badge b-idle">Unverified</span>';
 };
 const backupStamp = (value, stale=false) => value
   ? (stale ? `<b style="color:var(--crit)">${esc(value)}</b>` : esc(value))
   : '<span style="color:var(--faint)">—</span>';
-/* Backup evidence (FULL/DIFF/LOG) is a SQL Server shape; Oracle, PostgreSQL and hosts with
-   no database do not have it and would render as a row of dashes. */
-document.querySelector("#backup tbody").innerHTML = sorted.filter(s=>s.dbType==="sqlserver").map(s=>`
+/* Every engine (2.7.0.43): an Oracle and a PostgreSQL server were left out, so a missing backup of one was on no
+   row here. A host with no database has nothing to back up. */
+document.querySelector("#backup tbody").innerHTML = sorted.filter(s=>s.dbType).map(s=>`
   <tr>
     <td class="srv"><span class="role">${esc(s.role)}</span><span class="ip">${esc(s.ip)}</span></td>
     <td>${esc(s.backup.cov)}</td>
@@ -808,7 +813,7 @@ document.getElementById("details").innerHTML = sorted.map(s=>`
       <span class="s-name">${esc(s.role)} <small>${esc(s.ip)} · ${esc(s.endpoint)}</small></span>
       <span>${s.total==null?'':(s.online===s.total?'<span class="badge b-ok">'+s.online+'/'+s.total+' online</span>':'<span class="badge b-crit">'+s.online+'/'+s.total+'</span>')}</span>
       <span>${freshBadge(s)}</span>
-      <span>${statusBadge(s.status)}</span>
+      <span>${statusBadge(s)}</span>
     </summary>
     <div class="d-body">
       <div class="d-grid">

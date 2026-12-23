@@ -171,3 +171,60 @@ def test_a_run_that_finished_meanwhile_keeps_its_own_end(catalog):
     run = _run(catalog, node_host="worker-old", claim_pid=7, claim_node=NODE)
     catalog.set_restore_run(run, phase="done", ended_at="2026-12-05T01:00:00Z")
     assert catalog.close_ended_restore_run(run, error_text="x") == {"closed": False, "files": 0, "files_error": ""}
+
+
+# --------------------------------------------------------------------------- a restore by hand (2.7.0.4)
+def _no_pid(pid):
+    return False
+
+
+def test_a_restore_by_hand_closes_its_hosts_ended_run_as_abandoned_with_why(catalog, tmp_path, monkeypatch):
+    """2.7.0.4: two restores run by hand on the master PC on 2026-12-14 (19941, 19954) ended with their processes
+    and stayed open a week. The master runs no daemon, so no restore scan or offload pass swept there, and the
+    worker rightly left another node's run; the next restore by hand on that host closes it, from its claim."""
+    import socket
+
+    from dbabrain.backup_restore import cli
+    from dbabrain.db.store import DbaBrainStore
+    from dbabrain.lib import process_liveness
+
+    store = DbaBrainStore(tmp_path / "store.sqlite")
+    store.initialize()
+    monkeypatch.setattr(DbaBrainStore, "from_config", classmethod(lambda cls, config, **_: store))
+    monkeypatch.setattr(BackupCatalogStore, "from_config", classmethod(lambda cls, config, **_: catalog))
+    monkeypatch.setattr(process_liveness, "is_pid_alive", _no_pid)
+    monkeypatch.delenv("DBABRAIN_NODE_IDENTITY", raising=False)
+    dead = _run(catalog, action="restore", restore_id="A1A_PG_TO_LAB", phase="restoring",
+                node_host=socket.gethostname(), claim_pid=69756, claim_node="", claim_started="134416865695983639")
+
+    opened, log_id = cli._claim_restore_by_id(object(), SimpleNamespace(
+        restore_id="LAB_DRILL", server_id="SRC-1", target_server_id="LAB-1", active=False))
+
+    assert log_id is not None and opened is store
+    assert catalog.open_restore_runs() == []
+    with catalog.connect() as conn:
+        row = conn.execute("SELECT phase, ended_at, error_text FROM restore_runs WHERE restore_run_id = ?",
+                           (dead,)).fetchone()
+    assert row["phase"] == "error" and row["ended_at"]
+    assert row["error_text"].startswith("Abandoned: its process ended without writing the run's end")
+    assert f"pid 69756 is gone on {socket.gethostname()}" in row["error_text"]
+
+
+def test_a_restore_by_hand_leaves_a_live_run_and_another_nodes_run_open(catalog, tmp_path, monkeypatch):
+    import socket
+
+    from dbabrain.backup_restore import cli
+    from dbabrain.db.store import DbaBrainStore
+
+    store = DbaBrainStore(tmp_path / "store.sqlite")
+    store.initialize()
+    monkeypatch.setattr(DbaBrainStore, "from_config", classmethod(lambda cls, config, **_: store))
+    monkeypatch.setattr(BackupCatalogStore, "from_config", classmethod(lambda cls, config, **_: catalog))
+    monkeypatch.delenv("DBABRAIN_NODE_IDENTITY", raising=False)
+    alive = _run(catalog, node_host=socket.gethostname(), claim_pid=os.getpid(), claim_node="")
+    foreign = _run(catalog, node_host="the-worker", claim_pid=7, claim_node="worker-node")
+
+    cli._claim_restore_by_id(object(), SimpleNamespace(
+        restore_id="LAB_DRILL", server_id="SRC-1", target_server_id="LAB-1", active=False))
+
+    assert {row["restore_run_id"] for row in catalog.open_restore_runs()} == {alive, foreign}

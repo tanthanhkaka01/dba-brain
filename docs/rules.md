@@ -92,9 +92,9 @@ R38-R45 keep their numbers and stand with the other layer rules; R43 is R11's si
 
 | # | Rule | Mark | Left |
 | --- | --- | --- | --- |
-| R13 | [Every command takes one JSON object, never flags](#r13) | absolute | - |
-| R14 | [A request with a password comes on stdin only](#r14) | absolute | - |
-| R15 | [Every answer is one envelope, nothing else on stdout](#r15) | absolute | - |
+| R13 | [Every command takes one JSON object](#r13) | absolute | - |
+| R14 | [A request that carries a secret's value comes on stdin only](#r14) | absolute | - |
+| R15 | [Every request is answered in one envelope, nothing else on stdout](#r15) | absolute | - |
 | R16 | [Every request and answer is described in the reference](#r16) | absolute | - |
 | R48 | [Every error carries its kind; nothing raises a bare `RuntimeError`](#r48) | absolute | - |
 | R49 | [A `common.cli` request is held to its reference before it is read](#r49) | absolute | - |
@@ -155,7 +155,7 @@ R38-R45 keep their numbers and stand with the other layer rules; R43 is R11's si
 
 The components are listed, with their kind, in [The components](#the-components) above.
 
-**R03, R04, R09 and R16 are non-negotiable by the operator's word (2026-09-25):** `common` is the API, reached only as `python -m dbabrain.common.cli <command> '<json>'`; a command works from its request alone; `common` imports nothing but `lib`. All four are absolute since 0.25.0.
+**R03, R04, R09 and R16 are non-negotiable by the operator's word:** `common` is the API, reached only as `python -m dbabrain.common.cli <command> '<json>'`; a command works from its request alone; `common` imports nothing but `lib`. All four are absolute since 0.25.0.
 
 R38-R45 were added after the list was numbered and keep their numbers; they are layer rules and stand here with the others.
 
@@ -189,9 +189,9 @@ A shared layer (`common`, `lib`, `db`, `logging_ops`, `transport`) never imports
 
 **Mark:** absolute since 0.24.0 - the guard's `REMAINING` is empty, and any import of `common` from an app fails it.
 
-- **`control` is an app like the others** (the operator, 2026-09-26): *control does not import `common` either - it runs `common.cli`*. It used to be left out of the guard as the deploy tool; it is not exempt.
+- **`control` is an app like the others**: *control does not import `common` either - it runs `common.cli`*. It used to be left out of the guard as the deploy tool; it is not exempt.
 - The last seven, gone on 2026-09-26: the export's identifier scan runs `common.cli check-identifiers` (a refusal answers `refused`, so the export still says SKIPPED for it and stops for anything else); the config gate's prompt runs `common.cli ask`; and the SSH clients - `control`'s session to the worker and `backup_restore`'s to a Linux restore target - are a `lib.remote_host.RemoteHost`, whose every call is `run-cmd`, `push-file` or `pull-file`. Preflight's WinRM share is a `run-cmd` too.
-- **`db` is covered too** (the operator, 2026-09-28). Its last four imports went the same day: the three modules its commands answer from - `restore_drill`, `sql_run_history`, `telegram_command_history`, which import only `lib` and serve only `db.cli` - moved into `db`, and the request reader's answer to a bad request into `lib.json_io.read_json_request_answered`, which `common.cli` uses too.
+- **`db` is covered too**. Its last four imports went the same day: the three modules its commands answer from - `restore_drill`, `sql_run_history`, `telegram_command_history`, which import only `lib` and serve only `db.cli` - moved into `db`, and the request reader's answer to a bad request into `lib.json_io.read_json_request_answered`, which `common.cli` uses too.
 - Done in 0.24.0: `data_sources` moved to `lib` (eight apps imported it), `metrics`' four execution modules went behind `common.cli metric-batch`, `sre`'s last two went to `lib`; the root `dbabrain/cli.py` imports only `lib` (R41).
 
 ### R04
@@ -249,7 +249,7 @@ The four row shapes in `db` (`job_runs`, `metric_results`, `metric_definitions`,
 
 ### R09
 
-**A `common.cli` command works from its request alone.** It takes a JSON object, does its work entirely from that object, and answers in JSON - so it runs by hand on a node whose configuration is completely empty. There are two kinds of command and no third (the operator, 2026-09-26):
+**A `common.cli` command works from its request alone.** It takes a JSON object, does its work entirely from that object, and answers in JSON - so it runs by hand on a node whose configuration is completely empty. There are two kinds of command and no third:
 
 - **A command whose job is reading or writing a configuration file may do so** - it registers, edits, stores, audits, lists or renders what the node configured (`sql-command-add`, `secret-set`, `check-objects`, `rotate-password`, `self-status` ...). It too runs on an empty configuration: it creates the file it writes, or says in words what is not configured yet.
 - **A command that takes input, works and answers never looks anything up in configuration** - not a host, a login, a password, a key, a path, a threshold, a policy, a list of names. Every fact it needs is in the request, stated by the app that calls it (`lib.data_sources.request_fill` finishes a request from the app's own `data/`). A request missing one is refused with a sentence naming the field - never a lookup.
@@ -267,11 +267,11 @@ The four row shapes in `db` (`job_runs`, `metric_results`, `metric_definitions`,
 
 **Mark:** absolute since 0.24.0.
 
-- **By command.** The guard runs the real CLI against an empty root and a poisoned one (every configuration file present and unreadable). Every command is in one of the two kinds - `CONFIGURATION_IS_ITS_JOB` names the first (41), and every other command is held to its request (74). None looks a fact up (`STILL_LOOKS_UP` is empty; 23 did when 0.24.0 opened (`STILL_LOOKS_UP_AT_0_24_0`), plus four lookup doors - `run-sql`, `run-cmd`, `probe-host` and the file transfers resolved a bare `server_id` until they took `connection` / `access` / `host`).
-- **By module.** 9 of the 108 files the scan reads under `common/` read configuration (`READS_LOCAL_CONFIG`), each named with its reason, and every one is the first kind: `cli.py`, which routes those commands, 5 registrars, and the audits of the store and of the estate's names (`password_rotation`, `secret_check`, `identifier_scan`). The list may only shrink. The scan follows an import into `lib`, so a read moved one import away still counts: that is how `remote_exec` read the store through `lib.secret_value` until 0.24.0.
+- **By command.** The guard runs the real CLI against an empty root and a poisoned one (every configuration file present and unreadable). Every command is in one of the two kinds - `CONFIGURATION_IS_ITS_JOB` names the first (42), and every other command is held to its request (77). None looks a fact up (`STILL_LOOKS_UP` is empty; 23 did when 0.24.0 opened (`STILL_LOOKS_UP_AT_0_24_0`), plus four lookup doors - `run-sql`, `run-cmd`, `probe-host` and the file transfers resolved a bare `server_id` until they took `connection` / `access` / `host`).
+- **By module.** 9 of the 122 files the scan reads under `common/` read configuration (`READS_LOCAL_CONFIG`), each named with its reason, and every one is the first kind: `cli.py`, which routes those commands, 5 registrars, and the audits of the store and of the estate's names (`password_rotation`, `secret_check`, `identifier_scan`). The list may only shrink. The scan follows an import into `lib`, so a read moved one import away still counts: that is how `remote_exec` read the store through `lib.secret_value` until 0.24.0.
 - **The transports read nothing** since 0.24.0: `sql_run`, `remote_exec` and `ssh` found a key name under `data/ssh_keys/`, a `password_ref` in the store or a `server_id` in the inventory when the caller passed nothing. A caller states the login; the store-backed lookup is `lib.data_sources`' (`resolve_secret_value`, `ssh_login`, `request_fill`), for the apps.
 - **Added 2026-10-19:** `instance-active` writes one instance's `active` flag and `metric-env` its `metrics.collector_env` into `db_instances.json` - the first kind, as `metric-toggle` is.
-- **Reviewed against the restated rule (2026-09-26):** `metric-severity` writes a remap into `db_instances.json` and `lift-example` writes a `data/*.example.json` - the first kind, as they were classed; `self-status` and `timezone` report this node, its configuration included - moved to the first kind. `rotate-password` and `check-secret` find a ref's server in the inventory because the store is their job - they fill that target the way the apps do.
+- **Reviewed against the restated rule:** `metric-severity` writes a remap into `db_instances.json` and `lift-example` writes a `data/*.example.json` - the first kind, as they were classed; `self-status` reports this node, its configuration included - moved to the first kind. `rotate-password` and `check-secret` find a ref's server in the inventory because the store is their job - they fill that target the way the apps do.
 - Backup, restore and the lab-docker commands are config-free by name, without exception.
 
 ### R10
@@ -286,10 +286,10 @@ An app does not reach a host itself - no app-owned `ssh`, `scp`, `smbclient`, `s
 
 **Mark:** absolute since 0.24.0 - `HOST_REACH_LEFT` is empty (23 starts measured when the guard was written).
 
-- **Every app reaches a host one way** (the operator, 2026-09-26: *an app does not connect to a host directly - through `lib` or `common.cli`, so every app does it the same way*).
-- The last eleven were the SQL Server SMB/Windows restore in `backup_restore`: its shares go through `smb-list` / `smb-get` / `smb-delete` / `smb-credential` (`smbclient` on Linux, the UNC path after `cmdkey` on Windows - `common.smb`), its certificate import on a Windows target through `run-cmd` over WinRM, its local `sqlcmd` and CHECKDB through `run-sqlcmd`.
+- **Every app reaches a host one way**.
+- The last eleven were the SQL Server SMB/Windows restore in `backup_restore`: its shares go through `smb-list` / `smb-get` / `smb-delete` / `smb-credential` (`smbclient` on Linux, the UNC path on Windows, its login stored by `smb-credential` - `common.smb`), its certificate import on a Windows target through `run-cmd` over WinRM, its local `sqlcmd` and CHECKDB through `run-sqlcmd`.
 - Before that, in 0.24.0: `sre` (ssh and ansible through `run-cmd`, scp through `push-file`), `metrics` (SQL and scripts through `metric-batch`), `control` and `backup_restore`'s Linux target (`lib.remote_host.RemoteHost`).
-- Not a host reach, and named in the guard's `NOT_A_HOST_REACH`: the daemon's and the bot's configured command lines, `sre` re-launching itself, `sre`'s VMware PowerShell run on this machine, the lab orchestrator's `ssh-keygen`, a SQL task's Python input, the export's `git`, the deploy tool's local image build.
+- Not a host reach, and named in the guard's `NOT_A_HOST_REACH`: the daemon's and the bot's configured command lines, `sre` re-launching itself, `sre`'s VMware PowerShell run on this machine, the lab orchestrator's `ssh-keygen`, a SQL task's Python input, the export's `git`, the deploy tool's local image build, the one command `deploy-code` hands a sealed node (`jobs/sealed_node.py`), and `git show` / `docker image inspect` on this machine (`control/config_gate.py`, `control/deploy_code.py`).
 
 ### R11
 
@@ -314,7 +314,7 @@ Where a thing goes: a value or a rule -> `lib`; an operation -> a `common.cli` c
 
 `common.cli` and `db.cli` are started only through `transport` - never by an app, `lib` or `db` directly.
 
-**The root dispatcher is not a client** (2026-09-28): `dbabrain init` runs `common.cli`'s `main` in the process a person started, because the dispatcher does no work of its own and a second process would buy nothing. It may import a component's entry point by name and nothing else (R41).
+**The root dispatcher is not a client**: `dbabrain init` runs `common.cli`'s `main` in the process a person started, because the dispatcher does no work of its own and a second process would buy nothing. It may import a component's entry point by name and nothing else (R41).
 
 **Guard:**
 
@@ -357,11 +357,11 @@ Inside `transport`, one function starts a process: `transport/process.py::execut
 - `tests/lib/test_the_root_package_only_dispatches.py::test_the_dispatcher_imports_by_name_only_a_components_entry_point`
 - `tests/lib/test_the_root_package_only_dispatches.py::test_every_table_entry_is_a_components_entry_point`
 
-**Mark:** absolute. The dispatcher imports a component's entry point **by name, at dispatch** - `importlib.import_module` on what `APPS` lists and nothing else; a static-import guard could not see that, so the second guard reads the calls. **The `dbabrain.config` module is gone** (2026-09-28): an alias that replaced itself with `dbabrain.lib.config` in `sys.modules`, kept for 33 importers, which moved to `dbabrain.lib.config` the same day; the root holds `__init__.py` and `cli.py` and nothing else. Absolute since 0.24.0 otherwise. Moved out of the root: the five tool-root commands to `common/cli_tool_root.py`, `check-credentials` to `common/cli_check_credentials.py` (its loaders to `lib.data_sources`), `scaffold.py` and `agents_guide.md` to `common`, `levels.py` to `lib`.
+**Mark:** absolute. The dispatcher imports a component's entry point **by name, at dispatch** - `importlib.import_module` on what `APPS` lists and nothing else; a static-import guard could not see that, so the second guard reads the calls. **The `dbabrain.config` module is gone**: an alias that replaced itself with `dbabrain.lib.config` in `sys.modules`, kept for 33 importers, which moved to `dbabrain.lib.config` the same day; the root holds `__init__.py` and `cli.py` and nothing else. Absolute since 0.24.0 otherwise. Moved out of the root: the five tool-root commands to `common/cli_tool_root.py`, `check-credentials` to `common/cli_check_credentials.py` (its loaders to `lib.data_sources`), `scaffold.py` and `agents_guide.md` to `common`, `levels.py` to `lib`.
 
 ### R42
 
-**An app never runs another app's CLI from its code.** What two apps share is a rule (`lib`) or an operation (`common`). Two named exceptions, because running configured command lines is their job: the daemon (`jobs`, `app_commands.json`) and the bot (`telegram`, its command templates) - the lines come from configuration, not from code. MCP's `run-restore entry` starts a restore the same way since 2.2 (1.637): its line is `dbabrain/mcp/catalogue/restore_entry_command.json` (`mcp_restore_entry_command`), configuration the package ships - until then an argv written in `mcp/entry_restore.py`. And `control`'s push gate reads a file through `lib.config_check` (the models) instead of running `backup_restore check-entries`.
+**An app never runs another app's CLI from its code.** What two apps share is a rule (`lib`) or an operation (`common`). Two named exceptions, because running configured command lines is their job: the daemon (`jobs`, `app_commands.json`) and the bot (`telegram`, its command templates) - the lines come from configuration, not from code. MCP's `run-restore entry` starts a restore the same way since 2.2: its line is `dbabrain/mcp/catalogue/restore_entry_command.json` (`mcp_restore_entry_command`), configuration the package ships - until then an argv written in `mcp/entry_restore.py`. And `control`'s push gate reads a file through `lib.config_check` (the models) instead of running `backup_restore check-entries`.
 
 **Guard:**
 
@@ -372,7 +372,7 @@ Inside `transport`, one function starts a process: `transport/process.py::execut
 
 ### R43
 
-**No two commands, in any CLI, do the same job** (the operator, 2026-09-26). One job is one command; an app that needs the job calls that command. R11 holds the *code* to one place and cannot see two commands reaching the same code from different doors - `control.cli inventory-summary` and `common.cli inventory-summary` both rendered with `lib.inventory_render` until 0.24.0, so R11 held while a person had two commands to learn and keep in step.
+**No two commands, in any CLI, do the same job**. One job is one command; an app that needs the job calls that command. R11 holds the *code* to one place and cannot see two commands reaching the same code from different doors - `control.cli inventory-summary` and `common.cli inventory-summary` both rendered with `lib.inventory_render` until 0.24.0, so R11 held while a person had two commands to learn and keep in step.
 
 **Guard:**
 
@@ -383,14 +383,14 @@ Inside `transport`, one function starts a process: `transport/process.py::execut
 
 **Mark:** absolute since 0.24.0 - the guard's `DUPLICATES` is empty.
 
-- A test cannot read what a command does, so it holds what can be counted: every command name across every CLI - an argparse sub-command, one registered from a loop over a literal list (three hidden `backup_restore` commands were, unseen by the first scan), a JSON command in `db.cli`'s table, and `common.cli`'s contract list. A name in two CLIs is an app's **front door** to the `common.cli` command of that name - it finishes the request from the app's `data/` and hands it on, which the guard checks in the code (`sre`'s `create-db-docker`, `move-db-docker`) - or **two jobs sharing a word**, each named (`init`, `user-level`). Anything else is a duplicate.
+- A test cannot read what a command does, so it holds what can be counted: every command name across every CLI - an argparse sub-command, one registered from a loop over a literal list (three hidden `backup_restore` commands were, unseen by the first scan), a JSON command in `db.cli`'s table, and `common.cli`'s contract list. A name in two CLIs is an app's **front door** to the `common.cli` command of that name - it finishes the request from the app's `data/` and hands it on, which the guard checks in the code (`sre`'s `create-db-docker`, `move-db-docker`, `backup_restore`'s `backup-stop`) - or **two jobs sharing a word**, each named (`init`, `user-level`). Anything else is a duplicate.
 - **6 duplicates measured 2026-09-26, all resolved the same day** (the operator chose which stays): the inventory summary is `common`'s and the inventory workflow `reports`' (`control`'s two went); this node's clock is `db timezone` (`common`'s went); this node's status is `common self-status` (the bot states the last runs; `db`'s went); verifying a restore is `common verify-restore` (`backup_restore`'s went); and **a SQL Server RESTORE is written once**, in `common/restorestep/sqlserver.py` - `restore-latest` asks `restore-full` / `-diff` / `-log` for each step, the nightly's text byte for byte, and the extra routes went (`common restore-database`, `backup_restore`'s hidden step commands, `restore-by-id` for an SMB entry). `upgrade-config`'s `moved-commands` step rewrites a command line naming one that moved.
 - A duplicate under two different names is only found by a person: one found later goes into `DUPLICATES` with the decision it waits on, and the rule is baseline again until it is resolved.
 - Not a duplicate: `run-sql` and `run-sqlcmd` (a driver from this node / `sqlcmd` on the SQL Server host); `metric-batch` and `run-sql` (a batch of metric items; each item's SQL is read by `run-sql`'s own `execute_capture` since 0.25.0 - R11's question, answered there).
 
 ### R44
 
-**One executor runs everything on a host: `common/remote_exec.py`** (the operator, 2026-09-28: *one way to run anything on a host; no module runs its own*). A command, a script, a stream piped between two hosts, a file over SFTP - each is a `remote_exec` session's `run`, `run_script`, `open_stream` or `sftp`. `common/ssh.py` opens the connection, and only `remote_exec` calls it. R10 keeps the apps off the hosts; this keeps `common` to one way onto them. `common.cli run-cmd` is that executor's command.
+**One executor runs everything on a host: `common/remote_exec.py`**. A command, a script, a stream piped between two hosts, a file over SFTP - each is a `remote_exec` session's `run`, `run_script`, `open_stream` or `sftp`. `common/ssh.py` opens the connection, and only `remote_exec` calls it. R10 keeps the apps off the hosts; this keeps `common` to one way onto them. `common.cli run-cmd` is that executor's command.
 
 **Guard:**
 
@@ -402,8 +402,8 @@ Inside `transport`, one function starts a process: `transport/process.py::execut
 
 - **Five executors measured 2026-09-28, one left the same day:** `hostcmd` (its own paramiko client, a stdin-fed `bash -s`, a local `subprocess`, its own Windows file upload), `sqlcmd_run` (a local `Popen`, its own SSH channel, a local PowerShell `Invoke-Command`), `backup_copy` / `cli_backup_copy` (paramiko clients of their own), `ssh_relay` (a session's client reached through). `hostcmd` now names the host and steps into its runtime (`parse_host`, `wrap`); `sqlcmd_run` builds the `sqlcmd`; the copy and the relay pipe their bytes through `open_stream`.
 - **What the one executor learned from them:** a script travels as a **file** - private to the login, run with stdin closed, removed - never the shell's stdin, where a `docker compose exec` in it swallowed the rest of the script (1.65); output can be handed on line by line (`run(on_output=...)`, a restore's `NN percent processed`); a command cut off at its deadline is `RemoteCommandTimeoutError`, not a connect that never happened; WinRM with no login runs as the node's own identity.
-- **The file copy had grown an executor of its own again (found 2026-11-11, 1.338):** `common/filecopy.py` opened its `cat` channels, ran its `stat` and raised the re-key limit through paramiko itself (seven calls, from 0.37.0), and `common/repoencrypt.py` opened an SFTP client the same way - the guard was not among the files run when that code landed. The calls are `remote_exec`'s now (`stream_on`, `channel_on`, `sftp_on`, `raise_rekey_limits`, each given the session's own connection); held by `tests/common/test_a_copy_moves_its_bytes_through_the_executor.py`.
-- A **local tool** is not a host reach and not this rule's: `smbclient` / `cmdkey` (`common/smb.py`), a metric's own script (`metric_batch`), the 8i bridge (`oracle_bridge`).
+- **The file copy had grown an executor of its own again (found 2026-11-11):** `common/filecopy.py` opened its `cat` channels, ran its `stat` and raised the re-key limit through paramiko itself (seven calls, from 0.37.0), and `common/repoencrypt.py` opened an SFTP client the same way - the guard was not among the files run when that code landed. The calls are `remote_exec`'s now (`stream_on`, `channel_on`, `sftp_on`, `raise_rekey_limits`, each given the session's own connection); held by `tests/common/test_a_copy_moves_its_bytes_through_the_executor.py`.
+- A **local tool** is not a host reach and not this rule's: `smbclient` (`common/smb.py`), a metric's own script (`metric_batch`), the 8i bridge (`oracle_bridge`).
 
 ### R45
 
@@ -421,7 +421,8 @@ Inside `transport`, one function starts a process: `transport/process.py::execut
 
 ### R13
 
-Every `common.cli` command takes one JSON object - inline, `@file` or `-` for stdin - never flags for the payload.
+Every `common.cli` command takes one JSON object - inline, `@file` or `-` for stdin. Three older ones, `add-sql`,
+`metric-toggle` and `list-targets`, also still take their flag form, read by the same parser; no new command has one.
 
 **Guard:**
 
@@ -432,7 +433,9 @@ Every `common.cli` command takes one JSON object - inline, `@file` or `-` for st
 
 ### R14
 
-A request that carries a password is taken on stdin only, never argv.
+A command whose request has to carry a secret's value - a password, a key (`secret-set`, `metric-batch`, `smb-get` ...) - takes
+it on stdin only, never argv. One whose request can name the secret instead (`password_ref` beside `password`) takes every
+form, and no guide shows a secret on a command line.
 
 **Guard:**
 
@@ -443,7 +446,8 @@ A request that carries a password is taken on stdin only, never argv.
 
 ### R15
 
-Every `common` and `db` command answers in one envelope - `success`, `operation`, `message`, `error`, `error_kind`, `data`, `metrics` - with nothing else on stdout, and an exit code that summarises `success`. `error_kind` (0.26.0) is `null` on success and one of `lib.errors.KINDS` on failure, so a caller decides by the kind, never by the sentence.
+Every `common` and `db` command answers in one envelope - `success`, `operation`, `message`, `error`, `error_kind`, `data`, `metrics` - with nothing else on stdout, and an exit code that summarises `success`. `error_kind` (0.26.0) is `null` on success and one of `lib.errors.KINDS` on failure, so a caller decides by the kind, never by the sentence. `metric-batch - --standing` is the one process that stays: each
+request it is handed is answered in one envelope on one line, with its state on the line after.
 
 **Guard:**
 
@@ -472,7 +476,7 @@ Every `common` and `db` command answers in one envelope - `success`, `operation`
 
 - **Requests.** Every key a parser reads is a described field, and every described field is a key its module names.
 - **Answers: every command.** Every key a real successful answer carries must be a described field. Only a real answer shows such a key, so the check runs on real answers: the R09 guard's - with nothing configured, on a root `init` wrote (each on a copy of its own, after the steps that give it something to edit), or run here and as a dry run - and, for a command that needs a server, `tests/common/test_an_answer_that_needs_a_server_is_checked_against_a_fake_one.py`'s: in-process, every line of the command's own code, with only the driver's connection and the host session's transport faked (0.25.0). Every command answers through one or the other, so a new command comes with its run; the guard's `ANSWER_NOT_YET_SEEN` is empty and held equal to what the runs show, so a run that stops succeeding fails it.
-- A command whose job is the store (R09's first kind) is answered from a store of the test's own: `rotate-password` reads an inventory, `users.json` and an encrypted store written on the test's root, never the checkout's `data/`. A share (`smb-*`) is reached by this node's own `smbclient` / `cmdkey`, faked where `common.smb` starts them.
+- A command whose job is the store (R09's first kind) is answered from a store of the test's own: `rotate-password` reads an inventory, `users.json` and an encrypted store written on the test's root, never the checkout's `data/`. A share (`smb-*`) is reached by this node's own `smbclient`, faked where `common.smb` starts it.
 - Found by the answer check in 0.24.0, and described: `check-references` answering `data_dir`, `list-backup-files` answering `unreadable`, `timezone` answering `config_error`.
 - Found by it in 0.25.0: 16 answer keys the reference did not describe (the ten of `backup-database`'s plan, three of `check-secret-literals`, `inventory-summary`'s `file`, `move-db-docker`'s `ok` and `copy-schema`'s `mode`), and three bugs a successful answer had never been run far enough to show.
 
@@ -487,7 +491,7 @@ Every `common` and `db` command answers in one envelope - `success`, `operation`
 - `tests/lib/test_error_kinds.py::test_a_module_error_keeps_the_built_in_it_was`
 - `tests/lib/test_error_kinds.py::test_common_cli_answers_an_exception_with_its_kind`
 
-**Mark:** absolute since 2026-10-02 (`audits/20261002_audit_typed_requests_and_errors.md`): 123 classes given a kind and 191 bare `RuntimeError` raises converted in one pass; the two deliberate exceptions - the console's HTTP refusal (control flow with a status) and the daemon's stop signal (a `BaseException`) - are named in the guard.
+**Mark:** absolute since 2026-10-02: 123 classes given a kind and 191 bare `RuntimeError` raises converted in one pass; the two deliberate exceptions - the console's HTTP refusal (control flow with a status) and the daemon's stop signal (a `BaseException`) - are named in the guard.
 
 
 ### R49
@@ -502,7 +506,7 @@ Every `common` and `db` command answers in one envelope - `success`, `operation`
 - `tests/lib/test_a_request_is_checked_against_the_reference.py::test_an_older_spelling_is_refused_naming_it`
 - `tests/lib/test_a_request_is_checked_against_the_reference.py::test_the_reference_is_the_packaged_copy_never_a_node_s_data`
 
-**Mark:** absolute since 0.27.0 (`lib.request_check.REFUSING` on, the operator's word of 2026-10-05; the 0.26.0 soak node's 24 hours of real requests held no `value` or `missing` finding). It shipped refusing on 2026-10-03 and the first node to run it refused every SQL task within a minute: the reference called `run-sql`'s `capture` a boolean, the runner sends `"all"` - the reference was wrong, and the suite could not see it, since most app tests fake the transport. So every finding was measured into `DBABRAIN_REQUEST_CHECK_LOG` until a node's log of real requests held no `value` or `missing` finding. Unknown keys and deprecated spellings were still measured, not refused, until 2.2 (the operator, 2026-12-16: *strict pydantic models in and out, no fallback of any kind*), which removed the switch and the measuring mode: the reference became the models, an unknown key and an older spelling are refused, a blank is no longer read as "not given", and `tests/lib/test_what_the_apps_send_is_what_the_reference_accepts.py` holds what the apps send to the same models before a node sees it.
+**Mark:** absolute since 0.27.0 (`lib.request_check.REFUSING` on, the operator's word of 2026-10-05; the 0.26.0 soak node's 24 hours of real requests held no `value` or `missing` finding). It shipped refusing on 2026-10-03 and the first node to run it refused every SQL task within a minute: the reference called `run-sql`'s `capture` a boolean, the runner sends `"all"` - the reference was wrong, and the suite could not see it, since most app tests fake the transport. So every finding was measured into `DBABRAIN_REQUEST_CHECK_LOG` until a node's log of real requests held no `value` or `missing` finding. Unknown keys and deprecated spellings were still measured, not refused, until 2.2, which removed the switch and the measuring mode: the reference became the models, an unknown key and an older spelling are refused, a blank is no longer read as "not given", and `tests/lib/test_what_the_apps_send_is_what_the_reference_accepts.py` holds what the apps send to the same models before a node sees it.
 
 ## 3. Configuration and data
 
@@ -581,7 +585,7 @@ Every runtime-store table has its keys - primary, foreign, unique. A configurati
 
 **Mark:** absolute (code) - for what the code creates and deletes. The guard's first run (0.24.0) found `job_runs_history` and `metric_results_archive` keyless; a store made since declares both, keyed by the id each row kept (`log_id`, `result_id`). 2.0.0: the operator, 2026-12-03 - *every table has a primary key, SQLite and PostgreSQL*: the guard builds every store (it built four, and missed `app_command_requests_history`, keyless by design until then and keyed by `request_id` since).
 
-- **2.0.0:** a SQLite store keys its archives when it is initialized, a PostgreSQL one by `db migrate-types` (which every 2.0.0 store needs first) - `tests/db/test_archive_tables_take_their_keys.py::test_a_sqlite_store_made_before_is_keyed_when_it_is_initialized`. Before 2.0.0, on a store made before 0.24.0 (the requests' archive: before 2.0.0): the archives stayed keyless until `python -m dbabrain.db.cli archive-keys --apply` runs on it. `CREATE TABLE IF NOT EXISTS` changes nothing that exists, and no app does it on starting: a long-running store's archive is millions of rows, adding the key reads every one, and one duplicated id would fail it. The command reports first - rows, missing ids, duplicate ids - and keys only a table it found clean. See [`01_runtime_store.md`](./01_runtime_store.md).
+- A SQLite store whose archives have no key is refused at its start, naming `db.cli archive-keys`; the start never rebuilds a table. A PostgreSQL one is keyed by `db migrate-types` - `tests/db/test_archive_tables_take_their_keys.py::test_a_sqlite_store_made_before_is_refused_at_start_and_never_rebuilt`. Before 2.0.0, on a store made before 0.24.0 (the requests' archive: before 2.0.0): the archives stayed keyless until `python -m dbabrain.db.cli archive-keys --apply` runs on it. `CREATE TABLE IF NOT EXISTS` changes nothing that exists, and no app does it on starting: a long-running store's archive is millions of rows, adding the key reads every one, and one duplicated id would fail it. The command reports first - rows, missing ids, duplicate ids - and keys only a table it found clean. See [`01_runtime_store.md`](./01_runtime_store.md).
 
 ### R23
 
@@ -681,11 +685,11 @@ A restore names its target - `target_server_id`, and for an in-place restore `ta
 - `tests/backup_restore/test_a_restore_never_takes_the_source_as_its_target.py::test_no_port_is_guessed`
 - `tests/backup_restore/test_a_restore_never_takes_the_source_as_its_target.py::test_the_host_block_never_falls_back_to_the_source`
 
-**Mark:** absolute - the owner's decision of 2026-10-01 (review 0.25.0, B4.5 / G2). Before it, an entry with only `target_container` meant "a container on the source host", and the SQL Server plan connected to the source host's own port and ran `RESTORE ... REPLACE` on the source instance.
+**Mark:** absolute - the owner's decision of 2026-10-01 (B4.5 / G2). Before it, an entry with only `target_container` meant "a container on the source host", and the SQL Server plan connected to the source host's own port and ran `RESTORE ... REPLACE` on the source instance.
 
 ### R50
 
-**A record states every fact that says which thing is acted on; one that leaves a fact to a default is refused where it is used**, naming the field - and alone: the rest of a scan runs (R26). The facts (`lib.stated_facts`): an instance reaching its host states `platform`, and over SSH `cmd_access.auth_type`; an instance with an engine states `port`, a PostgreSQL / MySQL one `database_name`, an Oracle one `service_name`; a script SQL Server restore states `env.MSSQL_USER`; an SMB (SQL Server) restore states its databases - `database_mappings`, or `restore_all_databases: true` for every one on the share under its backup's name - and into a container `target.sqlcmd_path`, and with a certificate API its `certificate_api_token_ref`. PostgreSQL and Oracle restores are script-driven and restore the instance. Where each is held: a connection (`request_fill.connection_from` / `sql_connection` - SQL tasks, the apps' `run-sql`), reaching a host (`request_fill.host_access`, `sre.remote`), a metric target (its SQL or host metrics fail, the scan runs), the two restore loaders (an active entry refuses the file, an inactive one is kept out with its reason), the restore plan; `instance-add` and `remote-credential-add` write no such active record, and `check-objects` counts each as a violation. Since 0.39.0 (1.366) a backup or restore record also states every field that decides what its run does (`lib.restore.stated`: the switch, the window's three intervals, the notify rules, a restore's checks and copy, a share-driven target's instance and timeouts, a backup's scrub): one that leaves a field out still loads, is refused inside its own run naming the field and what it decides, and `upgrade-config` writes the value it had been running on; the code reads no such value through a literal default of its own (1.518, the guard lists each remaining site and why it is not configuration). **A backup field is stated in one place** (1.518): an entry's on the entry, a job's on the job, read there only - one on the wrong record is refused inside that job's run, naming where it goes.
+**A record states every fact that says which thing is acted on; one that leaves a fact to a default is refused where it is used**, naming the field - and alone: the rest of a scan runs (R26). The facts (`lib.stated_facts`): an instance reaching its host states `platform`, and over SSH `cmd_access.auth_type`; an instance with an engine states `port`, a PostgreSQL / MySQL one `database_name`, an Oracle one `service_name`; a script SQL Server restore states `env.MSSQL_USER`; an SMB (SQL Server) restore states its databases - `database_mappings`, or `restore_all_databases: true` for every one on the share under its backup's name - and into a container `target.sqlcmd_path`, and with a certificate API its `certificate_api_token_ref`. PostgreSQL and Oracle restores are script-driven and restore the instance. Where each is held: a connection (`request_fill.connection_from` / `sql_connection` - SQL tasks, the apps' `run-sql`), reaching a host (`request_fill.host_access`, `sre.remote`), a metric target (its SQL or host metrics fail, the scan runs), the two restore loaders (an active entry refuses the file, an inactive one is kept out with its reason), the restore plan; `instance-add` and `remote-credential-add` write no such active record, and `check-objects` counts each as a violation. Since 0.39.0 a backup or restore record also states every field that decides what its run does (`lib.restore.stated`: the switch, the window's three intervals, the notify rules, a restore's checks and copy, a share-driven target's instance and timeouts, a backup's scrub): one that leaves a field out still loads, is refused inside its own run naming the field and what it decides, and `upgrade-config` writes the value it had been running on; the code reads no such value through a literal default of its own (the guard lists each remaining site and why it is not configuration). **A backup field is stated in one place**: an entry's on the entry, a job's on the job, read there only - one on the wrong record is refused inside that job's run, naming where it goes.
 
 **Guard:**
 
@@ -703,13 +707,12 @@ A restore names its target - `target_server_id`, and for an in-place restore `ta
 - `tests/backup_restore/test_each_backup_field_is_stated_in_one_place.py::test_a_misplaced_field_is_refused_in_the_jobs_own_run_saying_where_it_goes`
 - `tests/backup_restore/test_no_backup_or_restore_value_is_left_to_a_literal_default.py::test_no_backup_or_restore_value_is_read_through_a_new_literal_default`
 
-**Mark:** absolute since 0.27.0 - the owner's decision of 2026-10-01 (review 0.25.0, G3 phase 2) and the operator's word of 2026-10-06 (*add the full configuration - code that guesses for itself gets it wrong easily*). 0.26.0 reported these records as `fallback` notices so a node could be completed first; the worker's and the master's `check-objects` read 0 of them before this was switched on. What this rule does not cover yet: a `common.cli` request built by hand, whose own defaults (an SSH block's `auth_type`, `sqlcmd`'s path in a container, a default port) are the request contract's (R49) - the apps no longer reach them with a record that states nothing. The backup and restore commands left that list in 1.518: `list-backup-files` (Oracle, PostgreSQL), `restore-full` / `-diff` / `-log`, the Oracle import and `verify-restore` refuse a request without its limits, which `restore-by-id` and `prune` hand from the entry.
+**Mark:** absolute since 0.27.0 - the owner's decision of 2026-10-01 (G3 phase 2) and the operator's word of 2026-10-06 (*add the full configuration - code that guesses for itself gets it wrong easily*). 0.26.0 reported these records as `fallback` notices so a node could be completed first; the worker's and the master's `check-objects` read 0 of them before this was switched on. What this rule does not cover yet: a `common.cli` request built by hand, whose own defaults (an SSH block's `auth_type`, `sqlcmd`'s path in a container, a default port) are the request contract's (R49) - the apps no longer reach them with a record that states nothing. The backup and restore commands left that list in 1.518: `list-backup-files` (Oracle, PostgreSQL), `restore-full` / `-diff` / `-log`, the Oracle import and `verify-restore` refuse a request without its limits, which `restore-by-id` and `prune` hand from the entry.
 
 ### R52
 
 **No secret enters through MCP, and none leaves.** A request over MCP is written by the model, so a
-secret in it came through the chat - and on way 2 through the relay (the operator, 2026-11-14: *no
-secret goes in through MCP*). A request carrying one - a key in `lib.mcp_tools.SECRET_KEYS` anywhere in
+secret in it came through the chat - and on way 2 through the relay. A request carrying one - a key in `lib.mcp_tools.SECRET_KEYS` anywhere in
 it, or `secret-set` / `ai-key`'s `value` - is refused before anything runs, without echoing it, and
 says where it is typed instead: on the node (`secret-set`, `ai-key`), then named by its reference
 (`password_ref`). A command that over MCP could only be refused is not offered. A login the node
@@ -735,7 +738,7 @@ gives it a stand-in that only the daemon seals and opens with. So nothing reads 
 out of the environment but `lib.secret_text` - on a worker it is empty, and a reader of its own
 finds nothing and stops. A script run on a host - the worker's or a database's - takes a secret on
 its stdin, never in its text: the script is a file on that host's disk while it runs. A master may
-run clear (plan `audits/20261202_plan_worker_sealed_at_rest.md`, section 0) and is not held to this.
+run clear and is not held to this.
 In memory while dbabrain runs, and nowhere once it stops: the daemon dumps no core and its own user
 cannot read its memory, a passphrase waiting in the unlock file is removed at stop, and a secret
 that must be a file for a moment goes to a tmpfs (`lib.secret_temp`).
@@ -792,7 +795,7 @@ a name, code or path `VARCHAR(4000)`; only free text (an answer, an error, a com
 so no app reads two. A moment is stored in UTC with nothing else beside it: a restore asked for the
 newest records the moment it was asked, with `latest`; a moment read in a source server's clock is moved
 by that server's offset, or stored empty, never guessed. A PostgreSQL store made before is refused by every
-store until `db.cli migrate-types` has moved it ([01](./01_runtime_store.md#typed-columns-200-1504)).
+store until `db.cli migrate-types` has moved it ([01](./01_runtime_store.md#typed-columns-200)).
 
 **Guard:**
 
@@ -881,7 +884,7 @@ reach it; keep it on the repository - that is how dbabrain backs up.*
 
 ### R60
 
-**A backup's or a restore's steps are listed by the store and done by the code's registry; each names only what the other holds.** Which steps a kind runs, in which order and under which name are rows of the backup catalog (`flow_kinds`, `flow_kind_steps`, `flow_steps`, loaded from `dbabrain/db/catalogue/flow_steps_seed.json` and changed by `db flow-steps`); the code holds only the functions, in one registry (`backup_restore/steps.py`, `STEP_FUNCTIONS`: each a run and a plan form answering the declared `output_step_plan`). The reference's `flow_step.step_function` enum is the vocabulary between them: the registry holds exactly its names, every one is named by a step of the seed, every step of the seed names one and is in a kind's list - so no list refuses its runs at step 0 for a function the code lacks, and no function is code no run reaches ([08](./08_backup_restore_app.md#the-step-functions-250-item-2205)).
+**A backup's or a restore's steps are listed by the store and done by the code's registry; each names only what the other holds.** Which steps a kind runs, in which order and under which name are rows of the backup catalog (`flow_kinds`, `flow_kind_steps`, `flow_steps`, loaded from `dbabrain/db/catalogue/flow_steps_seed.json` and changed by `db flow-steps`); the code holds only the functions, in one registry (`backup_restore/steps.py`, `STEP_FUNCTIONS`: each a run and a plan form answering the declared `output_step_plan`). The reference's `flow_step.step_function` enum is the vocabulary between them: the registry holds exactly its names, every one is named by a step of the seed, every step of the seed names one and is in a kind's list - so no list refuses its runs at step 0 for a function the code lacks, and no function is code no run reaches ([08](./08_backup_restore_app.md#the-step-functions-250)).
 
 **Guard:**
 
@@ -893,7 +896,7 @@ reach it; keep it on the repository - that is how dbabrain backs up.*
 - `tests/tree/test_no_step_list_is_written_in_code.py::test_the_guard_reads_the_backups_and_the_restores_modules`
 - `tests/tree/test_no_step_list_is_written_in_code.py::test_no_backup_or_restore_step_is_numbered_or_listed_in_code`
 
-**Mark:** absolute since 2026-12-18 (2.5.0, item 2.2.0.5 S2 - the operator, 2026-12-17: *each backup and each restore has its list of steps, kept in the DB*). No list of a restore's steps is written in code since S3, and none of a backup's since S5 (`plan_line` and the backup's numbered titles gone) - a step's number and name are its row's.
+**Mark:** absolute since 2026-12-18 (2.5.0). No list of a restore's steps is written in code since S3, and none of a backup's since S5 (`plan_line` and the backup's numbered titles gone) - a step's number and name are its row's.
 
 ### R61
 
@@ -913,7 +916,7 @@ reach it; keep it on the repository - that is how dbabrain backs up.*
 - `tests/backup_restore/test_the_repository_keeps_each_copy_by_its_file_types_retention.py::test_a_source_whose_catalog_row_does_not_verify_is_never_released`
 - `tests/backup_restore/test_the_repository_keeps_each_copy_by_its_file_types_retention.py::test_a_copy_whose_catalog_row_does_not_verify_is_kept_past_its_retention_and_says_why`
 
-**Mark:** absolute since 2026-12-19 (2.4.0.1 phase 2.5 - the operator, 2026-12-18: *this is only to stop others changing the code and using it without registering with dbabrain.dev*). A node's rows written before 2.4.0.1 carry no signature: the `backup_restore` door refuses every changing command until `catalog-sign-existing` has signed them once.
+**Mark:** absolute since 2026-12-19. A node's rows written before 2.4.0.1 carry no signature: the `backup_restore` door refuses every changing command until `catalog-sign-existing` has signed them once.
 
 ## 5. Code, tests and documentation
 
@@ -1004,7 +1007,7 @@ nickname in either case.
 database, schema and the rows that carry its schema version, a folder on a host, the certificate
 on the SQL Servers, the store's container and the network it sits on, the format marker inside the
 secret store, an RMAN tag already in a catalogue, a backup folder, a login, a share. The line is
-the operator's (2026-10-12): *what belongs to configuration, and the name of a backup, a restore
+the operator's: *what belongs to configuration, and the name of a backup, a restore
 or a SQL task, is not changed; what belongs to the code is.* Where a name is in no configuration
 file and names no record, the test is whether something reads it after the run that wrote it: a
 partial file's suffix and a restore's staging folder are read by the run that wrote them and
@@ -1044,7 +1047,7 @@ database and schema the store uses stay - that is configuration, not code.*
   own process, kept in their internal release checklist. They are rules for the people publishing,
   not properties of dbabrain.
 - **Open** (recorded 2026-09-25, brought up to date 2026-09-28): nothing - every rule is absolute or
-  review. Closed in 0.25.0: R03 covers `db` (the operator, 2026-09-28); R16's answer side, every
+  review. Closed in 0.25.0: R03 covers `db`; R16's answer side, every
   command answered by a run (`ANSWER_NOT_YET_SEEN` 60 -> 0); R20, every `time_window` read through
   `lib` (24 -> 0); R39 covers `db` and `logging_ops`; R41's `dbabrain.config` alias deleted (33
   importers -> 0); R45 and R46 added.

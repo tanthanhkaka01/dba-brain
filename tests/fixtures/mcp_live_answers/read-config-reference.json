@@ -1,0 +1,42 @@
+{
+ "operation": "read-config-reference",
+ "samples": [
+  {
+   "called_on": "2026-12-21",
+   "call": {
+    "tool": "read-config-reference",
+    "request": {
+     "object": "time_window",
+     "field": "from_hour"
+    }
+   },
+   "answer": {
+    "success": true,
+    "operation": "describe-object",
+    "message": "time_window.from_hour: First hour of the day. The field the estate actually schedules by, and the one whose meaning moves with the node's timezone.",
+    "error": null,
+    "error_kind": null,
+    "data": {
+     "field": {
+      "object": "time_window",
+      "field": "from_hour",
+      "type": "integer|null",
+      "required": false,
+      "default": "null",
+      "range_text": "0-23, or null",
+      "constraint": {
+       "kind": "integer",
+       "nullable": true,
+       "min": 0,
+       "max": 23
+      },
+      "measured_against": "wall clock in the node's configured timezone (config.json -> timezone)",
+      "rule": "inclusive; null = no restriction on this dimension; from_ > to_ wraps (22 -> 6 spans midnight)",
+      "purpose": "First hour of the day. The field the estate actually schedules by, and the one whose meaning moves with the node's timezone."
+     }
+    },
+    "metrics": {}
+   }
+  }
+ ]
+}

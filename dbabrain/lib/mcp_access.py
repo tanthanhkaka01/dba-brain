@@ -21,6 +21,12 @@ node's own record, its host or its store the operation only reads (T07, T29). Th
 home - never the name it was sent under (T05). A refusal names the user, the tool, the server_ids the call sent and
 the rule, and nothing else (T13): never the servers or grants the user has.
 
+**What a request reaches on the node itself (2.7.0.59, ORD 572).** The node holds every server's login, so below the admin
+level nothing runs there and its own host is only read (T07). That rule asked which *server* a request names, and a
+request reaches the node without naming it: ``run-sql-write`` reads its ``sql_file`` there and writes its ``output_path``
+there. So each input field that does carries ``on_node`` in the reference (``file`` / ``program`` / ``secret_store``), and
+:func:`decide_request` refuses, below admin, a program, a secret store and a file outside the node's output folders.
+
 Pure: the caller hands the users (``lib.mcp_users``), the inventory document, the tool-level table and the reference.
 """
 
@@ -190,7 +196,7 @@ def _node_host_rule(node: Any, tool: str, operation: M.Operation, server_ids: Se
     """Why a call on the node's own record, its host or its store is refused below admin, in a plain sentence: which
     of the three each server named is, that only the tools that only read run there, and that this one is not one.
 
-    The ttkk02 run (2026-12-17) read "below the admin level, on the node's own record, the host it runs on or its store
+    A trial run (2026-12-17) read "below the admin level, on the node's own record, the host it runs on or its store
     only what only reads runs" - true, and the reader had to work out which of the three it was and why run-select,
     whose name says select, does not count as reading."""
     what = {node.store_server_id: "this node's store", node.host_server_id: "the host this node runs on",
@@ -252,6 +258,83 @@ def decide(users: McpUsers, user: McpUser | None, *, tool: str, operation: M.Ope
         return _refused(REFUSED_GRANT, user.user_id, tool, server_ids,
                         f"no grant of this tool on {', '.join(missing)}.")
     return Verdict(True, ALLOWED, f"{user.user_id}: {tool} on {', '.join(server_ids)} granted.")
+
+
+@dataclass(frozen=True)
+class OnNode:
+    """What a request reaches on the machine the node runs on: ``files`` - (dotted path of the field, its value) -,
+    ``programs``, the dotted paths of the fields that say what is started, and ``stores``, of those that name a secret
+    store to open."""
+
+    files: tuple[tuple[str, str], ...]
+    programs: tuple[str, ...]
+    stores: tuple[str, ...] = ()
+
+
+def on_the_node(command: str, request: Any, *, reference: list[dict[str, Any]]) -> OnNode:
+    """Every field of ``request``, at every depth, that the reference marks ``on_node``."""
+    if command in M.STORE_TOOLS:
+        return OnNode((), ())
+    objects = {str(item.get("object") or ""): item for item in reference}
+    files: list[tuple[str, str]] = []
+    programs: list[str] = []
+    stores: list[str] = []
+
+    def walk(entry: dict[str, Any], value: Any, at: str) -> None:
+        if not isinstance(value, dict):
+            return
+        fields = {str(field.get("field")): field for field in entry.get("fields") or []}
+        for name, held in value.items():
+            field = fields.get(str(name))
+            if field is None or _empty(held):
+                continue
+            path, mark = f"{at}{name}", field.get(M.ON_NODE)
+            if mark == M.NODE_FILE:
+                files.extend((path, str(one)) for one in (held if isinstance(held, list) else [held]))
+            elif mark == M.NODE_SECRET_STORE:
+                stores.append(path)
+            elif mark is not None:
+                # A mark this module does not know refuses, it never passes (a guard holds the values).
+                programs.append(path)
+            constraint = field.get("constraint") or {}
+            child = objects.get(str(constraint.get("object") or constraint.get("item_object") or ""))
+            if child is not None:
+                many = isinstance(held, list)
+                for index, item in enumerate(held if many else [held]):
+                    walk(child, item, f"{path}[{index}]." if many else f"{path}.")
+
+    walk(_entry(command, reference), request, "")
+    return OnNode(files=tuple(files), programs=tuple(programs), stores=tuple(stores))
+
+
+def decide_request(users: McpUsers, user: McpUser | None, *, tool: str, operation: M.Operation, request: Any,
+                   reference: list[dict[str, Any]], server_ids: Sequence[str], inventory_document: Any,
+                   levels: ToolLevels, app: str, tools: dict[str, M.Tool] | None = None,
+                   machines: Sequence[str] = ()) -> Verdict:
+    """:func:`decide`, and then - below the admin level - what the request reaches on the node's own machine."""
+    said = decide(users, user, tool=tool, operation=operation, server_ids=server_ids, machines=machines,
+                  inventory_document=inventory_document, levels=levels, tools=tools, app=app)
+    if not said.allowed or user is None or user.level >= levels.admin_level:
+        return said
+    here = on_the_node(operation.command, request, reference=reference)
+    if here.programs:
+        return _refused(REFUSED_NODE_HOST, user.user_id, tool, server_ids,
+                        f"{', '.join(here.programs)} names a program of the machine this node runs on, which is the "
+                        "admin's.")
+    if here.stores:
+        return _refused(REFUSED_NODE_HOST, user.user_id, tool, server_ids,
+                        f"{', '.join(here.stores)} names a secret store of the machine this node runs on, which is the admin's.")
+    outside = sorted({path for path, value in here.files if not M.in_output_folder(value)})
+    if outside:
+        return _refused(REFUSED_NODE_HOST, user.user_id, tool, server_ids,
+                        f"{', '.join(outside)} names a file of the machine this node runs on; below the admin level that is "
+                        f"a relative path under {' or '.join(M.OUTPUT_FOLDERS)}.")
+    anothers = sorted({path for path, value in here.files if M.anothers_bundle(value, server_ids)})
+    if anothers:
+        return _refused(REFUSED_NODE_HOST, user.user_id, tool, server_ids,
+                        f"{', '.join(anothers)} names the bundle folder of a server this call does not name; below the admin "
+                        f"level a server's bundle is {M.BUNDLE_FOLDER}<its server_id>.")
+    return said
 
 
 def reachable_server_ids(user: McpUser, *, inventory_document: Any, levels: ToolLevels,

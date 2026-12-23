@@ -1,0 +1,51 @@
+{
+ "operation": "list-targets",
+ "samples": [
+  {
+   "called_on": "2026-12-21",
+   "call": {
+    "tool": "list-targets",
+    "request": {}
+   },
+   "answer": {
+    "success": true,
+    "operation": "list-targets",
+    "message": "112 target(s) you can address: 92 active, 20 switched off (active: false) - listed, and nothing scheduled runs on those.",
+    "error": null,
+    "error_kind": null,
+    "data": {
+     "targets": [
+      {
+       "server_id": "ACME-192-0-2-10-MSSQL",
+       "db_type": "sqlserver",
+       "ip": "192.0.2.10",
+       "port": 1433,
+       "instance_name": "MSSQLSERVER",
+       "active": true
+      },
+      {
+       "server_id": "ACME-192-0-2-11-ORACLE",
+       "db_type": "oracle",
+       "ip": "192.0.2.11",
+       "port": 1521,
+       "instance_name": "ORCL",
+       "active": true
+      },
+      {
+       "server_id": "ACME-192-0-2-10-HOST",
+       "db_type": "host",
+       "ip": "192.0.2.10",
+       "port": 0,
+       "instance_name": "",
+       "active": false
+      }
+     ]
+    },
+    "metrics": {
+     "target_count": 112,
+     "active_count": 92
+    }
+   }
+  }
+ ]
+}

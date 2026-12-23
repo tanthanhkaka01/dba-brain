@@ -38,7 +38,7 @@ from dbabrain.lib.timezone import file_stamp
 from dbabrain.lib.secret_text import resolve_cli_key
 from dbabrain.control.worker_data import merge_worker_config, merge_worker_secrets, pull_sql_tree
 from dbabrain.control.worker_prune import prune_worker
-from dbabrain.control.worker_unlock import unlock_worker
+from dbabrain.control.worker_unlock import named_exactly, unlock_worker
 
 def required_in_bundle_paths() -> tuple[str, ...]:
     """What a built bundle is checked for before it is allowed to leave the master.
@@ -118,6 +118,12 @@ def build_image(*, platform: str = "linux/amd64", no_cache: bool = False, skip_b
     if not encrypted.exists():
         raise SystemExit(f"{encrypted} not found. Encrypt secrets first "
                          "(python -m dbabrain.control.cli encrypt-secret-text).")
+    compose = DBABRAIN_ROOT / "docker-compose.runtime.yml"
+    if not compose.is_file():
+        # Asked first: it was read after the build, minutes later, as a bare FileNotFoundError.
+        raise SystemExit(f"{compose} not found: the worker's own compose file, which goes into the bundle as its "
+                         "docker-compose.yml. It is yours to write - the ports, the folders and the network are your "
+                         "host's (docs/11_control_app.md).")
 
     _reset_bundle_dir()
     tar_path = BUNDLE_DIR / IMAGE_TAR_NAME
@@ -137,7 +143,7 @@ def build_image(*, platform: str = "linux/amd64", no_cache: bool = False, skip_b
     run_local(["docker", "save", version_tag, latest_tag, "-o", str(tar_path)])
 
     print("\n[3/4] Assembling deploy bundle ...")
-    shutil.copy(DBABRAIN_ROOT / "docker-compose.runtime.yml", BUNDLE_DIR / "docker-compose.yml")
+    shutil.copy(compose, BUNDLE_DIR / "docker-compose.yml")
     shutil.copy(DBABRAIN_ROOT / "config.json", BUNDLE_DIR / "config.json")
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
     # `data/` is copied through the manifest, not wholesale. Two files in it are master-only —
@@ -474,7 +480,7 @@ def start_daemon(*, host: str, user: str, password: str, port: int = 22,
         if unlock_worker(client, container=container, secret_key=secret_key, force=True) != 0:
             raise SystemExit("The daemon started but is still locked - run `control unlock-worker`.")
         print("\n[4/5] Verifying ...")
-        ssh_run(client, f"docker ps --filter {shlex.quote('name=' + container)} "
+        ssh_run(client, f"docker ps {named_exactly(container)} "
                         f"--format '{{{{.Names}}}} | {{{{.Status}}}}'")
         ssh_run(client, f"docker exec {name} python -c \"import dbabrain; print('version=', dbabrain.__version__)\"")
         print("\n[5/5] Removing every other dbabrain image and what the deploy left behind ...")

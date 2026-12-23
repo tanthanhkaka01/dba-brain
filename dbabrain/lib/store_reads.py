@@ -13,6 +13,7 @@ Values and rules only (R06/R07): the file reads its own environment and prints.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any
@@ -51,6 +52,17 @@ def handover(environ: Mapping[str, str]) -> dict[str, Any]:
 def answer(evaluate: Callable[[dict[str, Any]], list[dict[str, Any]]], environ: Mapping[str, str]) -> str:
     """What a store collector prints: its rows for the hand-over in ``environ``, as JSON."""
     return json.dumps(evaluate(handover(environ)))
+
+
+def graded(grade: Callable[[dict[str, Any], dict[str, Any], dict[str, str]], list[dict[str, Any]]],
+           environ: Mapping[str, str]) -> tuple[str, int]:
+    """What a grader of the backup catalog prints and its exit code: its rows as JSON and 0, or why the reading in
+    ``environ`` cannot be read and 2 - a broken reading is never graded as an empty one."""
+    try:
+        reading = json.loads(environ.get(GRADER_READING_ENV, "") or "{}")
+    except ValueError as exc:
+        return f"{GRADER_READING_ENV} is not JSON: {exc}", 2
+    return json.dumps(grade(reading if isinstance(reading, dict) else {}, handover(environ), dict(environ))), 0
 
 
 def setting(env: Mapping[str, str], name: str, fallback: float) -> float:
@@ -127,6 +139,24 @@ LEVEL_ORDER = {"OK": 0, "WARNING": 1, "CRITICAL": 2}
 def row(item: str, value: object, unit: str, status: str, message: str) -> dict[str, Any]:
     """One row in the five columns every collector answers (``NORMALIZED_RESULT_FIELDS``)."""
     return {"metric_item": item, "metric_value": value, "metric_unit": unit, "status": status, "message": message}
+
+
+_PAIR_RE = r"(,\s*)?\b{name}=[^,]*"
+
+
+def set_pair(message: str, name: str, value: object) -> str:
+    """``message`` with ``name=value`` in place of its own, or added at the end."""
+    stripped = re.sub(_PAIR_RE.format(name=re.escape(name)), "", message, flags=re.IGNORECASE).strip().lstrip(",").strip()
+    return f"{stripped}, {name}={value}" if stripped else f"{name}={value}"
+
+
+def set_pairs(message: str, pairs: Mapping[str, object]) -> str:
+    """:func:`set_pair` for each of ``pairs`` that has a value; one that is ``None`` is not written."""
+    for name, value in pairs.items():
+        if value is not None:
+            message = set_pair(message, name, value)
+    return message
+
 
 #: The status words a store metric's ``collector_env`` may report an event at (a change, a broken job); any
 #: other word is no level - the file does not report that kind (``NONE`` says so on purpose).

@@ -162,7 +162,7 @@ def connect(
             user=postgres.username,
             password=resolve_store_password(postgres, key=key, password=password),
             database=target_database,
-            timeout=int(postgres.connect_timeout_seconds or 10),
+            timeout=connect_timeout_seconds(postgres),
             # <name>:<app>:<pid> (G-11, 2.1): every process connected under one name, so nothing on the store
             # said which backend was which metrics pass when four of them hung (2026-12-08).
             application_name=_session_name(postgres.application_name or "dbabrain"),
@@ -186,6 +186,24 @@ def connect(
     if autocommit:
         conn.autocommit = True
     return conn
+
+
+def connect_timeout_seconds(postgres: PostgresStoreConfig) -> int:
+    """How long a connection to the store may take, as the store's block states it."""
+    return int(postgres.connect_timeout_seconds or 10)
+
+
+def answer_within(conn, seconds: float) -> None:
+    """Bound every further operation on *conn* - a pg8000 connection, already open - to *seconds*.
+
+    :func:`connect` lets a connection wait for an answer for ever, because a long statement is not a
+    failed connect. That is wrong for the one connection that is **kept** and asks one row at a time (the
+    console's health ask, 2.7.0.20): a store that stops answering without closing anything - frozen, or
+    behind a cut network - would hold that ask, and the connection, for as long as the process lives. With
+    a bound it fails like a store that does not answer, and is replaced when the store is back."""
+    socket = getattr(conn, "_usock", None)
+    if socket is not None:
+        socket.settimeout(seconds)
 
 
 def server_version(conn) -> str:

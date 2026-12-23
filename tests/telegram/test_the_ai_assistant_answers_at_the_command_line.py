@@ -15,8 +15,8 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 from tests.lib.test_the_ai_assistant_answers_in_its_chat_and_keeps_everything import NOW, Model
+from tests.telegram.asker_case import state_users
 
-from dbabrain.db.store import DbaBrainStore
 from dbabrain.lib import ai_assist as A
 from dbabrain.telegram import ai_assist as job
 
@@ -31,7 +31,8 @@ def _root(tmp_path, **changes):
                      "private_chat_enabled": False, "web_min_level": None, **changes})
     document["users"] = []
     (data / "ai_assist.json").write_text(json.dumps(document), encoding="utf-8")
-    DbaBrainStore(str(tmp_path / "store.sqlite")).initialize()
+    # Registered (`dbabrain mcp register`) - the assistant answers on nothing less - its admin the local user.
+    state_users(data, tmp_path / "store.sqlite")
     return tmp_path
 
 

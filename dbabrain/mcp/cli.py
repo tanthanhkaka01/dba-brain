@@ -14,12 +14,21 @@
                                               again to rotate the node's certificate (2.3)
     dbabrain mcp user-set | user-remove | user-list | role-set | role-remove | role-list
                  | tie | untie | invite | invite-revoke | invite-list | requests
+                 | signing-key-add | signing-key-rotate | signing-key-revoke | signing-key-list
                                               the node's MCP users, kept in its store; each change checked
                                               as a whole set and said on Telegram (docs/16, 2.3)
     dbabrain mcp call   TOOL REQUEST [--home DIR]
                                               one tool without Claude: REQUEST is the tool's arguments,
                                               inline JSON, @file or - ; for a command tool
                                               {"request": {...}}
+    dbabrain mcp signer-init REQUEST | signer-login [--new-app] | signer-rotate REQUEST | signer-rotate --activate
+                 | signer-show | signer-serve   [--signer DIR]
+                                              on a person's OWN machine, which needs no node: their signing key, their
+                                              sign-in, and the stdio server Claude starts there - it lists the node's
+                                              tools and signs each call that changes something (2.7.0.31, mcp/signer.py).
+                                              REQUEST is {"user_id", "node_id", "server", "label", "expires_at",
+                                              "deadline_seconds", "lock_wait_seconds", "timeout_seconds"} - signer-rotate's is
+                                              {"expires_at"}; the folder is --signer or DBABRAIN_SIGNER_HOME
 
 ``--home`` is the tool root (``DBABRAIN_HOME``): Claude starts the server from a folder of its own,
 so the config names the root - in Claude's config as ``"env": {"DBABRAIN_HOME": "D:/dbabrain"}``.
@@ -83,6 +92,10 @@ def _parser() -> argparse.ArgumentParser:
     from dbabrain.mcp import users_cli
 
     users_cli.add_arguments(sub)
+    # For --help only: main hands these to the signer before this parser is built.
+    from dbabrain.mcp import signer
+
+    signer.add_arguments(sub)
     return parser
 
 
@@ -173,6 +186,15 @@ def _answer_stream() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0].startswith("signer-"):
+        # Before the parser: it brings the users' commands and with them the store, and a person's own machine may have
+        # neither a node nor a database driver.
+        from dbabrain.mcp import signer
+
+        if argv[0] != "signer-serve":
+            _answer_stream()
+        return signer.main(argv)
     args = _parser().parse_args(argv)
     if args.command == "docs":
         from dbabrain.mcp.server import catalogue_document
@@ -222,8 +244,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             for tool in tools:
                 mark = "DESTRUCTIVE" if tool["destructive"] else ("read-only" if tool["read_only"] else "changes")
-                key = "needs key" if tool["needs_key"] else "no key"
-                print(f"{tool['name']:<34} {mark:<11} {key:<9} {tool['description'].splitlines()[0][:90]}")
+                # 2.7.0.30: the door is the node's registration certificate since 2.3, not the key - said as such
+                # (the answer's field keeps its name `needs_key`: what an agent reads does not change).
+                door = "needs certificate" if tool["needs_key"] else "no certificate"
+                print(f"{tool['name']:<34} {mark:<11} {door:<17} {tool['description'].splitlines()[0][:90]}")
             print(f"\n{len(tools)} tool(s); switched off: {', '.join(node.settings.disabled_tools) or 'none'}"
                   + ("" if node.settings.enabled else " - the server is OFF (enabled false)"))
         return 0
@@ -279,9 +303,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.http:
         import uvicorn
 
-        from dbabrain.mcp.server import HTTP_TOKEN_ENV, http_app
+        from dbabrain.mcp.server import HTTP_TOKEN_ENV, McpToolError, http_app
 
-        app = http_app(node, token=os.environ.get(HTTP_TOKEN_ENV, ""), allowed_hosts=args.allowed_host)
+        try:
+            app = http_app(node, token=os.environ.get(HTTP_TOKEN_ENV, ""), allowed_hosts=args.allowed_host)
+        except McpToolError as exc:
+            # A token too short, or a node at `signed`: the sentence, not a traceback.
+            print(f"dbabrain mcp serve --http: {exc}", file=sys.stderr)
+            return 2
         uvicorn.run(app, host=args.bind, port=args.port, log_level="warning")
         return 0
     server.run("stdio")

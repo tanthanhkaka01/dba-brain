@@ -368,7 +368,7 @@ def test_a_real_timeout_is_still_a_failure(tmp_path):
 
 
 def test_a_root_whose_scheduler_never_ran_says_so_and_calls_nothing_overdue(tmp_path):
-    """ORD 535 P18 (the tanthanhkaka02 run): a new root that had not started `dbabrain daemon` was told "8 overdue" -
+    """ORD 535 P18 (a first-install run): a new root that had not started `dbabrain daemon` was told "8 overdue" -
     for apps nothing had ever been asked to run. With no run of any app command in the store, that is one state."""
     data_dir = _data_dir(tmp_path, [_command("APP-METRICS"), _command("APP-CONTROL")])
     # A hand run of something that is not an app command (an MCP call, a collect by hand) does not start a scheduler.

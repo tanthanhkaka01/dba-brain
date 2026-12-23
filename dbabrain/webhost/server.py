@@ -25,6 +25,7 @@ prefix, and the latest link falls back to copying the newest report over it.
 from __future__ import annotations
 
 import datetime as _dt
+import io
 import threading
 import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -148,7 +149,16 @@ def make_handler(*, directory: str, mount: str, latest: str, latest_glob: str, r
     one listener, one firewall rule, and the reports the console links to are same-origin.
     """
 
+    #: What the health path last answered, for the log: a proxy asks it every other second, for ever.
+    health_logged: dict[str, int] = {}
+
     class _ReportHandler(SimpleHTTPRequestHandler):
+        # What each file of the reports is, said here: every answer carries `nosniff`, so a browser goes by the type alone -
+        # and the standard library asks the machine's own table for it, where Windows may call a script plain text.
+        extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".html": "text/html", ".css": "text/css",
+                          ".js": "text/javascript", ".json": "application/json", ".svg": "image/svg+xml",
+                          ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2", ".txt": "text/plain"}
+
         def __init__(self, *a: Any, **kw: Any) -> None:
             super().__init__(*a, directory=directory, **kw)
 
@@ -173,6 +183,42 @@ def make_handler(*, directory: str, mount: str, latest: str, latest_glob: str, r
         def _console_path(self) -> str:
             return unquote(urlsplit(self.path).path)
 
+        def _client_ip(self) -> str:
+            """The address this request is counted under - by the login limits, the sessions, the log.
+
+            The TCP peer, as it always was - unless the console states a reverse proxy in front of it
+            (``web.proxy_address``) **and the peer is that proxy**: then the address the proxy wrote in
+            its forwarded header (2.7.0.20, `lib.web_proxy`). Behind a proxy every peer is the proxy,
+            and one person's wrong passwords would refuse the whole office; believed from anybody
+            else, the header would let a caller be counted as whoever it names. A listener with no
+            console has no login to protect and reads no header.
+            """
+            peer = self.client_address[0] if self.client_address else ""
+            proxy_address = getattr(getattr(console, "settings", None), "proxy_address", "")
+            headers = getattr(self, "headers", None)
+            if not proxy_address or headers is None:
+                return peer
+            from dbabrain.lib import web_proxy
+
+            return web_proxy.client_address(peer, headers.get_all(web_proxy.FORWARDED_HEADER), proxy_address)
+
+        def address_string(self) -> str:
+            """The address the request log names: the client's, not the proxy's on every line."""
+            return self._client_ip()
+
+        def log_request(self, code: Any = "-", size: Any = "-") -> None:
+            """One line a request - and one line a **change** of the health path's answer (2.7.0.20).
+
+            The proxy in front of two nodes asks each of them every ``check_seconds``: 43,000 lines a day on
+            each node that say what the one before said (the worker's first hour behind it, 2026-12-22)."""
+            from dbabrain.lib import web_proxy
+
+            if console is not None and self._console_path() == web_proxy.HEALTH_PATH and code != "-":
+                if health_logged.get("code") == int(code):
+                    return
+                health_logged["code"] = int(code)
+            super().log_request(code, size)
+
         def _serve_console(self) -> bool:
             """Answer this request from the console, or return False to fall through."""
             if console is None or not console.owns(self._console_path()):
@@ -190,28 +236,39 @@ def make_handler(*, directory: str, mount: str, latest: str, latest_glob: str, r
                 query=parse_qs(split.query) if split.query else {},
                 headers={key.lower(): value for key, value in self.headers.items()},
                 body=body,
-                client_ip=self.client_address[0] if self.client_address else "",
+                client_ip=self._client_ip(),
             )
             response = console.handle(request)
             payload = response.body or b""
+            # Head and body leave in one write. Two let a client that stops reading at the status line - the
+            # proxy's health check, every other second - close between them, and each time was a traceback in
+            # the console's log (the worker, 2026-12-22).
+            whole, wire = io.BytesIO(), self.wfile
+            self.wfile = whole
+            try:
+                self._write_console(response, payload)
+            finally:
+                self.wfile = wire
+            self.wfile.write(whole.getvalue())
+            return True
+
+        def _write_console(self, response: Any, payload: bytes) -> None:
             self.send_response(response.status)
             self.send_header("Content-Type", response.content_type)
             self.send_header("Content-Length", str(len(payload)))
             # The console is per-user and session-bound; a cached page is another user's page.
             self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Frame-Options", "DENY")
             for name, value in response.headers:
                 self.send_header(name, value)
             self.end_headers()
             if self.command != "HEAD" and payload:
                 self.wfile.write(payload)
-            return True
 
         def _report_login_redirect(self) -> bool:
-            """Send an anonymous request for a report page to the console's login (B6.2).
+            """Send an anonymous request for a report page to the console's login (B6.2), and refuse a signed-in one
+            below the level the console asks of its viewers (2.7.0.79).
 
-            Returns True when a redirect was sent. Only with a console - without one there is no
+            Returns True when it was answered here. Only with a console - without one there is no
             login to send anybody to, and the listener is the reports alone, as before.
             """
             if console is None or not getattr(console.settings, "reports_require_login", False):
@@ -221,10 +278,14 @@ def make_handler(*, directory: str, mount: str, latest: str, latest_glob: str, r
             request = Request(
                 method=self.command, path=self._console_path(), query={},
                 headers={key.lower(): value for key, value in self.headers.items()},
-                body=b"", client_ip=self.client_address[0] if self.client_address else "")
+                body=b"", client_ip=self._client_ip())
             session = console.current_session(request)
             if session is not None and not session.get("must_change_password"):
-                return False
+                refusal = console.report_refusal(session)
+                if refusal is None:
+                    return False
+                self._write_console(refusal, refusal.body)
+                return True
             from urllib.parse import quote
 
             # Signed in but still on the first-run password: change it first, like the console.
@@ -304,7 +365,7 @@ def make_handler(*, directory: str, mount: str, latest: str, latest_glob: str, r
             request = Request(
                 method=self.command, path=self._console_path(), query={},
                 headers={key.lower(): value for key, value in self.headers.items()},
-                body=b"", client_ip=self.client_address[0] if self.client_address else "")
+                body=b"", client_ip=self._client_ip())
             try:
                 return console.corner_box(console.current_session(request))
             except Exception:  # noqa: BLE001 - a page is served without the box rather than not at all
@@ -358,6 +419,10 @@ def make_handler(*, directory: str, mount: str, latest: str, latest_glob: str, r
                 self.send_header("X-Report-Snapshot", self._served_snapshot)
             if getattr(self, "_is_latest_link", False):
                 self.send_header("Cache-Control", "no-cache, must-revalidate")
+            # On every answer of this listener, a report, a redirect, an error page too: the console's alone had them
+            # until 2.7.0.79, and a report could be laid under another site's page.
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
             super().end_headers()
 
     return _ReportHandler
@@ -539,6 +604,11 @@ def serve(
                f"(latest='{latest}' <- '{latest_glob}', refresh={refresh_seconds}s)")
     if console is not None:
         message += f"; console at http://{bind}:{port}{console.prefix}/"
+        # Said at every start: who is believed about a client's address is the one setting of this
+        # listener that a typo turns into "everybody is the proxy" or "nobody is counted alone".
+        proxy_address = getattr(console.settings, "proxy_address", "")
+        message += (f"; a forwarded client address is believed from the proxy at {proxy_address} alone"
+                    if proxy_address else "; no proxy is stated (web.proxy_address): the client is the TCP peer")
     if logger is not None:
         from dbabrain.logging_ops import log_event
 

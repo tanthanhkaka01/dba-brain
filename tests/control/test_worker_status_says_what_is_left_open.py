@@ -9,7 +9,7 @@ one key copied in by hand, and nothing would say so. The section reads them by n
 
 from __future__ import annotations
 
-from dbabrain.control import worker_status
+from dbabrain.control import worker_status, worker_unlock
 
 
 def test_every_check_is_said_and_the_verdict_counts_what_is_open():
@@ -57,3 +57,19 @@ def test_the_masters_plaintext_secret_source_on_a_worker_is_said_and_moved_aside
 
     assert "secrets/secret_text.json" in worker_status.secret_hygiene_script(remote_dir="/opt/x", container="c")
     assert "secrets" in seal_worker.CLEAR_PLACES
+
+
+def test_a_container_is_looked_for_by_its_whole_name():
+    """Docker's `name=` is a pattern found anywhere. With two nodes on the host the status of `dbabrain` listed
+    `dbabrain_b` and `dbabrain_proxy` with it (2026-12-22) - and with the first container gone, it would have
+    said that one was up."""
+    import re
+    import shlex
+
+    flag, value = shlex.split(worker_unlock.named_exactly("dbabrain"))
+    pattern = value.removeprefix("name=")
+
+    assert flag == "--filter"
+    assert re.search(pattern, "dbabrain") and re.search(pattern, "/dbabrain")
+    assert not any(re.search(pattern, other) for other in ("dbabrain_b", "dbabrain_proxy", "old_dbabrain"))
+    assert not re.search(shlex.split(worker_unlock.named_exactly("a.b"))[1].removeprefix("name="), "axb")

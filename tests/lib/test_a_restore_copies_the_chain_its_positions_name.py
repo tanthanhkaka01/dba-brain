@@ -33,7 +33,7 @@ def _wal_name(segment: int, timeline: int = 1) -> str:
 
 
 def _row(name: str, file_type: str, run: int, *, started: str = "", ended: str = "", **chain) -> dict:
-    row = {"file_name": name, "file_type": file_type, "backup_run_id": run, "verdict": "ok",
+    row = {**dict.fromkeys(coords.COLUMNS), "file_name": name, "file_type": file_type, "backup_run_id": run, "verdict": "ok",
            "offload_state": "verified", "state": "present", "backup_started_at": started, "backup_ended_at": ended}
     row.update({column: (str(value) if value is not None else None) for column, value in chain.items()})
     return row
@@ -361,6 +361,8 @@ def test_sql_server_from_the_repository_only_proven_copies_count():
 # --------------------------------------------------------------------------- #
 def _damaged(rows, segment, *, copied: bool):
     [row] = [row for row in rows if row["file_name"] == _wal_name(segment)]
+    for number, one in enumerate(rows, 1):
+        one.setdefault("file_id", number)
     row.update(state="damaged", damaged_why="Input/output error", offload_state="verified" if copied else "pending")
     return row
 

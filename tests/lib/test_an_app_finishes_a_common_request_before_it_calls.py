@@ -206,8 +206,19 @@ def test_a_relay_finishes_each_side_from_its_own_target(data_dir):
 def test_probe_host_gets_an_address_and_no_login(data_dir):
     filled = fill_request("probe-host", {"target": "LAB-10-0-0-5"}, data_dir=data_dir)
 
-    assert (filled["host"], filled["port"], filled["server_id"]) == ("10.0.0.5", 1433, "LAB-10-0-0-5")
+    assert (filled["host"], filled["server_id"]) == ("10.0.0.5", "LAB-10-0-0-5")
     assert "password" not in json.dumps(filled)
+
+
+def test_probe_host_is_filled_with_nothing_its_request_does_not_declare(data_dir):
+    """Until 2.7.0.23 the port, the engine and the host's profile rode along: probe-host reads none of them, and its
+    request check refused every read-host ports called by server_id."""
+    from dbabrain.lib import request_check
+
+    filled = fill_request("probe-host", {"target": "LAB-10-0-0-5"}, data_dir=data_dir)
+
+    assert set(filled) == {"target", "host", "server_id"}
+    assert request_check.check("probe-host", filled) == []
 
 
 def test_a_request_with_no_target_to_fill_from_is_refused_by_name(data_dir):

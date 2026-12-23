@@ -17,6 +17,14 @@
 --   with memory still to grow into, and the row is LOGGING. Until 2.2 every one was a WARNING: a failover
 --   cluster instance with 264 GB of max server memory had 76 in 4 hours, every one IndicatorsSystem=0 and
 --   IndicatorsPool=2, at 142 GB used, 177 GB free on the host and a page life expectancy of 7.9 days.
+--   A record has three indicators, not two: the process's, the system's and, since 2012, a resource pool's
+--   (IndicatorsPool). One raised for a pool alone was counted by neither count and the row said *raised by the engine* over
+--   raised_by_os=0, raised_by_engine=0 - 257 events of one server (2.7.0.74). It is counted now (raised_by_pool) and
+--   graded_on says so. Its grade is what it was, the engine's: Microsoft documents the first two ("How It Works: What are the
+--   RING_BUFFER_RESOURCE_MONITOR telling me?", 2009) and nothing says that a pool's alone means the host, or the
+--   instance, is short - nor that it does not.
+--   An indicator is a set of bits, 1 = memory is HIGH, 2 = physical LOW, 4 = virtual LOW (the same article), so it raised
+--   a low-memory record only where a LOW bit is set.
 --   The message says how far back the ring buffer reaches, because it is bounded: a window older than
 --   the oldest record kept was not seen, and the row says so.
 -- * total_vs_target - Memory Manager's Total Server Memory against Target Server Memory. Microsoft:
@@ -37,13 +45,14 @@ DECLARE @offset_minutes int = DATEDIFF(minute, GETDATE(), GETUTCDATE());
 DECLARE @ms_ticks bigint, @start datetime;
 SELECT @ms_ticks = ms_ticks, @start = sqlserver_start_time FROM sys.dm_os_sys_info;
 
-DECLARE @records TABLE (at_ datetime, notification varchar(64), process_ind int, system_ind int);
-INSERT INTO @records (at_, notification, process_ind, system_ind)
+DECLARE @records TABLE (at_ datetime, notification varchar(64), process_ind int, system_ind int, pool_ind int);
+INSERT INTO @records (at_, notification, process_ind, system_ind, pool_ind)
 SELECT
     DATEADD(second, -CAST((@ms_ticks - x.ts) / 1000 AS int), @now),
     x.record.value('(./Record/ResourceMonitor/Notification)[1]', 'varchar(64)'),
     x.record.value('(./Record/ResourceMonitor/IndicatorsProcess)[1]', 'int'),
-    x.record.value('(./Record/ResourceMonitor/IndicatorsSystem)[1]', 'int')
+    x.record.value('(./Record/ResourceMonitor/IndicatorsSystem)[1]', 'int'),
+    x.record.value('(./Record/ResourceMonitor/IndicatorsPool)[1]', 'int')      -- NULL before 2012
 FROM
 (
     SELECT rb.[timestamp] AS ts, CAST(rb.record AS xml) AS record
@@ -52,11 +61,12 @@ FROM
 ) AS x;
 
 DECLARE @since datetime = DATEADD(hour, -@lookback_hours, @now);
-DECLARE @kept int, @oldest datetime, @low int, @low_system int, @low_process int, @last_low datetime;
+DECLARE @kept int, @oldest datetime, @low int, @low_system int, @low_process int, @low_pool int, @last_low datetime;
 SELECT @kept = COUNT(*), @oldest = MIN(at_) FROM @records;
 SELECT @low = COUNT(*),
-       @low_system = SUM(CASE WHEN ISNULL(system_ind, 0) > 0 THEN 1 ELSE 0 END),
-       @low_process = SUM(CASE WHEN ISNULL(process_ind, 0) > 0 THEN 1 ELSE 0 END),
+       @low_system = SUM(CASE WHEN (ISNULL(system_ind, 0) & 6) > 0 THEN 1 ELSE 0 END),
+       @low_process = SUM(CASE WHEN (ISNULL(process_ind, 0) & 6) > 0 THEN 1 ELSE 0 END),
+       @low_pool = SUM(CASE WHEN (ISNULL(pool_ind, 0) & 6) > 0 THEN 1 ELSE 0 END),
        @last_low = MAX(at_)
 FROM @records
 WHERE at_ >= @since
@@ -81,8 +91,15 @@ SELECT @low_status = CASE
        @graded_on = CASE
            WHEN ISNULL(@low, 0) = 0 THEN 'none'
            WHEN ISNULL(@low_system, 0) > 0 THEN 'raised by the OS - the host is short of memory'
-           WHEN @total_pct >= @engine_at_target_pct THEN 'raised by the engine at its target - short inside max server memory'
-           ELSE 'raised by the engine below its target - caches trimmed, not a shortage' END;
+           WHEN ISNULL(@low_process, 0) > 0 AND @total_pct >= @engine_at_target_pct
+               THEN 'raised by the engine at its target - short inside max server memory'
+           WHEN ISNULL(@low_process, 0) > 0
+               THEN 'raised by the engine below its target - caches trimmed, not a shortage'
+           ELSE CASE WHEN ISNULL(@low_pool, 0) > 0 THEN 'raised for a resource pool alone'
+                     ELSE 'no indicator says who raised it' END
+                + CASE WHEN @total_pct IS NULL THEN ' - the target of the instance was not read'
+                       WHEN @total_pct >= @engine_at_target_pct THEN ' - the instance is at its target'
+                       ELSE ' - the instance is below its target' END END;
 
 SELECT
     CAST('low_memory_notifications' AS varchar(256)) AS metric_item,
@@ -92,6 +109,7 @@ SELECT
     CAST('low_memory_notifications=' + CAST(ISNULL(@low, 0) AS varchar(10))
         + ', raised_by_os=' + CAST(ISNULL(@low_system, 0) AS varchar(10))
         + ', raised_by_engine=' + CAST(ISNULL(@low_process, 0) AS varchar(10))
+        + ', raised_by_pool=' + CAST(ISNULL(@low_pool, 0) AS varchar(10))
         + ', graded_on=' + @graded_on
         + ', total_of_target_pct=' + ISNULL(CAST(@total_pct AS varchar(32)), 'N/A')
         + ', engine_warn_at_target_pct=' + CAST(@engine_at_target_pct AS varchar(10))

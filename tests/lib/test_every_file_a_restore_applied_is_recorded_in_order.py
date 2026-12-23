@@ -383,7 +383,8 @@ def test_the_answer_names_the_run_the_chain_is_under(restore, catalog):
 # --------------------------------------------------------------------------- #
 def test_a_decrypted_staged_file_is_tied_to_the_backup_file_it_is(catalog):
     """The plain name is the backup's own, so the SOURCE server and that name find its row - and with
-    the tie, the backup's row says a restore used it (``last_restore_run_id``)."""
+    the tie, the backup's row says a restore used it (``last_restore_run_id``) once its line is applied (2.7.0.12:
+    a copy alone marks nothing)."""
     full = _backup_file(catalog, "APP_FULL_20261112_043500Z.bak", "FULL", state="pruned")
     job = SimpleNamespace(restore_id="APP_TO_LAB", label="APP_TO_LAB (sqlserver)", server_id="SRC",
                           target_server_id="TGT", db_type="sqlserver", action="restore", tier=None,
@@ -398,7 +399,77 @@ def test_a_decrypted_staged_file_is_tied_to_the_backup_file_it_is(catalog):
     files = catalog.run_files(run)
     assert [(row["file_id"], row["database_name"]) for row in files] == [(full, "APP"), (None, "")]
     assert files[0]["backup_taken_at"] == "2026-11-12T04:35:50Z" and files[0]["file_type"] == "FULL"
-    with catalog.connect() as conn:
-        marked = conn.execute("SELECT last_restore_run_id, last_restore_target_server_id FROM backup_files "
-                              "WHERE file_id = ?", (full,)).fetchone()
-    assert (marked["last_restore_run_id"], marked["last_restore_target_server_id"]) == (run, "TGT")
+    def mark():
+        with catalog.connect() as conn:
+            return tuple(conn.execute("SELECT last_restore_run_id, last_restore_target_server_id FROM backup_files "
+                                      "WHERE file_id = ?", (full,)).fetchone())
+    assert mark() == (None, None), "copied, not applied: no restore mark"
+    catalog.plan_chain(run, [{"source_server_id": "SRC", "target_server_id": "TGT", "step": "restore-full",
+                              "file_id": full, "file_name": "APP_FULL_20261112_043500Z.bak",
+                              "file_path": "/stage/APP/FULL/APP_FULL_20261112_043500Z.bak"}])
+    catalog.set_chain_step(run, [1], result="applied")
+    assert mark() == (run, "TGT")
+
+
+# --------------------------------------------------------------------------- #
+# A step writes the marks that changed, not every mark of its run
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def three_logs(catalog):
+    """A run whose chain is three catalogued files, copied and planned; ``marks()`` reads what their rows say."""
+    names = [f"APP_LOG_20261112_04{minute}00Z.trn" for minute in ("10", "20", "30")]
+    ids = [_backup_file(catalog, name, "LOG") for name in names]
+    run = _run(catalog)
+    for name, file_id in zip(names, ids):
+        catalog.add_run_file(restore_run_id=run, file_id=file_id, source_server_id="SRC", target_server_id="TGT",
+                             file_name=name, file_type="LOG", source_path=f"/src/{name}",
+                             target_path=f"/stage/APP/{name}", copy_max_retry=3,
+                             checksum_source_before_copy=SHA)
+    catalog.plan_chain(run, [_chain_file(name, "restore-log", file_id=file_id) for name, file_id in zip(names, ids)])
+
+    def marks():
+        with catalog.connect() as conn:
+            return [tuple(conn.execute("SELECT last_restore_run_id, last_restore_result, updated_at FROM backup_files "
+                                       "WHERE file_id = ?", (file_id,)).fetchone()) for file_id in ids]
+
+    def age():
+        with catalog.connect() as conn:
+            conn.execute("UPDATE backup_files SET updated_at = '2026-11-01T00:00:00Z'")
+
+    return SimpleNamespace(run=run, marks=marks, age=age)
+
+
+OLD = "2026-11-01T00:00:00Z"
+
+
+def test_a_step_writes_the_mark_of_the_file_it_applied_and_no_other(catalog, three_logs):
+    """1,104 logs, each step writing 1,104 marks: 80 minutes of a restore went there (ORD 531, run 26356)."""
+    catalog.set_chain_step(three_logs.run, [1], result="applied")
+    three_logs.age()
+
+    catalog.set_chain_step(three_logs.run, [2], result="applied")
+
+    first, second, third = three_logs.marks()
+    assert first[0] == three_logs.run and first[2] == OLD, "marked by its own step, not written again"
+    assert second[0] == three_logs.run and second[2] != OLD
+    assert third[0] is None and third[2] == OLD
+
+
+def test_the_marks_still_follow_the_run_to_its_end(catalog, three_logs):
+    catalog.set_chain_step(three_logs.run, [1, 2], result="applied")
+    catalog.set_chain_step(three_logs.run, [3], result="failed", error_text="Msg 4305")
+
+    catalog.set_restore_run(three_logs.run, phase="error", end=True, error_text="Msg 4305")
+
+    assert [mark[:2] for mark in three_logs.marks()] == [(three_logs.run, "error"), (three_logs.run, "error"),
+                                                         (None, None)]
+
+
+def test_a_write_to_the_run_that_changes_no_mark_writes_none(catalog, three_logs):
+    catalog.set_chain_step(three_logs.run, [1, 2, 3], result="applied")
+    catalog.set_restore_run(three_logs.run, phase="verified")
+    three_logs.age()
+
+    catalog.set_restore_run(three_logs.run, databases_ok=1)
+
+    assert {mark[2] for mark in three_logs.marks()} == {OLD}

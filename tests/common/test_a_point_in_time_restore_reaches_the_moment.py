@@ -22,10 +22,10 @@ import pytest
 
 from conftest import target_instance
 
-from dbabrain.backup_restore.restore_by_id import _read_by_lsn
 from dbabrain.common.backupfiles import _in_window, _later
 from dbabrain.common.restorestep import RestoreStepError, restore_step
-from dbabrain.lib.restore.moment import server_clock_text
+from dbabrain.lib.restore import position_chain
+from dbabrain.lib.restore.moment import parse_moment, server_clock_text
 
 
 def _mssql_log(stopat):
@@ -99,33 +99,45 @@ def test_a_hosts_local_stat_time_is_read_with_its_offset():
 # --------------------------------------------------------------------------- #
 # The SQL Server log chain
 # --------------------------------------------------------------------------- #
-FULL = {"path": "f", "finished_at": "2026-09-24T22:00:00", "first_lsn": "100", "last_lsn": "200",
-        "checkpoint_lsn": "150"}
+def _row(name, kind, ended, **lsn):
+    return {"file_name": name, "file_type": kind, "database_name": "APPDB", "host_path": f"/b/APPDB/{kind}/{name}",
+            "verdict": "ok", "state": "present", "backup_ended_at": ended,
+            **{f"chain_{key}": str(value) for key, value in lsn.items()}}
+
+
+FULL = _row("f", "FULL", "2026-09-24T22:00:00Z", first=100, last=200, checkpoint=150)
 
 
 def _log(path, finished, first, last):
-    return {"path": path, "finished_at": finished, "first_lsn": str(first), "last_lsn": str(last)}
+    return _row(path, "LOG", finished, first=first, last=last)
 
 
 def _logs_to(logs, moment):
-    """The logs the planner applies to ``moment``, read by LSN from the full (2.2.0: never by order alone)."""
-    return [item["path"] for item in _read_by_lsn({}, FULL, [], logs, full_anchor="", point_in_time=moment,
-                                                   named="APPDB", restore_id="R")["logs"]]
+    """The logs a restore applies to ``moment``: the one choice's line, read by LSN from the catalog (2.7.0.11 - the
+    planner's own reading, ``_read_by_lsn``, is gone; it applies this line)."""
+    line = position_chain.choose("sqlserver", [FULL, *logs], [], moment=parse_moment(moment), where=position_chain.SERVER,
+                                 root="/b").line_of("APPDB")
+    return [item.name for item in line.files if item.kind == "LOG"]
 
 
 def test_the_log_holding_the_moment_is_in_the_chain():
-    logs = [_log("l1", "2026-09-24T22:37:00", 100, 300),
-            _log("l2", "2026-09-24T23:14:05", 300, 400),   # holds 23:13:40
-            _log("l3", "2026-09-24T23:29:00", 400, 500)]
+    logs = [_log("l1", "2026-09-24T22:37:00Z", 100, 300),
+            _log("l2", "2026-09-24T23:14:05Z", 300, 400),   # holds 23:13:40
+            _log("l3", "2026-09-24T23:29:00Z", 400, 500)]
 
     assert _logs_to(logs, "2026-09-24 23:13:40 +00:00") == ["l1", "l2"]
     assert _logs_to(logs, "2026-09-25 07:13:40 +08:00") == ["l1", "l2"]
 
 
-def test_a_moment_after_every_log_takes_them_all():
-    logs = [_log("l1", "2026-09-24T22:37:00", 100, 300)]
+def test_a_moment_at_the_last_logs_end_takes_them_all_and_one_after_it_is_refused():
+    """A moment past every log is outside what the backups restore to: the one choice refuses it, saying the range, as
+    the copy always has (until 2.7.0.11 the planner alone took every log instead; which is right is the operator's open
+    question of 2.7.0.11)."""
+    logs = [_log("l1", "2026-09-24T22:37:00Z", 100, 300)]
 
-    assert _logs_to(logs, "2026-09-24 23:59:00 +00:00") == ["l1"]
+    assert _logs_to(logs, "2026-09-24 22:37:00 +00:00") == ["l1"]
+    with pytest.raises(position_chain.ChainRefused, match="outside what the valid backups restore to"):
+        _logs_to(logs, "2026-09-24 23:59:00 +00:00")
 
 
 # --------------------------------------------------------------------------- #
@@ -196,6 +208,52 @@ def test_an_inspect_that_answered_nothing_is_no_restart(monkeypatch):
     host = parse_host({"runtime": "docker", "host": "h", "container": "c"})
 
     assert pg._wait_for_recovery(pg._host_of(host), host, run_as="postgres", timeout=600)["in_recovery"] is False
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["container", "host"])
+def test_a_question_the_busy_host_did_not_answer_is_asked_again(monkeypatch, native):
+    """Restore run 25956 (2026-12-22): one probe took over 60 s on a busy lab VM and ended the run, while the cluster
+    replayed on and opened at the moment asked 25 minutes later."""
+    import dbabrain.common.restorestep.postgresql as pg
+    from dbabrain.common.hostcmd import HostCommandError, HostCommandTimeout, parse_host
+
+    monkeypatch.setattr(pg.time, "sleep", lambda _s: None)
+    silent = iter([HostCommandTimeout("SSH command timed out after 60 seconds on h:22."),
+                   HostCommandError("Error reading SSH protocol banner")])
+
+    def fake_run(host, command, **kwargs):
+        if "State.Status" in command:
+            return {"exit_code": 0, "stdout": '{"status":"running","restart_count":0}\n', "stderr": ""}
+        for failure in silent:
+            raise failure
+        return {"exit_code": 0, "stdout": '{"in_recovery": false, "replay_paused": false, "databases": 4}\n', "stderr": ""}
+
+    monkeypatch.setattr(pg, "run", fake_run)
+    if native:
+        recovery = pg._wait_for_native_recovery(parse_host({"runtime": "linux", "host": "h"}), port="5442", timeout=600)
+    else:
+        host = parse_host({"runtime": "docker", "host": "h", "container": "c"})
+        recovery = pg._wait_for_recovery(pg._host_of(host), host, run_as="postgres", timeout=600)
+
+    assert recovery["in_recovery"] is False and next(silent, None) is None
+
+
+def test_a_host_that_never_answers_ends_the_wait_at_its_deadline_and_is_named(monkeypatch):
+    import dbabrain.common.restorestep.postgresql as pg
+    from dbabrain.common.hostcmd import HostCommandTimeout, parse_host
+
+    monkeypatch.setattr(pg.time, "sleep", lambda _s: None)
+    clock = iter(range(0, 10_000, 60))
+    monkeypatch.setattr(pg.time, "monotonic", lambda: next(clock))
+
+    def silent(host, command, **kwargs):
+        raise HostCommandTimeout("SSH command timed out after 60 seconds on h:22.")
+
+    monkeypatch.setattr(pg, "run", silent)
+    host = parse_host({"runtime": "docker", "host": "h", "container": "c"})
+
+    with pytest.raises(RestoreStepError, match="did not finish recovery within 600 s .*not answered - SSH command timed out"):
+        pg._wait_for_recovery(pg._host_of(host), host, run_as="postgres", timeout=600)
 
 
 def test_a_restart_counted_by_docker_ends_the_wait_with_its_state(monkeypatch):
@@ -300,8 +358,9 @@ def test_an_incremental_staged_in_the_same_second_as_its_full_stays_in_the_chain
     # Since 2.2.0 (1.592) the chain is the one the copy read by position - the incremental whose INCREMENTAL FROM
     # LSN is this full's start, whatever second each was staged in (held by
     # tests/lib/test_a_restore_copies_the_chain_its_positions_name.py); the plan combines exactly it.
-    monkeypatch.setattr(rbi, "_position_members",
-                        lambda job, **kw: ["20260925T035306Z_FULL", "20260925T035310Z_INCR"])
+    from conftest import chain_read_by_position
+
+    chain_read_by_position(monkeypatch, ["base/20260925T035306Z_FULL", "base/20260925T035310Z_INCR"], engine="postgresql")
     target_instance(monkeypatch, "postgresql", container_name="c", pg_data_dir="/var/lib/postgresql/18/docker")
     job = SimpleNamespace(restore_timeout_seconds=7200, listing_timeout_seconds=300, recovery_timeout_seconds=1800, verify_timeout_seconds=300, checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="R", env={"PG_STAGING": "/var/lib/postgresql/dbabrain_staging"})
 

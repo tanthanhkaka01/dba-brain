@@ -12,30 +12,38 @@ server whose configuration cannot be read is not silenced by accident.
 """
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
 from dbabrain.reports import metrics_reports as mr
 
 
 class _Row(dict):
-    """Mapping-like, the shape the store's rows have."""
+    """Mapping-like, the shape the store's rows have - every column an alert reads."""
+
+    def __init__(self, **columns):
+        super().__init__({"metric_item": "", "status": "CRITICAL", "message": "", **columns})
 
 
 def _target(target_id: str, codes=None, *, reports=True):
-    raw = {"server_id": target_id.split("/")[0]}
-    if codes is not None:
-        raw["report_policy"] = {"disabled_metric_codes": codes}
-    return SimpleNamespace(target_id=target_id, reports_enabled=reports, raw_config=raw)
+    record = {"server_id": target_id.split("/")[0], "target_id": target_id, "metrics": {"enabled": True},
+              "reports": {"enabled": reports}}
+    return record if codes is None else {**record, "report_policy": {"disabled_metric_codes": codes}}
 
 
 @pytest.fixture
-def targets(monkeypatch):
-    configured: list[SimpleNamespace] = []
+def targets(estate, monkeypatch):
+    """The records of ``db_instances.json``, read by the reports' own loader each time (2.7.0.37)."""
+    estate.also_redirect("dbabrain.reports.metrics_reports.DEFAULT_DATA_DIR")
     monkeypatch.setattr(mr, "_collect_only_metric_codes", lambda: set())
-    monkeypatch.setattr(mr, "load_config_metric_targets", lambda **_: configured)
-    return configured
+
+    class Records:
+        def extend(self, records):
+            estate.db_instances(*(estate.instance(**record) for record in records))
+
+        def append(self, record):
+            self.extend([record])
+
+    return Records()
 
 
 def _kept(rows):

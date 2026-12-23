@@ -1,0 +1,69 @@
+{
+ "operation": "check-config identifiers",
+ "samples": [
+  {
+   "called_on": "2026-12-21",
+   "call": {
+    "tool": "check-config",
+    "request": {
+     "check": "identifiers",
+     "root": "/app/tools/dbabrain/data",
+     "paths": [
+      "ai_assist.json"
+     ],
+     "max_examples": 1
+    }
+   },
+   "answer": {
+    "success": true,
+    "operation": "check-identifiers",
+    "message": "2 hit(s) in 1 file(s) from 632 configured identifier(s).",
+    "error": null,
+    "error_kind": null,
+    "data": {
+     "root": "/app/tools/dbabrain/data",
+     "paths": [
+      "ai_assist.json"
+     ],
+     "identifiers_searched": 632,
+     "spellings_searched": 1736,
+     "files_scanned": 1,
+     "files_with_findings": 1,
+     "hits": 2,
+     "certain": 0,
+     "likely": 2,
+     "review": 0,
+     "review_only_files": [],
+     "unrecognised_addresses": {},
+     "allowed": 0,
+     "files": [
+      {
+       "file": "ai_assist.json",
+       "certain": 0,
+       "likely": 2,
+       "review": 0,
+       "terms": [
+        "1000000001",
+        "1000000002"
+       ],
+       "examples": [
+        {
+         "line": 83,
+         "matched": "1000000002",
+         "confidence": "likely",
+         "text": "\"telegram_user_id\": \"1000000002\","
+        }
+       ]
+      }
+     ]
+    },
+    "metrics": {
+     "hits": 2,
+     "files_with_findings": 1,
+     "files_scanned": 1,
+     "identifiers_searched": 632
+    }
+   }
+  }
+ ]
+}

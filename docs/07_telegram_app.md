@@ -23,7 +23,7 @@ The Telegram App sends pending queue rows through the Telegram Bot API, saves up
 - Writes/updates `telegram_command_messages`.
 - Reads/writes `telegram_conversation_states`.
 - Writes `telegram_workflow_steps` — one row per **asked** step: the prompt, the options offered,
-  the answer, and which step of a run is live. See [Back, Skip and Cancel](#back-skip-and-cancel-2026-09-09).
+  the answer, and which step of a run is live. See [Back, Skip and Cancel](#back-skip-and-cancel).
 - Reads/writes `telegram_background_tasks` (in-flight background `cli_execute` process tracking).
 - Reads/writes the AI assistant's five tables - `ai_conversations`, `ai_requests`, `ai_messages`,
   `ai_api_calls`, `ai_tool_runs` (`dbabrain/db/ai_assist_store.py`).
@@ -38,7 +38,7 @@ The Telegram App sends pending queue rows through the Telegram Bot API, saves up
 
 Outgoing flow: app/report/command processor inserts `telegram_send_messages` with `send_status = 0` -> `send-queue` sends via Telegram Bot API -> row becomes sent or failed. `send-queue` reads a limited pending set for ordering, then calls `send-one` behavior per `send_tlgmsg_id`: mark one row processing, send one Telegram message, then mark only that row sent or failed. Do not send a whole list of messages and then update statuses in one batch.
 
-A reply goes out even when the message it quotes is gone (2026-10-03): `send_message` and
+A reply goes out even when the message it quotes is gone: `send_message` and
 `send_document` set `allow_sending_without_reply` beside `reply_to_message_id`. The bot deletes a
 typed password from the chat and a member may delete their own command; Telegram then refused
 the whole reply (*400: message to be replied not found*) and the next question or the result
@@ -94,7 +94,7 @@ The column is nullable and was never backfilled, so existing rows and any not-ye
 
 Incoming flow: Telegram `getUpdates` -> `telegram_messages` -> command prefix sync into `telegram_command_messages` -> permission/action processing -> optional SQL/CLI execution -> reply rows in `telegram_send_messages`. Command processing follows the same per-row rule: `process-commands` reads pending rows for ordering, then calls `process-one-command` per `telegram_command_message_id` and updates `command_status` for that single command message only.
 
-## Long messages are split, never cut (2026-08-13)
+## Long messages are split, never cut
 
 Telegram rejects a body over 4096 characters, and dbabrain used to answer that by clipping in four
 different places: the SQL task table stopped at 20 rows with `… N more row(s)`, `ops_status` cut at
@@ -125,7 +125,7 @@ the metrics reports do, because each chunk is queued as its own row and so carri
 If a later part fails to send, `send_queue` retries the whole row and re-sends the parts that
 already landed; duplicated output on a rare failure beats a result with a silent hole in it.
 
-## Telegram's own rate limit (2026-09-16)
+## Telegram's own rate limit
 
 Splitting a body creates the burst that the limit refuses. On 2026-09-09 the hourly warning report
 went out as a dozen-plus messages at once, Telegram answered **HTTP 429**, and the parts that met
@@ -158,7 +158,7 @@ received is a message that did not happen, and it belongs where an operator read
 sent and updated before the next is touched (rules R29), so a chat's messages arrive in the order
 they were written. One chat at a time, a pass through a backlog in six chats sent 30 rows at
 ~1.3 s each - a fresh HTTPS call to Telegram and three store round trips - and took ~40 s; the bot
-reads its commands once per pass, so a `/spbot_self_status` reply took a minute (2026-09-29).
+reads its commands once per pass, so a `/spbot_self_status` reply took a minute.
 
 **A pass stops starting messages at half of the workflow's own timeout.** The daemon kills the
 Telegram workflow at its `time_window.timeout` in `app_commands.json` (300 s) and states that number
@@ -211,7 +211,7 @@ on 2026-09-09, never fixed for documents.
 its whole status block, error text included - was refused with HTTP 400, retried three times, and the
 file was never delivered. The caption is now the leading lines, cut inside the limit with *[full text
 in the next message]*, and the whole text follows as an ordinary message
-(`lib/telegram_text.document_caption`, review 0.25.0 B1.1). That text is a second call, and it
+(`lib/telegram_text.document_caption`). That text is a second call, and it
 failing never sends the file again: the row remembers the document (`document_delivered`,
 `document_message_id` in its metadata), a rate limit hands the row back to the send pass like any
 other, and the next pass sends only the text, from the part the limit stopped. A text that fails
@@ -223,24 +223,23 @@ low. It waited out the timeout on a stranger and then killed it. Now the exit-co
 (it exists: the task finished), the process start time recorded at launch (`pid_started`,
 `lib/process_liveness.process_start_marker`) must match before the PID is believed or killed, and a
 timeout stops the wrapper **and** the command under it - `killpg` on POSIX, `taskkill /T` on Windows -
-where it used to kill the wrapper and leave the command running (review 0.25.0 B1.6).
+where it used to kill the wrapper and leave the command running.
 
 **An interrupted command is never run a second time.** A command message whose claim went stale - its
 pass was killed mid-run, by a restart or by the workflow's own timeout - used to be re-opened and run
 again fifteen minutes later with nobody asking, `/spbot_kill_spid` and `/spbot_restart_server`
 included. It is closed now (`command_status = -1`, *Interrupted before it finished; not run again*)
-and its sender is told to check whether it took effect and send it again (review 0.25.0 B3.1).
+and its sender is told to check whether it took effect and send it again.
 
 **A rate limit on a later part resumes there.** A 429 that outlasted the wait on part 3 of a long message
 put the row back in the queue, and the next pass started again at part 1 - the chat saw parts 1 and 2
 twice. The row now records `parts_delivered` and the next pass sends from the next part; a failed row
-keeps its metadata (`document_path`, `reply_markup`) with `fail_text` merged in (review 0.25.0 B1.2, B3.2).
+keeps its metadata (`document_path`, `reply_markup`) with `fail_text` merged in.
 
 **The routing files take turns.** `telegram_groups.json` and `telegram_users.json` are written by the
 workflow every second and by `group-add` / `group-level` / `user-level`. Each holds the file's lock
 (`<file>.lock`, `lib/file_lock.py`) from its read to its write - the workflow both files, groups first -
-so an operator's change is no longer overwritten by a workflow pass that read the file before it
-(review 0.25.0 F8.2).
+so an operator's change is no longer overwritten by a workflow pass that read the file before it.
 
 ## When the road to Telegram fails (1.2.0)
 
@@ -292,10 +291,10 @@ N or above (`commands.can_run_command`); 0 is the public tier.
 
 - `group-level` accepts a title substring when it names exactly one group — "Errors" matching both
   "Errors" and "SQL Errors" is refused rather than resolved to the first.
-- `user-level` (2026-09-11) accepts the numeric id or the exact username, with or without `@`, and
+- `user-level` accepts the numeric id or the exact username, with or without `@`, and
   **no substring**: a level is a permission. Written after a new node answered its operator's own
   `/spbot_self_status` with "Permission denied (user_type=0)" four times, with no command to fix it.
-- `command-level` (2026-10-03) sets a bot command's own level, `command_type` in
+- `command-level` sets a bot command's own level, `command_type` in
   `telegram_support_commands.json` - the third number of the gate above. `--bot-command` is the
   exact name, with or without `/`; `--level` 0 is public and `-1` switches the command off.
   `--shipped` takes this version's level instead of a typed one and **only ever raises**: for the
@@ -306,7 +305,7 @@ N or above (`commands.can_run_command`); 0 is the public tier.
   10 where this version ships 100, with a warning in the log and a hand-edit as the only fix.
 
 `enabled` in `telegram_config.json` gates **alerts** to groups, not the bot: once a token is stored
-the bot answers commands whatever it says. **`init` writes it `true`** (since 2026-09-11): shipping it
+the bot answers commands whatever it says. **`init` writes it `true`**: shipping it
 false made storing the token and turning alerts on two steps, and a node that had done only the first
 answered commands while sending no alert — which read as broken. It cannot send early: with no token
 the app skips, and with no group level nothing routes. Set it `false` to mute alerts.
@@ -394,6 +393,26 @@ the identity key the dispatcher and the store look rows up by.
 ### Cluster routing — `node_role`
 
 Like `app_commands.json`, each support command carries a `node_role`: `master`, `worker`, or `all`. The processing node handles only commands for its role — a **master** node runs `master`/`all`, a **worker** node runs `worker`/`all`. A command tagged for the other node is skipped (status `skipped_wrong_node_role`, left for that node), not replied to as "unknown". The node's own role comes from the `DBABRAIN_NODE_ROLE` env and **defaults to `worker`** when unset (the Telegram workflow `APP-TELEGRAM` runs worker-side with `DBABRAIN_NODE_ROLE=worker`), so a command with **no** `node_role` defaults to `worker` and keeps being handled exactly as before. Truly undefined `spbot_*` commands (not in the JSON) still get the normal "unknown command" reply.
+
+### Two nodes: the lease holder polls, sends and answers
+
+On an estate of two nodes on one store only the node that holds the **scheduler lease** runs the bot:
+`APP-TELEGRAM` and `APP-TELEGRAM-AI` state `on_standby: false` and `beside_another_node: false` in
+`app_commands.json`, so a standby starts neither and the holder does not start one beside another
+node's. That is one `getUpdates` poller - Telegram answers a second one with 409 and each would
+move the other's `update_offset` - one sender working the queue a row at a time, and one answer to
+a question. `APP-TELEGRAM` is a service (`timeout: 0`): a node that loses the lease stops it at
+once, also when the store does not answer, before the other node can have taken the lease.
+
+The `update_offset` is kept in each node's own `data/telegram_config.json`, not in the store. A
+node that takes the lease therefore polls from its own last offset: an update Telegram sends again
+that the other node already stored lands on the row that is there (`telegram_messages` takes one
+row per chat and message - `ON CONFLICT(chat_id, message_id) DO NOTHING`), so a command is not run
+twice; a command the other node stored and had not started is still pending in the store, where
+the new holder's pass finds it. `node_role` above and the lease are two different
+questions: `node_role` says which *kind* of node a command is for, the lease which of two nodes of
+that kind runs the schedule now - [03_app_command_daemon.md](03_app_command_daemon.md), *Two
+nodes, one scheduler*.
 
 ## Action Types
 
@@ -525,14 +544,14 @@ When `action_type` requires more than one parameter and the initial command mess
 Important ordering rule: the current `waiting` state is updated to `done` **before** `upsert_telegram_conversation_state` is called for the next parameter, because the upsert first sets all existing `waiting` rows for the chat/user to `replaced`.
 
 Only a **required** parameter is prompted for — plus an optional one that declares
-`allow_skip: true` (see [the step schema](#the-step-schema-2026-09-09)). Three rules bend that,
+`allow_skip: true` (see [the step schema](#the-step-schema)). Three rules bend that,
 all declared in `action_config` rather than in code, because whether a question applies can depend
 on an answer already given:
 
 | Rule | Effect |
 | --- | --- |
 | `"skip_when": {"condition": "target_has_no_database", "parameter": "target_ip", "value": "-"}` | Does **not** ask a required question that cannot apply — an OS-only host has no db_type or port — and fills the value instead. |
-| `"ask_when": {"parameter": "remote_auth", "equals": "secret_ref"}` | **The general one (2026-09-09).** Asks the step only when a named earlier answer matches. Unlike the two below it takes no hardcoded condition name, so a new branch is config rather than Python. |
+| `"ask_when": {"parameter": "remote_auth", "equals": "secret_ref"}` | **The general one.** Asks the step only when a named earlier answer matches. Unlike the two below it takes no hardcoded condition name, so a new branch is config rather than Python. |
 | `"prompt_when": {"condition": "sql_task_has_parameters", "parameter": "sql_id"}` | **Does** ask an optional question that this run needs. `/spbot_run_sql_task`'s `task_params` is optional because most tasks declare none; a task that *requires* one was therefore run with none and failed telling the operator to pass a `--param` they were never asked for. The condition holds when the sql_id already answered names a task declaring parameters — asked of the sql_tasks app through `python -m dbabrain.sql_tasks.cli list-tasks --sql-id N`, never by reading its config. |
 
 A prompt may contain `{sql_task_parameters}`, replaced with the names that task declares — the
@@ -552,7 +571,7 @@ message, and only what is still missing is asked:
 ```
 
 Arguments fill **positions**, in order, split with `shlex.split` (so a value with a space must be
-quoted — see [Spaces in an answer](#spaces-in-an-answer--what-actually-decides-2026-09-09)). The dispatcher then looks for the first missing answer exactly as
+quoted — see [Spaces in an answer](#spaces-in-an-answer--what-actually-decides)). The dispatcher then looks for the first missing answer exactly as
 it would mid-conversation, which is why a partly-typed command resumes where it stops rather than
 starting over.
 
@@ -578,7 +597,7 @@ value. A step that legitimately needs free text with spaces goes **last** and is
 `consume_rest: true`; a multi-word answer anywhere else still works when it is *answered at the
 prompt* (it is quoted when the command is written back), and only breaks when someone types the
 command inline without quotes. The full table is in
-[Spaces in an answer](#spaces-in-an-answer--what-actually-decides-2026-09-09).
+[Spaces in an answer](#spaces-in-an-answer--what-actually-decides).
 
 #### A long SQL body, and anything else full of spaces
 
@@ -599,7 +618,7 @@ position 2) and `task_params` (`/spbot_run_sql_task` position 3) are declared.
 >
 > | Pasted | Reached the CLI as |
 > | --- | --- |
-> | `WHERE name = 'Tan Thanh'` | `WHERE name = Tan Thanh` — shlex ate the quotes |
+> | `WHERE name = 'Jane Doe'` | `WHERE name = Jane Doe` — shlex ate the quotes |
 > | `SELECT id`<br>`-- only the active ones`<br>`FROM users WHERE ok = 1` | `SELECT id -- only the active ones FROM users WHERE ok = 1` — flattened to one line, so the comment swallowed the query and it ran as `SELECT id` |
 >
 > A `consume_rest` tail is now taken from the raw message text
@@ -636,7 +655,7 @@ reliable form** and the inline form is for short, familiar commands.
 > position 10. Any inline invocation of it written before that date has its later arguments
 > shifted by one and must be retyped — or, better, answered through the prompts.
 
-### Spaces in an answer — what actually decides (2026-09-09)
+### Spaces in an answer — what actually decides
 
 **Nothing in the config says "this step must be one word".** There is no such field and there is
 deliberately none: measured on this estate, **14 of 21** registered task names contain spaces
@@ -649,7 +668,7 @@ declares:
 | `consume_rest: true` | This parameter takes **everything from its position onward**, spaces and newlines included. Only allowed on the last parameter | `consume_rest_position` / `command_args_from_text` (`command_processor.py`), and the argv builder (`command_cli.cli_action_values`) |
 | `accept_file: true` | The answer may be a **document** instead of text; the file's contents become the value | the conversation loop (`command_processor.process_pending_conversation_messages`) |
 | `file_encoding: "base64"` | That document is **binary** (a spreadsheet), carried as base64 rather than decoded as text | the same loop |
-| `max_file_bytes` | The largest attachment this parameter takes, in bytes; a larger one is refused with a reply. Absent, Telegram's own bot limit (20 MB) is the only bound - the file is read whole into memory, and as base64 it grows by a third inside the JSON request (0.26.0, review 0.25.0 F8.3) | `command_sql._max_file_bytes` |
+| `max_file_bytes` | The largest attachment this parameter takes, in bytes; a larger one is refused with a reply. Absent, Telegram's own bot limit (20 MB) is the only bound - the file is read whole into memory, and as base64 it grows by a third inside the JSON request (0.26.0) | `command_sql._max_file_bytes` |
 | `options` + `allow_text_input: false` | A closed list, so the answer is one of the values — which are themselves single tokens, guarded by a test | `dbabrain/lib/workflow_steps.py` |
 
 All four are data. Nothing about any particular command is hard-coded.
@@ -674,7 +693,7 @@ What enforces it: `options[].value` must be a single token and `consume_rest` ma
 parameter — both in `tests/lib/test_telegram_commands_are_shippable.py`. The rest is the shape of the
 command you write, which is why it is written down here.
 
-### Back, Skip and Cancel (2026-09-09)
+### Back, Skip and Cancel
 
 Every prompt now carries a keyboard and every workflow understands three words. They are one state
 machine in `dbabrain/lib/workflow_steps.py` — a pure module with no store and no Telegram in it —
@@ -687,7 +706,7 @@ ideas of "back" as it has commands.
 | `back` | ⬅️ Back | The previous **asked** step is asked again, and its answer is cleared | when the run has asked more than one step |
 | `skip` | ⏭️ Skip | The step's `skip_value` (default `-`) is stored and the run moves on - to the next question, or, on the last step, to running the command | only where the step allows it |
 
-**Skip on the last step runs the command (2026-10-03, 1.87).** It used to queue the same
+**Skip on the last step runs the command (1.87).** It used to queue the same
 question again "for the next cycle to execute", and waited for an answer to it: `/spbot_backup <id>`
 asked for its level a second time after Skip, for ever. `apply_conversation_control` answers
 `SKIPPED_LAST_STEP` and the loop runs the command exactly as after the last answer.
@@ -707,7 +726,7 @@ answer matched one of the offered values and `text` when it did not, and claims 
 which finger produced it. Inline keyboards need `callback_query`, which `updates.py` does not
 store; that is a later change.
 
-### The step schema (2026-09-09)
+### The step schema
 
 Additive — a parameter that declares none of these behaves exactly as before.
 
@@ -743,7 +762,7 @@ Before this, all fourteen questions were asked every time and the operator answe
 ones that did not apply — including, after giving a stored secret ref, to both the password and
 the key file.
 
-### A prompt that lists the answers (`prompt_choices`, 2026-08-17)
+### A prompt that lists the answers (`prompt_choices`)
 
 A parameter may declare `prompt_choices`, and the prompt then arrives with the values that
 parameter will actually accept listed under it:
@@ -941,13 +960,11 @@ the prompt is noise.
 
 ## The AI assistant (0.34.0)
 
-The operator, 2026-10-31: *the group System - AI assists is special - an AI agent that supports me
-directly, like petweb; keep what was asked, what the AI answered and which dbabrain tools it used,
-with a quota in $.* A message addressed to the bot in the assistant's chat is a question to
+A message addressed to the bot in the assistant's chat is a question to
 Claude, answered with dbabrain's own read-only tools.
 
 **What it is for: the DBA's and the DevOps engineer's daily work on databases and servers** (the
-operator, 2026-11-14). *Why is this alert firing, did last night's backups run, which jobs failed,
+operator). *Why is this alert firing, did last night's backups run, which jobs failed,
 what is slow on this server, which query regressed* - it reads the answer itself with the MCP
 server's tools that only read (the store's metrics, runs, backups and restores with `read-store`; the
 configuration and logs with `read-file` / `list-files`; a server with `read-instance` /
@@ -960,7 +977,7 @@ the next step - a CLI line or a `/spbot_` command. It also walks a new install t
 person runs anything that changes something.
 
 **How it reaches the model, and how the model reaches the estate - no public IP, no inbound port**
-(0.39.0; the operator, 2026-11-14: *which path, does it need a public IP or a server - say it clearly*).
+(0.39.0).
 The node opens every connection, outward. A question goes to `mcp.dbabrain.dev:443` over HTTPS -
 dbabrain.dev's relay, which passes it to Anthropic (1.0.0, `provider: dbabrain`) - or, on the node's
 own key (`provider: anthropic`), to `api.anthropic.com:443` (the SDK; `http_proxy` in
@@ -975,8 +992,7 @@ node opens to `mcp.dbabrain.dev`.
 **Each install names its own assistant.** The package ships `Phanes`; set `assistant_name` to any
 name. A node whose file already states a name keeps it through every upgrade.
 
-**It has a name, and the name is configuration** (0.38.0, 1.326 - the operator, 2026-11-11: *name
-dbabrain's AI, set in the config json*). `data/ai_assist.json` `assistant_name` (mandatory, shipped
+**It has a name, and the name is configuration** (0.38.0). `data/ai_assist.json` `assistant_name` (mandatory, shipped
 `Phanes`; one line of 1 to 40 characters, not starting with `/` or `@`) is read wherever the
 assistant speaks or is addressed, and no name is written in code - `lib/ai_assist.py` holds the
 shipped value, the one `upgrade-config` writes into a file that states none, and nothing reads it
@@ -994,17 +1010,16 @@ A node renames its assistant by editing the field: the next question, and the ne
 use the new name. The worker and the PC read the same field of their own `data/ai_assist.json`.
 
 **Its chat is a level, as every app's is.** `data/ai_assist.json` `telegram_chat` (mandatory,
-shipped empty - 2.2.0, ORD 535 G01: shipped `ai_assist`, a pointer to a level no group had) names a notify level, exactly as a SQL target's `notify.*.telegram_chat: "sql"`
+shipped empty) names a notify level, exactly as a SQL target's `notify.*.telegram_chat: "sql"`
 does; the chat is the **active** group in `telegram_groups.json` whose `notify_level` is that level,
 or `telegram_config.json` `level_chat_map`'s entry - resolved by `lib.config.chat_id_for_level`, the
-one resolver every app uses. No id is written in `ai_assist.json` (the operator, 2026-10-31: *a
-list of group ids is hard-coding*). Making a group the assistant's:
+one resolver every app uses. No id is written in `ai_assist.json`. Making a group the assistant's:
 `python -m dbabrain.telegram.cli group-level --group "System - AI assists" --level ai_assist`, then
 `"telegram_chat": "ai_assist"` in `data/ai_assist.json`. Until then the assistant answers in no group
 (the command line, the console's page and private chats still work).
 `check-references` reports an `ai_assist.json` level no group carries.
 
-**One level or several; and private chats** (2026-11-04, the operator: *one group only - let it take
+**One level or several; and private chats** (the operator: *one group only - let it take
 one or many, and private chats for the users switched on*). `telegram_chat` is a level or a list of
 levels; each resolves on its own, a level with no group is named in the run's answer
 (`levels_without_chat`) and the others still answer, and every answer goes back to the chat its
@@ -1036,7 +1051,7 @@ file, no key or no chat is *not configured*: said in the run's answer and skippe
   a private chat every message would otherwise be a question;
 - a message **not addressed to the assistant**, with `require_mention` on (shipped): kept as
   `stopped` **without its text** - people talking to each other are neither answered nor recorded
-  (the operator, 2026-10-31). Addressed is an `@<telegram_bot_username>` in the text (taken out of
+ . Addressed is an `@<telegram_bot_username>` in the text (taken out of
   the question), a `text_mention` of the bot's id, the assistant called by its name
   (`assistant_name` at the start of the message, or `@<name>` anywhere - above), a reply to one of
   the bot's own messages when `reply_to_assistant_is_mention`, or a group word; `@bot` or the name
@@ -1052,52 +1067,86 @@ file, no key or no chat is *not configured*: said in the run's answer and skippe
   month (the config timezone's) - and refused before any call, with the limit and when it frees. A
   question that goes **holds its place** (`est_tokens`, `est_cost_usd`) before the first call.
 
-**Conversations.** A reply to one of the assistant's answers continues that answer's conversation
-(found through `telegram_send_messages.source_id`); otherwise the user's latest open one updated
+**Conversations.** A person's reply to one of the assistant's answers to them continues that answer's
+conversation (found through `telegram_send_messages.source_id`); a reply to an answer given to somebody else starts from
+the replier's own, with the answer replied to as text - the other conversation holds what the tools read for that person.
+Otherwise the user's latest open one updated
 within `conversation_idle_seconds`; one with `max_history_questions` questions starts over. The
 history goes to the model exactly as kept (`ai_messages`), repaired where a dead run left a tool
 call unanswered.
 
-**The loop** (`dbabrain/telegram/ai_agent.py`, petweb's `runAgent`). Before every turn the tokens,
+**The loop** (`dbabrain/telegram/ai_agent.py`). Before every turn the tokens,
 the money, the turns and the run's time are checked. Every `tool_use` gets a `tool_result`: run;
 refused when the tool calls are used up (then one more turn with `tool_choice: none`); or not run
 when the answer was cut off. A refusal is answered as Claude gave it, with its category - no
 fallback to another model (the operator's word). `output_config.effort` is always set; the tools and
-the system prompt never change between questions and are cached (`cache_control`); the time and the
+the system prompt never change between one person's questions and are cached (`cache_control`); the time and the
 asker go in the question's `<dbabrain_context>`. Each call is priced by the model that served it, at
 `prices[]`.
 
 **Preserved thinking.** A thinking block is bound to the system prompt and the tools it was written
 under; a conversation kept across a deploy that changed either was refused whole (the first question
-after 2.87.59, 2026-10-31). Every call goes through the beta `thinking-binding-controls-2026-08-01`
+after 2.87.59). Every call goes through the beta `thinking-binding-controls-2026-08-01`
 with `thinking.block_binding.prefix_mismatch_behavior: "drop_block"`: the API drops the stale blocks
 and answers, and the response's `input_transformations` (kept in `ai_api_calls.response_json`) names
 them. The system prompt carries nothing a deploy changes - no version, no time - so a deploy that
 leaves the guide and the tools alone keeps every conversation's thinking and its cache.
 
-**The answer's language** is `reply_language`: `auto` (shipped) is the language of the question being answered - said in the system prompt and again as `answer_language` in the question's own `<dbabrain_context>`, because the rule in the system prompt alone lost to a long Vietnamese conversation and an English question was answered in Vietnamese (2026-10-31); a language's name fixes it.
+**The answer's language** is `reply_language`: `auto` (shipped) is the language of the question being answered - said in the system prompt and again as `answer_language` in the question's own `<dbabrain_context>`, because the rule in the system prompt alone lost to a long Vietnamese conversation and an English question was answered in Vietnamese; a language's name fixes it.
 
 **Nothing reaches the node from the internet.** Tool use is client-side: Claude returns `tool_use`
 blocks in its answer to our request, the tool runs on the worker, and its result goes up in the
 next request. Telegram is long-polled. No MCP connector, no webhook.
 
-**The tools: the MCP server's that only read, and nothing else** (`dbabrain/telegram/ai_tools.py`; 2.6.0.5 - the
-operator, 2026-12-19, on two doors to the store under two lists: *drop the separate tools, keep the common MCP*).
-Offered when `tools_mode` is `read_only` and `mcp_read_tools_enabled` is true: every tool this node's
-`data/mcp_tools.json` offers and marks read-only - `list-targets`, `list-objects`, `list-files`, `read-instance`,
+**The tools: the MCP server's that only read, and nothing else** (`dbabrain/telegram/ai_tools.py`).
+Offered when `tools_mode` is `read_only` and `mcp_read_tools_enabled` is true: of the tools this node's
+`data/mcp_tools.json` offers and marks read-only, those the asker's MCP user reaches (below) - `list-targets`, `list-objects`, `list-files`, `read-instance`,
 `read-object`, `read-query-plan`, `read-file`, `read-host`, `read-node`, `read-store`, `read-config-reference`,
 `read-guide`, `check-config`, `check-instance`, fourteen as shipped - in the server's order, each decided and run as
-the MCP server runs it (below). The assistant's own eight tools of 0.34.0 - 0.38.0 (`store_schema`, `store_query`,
-`list_files`, `read_file`, `grep_files`, `run_sql`, `bot_commands`, `backup_runbook`) are gone with their fields;
-`upgrade-config` takes the fields out of a node's file. What went with them: a SELECT the model writes on a server
-(MCP's `run-select` is marked destructive and not offered), the bot's command list as a tool (the guide sends the
-model to `data/telegram_support_commands.json`) and the backup runbook.
+the MCP server runs it (below). A SELECT the
+model writes on a server is not among them: `run-select` is marked as changing something.
 
-**`read-store` is the store, as over MCP** (2.6.0.2): `mcp_tools.json`'s `store_blocked_tables`,
-`store_query_max_rows` and `store_query_timeout_seconds`, and below the admin level its `store_open_tables` only,
-without `store_rows_held_back`. The asker's level decides against `ai_assist.json` `store_admin_level` (shipped
-100): Telegram's level, the console's for the report pages' box; the node's operator at its command line reads
-as an admin.
+**`read-store` is the store, as over MCP**: `mcp_tools.json`'s `store_blocked_tables`, `store_query_max_rows` and
+`store_query_timeout_seconds`, and below the admin level its `store_open_tables` only, without `store_rows_held_back` - the
+level is that of the asker's MCP user, as for every other tool.
+
+### The tools run as the person who asks
+
+Whoever may write to the assistant reaches through it what they reach themselves, and nothing more. So each person states
+the **MCP user** of this node they are (`dbabrain mcp user-list`; [16](./16_mcp_app.md#running-as-a-user)):
+
+| Who asks | Where they are named | Nobody named |
+| --- | --- | --- |
+| a Telegram user | `mcp_user_id` on their entry of `ai_assist.json` `users[]` | no tool |
+| a reader of the report pages' box | their console account's entry in `ai_assist.json` `web_users[]` (`{"username": ..., "mcp_user_id": ...}`) | no tool |
+| whoever runs `dbabrain telegram ai-ask` | `local_user_id` of `mcp_tools.json`, as every MCP call made on the node | no tool |
+
+- **Every call is decided as the same call over MCP** - one function, `lib.mcp_held.held_to_its_user`: the user is
+  active, the level and a grant reach the operation on each server the request names, nothing states a machine itself, a
+  file of the node, a restore entry's servers, `check-config` asked of the servers they reach, `list-targets` cut to
+  them, `read-store` below the admin level. `tests/telegram/test_the_assistant_runs_as_the_person_who_asks.py` puts one
+  person's calls through both doors and compares each verdict. The bot's level and the console's open no tool.
+- **Read at the call**, not at the question: a user switched off, or a grant taken away, between two calls of one
+  question stops the second. So a text that a server's log or a row holds, asking the model for more, reaches what the
+  person reaches and nothing else.
+- **Offered**: the tools that user may call somewhere (`lib.mcp_access.tools_reachable`), so the model does not try what
+  would be refused; `/help` lists them.
+- **Kept**: one row of `mcp_requests` a call, refused ones too, under that user - `via` `local` (it ran on the node,
+  through no tunnel), `oauth_client_name` `dbabrain assistant`, `oauth_client_id` who asked (`ai_requests.user_id`: the
+  Telegram id, `web:<username>`, `cli`). A call over stdio has neither name, and nothing that comes through dbabrain.dev is
+  `local`. A call that cannot be stored does not run, and a result that cannot be recorded is not sent. A call a dead run
+  left open is closed `interrupted` after `stale_running_seconds`. No `job_runs` row: `ai_tool_runs` is its log.
+- **The assistant is an app** (`lib.ai_assist.MCP_APP`), and a user calls only from the apps they are allowed. Naming the
+  person in `ai_assist.json` is that permission: nothing is added to the user's `allowed_apps`, which stays the list of
+  the apps that come through dbabrain.dev.
+- **Nobody is nobody.** Where no user is named, or the one named does not exist, is switched off or is tied to no email,
+  or the node's users cannot be read: no tool is offered and none runs. The question is answered from what the model
+  knows, and the answer ends with why and what an administrator sets - never a default user, never the node's own. The
+  model is told too, so it says that the data cannot be read for them instead of guessing it.
+- **`upgrade-config`** writes `mcp_user_id` null and `web_users` empty and lists the people who are nobody: which user a
+  person is cannot be read from anywhere, and a guess would hand them another's rights. A console username that is given
+  to somebody else is changed in `web_users[]` too. The mapping is a list in this file and not a column of the store's
+  `web_users`, which would be a schema change taken before the code runs.
 
 Every result is **redacted** of every value in the encrypted secret store (and of `password=`,
 `token=` shapes), cut to `tool_result_max_chars` with the cut said, and kept in `ai_tool_runs`. The
@@ -1108,34 +1157,29 @@ model's own answer is redacted the same way before it is kept or sent.
 tools used and the user's month so far. `ack_message` queues *Working on it* first.
 
 **Every field of `ai_assist.json` is mandatory** (R50): the reference objects `ai_assist_settings`,
-`ai_assist_price` and `ai_assist_user` in `shared_config_objects.json`; `upgrade-config`'s
+`ai_assist_price`, `ai_assist_user` and `ai_assist_web_user` in `shared_config_objects.json`; `upgrade-config`'s
 `stated-ai-assist` step writes the shipped values (a user row's missing `active` is `false`).
-Shipped: the name `Phanes`, `provider: dbabrain`, `claude-haiku-5-5`, effort `medium`, $10 a month for the system, $5 for
-a user, $0.50 a question, the MCP tools on, `store_admin_level` 100. A file missing a field is refused by its
-name until `upgrade-config` has run, and so is one still stating a field of the dropped tools (2.6.0.5) - that
+Shipped: the name `Phanes`, `provider: dbabrain`, `claude-haiku-5-5`, effort `medium`, a limit in USD for the system, a
+user and a question, the MCP tools on, nobody in `users[]` and `web_users[]`. A file missing a field is refused by its
+name until `upgrade-config` has run, and so is one still stating a field of the dropped tools - that
 step takes them out. The SDK is the `anthropic` package (`requirements.txt`, extra `ai`); a node without it
 skips with *not installed*.
 
-**Commands written for the node it runs on** (0.35.0, 1.267). The system prompt carries how the node
+**Commands written for the node it runs on** (0.35.0). The system prompt carries how the node
 runs - its OS, the shell (`powershell-5.1`, `powershell-7`, `bash`), whether it is a container, a pip
 install or a source tree, and the tool root (`lib.node_environment`) - and the guide
 (`telegram/catalogue/ai_assist_guide.md`) has it name every command it proposes by kind and place: a
 CLI line for that shell and install, a `/spbot_` command and its chat, a console page, a file edit
 only where no command writes it, and what *another* machine needs apart from this node. Where the
 environment is not known, it asks. On a new install (nothing in the inventory) it guides the setup
-step by step in the order `dbabrain init` prints - passphrase, dbabrain key, the assistant (already
-answering), clock, the first database, its checks (`check-credentials`, `check-secret`,
+step by step in the order `dbabrain init` prints - passphrase, dbabrain key, the assistant, clock, the first database, its checks (`check-credentials`, `check-secret`,
 `collect --dry-run`), one collect and `summary-latest`, the daemon's `--once` and only then the
-daemon - and proposes no other command in a step's place (2.2, ORD 535 P08: `--test-run` and a bare
-`dbabrain daemon` were proposed). Telegram, backups and the store's move come after, as asked.
+daemon - and proposes no other command in a step's place. Telegram, backups and the store's move come after, as asked.
 `dbabrain init`'s next steps say once that the assistant exists and what it needs. On a Windows node
-its `read-file` with no host reads this machine as Windows (2.2, ORD 535 P06), and a relative path is read
+its `read-file` with no host reads this machine as Windows, and a relative path is read
 from the tool root.
 
-**On the node's own Anthropic key: `dbabrain ai-key`** (0.39.0; the operator, 2026-11-14: *a node just
-installed, the AI key added by a CLI command - written in the full guide, first*). Since 1.0.0 a new
-install needs no Anthropic key - it answers through dbabrain.dev once it has a dbabrain key (below) -
-and `ai-key` is the way to use your own instead. Bare on a terminal
+**On your own Anthropic key: `dbabrain ai-key`** - the way a new install answers. Bare on a terminal
 it asks for the Anthropic key (not echoed); a script pipes `{"value": "<key>"}` to `dbabrain common
 ai-key -` (stdin only, as `secret-set`). The key is stored in the encrypted store first - under the
 `api_key_ref` the settings already name, else `AI_ASSIST_API_KEY`, which is then written there - and
@@ -1144,29 +1188,18 @@ ref the settings name is the assistant's own: a new key replaces it; a ref the r
 holds another secret is refused unless `overwrite`. A settings file that cannot be read is said, and
 nothing is stored. `init`'s next steps and `AGENTS.md` (section 2) give it first.
 
-**Or no Anthropic key at all: `provider: dbabrain`** (1.0.0, plan A2; D-36.1 - no Claude key is ever
-handed to a user). The same SDK client talks to dbabrain.dev's relay - at the address of the node's server record
-(`dbbu1`, verified on each question; `lib.ai_assist.RELAY_PATH` after it; no record, or one that does not hold, skips
-the question naming `dbabrain mcp connect --relink` - never a default address, 2.3; docs/16) - with the node's dbabrain key (`DBABRAIN_KEY`, `dbabrain key-request`); `api_key_ref` is not
-read. The free plan is $1 a month per account, `claude-haiku-5-5` at effort `medium`, 8,000 tokens a
-turn - and the file states exactly that (`model`, `effort`, `max_output_tokens_turn`) or it is refused:
-the node never sends what dbabrain.dev would refuse, and nothing is changed quietly. A refusal from the
-relay (the month's dollar spent, a key ended) reaches the asker in its own words. **Either provider
-needs the node's registration certificate** (2.3; a valid dbabrain key 1.0.0 - 2.2 - D3: `assistant` for the own
-key, `ai_relay` for the relay; `dbabrain mcp register`, [16](./16_mcp_app.md#the-certificate-opens-the-premium-features-23)):
-without one each question is answered with how to get one, never a queue left unread. The relay still sends the
-node's dbabrain key to dbabrain.dev, which checks it there. `provider` ships
-**`dbabrain`, with the assistant on** (the operator, 2026-11-21: *anyone who wants it signs in and uses it
-through dbabrain.dev*) - a new install answers once it has a dbabrain key and is registered; `upgrade-config` writes
-`anthropic` into a file from before 1.0.0, which answered with its own key all along. `ai-key` sets
-`provider: anthropic`.
+**Through dbabrain.dev: `provider: dbabrain`**, as the file ships - **offered only to the accounts dbabrain.dev names**. Any
+other is answered *not offered to this account - use an AI key of your own*: run `ai-key`, which sets `provider:
+anthropic`. For a named account the same client talks to dbabrain.dev, at the address of the node's server record, with the
+node's dbabrain key; `api_key_ref` is not read. The file must state the model, the effort and the tokens per turn that
+dbabrain.dev offers, or it is refused: nothing is changed quietly. A refusal from there (the month's amount spent, a key
+ended) reaches the asker in its own words.
 
-**Asked for real, on demand: the live scenario** (0.39.0; the operator, 2026-11-14: *a fresh 0.39
-install, the AI key added by the CLI; the assistant asked at the command line how to set up Telegram -
-the token, the groups, the users' permissions; a Telegram user asking how to build the install, add
-an instance ...; and about backup and restore - add a backup, add a restore, run by hand, on a
-schedule, the repository; all in English - as test cases to run each time, switched on or off since
-they spend tokens*). `tests/lib/test_the_ai_assistant_guides_a_new_install_live.py` is skipped unless
+**Either provider needs the node's registration certificate** (`dbabrain mcp register`,
+[16](./16_mcp_app.md#the-certificate-opens-the-premium-features)): without one each question is answered with how to get
+one, never a queue left unread.
+
+**Asked for real, on demand: the live scenario** (0.39.0). `tests/lib/test_the_ai_assistant_guides_a_new_install_live.py` is skipped unless
 `DBABRAIN_LIVE_AI=1`, and then needs the Anthropic key in `DBABRAIN_LIVE_AI_KEY` (switched on without
 one it fails, never skips):
 
@@ -1181,13 +1214,14 @@ must be in English, name what its question needs, and name only `dbabrain <app> 
 `/spbot_` commands this version has. Eleven questions with the shipped model; every answer with its
 tokens and cost lands in `runtime/live_ai/<stamp>.md` for a person to read.
 
-**Asked at the command line: `dbabrain telegram ai-ask "<question>"`** (0.36.0, 1.267). On a new
+**Asked at the command line: `dbabrain telegram ai-ask "<question>"`** (0.36.0). On a new
 install the assistant could be reached only through Telegram, which is step 6 of the setup it
 guides. The operator's test on 2026-11-06 was: a clean install, the AI key added, then ask the CLI
 what to set up next. `ai_assist.ask_from_cli` needs only `ai_assist.json`'s `enabled`, the key in
 the store - the node's `DBABRAIN_KEY` with `provider: dbabrain`, the `api_key_ref` it names with
 `provider: anthropic`, and a dbabrain key that allows it either way - and the `ai` extra. It needs no chat level and no `users[]` row:
-whoever runs the node's CLI already holds its passphrase. The system's and the question's limits
+whoever runs the node's CLI already holds its passphrase. Its tools run as `local_user_id` of `mcp_tools.json`:
+null, as shipped, it answers and reads nothing, saying so. The system's and the question's limits
 still hold. The question is kept under chat `cli` with its calls and tool runs, exactly as a chat
 question is, and is printed with its `ai_request_id`. The next question continues the same
 conversation within `conversation_idle_seconds`; `--new` starts another.
@@ -1205,22 +1239,23 @@ when they do not give the line - never a line from memory. The `backup_runbook` 
 `telegram.cli ai-show --id <ai_request_id>`, or the console's *AI assistant* page (0.35.0, admins;
 `docs/12_webhost_app.md`), which reads the same `AiAssistStore.usage_since` and `transcript`.
 
-**How an MCP tool runs for the assistant** (2.1, 1.569 - the operator, 2026-12-11: *give it the full set of
-tools, read-only*; its only tools since 2.6.0.5). Each is decided and run by `lib.mcp_calls` - the same functions
-the MCP server runs, moved down from `mcp/server.py` so the two cannot differ (rules R11, R42): its refusals (no
+**How an MCP tool runs for the assistant** (2.1; its only tools since 2.6.0.5). Each is held to its asker's user by `lib.mcp_held` (above) and run by
+`lib.mcp_calls` - the same functions the MCP server runs, moved down from `mcp/server.py` so the two cannot differ
+(rules R11, R42): its refusals (no
 secret in a request or out of a file, a route the server must state, a read that writes only under its output
-folders) hold here too, and a command starts through `transport.common_cli`; `read-store` reads the store
+folders) hold here too, a call is held to its operation's own request entry before it runs (`mcp_calls.hold`,
+2.7.0.27; [16](./16_mcp_app.md)), and a command starts through `transport.common_cli`; `read-store` reads the store
 through `db.read_only_query` as the server's `_store_tool` does, its answer marked untrusted. A tool that changes
 something is never in the list, and one the model names anyway is refused before anything starts
 (`tests/telegram/test_the_assistant_takes_only_the_mcp_tools_that_read.py`). `mcp_read_tools_enabled` (shipped
 true) switches them off together - and with them every tool.
 
-**The report pages' corner box** (2.1, 1.569 - the operator, 2026-12-11: *attach petweb's AI Q&A and feedback
-box to the report pages; keep the name; full logs like petweb*). The web console queues a signed-in reader's
+**The report pages' corner box** (2.1). The web console queues a signed-in reader's
 question in `ai_web_questions` (`docs/12_webhost_app.md`, `docs/01_runtime_store.md`); each run of
 `APP-TELEGRAM-AI` answers the queued ones first, oldest first, whatever Telegram's state: takes the row (once),
 asks it as `web:<console username>` - its limits, its conversation, every tool and every row kept, as a chat
-question - and writes the answer, or the refusal as the job words it, back on the row. Nothing is queued for
+question - and writes the answer, or the refusal as the job words it, back on the row. Its tools run as the MCP user
+`web_users[]` names for the account; the console level only decides who sees the box. Nothing is queued for
 the bot. The model is told the question came from the box, on which page, at which console level. The box's
 "New chat" (its talk starting again, `turn` 1) closes the reader's conversation as `/new` does. A reader is
 not in `users[]`: their month is `web_user_budget_usd_month` (shipped $5, null - no cap but the node's). A row
@@ -1229,7 +1264,8 @@ taken by a run that ended is closed after `stale_running_seconds`.
 
 | Field (2.1) | Shipped | What it is |
 | --- | --- | --- |
-| `mcp_read_tools_enabled` | `true` | the MCP server's read-only tools, offered after the assistant's own |
+| `mcp_read_tools_enabled` | `true` | the MCP server's read-only tools - the assistant's only ones |
+| `web_users` | `[]` | which MCP user each console account is; one not listed is answered without tools |
 | `web_min_level` | `90` | the console level a reader needs to see the box on a report page; `null` - no box |
 | `web_answer_wait_seconds` | `300` | how long the console waits for the job's answer before it withdraws a question nobody took |
 | `web_user_budget_usd_month` | `5.0` | one reader's month in the box; `null` - the node's month alone |
@@ -1276,8 +1312,7 @@ python -m dbabrain.telegram.cli set-menu --dry-run    # what would change
 python -m dbabrain.telegram.cli set-menu              # set it, only when it differs
 ```
 
-**The menu is the node's own `telegram_support_commands.json`** (the operator, 2026-11-14: *set-menu
-should take it straight from the json, not from the md file*). Each command states its line,
+**The menu is the node's own `telegram_support_commands.json`**. Each command states its line,
 `menu_description` (1-256 characters); `set-menu` reads the live menu (`getMyCommands`) and sets
 those lines, in `sort_order`, for the commands this node may run (a level below 0 is switched off
 here, and not offered) - `dbabrain.lib.bot_menu`. It answers what it added and removed, a command
@@ -1298,7 +1333,7 @@ setting is enough - and every message after it arrives under that id. The intake
 `migrate_from_chat_id` in the new one) and `updates.migrate_group` **carries the old row's settings to
 the new id** - `notify_level`, `source_notify_level`, `allow_command`, every field but the id, title,
 type and note - and **sets the old row `active: false`**, with a note naming its successor (the
-operator, 2026-10-31). Every level that pointed at the old chat now resolves to the new one: alerts,
+operator). Every level that pointed at the old chat now resolves to the new one: alerts,
 reports, SQL tasks and the AI assistant follow without an edit. `telegram group-migrate --from-id
 <old> --to-id <new>` does the same for a move the intake did not see. `group-level --group <title>`
 means the live row when a retired twin shares its title.
@@ -1323,7 +1358,7 @@ The Telegram app resolves its config file using this chain:
 3. `config.telegram.json` next to `config.json`, or in the current working directory.
 4. `config.json` shared fallback.
 
-The selected source is printed to stderr on startup. The `update_offset` - the getUpdates cursor - for `save-updates` and `run-workflow` is read from and written back to the resolved Telegram settings file (`data/telegram_config.json` by default). `run-workflow` writes it **as soon as the updates are stored, before any command runs**: saved at the end, a later step that raised, or the daemon killing the pass at its timeout, kept the old offset, and every pass re-read the same updates while the ones behind them were never fetched (review 0.25.0, B1.3).
+The selected source is printed to stderr on startup. The `update_offset` - the getUpdates cursor - for `save-updates` and `run-workflow` is read from and written back to the resolved Telegram settings file (`data/telegram_config.json` by default). `run-workflow` writes it **as soon as the updates are stored, before any command runs**: saved at the end, a later step that raised, or the daemon killing the pass at its timeout, kept the old offset, and every pass re-read the same updates while the ones behind them were never fetched.
 
 App-specific config file: `config.telegram.json`
 

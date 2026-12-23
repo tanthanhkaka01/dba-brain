@@ -203,9 +203,9 @@ def _parse_int(value: Any, *, default: int) -> int:
 
 
 #: What a SQL Server restore copies from its source (`copy_selection`).
-#: ``chain`` - the backups the restore applies: the newest FULL at or before the moment, its newest
-#: DIFF, the LOGs after (dbabrain/lib/sqlserver_backup_chain.py); a database whose chain cannot be
-#: settled falls back to its window. ``window`` - every file written in `copy_recent_hours`, as
+#: ``chain`` - the backups the restore applies, chosen by LSN from the catalog (one choice for the copy
+#: and the restore: dbabrain/lib/restore/position_chain.py, 2.7.0.11; the time-based
+#: sqlserver_backup_chain.py and its fall back to the window went with the share route in 2.2.0, 1.596). ``window`` - every file written in `copy_recent_hours`, as
 #: before 0.26.0: for an entry that wants the whole range on the target - every restore point of
 #: the window, not only the latest chain - and has the room for it.
 COPY_SELECTIONS = ("chain", "window")

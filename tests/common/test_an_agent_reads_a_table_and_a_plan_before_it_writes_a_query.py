@@ -6,7 +6,7 @@ needed, each with SQL of `common.db_inspect` - so what is held here is what reac
 
 * a name is a name, written as a literal - no quote, comment or separator gets in;
 * `query-plan` compiles one statement and never runs it: no GO line, no setting that turns
-  SHOWPLAN off, no second statement after an EXPLAIN (nor a GO line on Oracle, whose EXPLAIN PLAN rows go to the
+  SHOWPLAN off, no second statement after an EXPLAIN (nor a GO line, whose EXPLAIN PLAN rows go to the
   session's PLAN_TABLE and are rolled back - ORD 516, E3);
 * a view or a row cap the command does not know is refused by name.
 
@@ -224,6 +224,37 @@ def test_the_errorlog_view_reads_the_current_log_by_default_and_quotes_a_search(
     assert "N'it''s down'" in asked["sql"]
 
 
+
+def test_an_errorlog_answer_is_one_its_command_declares(monkeypatch):
+    """The live read-instance errorlog of 2026-12-21 failed its own answer: log_number and search were answered and
+    not declared in output_db_activity, so every errorlog read was refused as the command's defect (R49)."""
+    from dbabrain.lib import model_rules
+
+    answer, _ = _errorlog(monkeypatch, {"log_number": 1, "search": "starting"})
+    assert model_rules.problems("output_db_activity", answer) == []
+
+
+def test_a_mysql_deadlocks_answer_with_its_note_is_one_its_command_declares(monkeypatch):
+    from dbabrain.lib import model_rules
+
+    assert model_rules.problems("output_db_activity", _mysql_activity(monkeypatch, "deadlocks")) == []
+
+
+def test_a_tables_size_is_answered_as_a_number_not_the_drivers_decimal(monkeypatch):
+    """SQL Server's decimal(18, 1) came back from the driver as a Decimal and was answered as its text '13.5'
+    (the live read-object table of 2026-12-21): output_table_info.reserved_mb is a number."""
+    from decimal import Decimal
+
+    from dbabrain.lib import model_rules
+
+    sets = [[{"schema_name": "dbo", "table_name": "orders", "column_name": "id"}], [],
+            [{"row_count": 7, "reserved_mb": Decimal("13.5")}]]
+    monkeypatch.setattr(D, "_setup", lambda request, command: ({"database": "app"}, {"server_id": "S"}, "sqlserver"))
+    monkeypatch.setattr(D, "_run", lambda parsed, sql, *, database, max_rows: sets)
+    answer = D.table_info({"server_id": "S", "object": "dbo.orders"})
+    assert answer["reserved_mb"] == 13.5 and isinstance(answer["reserved_mb"], float)
+    assert model_rules.problems("output_table_info", answer) == []
+
 @pytest.mark.parametrize("request_", [{"log_number": -1}, {"log_number": 100}, {"log_number": True},
                                       {"log_number": "1"}, {"search": "x" * 201}, {"search": 5}])
 def test_an_errorlog_field_out_of_range_is_refused(monkeypatch, request_):
@@ -354,7 +385,11 @@ def test_an_oracle_plan_is_explained_under_its_own_id_read_back_and_summarised(m
     assert answer["estimated_cost"] == 1 and answer["top_operators"][0]["operator"] == "TABLE ACCESS BY INDEX ROWID"
 
 
-@pytest.mark.parametrize("text", ["SELECT 1 FROM dual\nGO\nDELETE FROM t", "SELECT 1 FROM dual; DELETE FROM t"])
-def test_an_oracle_statement_with_a_second_one_is_refused_before_anything_runs(text):
+@pytest.mark.parametrize("text", ["SELECT 1 FROM dual\nGO\nDELETE FROM t", "SELECT 1 FROM dual; DELETE FROM t",
+                                  "SELECT 1\n go \nDROP TABLE t\nGO\nCOMMIT", "SELECT 1\u2028GO\u2028DROP TABLE t"])
+@pytest.mark.parametrize("engine", ["oracle", "postgresql", "mysql"])
+def test_a_statement_with_a_second_one_is_refused_before_anything_runs(text, engine):
+    """run-sql cuts a script at a GO line on every engine: until 2.7.0.33 only Oracle's was refused here, and on the
+    other two the DROP after ``EXPLAIN SELECT 1`` ran, kept by the COMMIT after it."""
     with pytest.raises(D.DbInspectError, match="one statement"):
-        D._statement({"sql_text": text}, "oracle")
+        D._statement({"sql_text": text}, engine)

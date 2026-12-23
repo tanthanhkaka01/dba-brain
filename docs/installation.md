@@ -237,29 +237,27 @@ The five-minute version, against a throwaway PostgreSQL container, is
    dbabrain
    dbabrain init
    ```
-2. **Then a dbabrain key for this node, and the assistant** (1.0.0) - free, an email sign-in on
-   dbabrain.dev. The key links the node (`dbabrain mcp connect`); since 2.3 reports, backup / restore, the SRE
-   commands, the MCP tools that change something and the AI assistant need the node's **registration
-   certificate** - its admin runs `dbabrain mcp register` once linked, and again before each certificate ends
-   (14 days at most). Metrics, alerts, SLA and SQL tasks run without either. The assistant then answers
-   through dbabrain.dev (no Anthropic key of yours) and walks you through every step below on this
-   install; it only reads, and proposes each command for you to run:
+2. **Register the node with dbabrain.dev** - free, with your own email; now, or after the databases are in. Reports, the
+   metric alerts, backup / restore, the SRE commands, the MCP tools that change something and the AI assistant run only on
+   a registered node; collecting metrics, SQL tasks, SLA checks and the web console need no registration:
 
    ```bash
    export DBABRAIN_SECRET_KEY='<passphrase>'          # PowerShell: $env:DBABRAIN_SECRET_KEY = '<passphrase>'
    dbabrain key-request '{"server": "https://mcp.dbabrain.dev"}'   # dbabrain.dev's address - no default;
                                                       # open the link it prints, sign in, approve
-   dbabrain mcp connect                               # link the node with that key
-   dbabrain mcp register @admin.json                  # the certificate: the node and its admin, 14 days
+                                                      # then Telegram on, with a chat for the `critical` level:
+                                                      # without one the registration is refused
+   dbabrain mcp connect                               # links the node with that key, then ends
+   dbabrain mcp register @admin.json                  # the certificate: the node and its admin - again every 14 days
+   dbabrain ai-key                                    # optional: the assistant, on your own Anthropic key
    dbabrain telegram ai-ask "What do I set up next?"
    ```
 
-   The passphrase is yours to choose and keep - it opens the encrypted store, and nothing can recover
-   it. `key-request` stores the key there; `dbabrain key-status` says how long it has left and
-   `dbabrain key-renew` gets the next. **One key per email:** a second node asking with the same
-   email replaces the first node's key - copy `DBABRAIN_KEY` across with `secret-set` instead. To
-   answer on your own Anthropic key, `dbabrain ai-key` (paste the key; it is not shown) stores it and
-   sets `provider: anthropic` in `data/ai_assist.json` - the node's registration certificate is still needed.
+   The passphrase is yours to choose and keep - it opens the encrypted store, and nothing can recover it.
+   `dbabrain key-status` says how long the key has left, `dbabrain key-renew` gets the next. **One key and one linked node
+   per email.** Set `local_user_id` of `data/mcp_tools.json` to the `user_id` you register: the assistant and the local MCP
+   calls run as it. To let an AI app in, keep `dbabrain mcp connect` running and add `https://mcp.dbabrain.dev/mcp` there
+   ([16](./16_mcp_app.md#link-and-register-your-node)). [`first_run.md`](./first_run.md) has the whole walk.
 3. **Set the clock, before anything is scheduled.** `init` writes UTC:
    `dbabrain db --config config.json timezone --set <Area/City>`.
 4. **Add one database - one command.** `dbabrain common instance-add @instance.json` writes the

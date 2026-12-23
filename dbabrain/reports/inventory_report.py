@@ -30,6 +30,7 @@ import json
 import time
 
 from dbabrain.lib.html_json import json_for_html
+from dbabrain.lib.json_io import atomic_write_text
 import re
 from pathlib import Path
 
@@ -143,6 +144,10 @@ def _platform(db0, os_info: dict | None = None) -> str:
 
 
 
+#: The most databases a card names of one reason; the backup page names every one.
+CARD_NAMES = 5
+
+
 def _build_backup(server) -> dict:
     """The Backup column, decided by the per-database policy rather than by newest evidence.
 
@@ -173,17 +178,24 @@ def _build_backup(server) -> dict:
     log_age = as_float(log_row.get("latest_age_hours"))
     summary = ((server.get("backup_policy") or {}).get("summary")) or {}
 
-    if not (full or diff or log):
+    # A server none of whose databases was ever backed up has no finish to show and is judged all the same: "No
+    # metrics" stood here beside a CRITICAL tile on its own page (2.7.0.39).
+    unasked = summary.get("status") == backup_policy.NOT_REQUIRED
+    if not (full or diff or log) and not summary.get("eligible") and not unasked:
         return {"cov": "No metrics", "full": None, "diff": None, "log": None,
                 "fullAgeHours": None, "diffAgeHours": None, "logAgeHours": None,
                 "logStale": False, "compliant": None, "eligible": None, "worstDatabases": [],
                 "policyConfigured": True, "note": "No backup metrics in window"}
 
-    if summary.get("eligible"):
+    if unasked:
+        cov, note = backup_policy.coverage_text(summary), summary["reason"]
+    elif summary.get("eligible"):
         cov = backup_policy.coverage_text(summary)
         note = f"{summary.get('compliant', 0)}/{summary['eligible']} DB within policy"
         if summary.get("reason"):
             note = summary["reason"]
+        if summary.get("kept") and summary.get("status") != "CRITICAL":
+            note += f" · {summary['kept']}"
     else:
         # No policy verdict (an older overlay, or a server whose backup metrics did not run):
         # say what evidence exists and no more.
@@ -197,6 +209,10 @@ def _build_backup(server) -> dict:
             "status": summary.get("status") or "",
             "compliant": summary.get("compliant"), "eligible": summary.get("eligible"),
             "worstDatabases": summary.get("worstDatabases") or [],
+            # What its databases lack, by name, as the backup page says it.
+            "missing": backup_policy.missing_said(
+                [one for one in (server.get("backup_policy") or {}).get("databases") or [] if one.get("types")],
+                most=CARD_NAMES) if summary.get("configured", True) else [],
             # Kept under the old name because the template and markdown read it; the *meaning*
             # is now "the LOG RPO this policy sets is violated", not "the chain is broken".
             "logStale": bool(log_violated),
@@ -204,6 +220,7 @@ def _build_backup(server) -> dict:
             # triage card reads this rather than the note text, because a blind spot that can only
             # be found by reading prose is a blind spot nobody finds.
             "policyConfigured": summary.get("configured", True),
+            "whyNoLog": summary.get("whyNoLog") or "its overlay is of an earlier version and does not say why",
             "note": note}
 
 
@@ -707,7 +724,10 @@ def build_models(data: dict, *, exclude_ip_prefixes=EXCLUDE_IP_PREFIXES):
             "unwatched": s.get("os_unwatched") or {},
             # Current findings whose alert a severity_map lowers (2.4.0.3, Q3): a server carrying many maps stands out.
             "silenced": sum(1 for group in (s.get("metric_problems") or []) for item in group.get("items") or []
-                            if item.get("silencedTo")),
+                            if item.get("silencedTo"))
+            + sum(found["count"] for found in s.get("findings_beside_metrics") or [] if found["silencedTo"]),
+            # Every critical of it is one nobody is told of: said beside the badge, as its own page says it (2.7.0.51).
+            "silencedOnly": bool(s.get("silenced_only")),
         }
         if dt == "oracle":
             model["oracle"] = True
@@ -836,13 +856,28 @@ def _metric_problem_cards(models: list) -> list:
             entry["tags"].append(_ip_tag(model))
             when = str(group.get("collectedAt") or "")
             silenced = sorted({str(item.get("silencedTo")) for item in group.get("items") or [] if item.get("silencedTo")})
+            # The checks of a server nobody could read are one finding: it names each, by the error it met (2.7.0.74).
+            unread = str(group["items"][0].get("detail") or "") if group.get("checks") else ""
             entry["lines"].append(
                 f"{model['role']} ({model['ip']}) — {group.get('headline') or ''}"
+                + (f" - {unread}" if unread else "")
                 + (f" [sampled {format_display_text(when)}]" if when else "")
                 # Graded as shown; its alert told lower by a severity_map (2.4.0.3).
                 + (f" [silenced: alert at {', '.join(silenced)}]" if silenced else ""))
 
     cards = []
+    debt = {code: by_code.pop(code) for code in sorted(page_rule_table.debt_metrics(page_texts.page_rules()) & set(by_code))}
+    if debt:
+        # One card for what the operator calls a standing debt (2.7.0.47), after everything there is to act on.
+        cards.append(_card(
+            "standing_debt",
+            sev="info",
+            tags=sorted({tag for entry in debt.values() for tag in entry["tags"]}),
+            items=sum(entry["items"] for entry in debt.values()),
+            servers=len({tag for entry in debt.values() for tag in entry["tags"]}),
+            detail=". ".join(f"{entry['label']}: {entry['items']} on {len(entry['lines'])} server(s) - {'; '.join(entry['lines'][:3])}"
+                             + (f" (+{len(entry['lines']) - 3} more)" if len(entry["lines"]) > 3 else "") for entry in debt.values()),
+        ))
     for code, entry in by_code.items():
         cards.append(_card(
             "metric_problem",
@@ -966,17 +1001,19 @@ def build_triage(models: list) -> list:
             metric_action=_metric_action_across("OS_SERVICE_STATUS", [m for m, _ in stopped]),
         ))
 
-    violated = [m for m in models if m["backup"].get("logStale")]
+    # Every server the posture table and its own page call red, by what the policy says of it (2.7.0.46). The card was
+    # raised on a late log alone and listed whatever else was wrong there, so on 2026-12-22 it said 11 servers over a
+    # table that said 16, and a server with a database nobody ever backed up was in no card.
+    violated = [m for m in models if str(m["backup"].get("status") or "").upper() == "CRITICAL"]
     if violated:
         cards.append(_card(
-            "log_rpo_violated",
+            "backup_policy_violated",
             sev="crit",
             tags=[_ip_tag(m) for m in violated],
             count=len(violated),
             servers="; ".join(
-                f"{m['role']} ({m['ip']}) — {m['backup']['note']}"
-                + (f" [{', '.join(m['backup']['worstDatabases'][:5])}]"
-                   if m['backup'].get('worstDatabases') else "")
+                f"{m['role']} ({m['ip']}) — {m['backup'].get('compliant') or 0} of {m['backup'].get('eligible') or 0} "
+                f"databases within policy. {'. '.join(m['backup'].get('missing') or [m['backup']['note']])}"
                 for m in violated),
         ))
 
@@ -996,7 +1033,7 @@ def build_triage(models: list) -> list:
         ))
 
     aging = [m for m in models
-             if str(m["backup"].get("status") or "").upper() == "WARNING" and not m["backup"].get("logStale")]
+             if str(m["backup"].get("status") or "").upper() == "WARNING"]
     if aging:
         cards.append(_card(
             "backup_aging",
@@ -1028,7 +1065,7 @@ def build_triage(models: list) -> list:
             sev="warn",
             tags=[_ip_tag(m) for m in full_only],
             count=len(full_only),
-            servers=", ".join(f"{m['role']} ({m['ip']})" for m in full_only),
+            servers="; ".join(f"{m['role']} ({m['ip']}) - {m['backup']['whyNoLog']}" for m in full_only),
         ))
 
     # Security. A login being hammered thousands of times a day is either an attack or an
@@ -1243,6 +1280,17 @@ def build_fleet_linked_servers(sqlite_path, *, days: int, as_of: str | None = No
     return rows
 
 
+def fleet_said(models: list) -> tuple[str, str]:
+    """``(level, "23 of 77 servers critical, 8 of them with every alert silenced; 54 warning")``: the page in a sentence, for
+    the landing page's card of it (2.7.0.54, X-1)."""
+    states = [model.get("status") for model in models]
+    critical, warning, idle = (states.count(state) for state in ("crit", "warn", "idle"))
+    quiet = sum(1 for model in models if model.get("status") == "crit" and model.get("silencedOnly"))
+    said = f"{critical} of {len(models)} servers critical" + (f", {quiet} of them with every alert silenced" if quiet else "")
+    said += (f"; {warning} warning" if warning else "") + (f"; {idle} with no current data" if idle else "")
+    return "CRITICAL" if critical else "WARNING" if warning else "OK", said
+
+
 def render_html(scope, models, triage, date_iso, linked_servers=None, report_dir=None) -> str:
     template = TEMPLATE_HTML.read_text(encoding="utf-8")
     return page_kit.inline(template
@@ -1252,13 +1300,11 @@ def render_html(scope, models, triage, date_iso, linked_servers=None, report_dir
             # optional so a caller that only wants markup still gets it - and without one the
             # filter cannot run, so the three stable siblings are offered as before.
             .replace("__PAGE_BANNER__", page_banner.render(alert=lockdown_store.page_notice(), restarts=restart_notice.page_restarts(), console=data_sources.console_href(),
-                title="Fleet inventory", snapshot_at=date_iso,
+                title="Fleet inventory", snapshot_at=date_iso, state=fleet_said(models),
                 here="database-inventory.html",
                 links=None if report_dir is None else page_banner.siblings_present(
                     lambda name: name == "database-inventory.html"
-                    or (Path(report_dir) / name).exists(),
-                    index_usage=page_banner.pick_index_usage(
-                        path.name for path in Path(report_dir).glob("index-usage_*.htm*")))))
+                    or (Path(report_dir) / name).exists())))
             .replace("__SNAPSHOT_DATE__", date_iso)
             .replace("__UTC_OFFSET_MINUTES__", str(offset_minutes()))
             .replace("__UTC_OFFSET_LABEL__", format_offset(offset_minutes()))
@@ -1330,6 +1376,8 @@ def _backup_assess(m):
         return f"🟠 Backups aging · {bk.get('compliant', 0)}/{bk.get('eligible', 0)} DB"
     if status == "OK":
         return f"🟢 Compliant · {bk.get('eligible', 0)} DB"
+    if status == backup_policy.NOT_REQUIRED:
+        return "⚪ Not required"
     return "⚪ Unverified"
 
 
@@ -1386,8 +1434,8 @@ def render_md(scope, models, triage, date_iso) -> str:
           "| Server | Coverage | Last FULL | Last DIFF | Last LOG | Assessment |",
           "|--------|----------|-----------|-----------|----------|------------|"]
     for m in sorted_m:
-        if m.get("dbType") != "sqlserver":
-            continue
+        if not m.get("dbType"):
+            continue  # No database on this host. Every engine else: Oracle and PostgreSQL were left out (2.7.0.43).
         bk = m["backup"]
         L.append(f"| **{m['role']}** `{m['ip']}` | {bk['cov']} | {bk['full'] or '—'} | {bk['diff'] or '—'} "
                  f"| {bk['log'] or '—'} | {_backup_assess(m)} |")
@@ -1566,7 +1614,7 @@ def build_inventory_report(*, inventory: str | Path = DEFAULT_INVENTORY,
         # The fleet's backup & restore page first, so every page built after it in this run - the
         # server page, this report - finds it on disk and offers it in its banner (0.34.0).
         backup_restore_report.build_page(sqlite_path=sqlite_path, output_dir=out_dir, stamp=stamp,
-                                         snapshot_date=date_iso)
+                                         snapshot_date=date_iso, days=int(days))
         # The charts page has a stable name (see server_report), so it links back to the stable
         # inventory link the web host serves, not to this run's stamped file.
         server_pages = build_server_pages(
@@ -1587,10 +1635,8 @@ def build_inventory_report(*, inventory: str | Path = DEFAULT_INVENTORY,
             model["indexUrl"] = index_file if fresh else ""
 
     linked_servers = build_fleet_linked_servers(sqlite_path, days=int(days)) if sqlite_path else []
-    html_path.write_text(
-        render_html(scope, models, triage, date_iso, linked_servers, report_dir=output_dir),
-        encoding="utf-8")
-    md_path.write_text(render_md(scope, models, triage, date_iso), encoding="utf-8")
+    atomic_write_text(html_path, render_html(scope, models, triage, date_iso, linked_servers, report_dir=output_dir))
+    atomic_write_text(md_path, render_md(scope, models, triage, date_iso))
     print(f"Wrote {html_path}")
     print(f"Wrote {md_path}")
     if server_pages:

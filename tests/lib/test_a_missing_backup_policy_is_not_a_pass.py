@@ -20,6 +20,8 @@ why `init` now writes it and why `sync-config` names every catalogued file a nod
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from dbabrain.lib import data_sources
 from dbabrain.lib import backup_policy
 from dbabrain.reports.inventory_report import _build_backup, build_triage
@@ -43,6 +45,13 @@ _ROWS = [
 ]
 
 
+def _judged(policy):
+    """The rows judged ten minutes after they were collected: old backups, on evidence that is not."""
+    return backup_policy.evaluate_backup_policy(
+        _ROWS, server_id=SERVER, policy=policy, as_of_utc=datetime(2026, 9, 14, 1, 10, tzinfo=timezone.utc),
+        intervals=data_sources.load_collection_intervals(shipped_config("metric_definitions.json")))
+
+
 def _model(policy):
     """One fleet-page server model: the Backup block built for real, every other signal quiet.
 
@@ -50,7 +59,7 @@ def _model(policy):
     and empty rather than absent - a card firing because a key was missing would be the test
     proving itself.
     """
-    result = backup_policy.evaluate_backup_policy(_ROWS, server_id=SERVER, policy=policy)
+    result = _judged(policy)
     return {"role": "ACME-192-0-2-115", "ip": "192.0.2.115", "status": "ok", "inv": "",
             "ple": None, "total": 1, "disks": [], "ha": {}, "security": {},
             "cfg": {"warns": 0}, "os_health": {}, "freshness_detail": {},
@@ -77,22 +86,21 @@ def test_a_deliberately_permissive_policy_still_counts_as_configured():
     answer, and it must not be mistaken for the file being gone."""
     permissive = {"defaults": {"types": {"FULL": {"required": False},
                                          "DIFF": {"required": False},
-                                         "LOG": {"required_for_recovery_models": []}}}}
+                                         "LOG": {"required_for_recovery_models": []}}},
+                  **{field: _SHIPPED_POLICY[field] for field in backup_policy.JUDGEMENT_FIELDS}}
 
     assert backup_policy.policy_is_configured(permissive) is True
 
-    summary = backup_policy.evaluate_backup_policy(_ROWS, server_id=SERVER,
-                                                   policy=permissive)["summary"]
+    summary = _judged(permissive)["summary"]
     assert summary["configured"] is True
-    assert summary["status"] == "OK"
-    assert backup_policy.coverage_text(summary) == "No policy match"
+    assert (summary["status"], summary["eligible"], summary["notRequired"]) == ("NOT_REQUIRED", 0, 1)
+    assert backup_policy.coverage_text(summary) == "Not required"
 
 
 def test_the_shipped_policy_still_calls_a_168_day_old_log_backup_critical():
     """The control: with a policy present this evidence is a violation, and the whole point of
     every other test here is that the *same* rows must not come out green without one."""
-    summary = backup_policy.evaluate_backup_policy(_ROWS, server_id=SERVER,
-                                                   policy=_SHIPPED_POLICY)["summary"]
+    summary = _judged(_SHIPPED_POLICY)["summary"]
 
     assert summary["configured"] is True
     assert summary["status"] == "CRITICAL"
@@ -100,7 +108,7 @@ def test_the_shipped_policy_still_calls_a_168_day_old_log_backup_critical():
 
 
 def test_without_a_policy_the_same_rows_are_unknown_and_nothing_is_compliant():
-    result = backup_policy.evaluate_backup_policy(_ROWS, server_id=SERVER, policy={})
+    result = _judged({})
 
     summary = result["summary"]
     assert summary["configured"] is False
@@ -114,7 +122,7 @@ def test_without_a_policy_the_same_rows_are_unknown_and_nothing_is_compliant():
 
 
 def test_the_reason_names_the_file_the_operator_has_to_go_and_find():
-    summary = backup_policy.evaluate_backup_policy(_ROWS, server_id=SERVER, policy={})["summary"]
+    summary = _judged({})["summary"]
 
     assert "data/backup_policy.json" in summary["reason"]
     assert "unjudged" in summary["reason"]
@@ -122,7 +130,7 @@ def test_the_reason_names_the_file_the_operator_has_to_go_and_find():
 
 
 def test_the_backup_column_distinguishes_no_rule_matched_from_no_policy_at_all():
-    unconfigured = backup_policy.evaluate_backup_policy(_ROWS, server_id=SERVER, policy={})
+    unconfigured = _judged({})
 
     assert backup_policy.coverage_text(unconfigured["summary"]) == "No policy configured"
 
@@ -154,15 +162,15 @@ def test_priority_attention_names_the_missing_policy_instead_of_saying_nothing()
     assert card["sev"] == "warn"
     assert "data/backup_policy.json" in card["body"]
     assert "192.0.2.115" in card["tags"]
-    # And no RPO card, because with no policy there is no RPO to violate.
-    assert not any("RPO violated" in c["title"] for c in cards)
+    # And no violation, because with no policy there is nothing to violate.
+    assert not any("Backup policy violated" in c["title"] for c in cards)
 
 
 def test_a_graded_server_raises_no_missing_policy_card():
     cards = build_triage([_model(_SHIPPED_POLICY)])
 
     assert not any("not being graded" in c["title"] for c in cards)
-    assert any("RPO violated" in c["title"] for c in cards)
+    assert any("Backup policy violated" in c["title"] for c in cards)
 
 
 def test_init_actually_writes_a_backup_policy_into_a_fresh_root(tmp_path):
@@ -193,6 +201,5 @@ def test_init_actually_writes_a_backup_policy_into_a_fresh_root(tmp_path):
 
     shipped = data_sources.load_backup_policy(policy_file)
     assert backup_policy.policy_is_configured(shipped) is True
-    summary = backup_policy.evaluate_backup_policy(_ROWS, server_id=SERVER,
-                                                   policy=shipped)["summary"]
+    summary = _judged(shipped)["summary"]
     assert summary["status"] == "CRITICAL", "a fresh root must grade this evidence, not pass it"

@@ -42,12 +42,9 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 from dbabrain.common import db_connect, sql_run, table_load
 from dbabrain.common.schema_copy import (PHASES, SchemaCopyError, SchemaCopyRequest, Step, plan_steps)
 from dbabrain.lib import name_filter
+from dbabrain.lib.sql_text import sql_literal
 
 ENGINES = ("postgresql", "mysql", "oracle")
-
-
-def _literal(value: str) -> str:
-    return "'" + str(value).replace("'", "''") + "'"
 
 
 def _rows(cursor: Any, sql: str, db_type: str) -> list[Mapping[str, Any]]:
@@ -83,6 +80,9 @@ class PostgreSQL:
     def quote(name: str) -> str:
         return '"' + str(name).replace('"', '""') + '"'
 
+    def literal(self, value: Any) -> str:
+        return sql_literal(value, self.db_type)
+
     def qualify(self, schema: str, name: str) -> str:
         return f"{self.quote(schema)}.{self.quote(name)}"
 
@@ -92,7 +92,7 @@ class PostgreSQL:
         cursor.execute(f"SET search_path = {self.quote(schema)}, pg_catalog")
 
     def schema_exists(self, cursor: Any, schema: str) -> bool:
-        return bool(_rows(cursor, f"SELECT 1 AS x FROM pg_namespace WHERE nspname = {_literal(schema)}",
+        return bool(_rows(cursor, f"SELECT 1 AS x FROM pg_namespace WHERE nspname = {self.literal(schema)}",
                           self.db_type))
 
     def create_schema(self, schema: str) -> list[str]:
@@ -107,7 +107,7 @@ class PostgreSQL:
                      WHERE i.inhrelid = c.oid LIMIT 1) AS parent,
                    array_to_string(c.reloptions, ', ') AS options
               FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-             WHERE n.nspname = {_literal(schema)} AND c.relkind IN ('r', 'p')
+             WHERE n.nspname = {self.literal(schema)} AND c.relkind IN ('r', 'p')
                AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')
              ORDER BY c.relname""", self.db_type)
 
@@ -119,12 +119,12 @@ class PostgreSQL:
             SELECT c.relname AS name, CASE c.relkind WHEN 'v' THEN 'view' ELSE 'materialized view' END AS kind,
                    c.oid::bigint AS oid
               FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-             WHERE n.nspname = {_literal(schema)} AND c.relkind IN ('v', 'm')
+             WHERE n.nspname = {self.literal(schema)} AND c.relkind IN ('v', 'm')
                AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')
             UNION ALL
             SELECT p.proname, CASE p.prokind WHEN 'p' THEN 'procedure' ELSE 'function' END, p.oid::bigint
               FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-             WHERE n.nspname = {_literal(schema)} AND p.prokind IN ('f', 'p', 'w')
+             WHERE n.nspname = {self.literal(schema)} AND p.prokind IN ('f', 'p', 'w')
                AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')
              ORDER BY 3""", self.db_type)
         return [{"name": str(r["name"]), "kind": str(r["kind"]), "oid": int(r["oid"])} for r in rows]
@@ -170,7 +170,7 @@ class PostgreSQL:
     def plan(self, cursor: Any, request: SchemaCopyRequest, tables: Sequence[str], modules: Sequence[Mapping[str, Any]],
              notes: list[str]) -> list[Step]:
         source, dest = request.source.schema, request.dest.schema
-        in_schema = _literal(source)
+        in_schema = self.literal(source)
         source_as_written = str(_rows(cursor, f"SELECT quote_ident({in_schema}) AS q", self.db_type)[0]["q"])
         steps: list[Step] = []
         keep = set(tables)
@@ -324,7 +324,7 @@ class PostgreSQL:
         return steps
 
     def unsupported(self, cursor: Any, schema: str) -> list[dict[str, Any]]:
-        in_schema = _literal(schema)
+        in_schema = self.literal(schema)
         checks = {
             "row level security policies": f"SELECT count(*) AS n FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid "
                                            f"JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = {in_schema}",
@@ -354,7 +354,7 @@ class PostgreSQL:
         return out
 
     def fingerprint(self, cursor: Any, schema: str) -> dict[str, int]:
-        in_schema = _literal(schema)
+        in_schema = self.literal(schema)
         row = _rows(cursor, f"""
             SELECT (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
                      WHERE n.nspname = {in_schema} AND c.relkind IN ('r', 'p')) AS tables,
@@ -395,7 +395,7 @@ class PostgreSQL:
 
     @contextmanager
     def lock(self, cursor: Any, resource: str, timeout_seconds: int) -> Iterator[None]:
-        key = _literal(resource)
+        key = self.literal(resource)
         deadline = time.monotonic() + timeout_seconds
         while not _rows(cursor, f"SELECT pg_try_advisory_lock(hashtext({key})) AS got", self.db_type)[0]["got"]:
             if time.monotonic() > deadline:
@@ -425,8 +425,8 @@ class PostgreSQL:
         said = []
         table = str(detail["table"])
         for column in list(detail.get("identity") or []) + list(detail.get("sequences") or []):
-            target = _literal(self.qualify(schema, table))
-            cursor.execute(f"SELECT setval(pg_get_serial_sequence({target}, {_literal(column)}), "
+            target = self.literal(self.qualify(schema, table))
+            cursor.execute(f"SELECT setval(pg_get_serial_sequence({target}, {self.literal(column)}), "
                            f"max({self.quote(column)})) FROM {self.qualify(schema, table)} "
                            f"HAVING max({self.quote(column)}) IS NOT NULL")
             said.append(f"{table}.{column}: its sequence set past the rows copied")
@@ -462,6 +462,9 @@ class MySQL:
     def quote(name: str) -> str:
         return "`" + str(name).replace("`", "``") + "`"
 
+    def literal(self, value: Any) -> str:
+        return sql_literal(value, self.db_type)
+
     def qualify(self, schema: str, name: str) -> str:
         return f"{self.quote(schema)}.{self.quote(name)}"
 
@@ -474,7 +477,7 @@ class MySQL:
 
     def schema_exists(self, cursor: Any, schema: str) -> bool:
         return bool(_rows(cursor, "SELECT 1 AS x FROM information_schema.schemata WHERE schema_name = "
-                                  f"{_literal(schema)}", self.db_type))
+                                  f"{self.literal(schema)}", self.db_type))
 
     def create_schema(self, schema: str) -> list[str]:
         return [f"CREATE DATABASE IF NOT EXISTS {self.quote(schema)}{self.options}"]
@@ -482,16 +485,16 @@ class MySQL:
     def tables(self, cursor: Any, schema: str) -> list[str]:
         return [str(r["name"]) for r in _rows(cursor, f"""
             SELECT table_name AS name FROM information_schema.tables
-             WHERE table_schema = {_literal(schema)} AND table_type = 'BASE TABLE' ORDER BY table_name""",
+             WHERE table_schema = {self.literal(schema)} AND table_type = 'BASE TABLE' ORDER BY table_name""",
                                               self.db_type)]
 
     def modules(self, cursor: Any, schema: str) -> list[dict[str, Any]]:
         rows = _rows(cursor, f"""
             SELECT table_name AS name, 'view' AS kind FROM information_schema.views
-             WHERE table_schema = {_literal(schema)}
+             WHERE table_schema = {self.literal(schema)}
             UNION ALL
             SELECT routine_name, lower(routine_type) FROM information_schema.routines
-             WHERE routine_schema = {_literal(schema)}
+             WHERE routine_schema = {self.literal(schema)}
              ORDER BY 2 DESC, 1""", self.db_type)
         return [{"name": str(r["name"]), "kind": str(r["kind"])} for r in rows]
 
@@ -510,7 +513,7 @@ class MySQL:
              notes: list[str]) -> list[Step]:
         source, dest = request.source.schema, request.dest.schema
         options = _rows(cursor, f"SELECT default_character_set_name AS cs, default_collation_name AS co "
-                                f"FROM information_schema.schemata WHERE schema_name = {_literal(source)}",
+                                f"FROM information_schema.schemata WHERE schema_name = {self.literal(source)}",
                         self.db_type)
         if options:
             self.options = f" CHARACTER SET {options[0]['cs']} COLLATE {options[0]['co']}"
@@ -524,7 +527,7 @@ class MySQL:
             create = create.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1)
             columns = [str(r["name"]) for r in _rows(cursor, f"""
                 SELECT column_name AS name FROM information_schema.columns
-                 WHERE table_schema = {_literal(source)} AND table_name = {_literal(table)}
+                 WHERE table_schema = {self.literal(source)} AND table_name = {self.literal(table)}
                    AND extra NOT LIKE '%GENERATED%' ORDER BY ordinal_position""", self.db_type)]
             steps.append(Step("tables", f"table {table}", create, detail={"table": table, "columns": columns}))
             for name, clause in foreign:
@@ -552,7 +555,7 @@ class MySQL:
             steps.append(Step("modules", f"{kind} {name}", text))
         for trig in _rows(cursor, f"""
                 SELECT trigger_name AS name, event_object_table AS table_name FROM information_schema.triggers
-                 WHERE trigger_schema = {_literal(source)} ORDER BY event_object_table, action_order""", self.db_type):
+                 WHERE trigger_schema = {self.literal(source)} ORDER BY event_object_table, action_order""", self.db_type):
             if str(trig["table_name"]) not in tables:
                 continue
             row = dict(_rows(cursor, f"SHOW CREATE TRIGGER {self.qualify(source, str(trig['name']))}", self.db_type)[0])
@@ -568,7 +571,7 @@ class MySQL:
     def unsupported(self, cursor: Any, schema: str) -> list[dict[str, Any]]:
         out = []
         events = int(_rows(cursor, "SELECT COUNT(*) AS n FROM information_schema.events WHERE event_schema = "
-                                   f"{_literal(schema)}", self.db_type)[0]["n"])
+                                   f"{self.literal(schema)}", self.db_type)[0]["n"])
         if events:
             out.append({"feature": "events", "count": events, "status": "present",
                         "note": "scheduled events are jobs - not copied, so none runs twice"})
@@ -577,7 +580,7 @@ class MySQL:
         return out
 
     def fingerprint(self, cursor: Any, schema: str) -> dict[str, int]:
-        s = _literal(schema)
+        s = self.literal(schema)
         row = _rows(cursor, f"""
             SELECT (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = {s}
                      AND table_type = 'BASE TABLE') AS tables,
@@ -613,7 +616,7 @@ class MySQL:
     @contextmanager
     def lock(self, cursor: Any, resource: str, timeout_seconds: int) -> Iterator[None]:
         # GET_LOCK names are 64 characters at most; the resource is this destination's.
-        name = _literal(resource[-64:])
+        name = self.literal(resource[-64:])
         got = _rows(cursor, f"SELECT GET_LOCK({name}, {int(timeout_seconds)}) AS got", self.db_type)[0]["got"]
         if not got:
             raise SchemaCopyError(f"another copy holds the lock {resource} - waited {timeout_seconds}s.")
@@ -671,6 +674,9 @@ class Oracle:
     def quote(name: str) -> str:
         return '"' + str(name).replace('"', '""') + '"'
 
+    def literal(self, value: Any) -> str:
+        return sql_literal(value, self.db_type)
+
     def qualify(self, schema: str, name: str) -> str:
         return f"{self.quote(schema)}.{self.quote(name)}"
 
@@ -682,12 +688,12 @@ class Oracle:
         cursor.execute(f"ALTER SESSION SET CURRENT_SCHEMA = {self.quote(schema)}")
 
     def schema_exists(self, cursor: Any, schema: str) -> bool:
-        return bool(_rows(cursor, f"SELECT 1 AS x FROM all_users WHERE username = {_literal(schema)}", self.db_type))
+        return bool(_rows(cursor, f"SELECT 1 AS x FROM all_users WHERE username = {self.literal(schema)}", self.db_type))
 
     def create_schema(self, schema: str) -> list[str]:
         name = schema.replace('"', '""')
         return [f"""DECLARE n NUMBER; ts VARCHAR2(128); BEGIN
-  SELECT COUNT(*) INTO n FROM all_users WHERE username = {_literal(schema)};
+  SELECT COUNT(*) INTO n FROM all_users WHERE username = {self.literal(schema)};
   IF n = 0 THEN
     SELECT property_value INTO ts FROM database_properties WHERE property_name = 'DEFAULT_PERMANENT_TABLESPACE';
     EXECUTE IMMEDIATE 'CREATE USER "{name}" NO AUTHENTICATION';
@@ -698,7 +704,7 @@ END;"""]
     def tables(self, cursor: Any, schema: str) -> list[str]:
         return [str(r["name"]) for r in _rows(cursor, f"""
             SELECT t.table_name AS name FROM all_tables t
-             WHERE t.owner = {_literal(schema)} AND t.nested = 'NO' AND t.secondary = 'N' AND t.iot_name IS NULL
+             WHERE t.owner = {self.literal(schema)} AND t.nested = 'NO' AND t.secondary = 'N' AND t.iot_name IS NULL
                AND t.dropped = 'NO'
                AND NOT EXISTS (SELECT 1 FROM all_mviews m WHERE m.owner = t.owner AND m.container_name = t.table_name)
              ORDER BY t.table_name""", self.db_type)]
@@ -706,20 +712,20 @@ END;"""]
     def modules(self, cursor: Any, schema: str) -> list[dict[str, Any]]:
         rows = _rows(cursor, f"""
             SELECT object_name AS name, object_type AS kind FROM all_objects
-             WHERE owner = {_literal(schema)} AND object_type IN ('VIEW', 'FUNCTION', 'PROCEDURE', 'PACKAGE', 'SYNONYM')
+             WHERE owner = {self.literal(schema)} AND object_type IN ('VIEW', 'FUNCTION', 'PROCEDURE', 'PACKAGE', 'SYNONYM')
              ORDER BY DECODE(object_type, 'SYNONYM', 0, 'PACKAGE', 1, 'FUNCTION', 2, 'PROCEDURE', 3, 4), object_name""",
                      self.db_type)
         return [{"name": str(r["name"]), "kind": str(r["kind"]).lower()} for r in rows]
 
     def _ddl(self, cursor: Any, kind: str, name: str, schema: str) -> str:
-        rows = _rows(cursor, f"SELECT DBMS_METADATA.GET_DDL({_literal(kind)}, {_literal(name)}, {_literal(schema)}) "
+        rows = _rows(cursor, f"SELECT DBMS_METADATA.GET_DDL({self.literal(kind)}, {self.literal(name)}, {self.literal(schema)}) "
                              "AS ddl FROM dual", self.db_type)
         return _text(rows[0]["ddl"]).strip() if rows else ""
 
     def plan(self, cursor: Any, request: SchemaCopyRequest, tables: Sequence[str], modules: Sequence[Mapping[str, Any]],
              notes: list[str]) -> list[Step]:
         source = request.source.schema
-        s = _literal(source)
+        s = self.literal(source)
         cursor.execute("BEGIN\n" + "".join(
             f"  DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, '{param}', "
             "FALSE);\n" for param in self._TRANSFORMS) + "END;")
@@ -737,7 +743,7 @@ END;"""]
                               detail={"table": table}))
             if table in data:
                 columns = [str(r["name"]) for r in _rows(cursor, f"""
-                    SELECT column_name AS name FROM all_tab_cols WHERE owner = {s} AND table_name = {_literal(table)}
+                    SELECT column_name AS name FROM all_tab_cols WHERE owner = {s} AND table_name = {self.literal(table)}
                        AND hidden_column = 'NO' AND virtual_column = 'NO' ORDER BY column_id""", self.db_type)]
                 count = _rows(cursor, f"SELECT COUNT(*) AS n FROM {self.qualify(source, table)}", self.db_type)
                 steps.append(Step("data", table, kind="data", detail={
@@ -785,7 +791,7 @@ END;"""]
         return steps
 
     def unsupported(self, cursor: Any, schema: str) -> list[dict[str, Any]]:
-        s = _literal(schema)
+        s = self.literal(schema)
         checks = {
             "types": ("SELECT COUNT(*) AS n FROM all_types WHERE owner = " + s,
                       "object types are not carried - a table using one fails; create them first"),
@@ -806,7 +812,7 @@ END;"""]
         return out
 
     def fingerprint(self, cursor: Any, schema: str) -> dict[str, int]:
-        s = _literal(schema)
+        s = self.literal(schema)
         row = _rows(cursor, f"""
             SELECT (SELECT COUNT(*) FROM all_tables WHERE owner = {s} AND nested = 'NO' AND secondary = 'N'
                      AND iot_name IS NULL AND dropped = 'NO') AS tables,
@@ -843,7 +849,7 @@ END;"""]
         handle = False
         try:
             cursor.execute(f"""DECLARE h VARCHAR2(128); r INTEGER; BEGIN
-  DBMS_LOCK.ALLOCATE_UNIQUE({_literal(resource[:128])}, h);
+  DBMS_LOCK.ALLOCATE_UNIQUE({self.literal(resource[:128])}, h);
   r := DBMS_LOCK.REQUEST(h, DBMS_LOCK.X_MODE, {int(timeout_seconds)}, FALSE);
   IF r NOT IN (0, 4) THEN RAISE_APPLICATION_ERROR(-20516, 'lock busy: ' || r); END IF;
 END;""")
@@ -857,7 +863,7 @@ END;""")
             if handle:
                 try:
                     cursor.execute(f"""DECLARE h VARCHAR2(128); r INTEGER; BEGIN
-  DBMS_LOCK.ALLOCATE_UNIQUE({_literal(resource[:128])}, h); r := DBMS_LOCK.RELEASE(h); END;""")
+  DBMS_LOCK.ALLOCATE_UNIQUE({self.literal(resource[:128])}, h); r := DBMS_LOCK.RELEASE(h); END;""")
                 except Exception:  # noqa: BLE001 - the session ends with the connection anyway.
                     pass
 
@@ -875,7 +881,7 @@ END;""")
     def after_modules(self, cursor: Any, schema: str) -> str:
         """Views and PL/SQL compile against what exists when they are made: what is invalid is recompiled
         once every module is there, as a schema import ends."""
-        cursor.execute(f"BEGIN DBMS_UTILITY.COMPILE_SCHEMA({_literal(schema)}, compile_all => FALSE); END;")
+        cursor.execute(f"BEGIN DBMS_UTILITY.COMPILE_SCHEMA({self.literal(schema)}, compile_all => FALSE); END;")
         return "invalid objects recompiled"
 
     def before_data(self, cursor: Any, schema: str, detail: Mapping[str, Any]) -> None:

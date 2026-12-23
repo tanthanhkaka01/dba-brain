@@ -19,16 +19,19 @@ What was read is kept on the run (``restore_runs.landed_json``) and said in the 
 
 from __future__ import annotations
 
+import inspect
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
 
-from conftest import landing_of
+from conftest import landing_of, listing_of
 
 from dbabrain.backup_restore import restore_by_id, restore_script
 from dbabrain.common import verifyrestore
 from dbabrain.db.backup_catalog import BackupCatalogStore
+from dbabrain.lib import model_rules
 from dbabrain.lib.integrity import RestoreIntegrity
 
 # Its restore targets are lab machines the tests do not list in an inventory; a target whose
@@ -58,6 +61,35 @@ def test_a_stopat_is_held_to_the_targets_stop_at():
     assert off == []
     assert landed[0]["verdict"] == "stopped at the moment asked" and landed[0]["by_stopat"] is True
     assert landed[0]["stop_at"] == "2026-11-13 08:45:22" and landed[0]["state"] == "ONLINE"
+
+
+#: What each planner says of where a database lands (restore_by_id's `expect` steps), as it writes it.
+PLANNED = {
+    "sqlserver": dict(last_kind="log", last_file="APP_LOG_1.trn", still_until="2026-12-22 08:15:02", still_logs=3),
+    "sqlserver, nothing after its last file": dict(last_kind="diff", last_file="APP_DIFF_1.bak", still_until="", still_logs=0),
+    "postgresql": dict(engine="postgresql", planned=True, last_kind="wal"),
+    "oracle": dict(engine="oracle", planned=True, last_kind="archivelog", moment="2026-12-22 08:00:00", stopat=True),
+}
+
+
+@pytest.mark.parametrize("engine", PLANNED)
+def test_what_a_restore_answers_of_where_it_landed_is_declared(engine):
+    """2.7.0.69: from 2.90.10 on, every restore that worked was recorded as an error - its answer named the last file of
+    the chain, which its declaration did not take (both drills of a production server, 2026-12-22: 1 ok, 0 failed)."""
+    landed, off = restore_by_id.where_it_stopped([_expect(**PLANNED[engine])], [_row(last_backup_finished="2026-11-13 11:09:15")])
+
+    assert off == [] and landed[0]["last_kind"] == PLANNED[engine]["last_kind"]
+    model_rules.validated("output_restore_landed", landed[0])
+
+
+def test_every_key_a_planner_writes_there_is_one_of_those():
+    """The three planners' own words, read in the code: one added there and not declared fails here, not after a restore."""
+    source = inspect.getsource(restore_by_id)
+    written = {key for step in re.findall(r'"op": "expect", "expect": \{(.*?)\}\}', source, re.S) for key in re.findall(r'"([a-z_]+)":', step)}
+    kept = set(re.search(r"\{key: expect\[key\] for key in \((.*?)\) if key in expect", source, re.S)[1].replace('"', "").replace(",", " ").split())
+
+    assert {"last_kind", "planned", "engine"} <= written, "the planners were not found"
+    assert all(model_rules.declares("output_restore_landed", key) for key in kept & written), sorted(kept & written)
 
 
 def test_a_restore_that_stopped_somewhere_else_is_named():
@@ -122,8 +154,7 @@ def test_a_database_restored_under_another_name_is_read_under_that_name():
           "restored_to": {"last_backup_finished": "2026-11-13 11:09:15"}}])
 
     assert off == [] and landed[0]["source_database"] == "APP"
-    assert restore_by_id.landed_said(landed) == (
-        "APP as APP_COPY: last backup applied ended 2026-11-13 11:09:15 (restored to the end of its chain)")
+    assert restore_by_id.landed_said(landed) == "APP as APP_COPY: 2026-11-13 11:09:15 - to its newest backup"
 
 
 def test_the_end_message_says_where_each_database_stopped():
@@ -131,7 +162,7 @@ def test_the_end_message_says_where_each_database_stopped():
         [_expect(moment="2026-11-13 08:45:22", stopat=True)],
         [_row(stop_at="2026-11-13 08:45:22", last_backup_finished="2026-11-13 08:54:10")])
 
-    assert restore_by_id.landed_said(landed) == "APP: stopped at 2026-11-13 08:45:22 (stopped at the moment asked)"
+    assert restore_by_id.landed_said(landed) == "APP - at the moment asked, 2026-11-13 08:45:22, by STOPAT on a log"
 
 
 # --------------------------------------------------------------------------- #
@@ -146,12 +177,8 @@ LOGS = [{"path": f"/s/APP/LOG/APP_LOG_20261112_0{hour}0000Z.trn", "database_name
 
 
 def _plan(monkeypatch, moment, logs=LOGS):
-    def listed(request):
-        kind = request["kinds"][0]
-        files = [FULL] if kind == "full" else logs if kind == "log" else []
-        return {"files": files, "newest_finished_at": "2026-11-12 04:35:50" if files else None}
-
-    monkeypatch.setattr(restore_by_id, "_list_backup_files", listed)
+    monkeypatch.setattr(restore_by_id, "_list_backup_files",
+                        listing_of({"full": [FULL], "log": logs}, database="APP"))
     monkeypatch.setattr(restore_by_id, "_visible_dir", lambda job: "/s")
     monkeypatch.setattr(restore_by_id, "_sqlserver_port", lambda job, data_dir=None: 1433)
     job = SimpleNamespace(checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="APP_TO_LAB", env={"MSSQL_USER": "dba"}, env_secrets={},
@@ -169,8 +196,10 @@ def test_the_plan_states_a_stopat_and_the_moment_as_the_engine_was_handed_it(mon
     assert expect["files"] == 3
 
 
-def test_a_moment_past_the_newest_log_is_held_to_the_chains_end_not_to_a_stopat(monkeypatch):
-    expect = _plan(monkeypatch, "2026-11-13 04:05:00 +00:00")
+def test_a_moment_at_the_newest_logs_end_is_held_to_the_chains_end_not_to_a_stopat(monkeypatch):
+    # A moment past it is outside what the backups restore to and refused by the one choice, saying the range
+    # (2.7.0.11; until then the planner alone held it to the chain's end - the operator's open question).
+    expect = _plan(monkeypatch, "2026-11-12 07:00:05 +00:00")
 
     assert expect["stopat"] is False and expect["chain_ends"] == "2026-11-12 07:00:05"
 

@@ -67,7 +67,8 @@ def test_a_removed_user_is_soft_deleted_and_keeps_its_requests(store):
     M.invite_created(store, user_id="lan", token_sha256="c" * 64, created_by="admin",
                      expires_at="2026-12-30T00:00:00Z", now="2026-12-17T09:00:00Z")
     removed = M.user_remove(store, "lan", by="admin", now="2026-12-18T08:00:00Z")
-    assert removed == {"user_id": "lan", "account_untied": "lan@example.com", "keys_revoked": 0, "invites_revoked": 1}
+    assert removed == {"user_id": "lan", "account_untied": "lan@example.com", "keys_revoked": 0, "invites_revoked": 1,
+                       "signing_keys_revoked": 0}
     (user,) = _rows(store, "SELECT * FROM mcp_users WHERE user_id = 'lan'")
     assert user["deleted_at"].startswith("2026-12-18T08:00:00")
     (row,) = _rows(store, "SELECT * FROM mcp_user_accounts WHERE user_id = 'lan'")

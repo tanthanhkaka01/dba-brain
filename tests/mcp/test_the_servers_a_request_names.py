@@ -34,7 +34,7 @@ def machines(command: str, request: dict) -> list[str]:
 
 
 def test_a_server_named_by_server_id_or_by_target_is_named_once():
-    assert names("run-cmd", {"server_id": "SQL-A", "command_text": "hostname"}) == ["SQL-A"]
+    assert names("run-cmd", {"server_id": "SQL-A", "command": "hostname"}) == ["SQL-A"]
     assert names("run-cmd", {"target": "SQL-A"}) == ["SQL-A"]
     assert names("run-cmd", {"server_id": "SQL-A", "target": " SQL-A "}) == ["SQL-A"]
     assert names("run-sql-write", {"server_id": "SQL-A", "target": "SQL-B"}) == ["SQL-A", "SQL-B"]
@@ -91,7 +91,7 @@ def test_a_request_that_states_the_machine_itself_says_where(command, request_, 
 
 
 def test_a_tool_that_runs_on_a_server_and_names_none_says_so():
-    assert names("run-cmd", {"command_text": "hostname"}) == []
+    assert names("run-cmd", {"command": "hostname"}) == []
     assert A.runs_on_a_server("run-cmd", reference=REFERENCE)
 
 
@@ -118,8 +118,10 @@ NOT_A_SERVER = {
     ("input_example_lift", "destination"): "a file of the node",
     ("input_encrypt_secret", "source"): "a file of the node",
     ("input_create_db_docker", "worker_host"): "the address recorded for a lab built on the node's own machine",
+    ("input_check_secret", "server_ids"): "what the node narrows the check to; no MCP request takes it",
+    ("input_credentials_check", "server_ids"): "what the node narrows the check to; no MCP request takes it",
 }
-SERVER_WORDS = ("server_id", "target", "host", "source", "destination", "access", "connection", "instance",
+SERVER_WORDS = ("server_id", "server_ids", "target", "host", "source", "destination", "access", "connection", "instance",
                 "source_share", "host_overrides", "worker_host")
 
 

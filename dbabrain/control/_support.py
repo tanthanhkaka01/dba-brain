@@ -149,6 +149,49 @@ def default_worker_password_ref(config_path: str | Path | None = None) -> str | 
     return None
 
 
+def worker_nodes(config_path: str | Path | None = None) -> tuple:
+    """Every worker node config.json names (``worker[]``) - empty when there is no config or no worker."""
+    config = _optional_config(config_path)
+    return tuple(config.worker) if config is not None else ()
+
+
+def worker_proxies(config_path: str | Path | None = None) -> tuple:
+    """The reverse proxy of each host that has one (``worker_proxy[]`` of config.json, 2.7.0.20) - empty
+    when there is no config or it names none."""
+    config = _optional_config(config_path)
+    return tuple(config.worker_proxy) if config is not None else ()
+
+
+def web_proxy_address() -> str:
+    """``web.proxy_address`` of this tree's ``data/webhost_config.json`` - the address the consoles
+    believe a forwarded client address from; ``""`` when the file, or the field, is not there.
+
+    Read from the same file the console reads at its start, for the reason it reads it there: the proxy
+    is written to stand at exactly the address the consoles trust, so the two are one field."""
+    from dbabrain.lib import web_proxy
+    from dbabrain.lib.json_io import load_json_file
+
+    path = DBABRAIN_ROOT / "data" / "webhost_config.json"
+    if not path.is_file():
+        return ""
+    block = (load_json_file(path) or {}).get("web") or {}
+    return web_proxy.parse_proxy_address(block.get(web_proxy.PROXY_ADDRESS_FIELD), source=str(path))
+
+
+def worker_login(host: str | None, config_path: str | Path | None = None) -> tuple[str | None, str | None]:
+    """The SSH user and password ref the worker node at ``host`` states in config.json - ``(None, None)``
+    when the host is not a configured worker; each is ``None`` where the node states none.
+
+    Since 2.7.0.20 an estate may have two workers, and the second has its own login: ``--host`` naming it
+    took the first worker's user and password ref, and reached the right machine with the wrong account.
+    """
+    config = _optional_config(config_path)
+    node = next((n for n in config.worker if n.host == host), None) if config is not None and host else None
+    if node is None:
+        return None, None
+    return (node.user or None), (node.password_ref or None)
+
+
 # --------------------------------------------------------------------------- #
 # Passwords / keys
 # --------------------------------------------------------------------------- #

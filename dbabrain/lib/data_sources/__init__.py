@@ -46,6 +46,8 @@ from dbabrain.lib import secret_text as _secret_text
 from dbabrain.lib.secret_text import ENCRYPTED_SECRET_TEXT_FILENAME
 from dbabrain.lib.credential_files import load_credentials_file, load_remote_credentials_file
 from dbabrain.lib.json_io import load_json_file
+from dbabrain.lib.time_window import window_of
+from dbabrain.lib.sql_target_logins import _server_id_from_instance  # noqa: F401 - one definition
 
 # tools/dbabrain -> data
 
@@ -59,6 +61,7 @@ METRIC_DEFINITIONS_FILENAME = "metric_definitions.json"
 TELEGRAM_GROUPS_FILENAME = "telegram_groups.json"
 TELEGRAM_USERS_FILENAME = "telegram_users.json"
 BACKUP_POLICY_FILENAME = "backup_policy.json"
+RESTORE_DRILL_POLICY_FILENAME = "restore_drill_policy.json"
 CAPACITY_POLICY_FILENAME = "capacity_policy.json"
 RESTORE_CONFIG_FILENAME = "restore_config.json"
 SQLSERVER_INSTANCE_POLICY_FILENAME = "sqlserver_instance_policy.json"
@@ -257,23 +260,38 @@ def load_sqlserver_instance_policy(
 
 
 def _policy_document(path: str | Path, *, root_key: str) -> dict[str, Any]:
-    """The policy object under ``root_key``, or ``{}``.
+    """The policy object under ``root_key``, or ``{}`` when there is no such file.
 
-    Best-effort on purpose, and this is the behaviour the callers were written against: a report
-    must still render when the policy file has not been deployed yet, and "no policy configured"
-    is more useful than a traceback. The unwrapping matters as much as the read — the file wraps
+    A file that is not there is "no policy configured", and a report renders with that said. A file that **is**
+    there and cannot be used - not JSON, a required field missing, one nobody declared - raises, naming the field
+    (2.7.0.39): it was read as ``{}`` too, so a policy with one misspelt name said "no policy configured" over the
+    whole estate and every backup went ungraded. The unwrapping matters as much as the read — the file wraps
     its content in a single named key, and a caller handed the outer document sees every rule as
     absent, which looks exactly like a policy that requires nothing.
     """
     source = Path(path)
     if not source.exists():
         return {}
-    try:
-        document = load_json_file(source)
-    except (OSError, ValueError, RuntimeError):
-        return {}
+    document = load_json_file(source)
     policy = document.get(root_key)
     return policy if isinstance(policy, dict) else {}
+
+
+def load_collection_intervals(
+    path: str | Path | None = None, *, data_dir: str | Path | None = None
+) -> dict[str, int]:
+    """``{metric_code: seconds between two collections}`` from ``metric_definitions.json`` (rules R20).
+
+    How old a stored row may be before it is old evidence is a question every reader of rows asks, the reports
+    and the SLA alike; a code whose window repeats at no interval is left out, not given one.
+    """
+    intervals: dict[str, int] = {}
+    for definition in load_metric_definition_records(path, data_dir=data_dir):
+        code = str(definition.get("metric_code") or "")
+        window = window_of(definition, context=code or "metric_definition")
+        if code and window and window.repeat_interval and window.repeat_interval > 0:
+            intervals[code] = int(window.repeat_interval)
+    return intervals
 
 
 def group_credentials_by_type(groups: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -488,16 +506,10 @@ def load_inventory(data_dir: str | Path | None = None) -> list[dict[str, Any]]:
     return servers
 
 
-def _server_id_from_instance(item: dict[str, Any]) -> str:
-    ip = str(item.get("ip", "")).strip()
-    if not ip:
-        return ""
-    return f"{str(item.get('site', '') or 'DB')}-{ip.replace('.', '-')}"
-
-
 # Re-exported so the package presents one surface. Callers ask data_sources a question; which
 # file answers it is this package's business, not theirs.
 from dbabrain.lib.data_sources.metric_targets import (  # noqa: E402,F401
+    ConfiguredTarget,
     load_config_metric_targets,
     resolve_config_metric_target,
 )
@@ -772,35 +784,6 @@ def inventory_exclude_ip_prefixes(data_dir: str | Path | None = None) -> tuple[s
     return tuple(str(item).strip() for item in raw if str(item).strip())
 
 
-def backup_exempt_databases(data_dir: str | Path | None = None) -> dict[str, tuple[str, ...]]:
-    """``{engine: (database, ...)}`` no backup is asked of, from ``data/reports_config.json``
-    ``backup_exempt_databases`` (1.533).
-
-    The restore page names every database an instance reports that has no backup (the operator,
-    2026-12-10); a database no backup can or need take - SQL Server's ``tempdb`` - would be named on
-    every instance. Which ones those are is the estate's decision, *in config json, easy to change, never
-    a list of databases in code* (the operator), so the page reads them here: nothing stated, nothing
-    left out. Engines and names are matched without case.
-    """
-    import json
-
-    path = Path(_resolve_data_dir(data_dir)) / "reports_config.json"
-    try:
-        data = load_json_file(path)
-    except (OSError, ValueError):
-        return {}
-    raw = data.get("backup_exempt_databases") if isinstance(data, dict) else None
-    if not isinstance(raw, dict):
-        return {}
-    out: dict[str, tuple[str, ...]] = {}
-    for engine, names in raw.items():
-        if isinstance(names, str):
-            names = [names]
-        if isinstance(names, list):
-            out[str(engine).strip().lower()] = tuple(str(n).strip() for n in names if str(n).strip())
-    return out
-
-
 def repository_capacity_settings(data_dir: str | Path | None = None) -> Any:
     """``data/reports_config.json`` ``repository_capacity`` as written (2.1, 1.564) - the backup repositories'
     levels and forecast on the backup and restore pages; ``lib.repository_capacity.stated_settings`` holds it
@@ -836,6 +819,16 @@ def restart_notice_hours(data_dir: str | Path | None = None) -> float:
     return stated_notice_hours(data if isinstance(data, dict) else None)
 
 
+def restart_notice_quiet_environments(data_dir: str | Path | None = None) -> tuple[str, ...]:
+    """``reports_config.json`` ``restart_notice_quiet_environments``: the ``environment`` values, lower case, of the servers
+    whose restarts are no red block when each was clean and asked for (2.7.0.53). None stated: every restart is one."""
+    path = Path(_resolve_data_dir(data_dir)) / "reports_config.json"
+    if not path.exists():
+        return ()
+    stated = load_json_file(path).get("restart_notice_quiet_environments") or []
+    return tuple(str(name).strip().lower() for name in stated)
+
+
 def backup_schedules(data_dir: str | Path | None = None) -> dict[str, list[dict[str, Any]]]:
     """``{server_id lowercased: [{"backup_id", "job", "databases": a lowercased set or None for all,
     "window": TimeWindow}, ...]}`` - every active job of every active backup entry in
@@ -864,30 +857,33 @@ def backup_schedules(data_dir: str | Path | None = None) -> dict[str, list[dict[
     return found
 
 
-def restore_rto_target_seconds(data_dir: str | Path | None = None) -> float | None:
-    """The restore time objective, in seconds, from ``data/sla_policies.json``: the active ``restore_drill``
-    policy's ``rto_target_seconds`` - the one the SLA app grades drills against (RESTORE_DRILL_RTO_30D), so the
-    restore page's RTO is held to the same number (2.1, 1.568). The smallest when several state one; ``None``
-    when none does: the page then says there is no target rather than inventing one."""
-    import json
+def load_restore_drill_policy(
+    path: str | Path | None = None, *, data_dir: str | Path | None = None
+) -> dict[str, Any]:
+    """``data/restore_drill_policy.json`` - how old a proven restore may be. The one read of that file; judged by
+    :mod:`dbabrain.db.restore_drill`. ``{}`` when there is no such file, and nothing is judged by it."""
+    return _policy_document(path or _resolve_data_dir(data_dir) / RESTORE_DRILL_POLICY_FILENAME,
+                            root_key="restore_drill_policy")
+
+
+def restore_drill_objectives(data_dir: str | Path | None = None) -> dict[str, Any]:
+    """What ``data/sla_policies.json`` holds a restore drill to: ``{"by_tier", "tiers", "rto_target_seconds"}``.
+
+    From its active ``restore_drill`` policy - the one the SLA app grades by - so a page and the SLA hold a drill to the
+    same numbers. ``by_tier``: each server's tier states them (``objective_from_tier``); else ``rto_target_seconds``, the
+    smallest when several policies state one. ``None`` where nothing states an RTO: a page then says there is no target
+    rather than inventing one.
+    """
+    from dbabrain.lib import sla_tiers
 
     path = Path(_resolve_data_dir(data_dir)) / "sla_policies.json"
-    try:
-        data = load_json_file(path)
-    except (OSError, ValueError):
-        return None
-    policies = data if isinstance(data, list) else (data.get("policies") or data.get("sla_policies") or []) if isinstance(data, dict) else []
-    targets = []
-    for policy in policies if isinstance(policies, list) else []:
-        if not isinstance(policy, dict) or policy.get("policy_model") != "restore_drill" or policy.get("active") is False:
-            continue
-        try:
-            value = float(policy.get("rto_target_seconds"))
-        except (TypeError, ValueError):
-            continue
-        if value > 0:
-            targets.append(value)
-    return min(targets) if targets else None
+    document = load_json_file(path) if path.exists() else {}
+    listed = document if isinstance(document, list) else (document.get("policies") or document.get("sla_policies") or [])
+    drills = [one for one in listed if isinstance(one, dict) and one.get("policy_model") == "restore_drill"
+              and one.get("active") is not False]
+    targets = [float(one["rto_target_seconds"]) for one in drills if one.get("rto_target_seconds")]
+    return {"by_tier": any(one.get("objective_from_tier") is True for one in drills),
+            "tiers": sla_tiers.parse_tiers(document), "rto_target_seconds": min(targets) if targets else None}
 
 
 def sla_tier_of_server(server_id: str, data_dir: str | Path | None = None) -> dict[str, Any] | None:

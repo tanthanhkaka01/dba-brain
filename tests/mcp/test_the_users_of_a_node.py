@@ -33,7 +33,7 @@ LEVELS = R.parse_tool_levels(json.loads(R.shipped_path().read_text(encoding="utf
 OPERATIONS = M.operation_commands(load_json_file(PACKAGE / "common" / "catalogue" / "emergency_operations.json"))
 
 SETTINGS = U.RelaySettings(security_level="account", tunnel_key_seconds=1209600, invite_seconds=86400, certificate_warn_days=3, pass_clock_slack_seconds=300,
-                           local_user_id=None)
+                           local_user_id=None, unsigned_tools=("run-select",), signed_call_seconds=120, notice_level="critical")
 
 INVENTORY = {
     "db_instances": [
@@ -153,15 +153,37 @@ def _mcp_tools(**change) -> dict:
     return document
 
 
-def test_the_security_level_is_stated_and_signed_waits_for_phase_b():
+def test_the_security_level_is_stated_and_is_one_this_build_runs():
     document = _mcp_tools()
     del document["security_level"]
     with pytest.raises(U.McpUsersError, match="security_level"):
         U.parse_relay_settings(document)
-    with pytest.raises(U.McpUsersError, match="built in phase b"):
-        U.parse_relay_settings(_mcp_tools(security_level="signed"))
+    assert U.parse_relay_settings(_mcp_tools()).security_level == "account", "as shipped"
+    assert U.parse_relay_settings(_mcp_tools(security_level="signed")).security_level == U.SIGNED
     with pytest.raises(U.McpUsersError, match="security_level"):
         U.parse_relay_settings(_mcp_tools(security_level="open"))
+
+
+def test_which_tools_need_no_signature_and_how_far_off_a_deadline_may_be_are_stated():
+    """2.7.0.31: a tool misspelt in unsigned_tools would stay signed while its admin believed it open, and a missing
+    field would be answered by a guess of the code - so both are refused where the file is read."""
+    shipped = U.parse_relay_settings(_mcp_tools())
+    assert (shipped.unsigned_tools, shipped.signed_call_seconds) == (("run-select",), 120)
+    assert U.parse_relay_settings(_mcp_tools(unsigned_tools=[])).unsigned_tools == ()
+    for field in ("unsigned_tools", "signed_call_seconds"):
+        document = _mcp_tools()
+        del document[field]
+        with pytest.raises(U.McpUsersError, match=field):
+            U.parse_relay_settings(document)
+    # run-sql is the command run-select runs, never a tool's name.
+    for wrong in ("run-everything", "run-sql", ""):
+        with pytest.raises(U.McpUsersError, match=f"unsigned_tools names '{wrong}'"):
+            U.parse_relay_settings(_mcp_tools(unsigned_tools=["run-select", wrong]))
+    with pytest.raises(U.McpUsersError, match="unsigned_tools names one tool twice"):
+        U.parse_relay_settings(_mcp_tools(unsigned_tools=["run-cmd", "run-cmd"]))
+    for wrong in (0, 3601, "120", True, None):
+        with pytest.raises(U.McpUsersError, match="signed_call_seconds"):
+            U.parse_relay_settings(_mcp_tools(signed_call_seconds=wrong))
 
 
 def test_ids_of_users_and_roles_are_each_used_once():
@@ -363,6 +385,19 @@ def test_mcp_tools_json_states_the_lifetimes_and_the_local_user(field):
                 U.parse_relay_settings(_mcp_tools(**{field: wrong}))
 
 
+def test_mcp_tools_json_states_whose_chat_hears_a_change_of_the_users():
+    """2.7.0.84: the level is stated - missing, blank or no text, the whole file is refused naming it."""
+    document = _mcp_tools()
+    del document["notice_level"]
+    with pytest.raises(U.McpUsersError, match="notice_level"):
+        U.parse_relay_settings(document)
+    for wrong in ("", "  ", None, 5, ["mcp"]):
+        with pytest.raises(U.McpUsersError, match="notice_level"):
+            U.parse_relay_settings(_mcp_tools(notice_level=wrong))
+    assert U.parse_relay_settings(_mcp_tools()).notice_level == "critical", "as shipped: where it was said before"
+    assert U.parse_relay_settings(_mcp_tools(notice_level=" MCP ")).notice_level == "mcp"
+
+
 def test_mcp_tools_json_states_where_a_keys_code_may_go_each_a_bare_host():
     """ORD 568: redirect_hosts and redirect_host_required are stated; each host is bare and compared lower case."""
     for field in ("redirect_hosts", "redirect_host_required"):
@@ -408,6 +443,25 @@ def test_upgrade_config_states_the_relays_fields_at_the_shipped_files_values(tmp
     stated = json.loads((tmp_path / M.FILE_NAME).read_text(encoding="utf-8"))
 
     assert U.parse_relay_settings(stated) == U.parse_relay_settings(_mcp_tools())
+
+
+def test_a_node_of_an_earlier_version_is_given_the_signing_fields_and_keeps_what_it_states(tmp_path):
+    from dbabrain.common import config_upgrade
+
+    # As a 2.7.0.29 node's file: its own redirect_hosts and local user, no word on signing.
+    older = _mcp_tools(redirect_hosts=["claude.ai", "localhost"], local_user_id="boss")
+    del older["unsigned_tools"], older["signed_call_seconds"]
+    path = tmp_path / M.FILE_NAME
+    path.write_text(json.dumps(older), encoding="utf-8")
+    with pytest.raises(U.McpUsersError, match="unsigned_tools"):
+        U.load_relay_settings(data_dir=tmp_path)
+
+    config_upgrade._stated_mcp_tools(tmp_path, dry_run=False, before_write=lambda _p: None)
+
+    settings = U.load_relay_settings(data_dir=tmp_path)
+    assert (settings.unsigned_tools, settings.signed_call_seconds, settings.security_level) == (
+        ("run-select",), 120, "account")
+    assert (settings.redirect_hosts, settings.local_user_id) == (("claude.ai", "localhost"), "boss")
 
 
 def test_an_empty_set_holds_no_user():

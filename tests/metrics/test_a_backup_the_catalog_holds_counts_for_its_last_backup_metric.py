@@ -49,7 +49,7 @@ def _load(path: Path):
 
 
 grader = _load(GRADER)
-ENV = {"CATALOG_FILE_TYPES": "FULL_BASE,INCR_BASE"}
+ENV = {"CATALOG_FILE_TYPES": "FULL_BASE,INCR_BASE,WAL", "CATALOG_EXPORT_TYPES": "EXP_DUMP,EXPDP_DUMP"}
 
 
 def _row(backup_type: str, finish: str, age: int) -> dict:
@@ -68,7 +68,8 @@ def _script_rows() -> list[dict]:
 
 def _backup(run: int, level: str, ended: str, *, types=("FULL_BASE",), database="cluster") -> dict:
     return {"backup_run_id": run, "database_name": database, "level": level, "file_types": list(types),
-            "backup_id": "A1A_PG_STORE", "ended_at": ended}
+            "backup_id": "A1A_PG_STORE", "ended_at": ended, "offload_state": "verified", "offload_server_id": "REPO",
+            "newest_verified_at": ended}
 
 
 def _graded(backups, *, rows=None, state="ok", env=ENV, **extra) -> dict[str, dict]:
@@ -84,7 +85,8 @@ def test_a_full_the_script_no_longer_sees_is_answered_by_the_catalog_and_names_i
     full = _graded([_backup(22837, "full", "2026-12-12T18:06:53Z")])["FULL"]
     fields = message_fields(full["message"])
     assert full["metric_value"] == "83", "hours from the catalog's end to the hand-over's moment, both UTC"
-    assert fields["backup_finish_date"] == "2026-12-12 18:06:53" and fields["evidence"] == "backup_catalog"
+    assert fields["backup_finish_date"] == "2026-12-12 18:06:53Z" and fields["evidence"] == "backup_catalog"
+    assert (fields["offload"], fields["kept_on"]) == ("verified", "REPO"), "and where its copy stands"
     assert (fields["source_metric"], fields["source_ids"], fields["source_at"]) == (
         "backup_catalog", "22837", "2026-12-12T18:06:53Z")
     assert fields["database"] == "the_store_db" and fields["backup_type"] == "FULL"
@@ -98,19 +100,34 @@ def test_the_policy_then_reads_the_full_from_the_metrics_own_row():
     assert database["status"] == "OK" and "no FULL" not in database["reason"], database
 
 
-def test_an_older_catalog_backup_leaves_a_newer_one_the_script_saw():
-    diff = _graded([_backup(24000, "diff", "2026-12-14T18:00:00Z", types=("INCR_BASE",))])["DIFF"]
-    assert diff == _script_rows()[1]
+def _by_the_server(row: dict) -> dict:
+    """``row`` as it is when dbabrain took none: the server's own history, said as such."""
+    return {**row, "message": row["message"] + ", evidence=server_history"}
+
+
+def test_where_dbabrain_backs_a_cluster_up_its_catalog_decides_and_not_a_directory_beside_it():
+    """The entry's newest incremental is the backup that has a copy; a newer directory on the disk is not dbabrain's
+    (2.7.0.43 - until then the newer of the two was taken, whoever wrote it)."""
+    diff = message_fields(_graded([_backup(24000, "diff", "2026-12-14T18:00:00Z", types=("INCR_BASE",))])["DIFF"]["message"])
+    assert (diff["source_ids"], diff["backup_finish_date"]) == ("24000", "2026-12-14 18:00:00Z")
 
 
 def test_a_level_counts_only_by_a_file_type_the_metric_names():
-    exp_only = _graded([_backup(1, "full", "2026-12-15T12:59:32Z", types=("EXP_DUMP",))])["FULL"]
-    assert exp_only == _script_rows()[0], "an exp dump is no FULL a chain restores from"
+    other = _graded([_backup(1, "full", "2026-12-15T12:59:32Z", types=("CONTROLFILE",))])["FULL"]
+    assert other == _by_the_server(_script_rows()[0])
+
+
+def test_an_export_answers_only_where_it_is_the_one_kind_of_backup():
+    dump = _backup(1, "full", "2026-12-15T12:59:32Z", types=("EXP_DUMP",))
+    alone = message_fields(_graded([dump])["FULL"]["message"])
+    assert (alone["taken_as"], alone["source_ids"]) == ("export", "1")
+    beside = _graded([dump, _backup(2, "diff", "2026-12-14T18:00:00Z", types=("INCR_BASE",))])["FULL"]
+    assert beside == _by_the_server(_script_rows()[0]), "a dump is no base an incremental or a log builds on"
 
 
 def test_a_database_the_catalog_names_answers_only_its_own_row():
     other = _graded([_backup(1, "full", "2026-12-15T00:00:00Z", database="OTHER")])["FULL"]
-    assert other == _script_rows()[0]
+    assert other == _by_the_server(_script_rows()[0])
     own = _graded([_backup(2, "full", "2026-12-15T00:00:00Z", database="THE_STORE_DB")])["FULL"]
     assert message_fields(own["message"])["source_ids"] == "2"
 
@@ -181,7 +198,7 @@ def test_the_engine_hands_the_catalog_read_and_only_its_run_ids():
         def fetch_catalog_reads(self, **asked):
             seen.update(asked)
             return [{"backup_run_id": 22837, "database_name": "cluster", "level": "full",
-                     "file_types": ["FULL_BASE"], "backup_id": "E", "started_at": "x", "ended_at": "2026-12-12T18:06:53Z"}]
+                     "file_types": ["FULL_BASE"], "backup_id": "E", "metadata": "x", "ended_at": "2026-12-12T18:06:53Z"}]
 
     metric = {m.metric_code: m for m in load_metric_definitions(SHIPPED)}[CODE]
     collector._STORE_READER[0] = Reader()
@@ -193,8 +210,8 @@ def test_the_engine_hands_the_catalog_read_and_only_its_run_ids():
         collector._STORE_READER[0] = None
     body = json.loads(text)
     assert body["state"] == "ok" and body["source"] == "backup_catalog" and body["server_id"] == "ACME-PG"
-    assert handed == {"22837"} and "started_at" not in body["backups"][0], "only the declared fields travel"
-    assert seen["server_id"] == "ACME-PG" and seen["levels"] == ["full", "diff"] and seen["statuses"] == ["DONE"]
+    assert handed == {"22837"} and "metadata" not in body["backups"][0], "only the declared fields travel"
+    assert seen["server_id"] == "ACME-PG" and seen["levels"] == ["full", "diff", "log"] and seen["statuses"] == ["DONE"]
     assert without["state"] == "store_error" and "no server_id" in without["error"]
 
 
@@ -239,7 +256,7 @@ def test_upgrade_states_the_source_a_declaration_read_and_gives_the_backup_metri
     shipped = json.loads(SHIPPED.read_text(encoding="utf-8"))
     node = copy.deepcopy(shipped)
     for item in node["metrics"]:
-        if isinstance(item.get("store_reads"), dict):
+        if (item.get("store_reads") or {}).get("source") == "metric_results":  # The one source there was.
             item["store_reads"].pop("source")
         if item["metric_code"] == CODE:
             for key in ("store_reads", "grader", "collector_env"):

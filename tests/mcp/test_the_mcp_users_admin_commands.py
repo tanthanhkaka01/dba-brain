@@ -31,11 +31,15 @@ import pytest
 from dbabrain.db import mcp_requests as R
 from dbabrain.db import node_certificate
 from dbabrain.lib import secret_text
+from dbabrain.lib.mcp_users import check_admins
 from dbabrain.lib.node_registration import RegistrationInvalid
 from dbabrain.mcp import relay as relay_module
 from dbabrain.mcp import users as U
 from dbabrain.mcp import users_cli as C
-from tests.mcp.test_a_relayed_call_runs_as_its_user import OWNER, Node, grant
+from tests.mcp.test_a_relayed_call_runs_as_its_user import OWNER, Node, grant, node_settings
+
+#: The real reading of a level's chat - the shared fixture puts a made-up chat in its place.
+REAL_CHAT = U._operator_chat
 
 NODE_ID = "node-of-the-test"
 SERVER = "https://connector.example"
@@ -258,14 +262,56 @@ def test_a_registration_that_does_not_hold_whole_refuses_every_change(node, rela
 def test_no_chat_for_the_message_refuses_the_change_naming_the_setting(node, relay, monkeypatch):
     registered(node, relay)
     before, told = R.users_version(node.store), len(node.telegram())
-    monkeypatch.setattr(U, "_operator_chat", lambda: ("", "no Telegram chat is set for the critical level"))
+    monkeypatch.setattr(U, "_operator_chat", lambda level: ("", f"no Telegram chat is set for the {level} level"))
 
     code, answer = run(node, "user-set", json.dumps(ANA))
 
     assert (code, answer["refused"], answer["written"]) == (1, "no_notice_route", False)
-    assert U.NOTICE_SETTING in answer["error"]
+    assert U.notice_setting("critical") in answer["error"]
     nothing_written(node, before)
     assert len(node.telegram()) == told
+
+
+def _chats(monkeypatch, chats: dict[str, str]) -> None:
+    """Telegram on, with these levels' chats - and the node reading them as it does in production."""
+    from dbabrain.lib import telegram_route
+
+    monkeypatch.setattr(U, "_operator_chat", REAL_CHAT)
+    monkeypatch.setattr(telegram_route, "telegram_route", lambda level: {
+        "enabled": True, "alert": level in chats, "chat_id": chats.get(level, "")})
+
+
+def _said_in(node: Node) -> list[str]:
+    with node.store.connect() as conn:
+        return [str(row["tlgchat_id"]) for row in conn.execute("SELECT tlgchat_id FROM telegram_send_messages ORDER BY 1")]
+
+
+def test_a_change_is_said_in_the_chat_of_the_level_the_node_states(node, relay, monkeypatch):
+    # 2.7.0.84: the level was "critical" in the code - who may call a tool was said among the estate's alarms, and a
+    # group made for it could not be named.
+    _chats(monkeypatch, {"critical": "chat-critical", "mcp": "chat-mcp"})
+    registered(node, relay)
+    assert _said_in(node) == ["chat-critical"], "as shipped"
+    node_settings(node, notice_level="MCP")
+
+    code, answer = run(node, "user-set", json.dumps(ANA))
+
+    assert code == 0, answer
+    assert _said_in(node) == ["chat-critical", "chat-mcp"], "the next change, with no restart"
+
+
+def test_a_stated_level_without_a_chat_refuses_the_change_and_is_never_said_in_another(node, relay, monkeypatch):
+    _chats(monkeypatch, {"critical": "chat-critical"})
+    registered(node, relay)
+    before = R.users_version(node.store)
+    node_settings(node, notice_level="mcp")
+
+    code, answer = run(node, "user-set", json.dumps(ANA))
+
+    assert (code, answer["refused"], answer["written"]) == (1, "no_notice_route", False)
+    assert "no Telegram chat is set for the mcp level" in answer["error"] and "notice_level" in answer["error"]
+    nothing_written(node, before)
+    assert _said_in(node) == ["chat-critical"], "only the registration, said before"
 
 
 def test_a_message_that_cannot_be_queued_takes_its_change_back(node, relay, monkeypatch):
@@ -287,8 +333,86 @@ def test_a_message_that_cannot_be_queued_takes_its_change_back(node, relay, monk
     assert "ana" not in {item["user_id"] for item in R.users_and_roles(node.store)["users"]}
 
 
+# --------------------------------------------------------------------------- #
+# the node handed to another account (2.7.0.64, ORD 577)
+# --------------------------------------------------------------------------- #
+SECOND = {"user_id": "second", "account": "second@example.com", "allowed_apps": ["claude.ai"], "tunnel_key_seconds": None,
+          "note": "the node's new owner"}
+
+
+def _two_admins(node, relay) -> None:
+    """The operator's node as it was: its first admin, and the admins and the reader that one added."""
+    registered(node, relay)
+    for name in ("second", "third"):
+        code, answer = run(node, "user-set", json.dumps({
+            "user_id": name, "account": f"{name}@example.com", "level": 100, "roles": [], "grants": [],
+            "allowed_apps": ["claude.ai"], "tunnel_key_seconds": None, "active": True, "note": "another admin"}))
+        assert code == 0, answer
+    code, answer = run(node, "user-set", json.dumps(ANA))
+    assert code == 0, answer
+    # Linked again with the second one's key: the certificate held is another account's, and holds here no longer.
+    relay.linked, relay.registration = SECOND["account"], None
+
+
+def _users(node) -> dict[str, dict]:
+    return {user["user_id"]: user for user in R.users_and_roles(node.store)["users"]}
+
+
+def test_a_node_handed_to_another_account_names_the_admin_it_replaces(node, relay):
+    """The private service of 100.115 is to be the second account's, and the first one is not on its list. Until
+    2.7.0.64 no command could do it: the relay's rule holds every other admin to be added by the linked account's,
+    and every command holds the whole set to that rule before it writes."""
+    _two_admins(node, relay)
+
+    code, answer = run(node, "register", json.dumps({**SECOND, "replaces_admin": "boss"}))
+
+    assert code == 0, answer
+    users = _users(node)
+    assert "boss" not in users and answer["replaced_admin"]["account_untied"] == OWNER
+    assert users["second"]["added_by"] == "second" and users["third"]["added_by"] == "second"
+    assert users["ana"]["added_by"] == "second" and users["ana"]["grants"] == ANA["grants"], "given by the new one, and as it was"
+    # The relay's own rule, which kept it from starting: the set holds for the new account.
+    check_admins(U.NodeUsers(node.node, store_=node.store).current(), SECOND["account"])
+
+
+def test_without_naming_it_the_registration_is_refused_and_nothing_is_written(node, relay):
+    _two_admins(node, relay)
+    before, asked = R.users_version(node.store), len(relay.registered)
+
+    code, answer = run(node, "register", json.dumps(SECOND))
+
+    assert code != 0 and "added_by" in answer["error"], answer
+    nothing_written(node, before)
+    assert len(relay.registered) == asked, "dbabrain.dev was not asked"
+
+
+@pytest.mark.parametrize("named", ["nobody", "ana", "second"])
+def test_what_it_replaces_is_an_admin_the_node_has_and_not_the_new_one(node, relay, named):
+    _two_admins(node, relay)
+    before = R.users_version(node.store)
+
+    code, answer = run(node, "register", json.dumps({**SECOND, "replaces_admin": named}))
+
+    assert code != 0 and "replaces_admin names the admin the node had before" in answer["error"], answer
+    nothing_written(node, before)
+
+
+def test_a_hand_over_stopped_half_way_goes_on_when_it_is_run_again(node, relay, monkeypatch):
+    _two_admins(node, relay)
+    real = R.user_remove
+    monkeypatch.setattr(R, "user_remove", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("the store went away")))
+    code, _answer = run(node, "register", json.dumps({**SECOND, "replaces_admin": "boss"}))
+    assert code != 0 and "boss" in _users(node)
+
+    monkeypatch.setattr(R, "user_remove", real)
+    code, answer = run(node, "register", json.dumps({**SECOND, "replaces_admin": "boss"}))
+
+    assert code == 0, answer
+    assert "boss" not in _users(node) and _users(node)["third"]["added_by"] == "second"
+
+
 def test_register_with_no_chat_for_its_message_asks_dbabrain_dev_nothing(node, relay, monkeypatch):
-    monkeypatch.setattr(U, "_operator_chat", lambda: ("", "Telegram is not configured on this node"))
+    monkeypatch.setattr(U, "_operator_chat", lambda level: ("", "Telegram is not configured on this node"))
 
     code, answer = run(node, "register", json.dumps(ADMIN))
 
@@ -507,6 +631,38 @@ def test_an_admin_tied_to_its_email_is_invited_and_one_tied_to_none_is_not(node,
     code, answer = run(node, "invite", "--user", "second")
     assert code == 1 and answer["refused"] == "admin_not_tied" and "user-set" in json.dumps(answer)
     nothing_written(node, before)
+
+
+def test_an_invite_is_made_for_the_email_its_admin_knows(node, relay):
+    registered(node, relay)
+    run(node, "user-set", json.dumps(ANA))
+    run(node, "user-set", json.dumps({**ANA, "user_id": "binh"}))
+    run(node, "tie", json.dumps({"user_id": "binh", "account": "binh@example.org"}))
+
+    code, answer = run(node, "invite", "--user", "ana", "--email", " Ana@Example.org ")
+    assert code == 0 and answer["email"] == "ana@example.org" and "opens only for ana@example.org" in answer["note"]
+    assert any("the email ana@example.org" in text for text in node.telegram())
+    assert [item["expected_account"] for item in run(node, "invite-list")[1]["invites"]] == ["ana@example.org"]
+
+    code, answer = run(node, "invite", "--user", "ana")
+    assert code == 0 and answer["email"] is None and "Whoever opens it first" in answer["note"]
+
+
+@pytest.mark.parametrize("user, email", [("ana", "binh@example.org"), ("ana", "not an email"), ("ana", ""),
+                                         ("second", "other@example.org")])
+def test_an_invite_for_an_email_the_set_refuses_is_not_made(node, relay, user, email):
+    """Another user's email, no email at all, an admin's invite for an email that is not its own."""
+    registered(node, relay)
+    run(node, "user-set", json.dumps(ANA))
+    run(node, "user-set", json.dumps({**ANA, "user_id": "binh"}))
+    run(node, "tie", json.dumps({"user_id": "binh", "account": "binh@example.org"}))
+    run(node, "user-set", json.dumps({**ANA, "user_id": "second", "level": 100, "grants": [], "roles": [],
+                                      "account": "second@example.org"}))
+
+    code, answer = run(node, "invite", "--user", user, "--email", email)
+
+    assert code != 0 and answer["success"] is False, answer
+    assert run(node, "invite-list")[1]["invites"] == []
 
 
 def test_the_reads_need_no_registration(node, relay):

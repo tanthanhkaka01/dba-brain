@@ -57,6 +57,9 @@ from dbabrain.lib.instance_bundle import (  # noqa: F401 - one definition, see t
     PRE_DATABASE,
     SERVER_DIR,
     artifacts_in_order,
+    bundle_folder,
+    one_line,
+    secret_prefix,
 )
 from dbabrain.lib.paths import TOOL_ROOT  # noqa: F401 - one definition, see that module
 
@@ -209,9 +212,9 @@ def _header(artifact: str, info: dict[str, Any], *, source: str) -> list[str]:
     """
     return [
         f"-- dbabrain instance metadata: {artifact}",
-        f"-- source instance : {source}",
-        f"-- source build    : {info.get('build')} ({info.get('edition')})",
-        f"-- source collation: {info.get('collation')}",
+        f"-- source instance : {one_line(source)}",
+        f"-- source build    : {one_line(info.get('build'))} ({one_line(info.get('edition'))})",
+        f"-- source collation: {one_line(info.get('collation'))}",
         "-- Generated. Every statement is guarded so a re-run converges instead of failing;",
         "-- nothing here drops an existing object. Statements are separated by GO so that one",
         "-- failure costs one statement rather than the whole file.",
@@ -499,7 +502,7 @@ def _export_endpoints(cursor, policy, info, prefix) -> str:
     for row in sql_run.query_rows(cursor, _ENDPOINTS_SQL):
         name = str(row["name"])
         lines.append(
-            f"-- endpoint {name}: {row['type_desc']} over {row['protocol_desc']}, port {row['port']}, "
+            f"-- endpoint {one_line(name)}: {row['type_desc']} over {row['protocol_desc']}, port {row['port']}, "
             f"state {row['state_desc']}.\n"
             "-- A certificate-backed endpoint also needs its certificate moved as a FILE with its\n"
             "-- own passphrase; that is a manual prerequisite, not something SQL can carry.\n"
@@ -691,37 +694,65 @@ SELECT js.job_id, s.name AS schedule_name
 """
 
 
-def _export_agent_jobs(cursor, policy, info, prefix) -> str:
+#: The record of the Agent jobs beside ``agent_jobs.sql`` (2.7.0.9): the same jobs as data, so a replay renders them
+#: for the target it lands on - each step's database through the restore's mappings, the jobs created enabled or
+#: disabled as the restore entry states. The ``.sql`` is the source's jobs as they are, for a person to read.
+AGENT_JOBS_RECORD = "agent_jobs.json"
+
+#: The databases every instance has: a job step in one of them needs nothing restored (2.7.0.9).
+SYSTEM_DATABASES = ("master", "model", "msdb", "tempdb")
+
+
+def _read_agent_jobs(cursor, policy) -> list[dict[str, Any]]:
+    """Every Agent job of the instance as data - its own fields, its steps and its schedules' names; a job of a
+    category the policy skips carries ``skipped``. What both the ``.sql`` and :data:`AGENT_JOBS_RECORD` are written
+    from."""
     rule = policy.get("agent_jobs") or {}
-    keep_id = bool(rule.get("preserve_job_id", True))
     default_owner = str(rule.get("default_owner") or "sa")
     skip_patterns = [str(pattern) for pattern in (rule.get("skip_categories") or ())]
 
     steps: dict[str, list[dict[str, Any]]] = {}
     for row in sql_run.query_rows(cursor, _JOBSTEPS_SQL):
-        steps.setdefault(str(row["job_id"]), []).append(row)
+        steps.setdefault(str(row["job_id"]), []).append({
+            "step_id": int(row["step_id"] or 1), "step_name": str(row["step_name"] or ""),
+            "subsystem": str(row["subsystem"] or ""), "command": str(row["command"] or ""),
+            "database_name": str(row["database_name"]) if row["database_name"] else None,
+            "on_success_action": int(row["on_success_action"] or 1), "on_fail_action": int(row["on_fail_action"] or 2),
+            "retry_attempts": int(row["retry_attempts"] or 0), "retry_interval": int(row["retry_interval"] or 0),
+            "on_success_step_id": int(row["on_success_step_id"] or 0), "on_fail_step_id": int(row["on_fail_step_id"] or 0),
+            "proxy_name": str(row["proxy_name"]) if row["proxy_name"] else None})
     schedules: dict[str, list[str]] = {}
     for row in sql_run.query_rows(cursor, _JOBSCHEDULES_SQL):
         schedules.setdefault(str(row["job_id"]), []).append(str(row["schedule_name"]))
 
-    lines: list[str] = []
+    jobs: list[dict[str, Any]] = []
     for job in sql_run.query_rows(cursor, _JOBS_SQL):
         category = str(job["category_name"] or "")
-        if any(_matches(category, pattern) for pattern in skip_patterns):
-            lines.append(f"-- SKIPPED job {job['name']}: category {category} is not portable.")
+        job_id = str(job["job_id"])
+        skipped = any(_matches(category, pattern) for pattern in skip_patterns)
+        jobs.append({"name": str(job["name"]), "job_id": job_id, "enabled": bool(job["enabled"]),
+                     "owner": str(job["owner_name"] or default_owner),
+                     "description": str(job["description"]) if job["description"] else None,
+                     "category": category,
+                     "skipped": f"category {category} is not portable" if skipped else None,
+                     "steps": steps.get(job_id, []), "schedules": schedules.get(job_id, [])})
+    return jobs
+
+
+def render_agent_jobs(jobs: list[dict[str, Any]], *, enabled: bool | None = None) -> list[str]:
+    """Each job as ONE batch of ``agent_jobs`` SQL. ``enabled``: every job created enabled (``True``) or disabled
+    (``False``) - ``None`` keeps each job's own flag, as the source had it."""
+    lines: list[str] = []
+    for job in jobs:
+        if job.get("skipped"):
+            lines.append(f"-- SKIPPED job {one_line(job['name'])}: {one_line(job['skipped'])}.")
             continue
         name = str(job["name"])
-        job_id = str(job["job_id"])
-        owner = job["owner_name"] or default_owner
-        args = [f"@job_name = {_quote_string(name)}", f"@enabled = {1 if job['enabled'] else 0}",
-                f"@owner_login_name = {_quote_string(owner)}"]
-        if job["description"]:
+        on = bool(job["enabled"]) if enabled is None else bool(enabled)
+        args = [f"@job_name = {_quote_string(name)}", f"@enabled = {1 if on else 0}",
+                f"@owner_login_name = {_quote_string(job['owner'])}"]
+        if job.get("description"):
             args.append(f"@description = {_quote_string(job['description'])}")
-        if keep_id:
-            # Preserving job_id keeps history correlatable across a rebuild and makes replay
-            # idempotent. A collision with a different job of the same id is gated at replay
-            # rather than silently overwritten.
-            args.append(f"@job_id = {_quote_string(job_id)} OUTPUT")
         # One job is ONE batch. Its statements sit inside an IF ... BEGIN ... END block, and
         # the renderer puts a GO between every element of `lines` — so emitting the job as
         # several entries split that block apart: sp_add_job ran alone, then every step ran
@@ -729,32 +760,32 @@ def _export_agent_jobs(cursor, policy, info, prefix) -> str:
         job_lines = [
             f"IF NOT EXISTS (SELECT 1 FROM msdb.dbo.sysjobs WHERE name = {_quote_string(name)})",
             "BEGIN",
-            "    EXEC msdb.dbo.sp_add_job " + ", ".join(a for a in args if "OUTPUT" not in a) + ";",
+            "    EXEC msdb.dbo.sp_add_job " + ", ".join(args) + ";",
         ]
-        for step in steps.get(job_id, []):
+        for step in job.get("steps") or []:
             step_args = [
                 f"@job_name = {_quote_string(name)}",
                 f"@step_name = {_quote_string(step['step_name'])}",
-                f"@step_id = {int(step['step_id'] or 1)}",
+                f"@step_id = {int(step['step_id'])}",
                 f"@subsystem = {_quote_string(step['subsystem'])}",
                 f"@command = {_quote_string(step['command'])}",
-                f"@on_success_action = {int(step['on_success_action'] or 1)}",
-                f"@on_fail_action = {int(step['on_fail_action'] or 2)}",
-                f"@retry_attempts = {int(step['retry_attempts'] or 0)}",
-                f"@retry_interval = {int(step['retry_interval'] or 0)}",
+                f"@on_success_action = {int(step['on_success_action'])}",
+                f"@on_fail_action = {int(step['on_fail_action'])}",
+                f"@retry_attempts = {int(step['retry_attempts'])}",
+                f"@retry_interval = {int(step['retry_interval'])}",
             ]
             # Only for action 4: sp_add_jobstep rejects a step id for any other action, so
             # emitting it unconditionally would break the steps that currently work.
-            if int(step["on_success_action"] or 1) == _GOTO_STEP and step["on_success_step_id"]:
+            if int(step["on_success_action"]) == _GOTO_STEP and step.get("on_success_step_id"):
                 step_args.append(f"@on_success_step_id = {int(step['on_success_step_id'])}")
-            if int(step["on_fail_action"] or 2) == _GOTO_STEP and step["on_fail_step_id"]:
+            if int(step["on_fail_action"]) == _GOTO_STEP and step.get("on_fail_step_id"):
                 step_args.append(f"@on_fail_step_id = {int(step['on_fail_step_id'])}")
-            if step["database_name"]:
+            if step.get("database_name"):
                 step_args.append(f"@database_name = {_quote_string(step['database_name'])}")
-            if step["proxy_name"]:
+            if step.get("proxy_name"):
                 step_args.append(f"@proxy_name = {_quote_string(step['proxy_name'])}")
             job_lines.append("    EXEC msdb.dbo.sp_add_jobstep " + ", ".join(step_args) + ";")
-        for schedule in schedules.get(job_id, []):
+        for schedule in job.get("schedules") or []:
             job_lines.append(
                 f"    EXEC msdb.dbo.sp_attach_schedule @job_name = {_quote_string(name)}, "
                 f"@schedule_name = {_quote_string(schedule)};"
@@ -762,7 +793,43 @@ def _export_agent_jobs(cursor, policy, info, prefix) -> str:
         job_lines.append(f"    EXEC msdb.dbo.sp_add_jobserver @job_name = {_quote_string(name)};")
         job_lines.append("END")
         lines.append("\n".join(job_lines))
-    return _render("agent_jobs", info, source=prefix, body=lines)
+    return lines
+
+
+def _export_agent_jobs(cursor, policy, info, prefix) -> tuple[str, list[dict[str, Any]]]:
+    """The jobs as the source has them (``agent_jobs.sql``), and as data (:data:`AGENT_JOBS_RECORD`)."""
+    jobs = _read_agent_jobs(cursor, policy)
+    return _render("agent_jobs", info, source=prefix, body=render_agent_jobs(jobs)), jobs
+
+
+def jobs_for_restore(jobs: list[dict[str, Any]], mappings: list[dict[str, Any]] | None
+                     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(carried, left_out)``: the jobs a replay creates, each step's database taken through ``mappings``
+    (``[{source_database, target_database}]``, any case), and the jobs it leaves out - each ``{name, databases}``,
+    the databases it names that the restore does not land (2.7.0.9).
+
+    Restore run 23953 (2026-12-19) replayed every job of the bundle onto a target that held its databases under new
+    names: 8 jobs naming DtradeProduction and Hr failed with 14262, and the 14 it made pointed at nothing the
+    restore had landed. A step with no database, or in a database every instance has (:data:`SYSTEM_DATABASES`),
+    needs nothing restored. ``mappings`` ``None``: no restore is said - every job, as the bundle has it."""
+    if mappings is None:
+        return [job for job in jobs if not job.get("skipped")], []
+    lands = {str(item["source_database"]).lower(): str(item["target_database"]) for item in mappings}
+    carried: list[dict[str, Any]] = []
+    left_out: list[dict[str, Any]] = []
+    for job in jobs:
+        if job.get("skipped"):
+            continue
+        named = [str(step["database_name"]) for step in job.get("steps") or [] if step.get("database_name")]
+        missing = sorted({name for name in named
+                          if name.lower() not in lands and name.lower() not in SYSTEM_DATABASES}, key=str.lower)
+        if missing:
+            left_out.append({"name": str(job["name"]), "databases": missing})
+            continue
+        steps = [{**step, "database_name": lands.get(str(step["database_name"]).lower(), step["database_name"])}
+                 if step.get("database_name") else dict(step) for step in job.get("steps") or []]
+        carried.append({**job, "steps": steps})
+    return carried, left_out
 
 
 _ALERTS_SQL = """
@@ -1031,7 +1098,7 @@ def export_instance(
                    f"{info.get('machine_name')} build {info.get('build')} ({info.get('edition')})",
                    blocking=False, data=info)
 
-        prefix = str(request.get("secret_prefix") or resolved.get("server_id") or "MSSQL")
+        prefix = secret_prefix(request, resolved, "MSSQL")
         wanted = [str(name) for name in (request.get("include") or [])]
         names = artifacts_in_order(policy)
         if wanted:
@@ -1043,7 +1110,7 @@ def export_instance(
             names = [name for name in names if name in wanted]
 
         agent = _has_agent(info)
-        out_root = Path(str(request.get("output_dir") or TOOL_ROOT / "runtime" / "instance_bundles" / prefix))
+        out_root = bundle_folder(request, resolved, prefix, root=TOOL_ROOT)
         server_root = out_root / SERVER_DIR
         server_root.mkdir(parents=True, exist_ok=True)
 
@@ -1070,7 +1137,11 @@ def export_instance(
             try:
                 exporter, returns_refs = _EXPORTERS[name]
                 outcome = exporter(cursor, policy, info, prefix)
-                if returns_refs:
+                record = None
+                if name == "agent_jobs":
+                    # The jobs as data beside their SQL (2.7.0.9): what a restore's replay renders them from.
+                    text, record = outcome
+                elif returns_refs:
                     text, extra = outcome
                     if name == "sp_configure":
                         skipped_config = list(extra)
@@ -1085,6 +1156,9 @@ def export_instance(
                 continue
             path = server_root / f"{name}.sql"
             path.write_text(text.rstrip() + "\n", encoding="utf-8")
+            if record is not None:
+                (server_root / AGENT_JOBS_RECORD).write_text(
+                    json.dumps({"jobs": record}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             written[name] = str(path)
             report.add(f"export.{name}", OK, f"{path.name} ({len(text.splitlines())} lines)",
                        blocking=False)
@@ -1209,6 +1283,10 @@ def replay_instance(
         )
     dry_run = bool(request.get("dry_run"))
     strict = str(request.get("on_unsupported") or "skip").lower() == "fail"
+    # Read before anything is connected to (2.7.0.9): a malformed one is refused by name.
+    _database_mappings(request)
+    if request.get("agent_jobs_enabled") is not None and not isinstance(request.get("agent_jobs_enabled"), bool):
+        raise SqlServerInstanceError("agent_jobs_enabled must be true or false.")
 
     report = GateReport("sqlserver-replay-instance", target=str(request.get("target") or ""), echo=echo)
     report.note("bundle_dir", str(root))
@@ -1316,7 +1394,13 @@ def replay_instance(
             path = root / SERVER_DIR / f"{name}.sql"
             if not path.exists():
                 continue
-            text, missing = resolve_secrets(path.read_text(encoding="utf-8"), secrets)
+            raw = path.read_text(encoding="utf-8")
+            if name == "agent_jobs":
+                raw = _agent_jobs_for_target(root, manifest, request, report)
+                if raw is None:
+                    results.append({"artifact": name, "status": FAIL, "reason": f"no {AGENT_JOBS_RECORD} in the bundle"})
+                    continue
+            text, missing = resolve_secrets(raw, secrets)
             if missing:
                 missing_all.update(missing)
                 blocked[name] = sorted(missing)
@@ -1367,6 +1451,9 @@ def replay_instance(
             outcome = _execute_artifact(cursor, connection, text)
             results.append({"artifact": name, **outcome, **({"left_for_existing_logins": left} if left else {})})
             detail = f"{outcome['succeeded']} ok, {outcome['failed']} failed"
+            if name == "agent_jobs" and request.get("agent_jobs_enabled") is not None:
+                # As the restore entry states it (2.7.0.9) - run 23953's 14 jobs came enabled, on their source schedules.
+                detail += f", created {'enabled' if request['agent_jobs_enabled'] else 'disabled'}"
             if name == "logins" and before is not None:
                 # 1.499: a guarded CREATE LOGIN whose login is there runs as a no-op and counted "ok" -
                 # a rerun read "36 ok" and created nothing. Created and already-there, said apart.
@@ -1404,6 +1491,55 @@ def replay_instance(
     finally:
         connection.close()
     return host_ops._finish(report, request, list(request.get("overrides") or []))  # noqa: SLF001
+
+
+def _agent_jobs_for_target(root: Path, manifest: dict[str, Any], request: dict[str, Any],
+                           report: GateReport) -> str | None:
+    """The ``agent_jobs`` SQL this replay runs, rendered from the bundle's :data:`AGENT_JOBS_RECORD` for the target
+    (2.7.0.9): each step's database through the request's ``database_mappings``, a job naming a database the restore
+    does not land left out and named, every job created as ``agent_jobs_enabled`` says. ``None`` - a FAIL said - when
+    the bundle holds no record: it was exported before the record existed, and the source's SQL as it is was the
+    replay that failed 14262 on run 23953 and made 14 jobs enabled on their source schedules. Never rendered from it.
+    """
+    path = root / SERVER_DIR / AGENT_JOBS_RECORD
+    if not path.exists():
+        report.add("replay.agent_jobs", FAIL,
+                   f"the bundle holds no {AGENT_JOBS_RECORD} - it was exported before 2.7.0.9 wrote one. Export the "
+                   "source's bundle again (its next FULL backup, or backup_restore.cli export-instance-bundle)")
+        return None
+    jobs = list((load_json_file(path) or {}).get("jobs") or [])
+    mappings = _database_mappings(request)
+    enabled = request.get("agent_jobs_enabled")
+    carried, left_out = jobs_for_restore(jobs, mappings)
+    if left_out:
+        said = "; ".join(f"{item['name']} ({', '.join(item['databases'])})" for item in left_out)
+        report.add("replay.agent_jobs.left_out", OK,
+                   f"{len(left_out)} job(s) left out - the databases they name are not restored by this entry: {said}",
+                   blocking=False, data=left_out)
+    report.note("agent_jobs", {"carried": [job["name"] for job in carried], "left_out": left_out,
+                               "enabled": enabled})
+    source = str(manifest.get("secret_prefix") or manifest.get("source_server_id") or "")
+    return _render("agent_jobs", manifest.get("source") or {}, source=source,
+                   body=render_agent_jobs(carried, enabled=None if enabled is None else bool(enabled)))
+
+
+def _database_mappings(request: dict[str, Any]) -> list[dict[str, str]] | None:
+    """The request's ``database_mappings`` - ``[{source_database, target_database}]``, each a name - or ``None`` when it
+    states none. Refused by name when malformed, before anything is connected to (2.7.0.9)."""
+    raw = request.get("database_mappings")
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise SqlServerInstanceError("database_mappings must be a list of {source_database, target_database}.")
+    mappings: list[dict[str, str]] = []
+    for item in raw:
+        names = (item.get("source_database"), item.get("target_database")) if isinstance(item, dict) else (None, None)
+        if (not isinstance(item, dict) or set(item) != {"source_database", "target_database"}
+                or not all(isinstance(name, str) and name.strip() for name in names)):
+            raise SqlServerInstanceError(
+                f"database_mappings: {item!r} is not {{source_database, target_database}}, each a database name.")
+        mappings.append({"source_database": names[0].strip(), "target_database": names[1].strip()})
+    return mappings
 
 
 def _load_secrets(request: dict[str, Any]) -> dict[str, str]:

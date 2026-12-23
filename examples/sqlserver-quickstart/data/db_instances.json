@@ -37,7 +37,6 @@
         "metric_overrides": {}
       },
       "reports": {"enabled": true},
-      "alerts": {"enabled": false},
       "note": "Throwaway container. env is 'lab', which is what lets LOCK_BLOCKING_SESSIONS downgrade its severity — see the report_policy on that metric in metric_definitions.json."
     }
   ]

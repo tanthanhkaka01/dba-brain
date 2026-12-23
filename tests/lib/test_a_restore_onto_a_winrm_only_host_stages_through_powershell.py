@@ -179,6 +179,37 @@ def test_a_staged_file_is_given_its_backups_time_in_utc():
     assert "LastWriteTimeUtc" in session.sent[0] and "AddSeconds(1765000000)" in session.sent[0]
 
 
+def _dated(count: int) -> list[tuple[str, int]]:
+    return [(f"/C:/SQLBK_RESTORE/TPRO_PIT/{number}.trn", 1765000000 + number) for number in range(count)]
+
+
+def test_many_staged_files_are_timed_fifty_to_a_command():
+    """One command a file: 1,104 logs waited minutes after the last byte had landed (ORD 531, run 26356)."""
+    session = _Session(*["\n".join(f"TIMED\t{number}" for number in range(size)) for size in (50, 50, 20)])
+
+    assert remote_exec.WinrmFiles(session).utime_many(_dated(120)) == {}
+
+    assert len(session.sent) == 3
+    assert "'1765000000|C:\\SQLBK_RESTORE\\TPRO_PIT\\0.trn'" in session.sent[0]
+    assert "'1765000119|C:\\SQLBK_RESTORE\\TPRO_PIT\\119.trn'" in session.sent[2]
+
+
+def test_a_file_that_could_not_be_timed_is_named_with_its_reason_and_the_others_are_timed():
+    session = _Session("TIMED\t0\nNOT\t1\tNo such file")
+    files = remote_exec.WinrmFiles(session)
+    target = SimpleNamespace(access=SimpleNamespace(host="tpro-db.example.test", method="winrm", platform="windows"),
+                             staging_files=lambda: files)
+
+    answer = backup_copy.finish_staging(target, "/C:/SQLBK_RESTORE/TPRO_PIT",
+                                        [("0.trn", 1765000000), ("1.trn", 1765000001), ("2.trn", 1765000002),
+                                         ("undated.trn", None)])
+
+    assert answer == {"timed": 1, "not_timed": [
+        {"path": "/C:/SQLBK_RESTORE/TPRO_PIT/1.trn", "reason": "No such file"},
+        {"path": "/C:/SQLBK_RESTORE/TPRO_PIT/2.trn", "reason": "the host said nothing about it"}]}
+    assert len(session.sent) == 1 and "undated" not in session.sent[0]
+
+
 class _MemFiles:
     """The staging's files as WinrmFiles would answer them, in memory."""
 

@@ -1,0 +1,147 @@
+{
+ "operation": "check-instance patch-build",
+ "samples": [
+  {
+   "called_on": "2026-12-21",
+   "call": {
+    "tool": "check-instance",
+    "request": {
+     "check": "patch-build",
+     "server_id": "ACME-192-0-2-10-MSSQL",
+     "expected_build": "17.0.4065.4",
+     "dry_run": true
+    }
+   },
+   "answer": {
+    "success": true,
+    "operation": "sqlserver-verify-build",
+    "message": "sqlserver-verify-build OK on ACME-192-0-2-10-MSSQL (linux, ssh).",
+    "error": null,
+    "error_kind": null,
+    "data": {
+     "ok": true,
+     "operation": "sqlserver-verify-build",
+     "target": "ACME-192-0-2-10-MSSQL (linux, ssh)",
+     "run_id": "20261221_074103",
+     "started_at": "2026-12-21 07:41:03 +00",
+     "status": "OK",
+     "counts": {
+      "OK": 3,
+      "WARN": 0,
+      "FAIL": 0,
+      "SKIP": 0
+     },
+     "overrides": [],
+     "blockers": [],
+     "gates": [
+      {
+       "name": "post.sql_online",
+       "status": "OK",
+       "detail": "the instance is accepting connections",
+       "blocking": true,
+       "override": "",
+       "data": null
+      },
+      {
+       "name": "post.build",
+       "status": "OK",
+       "detail": "ProductVersion 17.0.4065.4 (CU7 KB5096981), expected 17.0.4065.4",
+       "blocking": true,
+       "override": "",
+       "data": {
+        "server_name": "acme-db01",
+        "instance_name": null,
+        "product_version": "17.0.4065.4",
+        "product_level": "RTM",
+        "update_level": "CU7",
+        "update_reference": "KB5096981",
+        "edition": "Enterprise Developer Edition (64-bit)",
+        "is_clustered": "0",
+        "is_hadr": "0"
+       }
+      },
+      {
+       "name": "post.databases_online",
+       "status": "OK",
+       "detail": "17 databases, all ONLINE",
+       "blocking": true,
+       "override": "",
+       "data": [
+        {
+         "name": "AppDb",
+         "state": "ONLINE"
+        },
+        {
+         "name": "master",
+         "state": "ONLINE"
+        },
+        {
+         "name": "tempdb",
+         "state": "ONLINE"
+        }
+       ]
+      }
+     ],
+     "facts": {
+      "target": {
+       "server_id": "ACME-192-0-2-10-MSSQL",
+       "host": "192.0.2.10",
+       "platform": "linux",
+       "access": {
+        "enabled": true,
+        "method": "ssh",
+        "host": "192.0.2.10",
+        "port": 22,
+        "shell": "bash",
+        "auth_type": "key",
+        "key_file": "/app/tools/dbabrain/data/ssh_keys/dbabrain-worker-to-host.key",
+        "platform": "linux",
+        "username": "dev",
+        "password": "***",
+        "key_passphrase": "***",
+        "major_version": 17,
+        "os": "Linux (Ubuntu 26.04 LTS host; SQL Server in Docker on Ubuntu 24.04)",
+        "container_name": "MSSQL25"
+       },
+       "credential_name": "inline:dev",
+       "profile": {
+        "db_type": "",
+        "major_version": 17,
+        "platform": "linux",
+        "os": "Linux (Ubuntu 26.04 LTS host; SQL Server in Docker on Ubuntu 24.04)",
+        "os_major": null,
+        "os_minor": null,
+        "runtime": "docker",
+        "sources": {
+         "major_version": "request",
+         "platform": "request",
+         "os_text": "request",
+         "runtime": "request"
+        }
+       },
+       "shell_dialect": null
+      },
+      "sql": {
+       "server_name": "acme-db01",
+       "instance_name": null,
+       "product_version": "17.0.4065.4",
+       "product_level": "RTM",
+       "update_level": "CU7",
+       "update_reference": "KB5096981",
+       "edition": "Enterprise Developer Edition (64-bit)",
+       "is_clustered": "0",
+       "is_hadr": "0"
+      }
+     },
+     "evidence_file": "runtime/evidence/sqlserver-verify-build/20261221_074103.json"
+    },
+    "metrics": {
+     "OK": 3,
+     "WARN": 0,
+     "FAIL": 0,
+     "SKIP": 0
+    }
+   }
+  }
+ ]
+}

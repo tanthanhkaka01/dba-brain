@@ -19,7 +19,7 @@ import json
 
 import pytest
 
-from conftest import no_repository, receipt_result, whole
+from conftest import landing_of, no_repository, receipt_result, whole
 
 from dbabrain.backup_restore import backup as backup_module
 
@@ -44,8 +44,10 @@ def _restore(tmp_path, *, plan=None, phases=("pre-database", "post-database")):
         time_window=TimeWindow(),
         target_container="mssql_ha_cloud2-primary",
         target_server_id="CLOUD2-203-0-113-121-HOST",
+        # The databases it lands, named: the second phase's Agent jobs follow them (2.7.0.9).
+        landing=landing_of("APP"),
         server_metadata=plan if plan is not None
-        else ServerMetadataPlan(enabled=True, phases=tuple(phases)),
+        else ServerMetadataPlan(enabled=True, phases=tuple(phases), agent_jobs_enabled=False),
     )
 
 

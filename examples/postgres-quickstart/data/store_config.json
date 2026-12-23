@@ -9,6 +9,12 @@
 
   "job_runs_archive_after_seconds": 1296000,
 
+  "scheduler_lease": {
+    "lease_seconds": 60,
+    "renew_seconds": 10,
+    "handover_wait_seconds": 1800
+  },
+
   "sqlite": {
     "path": "runtime/dbabrain.sqlite",
     "connection_string": "sqlite:///runtime/dbabrain.sqlite"

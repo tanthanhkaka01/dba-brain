@@ -17,6 +17,10 @@
 -- files is not counted (it needs a read in every database), so the figure errs early, and says so.
 -- Grading: < @critical_days CRITICAL, < @warning_days WARNING. A volume whose databases do not grow, or
 -- have no rate, is OK and its message says which.
+--
+-- On Linux SQL Server names no volume (volume_mount_point is NULL there, always), and a NULL joined nothing below: the metric
+-- answered no row at all and read as a check that failed (2.7.0.74). Such a volume is named by the folder of its files, as
+-- STORAGE_DISK_FREE_SPACE names it (013, where the rule is written).
 SET NOCOUNT ON;
 DECLARE @history_days int = 30;
 DECLARE @min_history_days int = 7;
@@ -61,12 +65,14 @@ JOIN @full AS f2
     ON f2.database_name = f1.database_name AND f2.rn_last = 1
 WHERE f1.rn_first = 1;
 
-DECLARE @files TABLE (database_name nvarchar(128) COLLATE DATABASE_DEFAULT, volume nvarchar(512) COLLATE DATABASE_DEFAULT,
-                      size_mb decimal(19,2), available_mb decimal(19,2), total_mb decimal(19,2));
-INSERT INTO @files (database_name, volume, size_mb, available_mb, total_mb)
+DECLARE @read TABLE (database_name nvarchar(128) COLLATE DATABASE_DEFAULT, volume nvarchar(512) COLLATE DATABASE_DEFAULT NULL,
+                     folder nvarchar(260) COLLATE DATABASE_DEFAULT,
+                     size_mb decimal(19,2), available_mb decimal(19,2), total_mb decimal(19,2));
+INSERT INTO @read (database_name, volume, folder, size_mb, available_mb, total_mb)
 SELECT
     DB_NAME(mf.database_id) COLLATE DATABASE_DEFAULT,
-    v.volume_mount_point COLLATE DATABASE_DEFAULT,
+    NULLIF(v.volume_mount_point, '') COLLATE DATABASE_DEFAULT,
+    LEFT(mf.physical_name, LEN(mf.physical_name) - PATINDEX('%[/\]%', REVERSE(mf.physical_name))) COLLATE DATABASE_DEFAULT,
     CAST(mf.size AS bigint) * 8.0 / 1024.0,
     v.available_bytes / 1048576.0,
     v.total_bytes / 1048576.0
@@ -74,6 +80,20 @@ FROM sys.master_files AS mf
 CROSS APPLY sys.dm_os_volume_stats(mf.database_id, mf.file_id) AS v
 WHERE mf.type = 0
   AND mf.database_id <> 2;
+
+DECLARE @files TABLE (database_name nvarchar(128) COLLATE DATABASE_DEFAULT, volume nvarchar(512) COLLATE DATABASE_DEFAULT,
+                      size_mb decimal(19,2), available_mb decimal(19,2), total_mb decimal(19,2));
+INSERT INTO @files (database_name, volume, size_mb, available_mb, total_mb)
+SELECT
+    f.database_name,
+    CASE WHEN f.volume IS NOT NULL THEN f.volume
+         ELSE (SELECT MIN(o.folder) FROM @read AS o
+               WHERE o.volume IS NULL AND o.total_mb = f.total_mb
+                 AND ABS(o.available_mb - f.available_mb) <= f.total_mb / 100) END,
+    f.size_mb,
+    f.available_mb,
+    f.total_mb
+FROM @read AS f;
 
 ;WITH db_total AS
 (

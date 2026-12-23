@@ -37,6 +37,7 @@ from dbabrain.lib.file_lock import FileLock, LockHeld
 from dbabrain.metrics.definitions import (
     DEFAULT_DEFINITIONS_PATH,
     STORE_READS_COLUMNS,
+    load_batch_workers,
     load_max_parallel_servers,
     load_metric_definitions,
 )
@@ -610,6 +611,12 @@ def collect_metrics(
         # are this one now - started a second after the last, finding everything collected.
         return summary(None, datetime.now(timezone.utc), _summary_message(tally.messages))
 
+    # 2.7.0.34: the batches go to a few `metric-batch` processes this pass keeps, not to a process each.
+    # How many, and how many batches one serves, are the node's to state - read here, before anything is
+    # written, so a node that states neither fails with the field's name and leaves no run row, no moved
+    # rows and nothing half-done. There is no default, and no going back to a process a batch.
+    batch_workers = load_batch_workers()
+
     # Archive first: before collecting, move metric rows older than archive_days into
     # metric_results_archive so the live table stays small (rows are kept, not deleted).
     archived_count = 0 if store is None else store.archive_old_results(retention_days=archive_days)
@@ -619,7 +626,10 @@ def collect_metrics(
             f"Archived {archived_count} metric row(s) older than {archive_days} days into metric_results_archive."
         )
     # A trial prints every row as it comes; one batch at a time keeps one metric's rows together.
-    max_workers = 1 if test_run else max(1, min(load_max_parallel_servers(), len(batches)))
+    # Never wider than the processes kept: a batch that holds its claim has a process to go to, and
+    # does not sit on a claim another pass would skip while it waits for a seat that does not exist.
+    max_workers = 1 if test_run else max(1, min(load_max_parallel_servers(), batch_workers.processes,
+                                                len(batches)))
 
     def run_batch(key: tuple[str, str], items: list[tuple[MetricTarget, MetricDefinition, int]]) -> _Tally:
         batch_tally = _Tally()
@@ -672,7 +682,13 @@ def collect_metrics(
         return gate if gate in gates and gate != key else None
 
     results: dict[tuple[str, str], _Tally] = {}
+    # Opened here and started by the first batch that needs one; closed in the `finally`, before the run
+    # row is written, so a pass that ends - done, failed or interrupted - leaves no process of its own.
+    # Opened inside the `try`: a pass that is refused its processes has a run row by now, and ends it as
+    # failed like any other failure - it is never left running.
+    kept = None
     try:
+        kept = batch.keep(batch_workers)
         if max_workers == 1:
             for key, items in order:
                 if key in gates:
@@ -712,9 +728,17 @@ def collect_metrics(
                 message="Metric collect failed.",
             )
         raise
+    finally:
+        if kept is not None:
+            kept.close()
 
     finished = datetime.now(timezone.utc)
     message = _summary_message(tally.messages)
+    # After the cut of the lines above, so it is never among those not shown: how many processes this
+    # pass started for its batches is what says, on a node, whether keeping them pays.
+    kept_said = batch.said(kept.report())
+    if kept_said:
+        message = f"{message}\n{kept_said}" if message else kept_said
     if test_run:
         _print_readiness()
     if store is not None and run_id is not None:

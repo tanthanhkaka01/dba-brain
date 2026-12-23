@@ -30,6 +30,8 @@ STABLE_PAGES = {
     # is still written, as a pointer to backup.html).
     "backup": "backup.html",
     "restore": "restore.html",
+    # The list of the per-server index reports (2.7.0.52); each of them is in PER_SERVER_PAGES.
+    "index_usage_list": "index-usage.html",
 }
 
 #: Pages that exist once per server. The slug is the caller's to fill in - a real server_id in

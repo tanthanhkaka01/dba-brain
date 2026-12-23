@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import landing_of, whole
+from conftest import landing_of, listing_of, whole
 from conftest import stated as stated_fields
 
 from dbabrain.backup_restore import restore_by_id, workflow
@@ -211,13 +211,8 @@ LOGS = [{"path": f"/s/HR/LOG/HR_LOG_20261112_0{hour}0000Z.trn", "database_name":
 def _plan(monkeypatch, landing, *, moment="", overwrite=False):
     asked = []
 
-    def listed(request):
-        asked.append(request)
-        kind = request["kinds"][0]
-        files = [FULL] if kind == "full" else LOGS if kind == "log" else []
-        return {"files": files, "newest_finished_at": "2026-11-12 01:00:40" if files else None}
-
-    monkeypatch.setattr(restore_by_id, "_list_backup_files", listed)
+    monkeypatch.setattr(restore_by_id, "_list_backup_files",
+                        listing_of({"full": [FULL], "log": LOGS}, database="HR", asked=asked))
     monkeypatch.setattr(restore_by_id, "_visible_dir", lambda job: "/s")
     monkeypatch.setattr(restore_by_id, "_sqlserver_port", lambda job, data_dir=None: 1433)
     job = SimpleNamespace(checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="HR_TO_LAB", env={"MSSQL_USER": "dba"}, env_secrets={},
@@ -230,8 +225,8 @@ def test_another_name_reaches_every_step_and_the_check(monkeypatch):
     landing = L.Landing(names=(("HR", "HR_COPY"),), all_databases=False)
     steps, asked = _plan(monkeypatch, landing)
 
-    # The backup knows the database as HR: that is the name it is listed by.
-    assert {request["database_name"] for request in asked} == {"HR"}
+    # The backup knows the database as HR: its files are the rows whose header says HR, out of one listing of them all.
+    assert [request["kinds"] for request in asked if not request.get("database_name")] == [["full", "diff", "log"]]
     restoring = [step for step in steps if step["op"] in ("restore-full", "restore-log")]
     assert {step["request"]["database_name"] for step in restoring} == {"HR_COPY"}
     assert [step["op"] for step in restoring][:2] == ["restore-full", "restore-log"]

@@ -1279,6 +1279,7 @@
                     "--config",
                     "{config_path}",
                     "create-db-docker",
+                    "--stored-login-of-its-host",
                     "--name",
                     "{name}",
                     "--engine",

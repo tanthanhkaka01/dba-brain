@@ -80,17 +80,32 @@ def _checked(request: dict) -> tuple[dict | None, int]:
         # Not called through `main`: code that built the request and reads it back is not a
         # caller to refuse, and has no command to look the reference up by.
         return request, 0
+    from dbabrain.lib import response
+
+    answer = refused(command, request)
+    if answer is not None:
+        response.emit(answer)
+        return None, 1
+    return request, 0
+
+
+def refused(command: str, request: dict) -> dict | None:
+    """The response that refuses ``request`` for ``command`` (R49), or ``None`` when it stands.
+
+    The refusal itself, apart from printing it: a command's standing form (2.7.0.34) holds every
+    request of its line-by-line stream to the same reference and answers a broken one with the same
+    envelope, on a line of its own instead of as the process's only output.
+    """
     from dbabrain.lib import errors, request_check, response
 
     findings = request_check.check(command, request)
     message = request_check.refusal(findings)
     _measure(command, findings)
-    if message:
-        # The same envelope and exit code as a payload that is not an object: both are the
-        # request's own mistake, and `error_kind` says so.
-        response.emit(response.fail(command, message, kind=errors.KIND_REQUEST))
-        return None, 1
-    return request, 0
+    if not message:
+        return None
+    # The same envelope and exit code as a payload that is not an object: both are the
+    # request's own mistake, and `error_kind` says so.
+    return response.fail(command, message, kind=errors.KIND_REQUEST)
 
 
 def _measure(command: str, findings: list[dict[str, str]]) -> None:

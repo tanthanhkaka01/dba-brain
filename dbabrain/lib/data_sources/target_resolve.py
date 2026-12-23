@@ -217,7 +217,7 @@ def target_count_message(total: int, active: int) -> str:
     the numbers of its ``metrics`` (``target_count``, ``active_count``), in the same order.
 
     Until 2026-12-17 it led with the active ones ("29 target(s) you can address; 12 switched off") above a list of
-    41, and the ttkk02 run read it as 29 listed."""
+    41, and a trial run read it as 29 listed."""
     off = total - active
     if not off:
         return f"{total} target(s) you can address, all active."

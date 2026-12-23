@@ -45,8 +45,13 @@ LOGGING = {"logging_on_run": {"enabled": True, "telegram_chat": "logging"},
            "alert_on_warning": {"enabled": True, "telegram_chat": "logging"}, "alert_on_error": {"enabled": True, "telegram_chat": "logging"}}
 
 
+#: The login every fixture target names (2.7.0.28: a target states its own) - one the fixture's users.json holds, so
+#: only the test's own pointer is followed to nowhere.
+TASK_LOGIN = "sqlserver_task_login"
+
+
 def _sql_target(**fields) -> dict:
-    return whole("sql_target", {"notify": LOGGING, **fields})
+    return whole("sql_target", {"notify": LOGGING, "credential_name": TASK_LOGIN, **fields})
 
 
 def _sql_command(sql_id: int) -> dict:
@@ -82,7 +87,11 @@ def data_dir(tmp_path: Path) -> Path:
     _write(directory, "restore_config.json", {"backup_restore": {"backups": [], "restores": []}})
     _write(directory, "sql_targets.json", {"sql_targets": []})
     _write(directory, "sql_commands.json", {"sql_commands": []})
-    _write(directory, "users.json", {"database_credentials": [], "remote_credentials": []})
+    _write(directory, "users.json", {"database_credentials": [
+        whole("database_credential_group", {
+            "server_id": "ACME-192-0-2-115-MSSQL25-1433",
+            "credentials": [whole("database_credential", {"credential_name": TASK_LOGIN})]}),
+    ], "remote_credentials": []})
     _write(directory, "telegram_groups.json", {"telegram_groups": [
         _group(notify_level="logging", source_notify_level="logging"),
     ]})

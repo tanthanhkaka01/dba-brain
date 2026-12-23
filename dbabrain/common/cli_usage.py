@@ -723,12 +723,14 @@ CHECK_SECRET_USAGE = (
     "Fields (all optional):\n"
     "  refs             list of password_ref names to check\n"
     "  match            regex matched against password_ref NAMES\n"
+    "  server_ids       only the logins the inventory gives these servers ([]: none)\n"
     "  timeout_seconds  connect timeout (default 8)\n"
     "  allow_name_host  removed in 0.26.0 - a request carrying true is refused\n"
     "\n"
     "Statuses: OK | AUTH_FAILED | UNREACHABLE | CONNECT_FAILED | NOT_A_LOGIN (key material or a\n"
     "service token - there is nothing to log in to) | NO_TARGET (no config names the ref, or the\n"
-    "one that does carries no host) | UNKNOWN_REF. Exit 1 if any secret resolved to NO_TARGET.\n"
+    "one that does carries no host) | UNKNOWN_REF | NOT_OF_THESE_SERVERS (a ref asked for that is no\n"
+    "login of the server_ids asked for). Exit 1 if any secret resolved to NO_TARGET.\n"
 )
 
 PROBE_HOST_USAGE = (

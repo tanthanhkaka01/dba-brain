@@ -21,6 +21,7 @@ from __future__ import annotations
 import base64
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -71,6 +72,8 @@ class _Node:
         self.secrets_error = ""
         self._secrets = None
         self._redactor = None
+        #: The settings as shipped: they state no service (``service_skid`` null).
+        self.data_dir = Path(relay.__file__).resolve().parent / "catalogue"
 
     def secrets(self) -> dict[str, str]:
         return self._store

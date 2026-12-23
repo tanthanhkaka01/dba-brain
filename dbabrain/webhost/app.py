@@ -36,11 +36,11 @@ Two rules hold for every state-changing request here, and both are checked befor
 
 from __future__ import annotations
 
-from dbabrain.lib.json_io import load_json_file
 from dbabrain.lib import errors
 import importlib.util
 
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -50,6 +50,7 @@ from urllib.parse import parse_qs, quote
 
 from dbabrain.lib import field_names
 from dbabrain.lib import web_auth
+from dbabrain.lib import web_proxy
 from dbabrain.lib.time_window import TimeWindow, window_of
 from dbabrain.lib.timezone import format_display
 from dbabrain.webhost import pages
@@ -94,6 +95,10 @@ def _app_is_installed(block: dict[str, Any]) -> bool:
         # `find_spec` raises rather than returning None when a parent package is missing.
         return False
 
+
+
+#: The sign-in form's token as ``web_auth.new_csrf_token`` makes one - what a browser's cookie is read as, or not at all.
+_LOGIN_TOKEN = re.compile(r"[A-Za-z0-9_-]{32,128}")
 
 
 def safe_next(target: str, *, default: str) -> str:
@@ -242,6 +247,10 @@ class WebSettings:
     #: B6.2). On by default; ``false`` restores the old open behaviour for an estate that puts
     #: its own authentication in front.
     reports_require_login: bool = True
+    #: The reverse proxy's own address (2.7.0.20): the one peer whose word for the client's address is
+    #: believed (`lib.web_proxy`). Stated by the node, never by the code - empty means no proxy is in
+    #: front, and then no forwarded address is read from anybody.
+    proxy_address: str = ""
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any] | None) -> "WebSettings":
@@ -263,6 +272,8 @@ class WebSettings:
             min_level_admin=int(block.get("min_level_admin", defaults.min_level_admin)),
             reports_require_login=bool(block.get("reports_require_login",
                                                  defaults.reports_require_login)),
+            proxy_address=web_proxy.parse_proxy_address(block.get(web_proxy.PROXY_ADDRESS_FIELD),
+                                                        source="webhost_config.json"),
         )
 
 
@@ -271,9 +282,21 @@ class WebApp:
 
     def __init__(self, *, auth_store, config_store, ops_store=None, request_store=None,
                  ai_store=None, data_dir: str | Path | None = None, log_dir: str | Path | None = None,
-                 settings: WebSettings | None = None, now: Any = None) -> None:
+                 settings: WebSettings | None = None, now: Any = None, scheduler: Any = None,
+                 schedules_here: Any = None) -> None:
         self.auth = auth_store
         self.config = config_store
+        # Whether this node holds the scheduler lease right now (2.7.0.20, the proxy step): a callable
+        # answering `db.scheduler_commands.schedules_here` - one read of the lease row. It is all the
+        # health path asks; `scheduler` below reads the whole status for a page a person opens, and
+        # is too much to run for a proxy that asks every few seconds. Without it the health path
+        # answers that it does not know, which a proxy reads as "not this node".
+        self.schedules_here = schedules_here
+        # How this node reads the scheduler lease (2.7.0.20): a callable answering
+        # `db.scheduler_commands.report`. Every node serves its own console, so the page of a node
+        # that stands by must say that the schedule below is run by the other one, and which.
+        # Optional for the reason the stores below are: without it the page says nothing of it.
+        self.scheduler = scheduler
         # The AI assistant's five tables (`AiAssistStore`). Optional: without it the AI page says the
         # assistant is not set up here, which is a state, not a failure.
         self.ai = ai_store
@@ -289,6 +312,13 @@ class WebApp:
         # ships them anywhere.
         self.log_dir = Path(log_dir) if log_dir else None
         self.settings = settings or WebSettings()
+        if self.prefix == web_proxy.HEALTH_PATH:
+            # The health path is asked with no login and answered before any page: a console mounted
+            # on it would have its own first page answered "holder" or "standby". Checked here, where
+            # the mount is final - a `serve --console-mount` replaces the file's.
+            raise WebAppError(f"the console's mount {self.settings.mount!r} is the path the console answers its "
+                              f"node's state on ({web_proxy.HEALTH_PATH}): mount the console under another name "
+                              "(web.mount of webhost_config.json, or serve --console-mount).")
         # Which mount the *same listener* publishes the reports under. Set by `server.serve` from
         # the `--mount` it is actually serving, deliberately not read from a config key: a second
         # copy of "where the reports are" is how the console ends up linking at a path nothing
@@ -340,7 +370,7 @@ class WebApp:
 
     def owns(self, path: str) -> bool:
         """Is this a console URL? Everything else belongs to the static report server."""
-        return path == self.prefix or path.startswith(f"{self.prefix}/")
+        return path == web_proxy.HEALTH_PATH or path == self.prefix or path.startswith(f"{self.prefix}/")
 
     def handle(self, request: Request) -> Response:
         """Route one request. Never raises: an unexpected failure is a page, not a traceback.
@@ -349,6 +379,8 @@ class WebApp:
         exception escaping into ``http.server`` closes the connection with no response at all —
         which looks to an operator exactly like the worker being down.
         """
+        if request.path == web_proxy.HEALTH_PATH:
+            return self.health()
         route = request.path[len(self.prefix):].strip("/")
         segments = [part for part in route.split("/") if part]
         try:
@@ -362,6 +394,28 @@ class WebApp:
         except Exception as exc:  # noqa: BLE001 - see docstring.
             return Response.html(pages.error_page(
                 "Something went wrong", str(exc), prefix=self.prefix), status=500)
+
+    def health(self) -> Response:
+        """Whether this node holds the scheduler lease: one word, and the status a proxy reads it by.
+
+        ``200 holder`` for the node that schedules; ``503 standby`` for one that stands by; ``503
+        unknown`` when the lease could not be read - the store did not answer, or this console was
+        given no way to ask. A node that does not know is not the node to send people to: the proxy
+        in front of two nodes sends them to a ``200`` only, and says so itself when there is none.
+
+        **No login, and nothing in the answer but that word.** It is asked by a proxy, before any
+        session exists, and so by anybody who reaches the port: not the node's identity, not a host
+        name, not a version, not the reason a store did not answer - an error's text names the store's
+        address. Whoever is signed in reads all of that on the console's first page.
+        """
+        state = web_proxy.UNKNOWN
+        if self.schedules_here is not None:
+            try:
+                state = web_proxy.HOLDER if self.schedules_here() else web_proxy.STANDBY
+            except Exception:  # noqa: BLE001 - whatever stopped the read, the answer is the same word.
+                state = web_proxy.UNKNOWN
+        return Response(status=200 if state == web_proxy.HOLDER else 503, body=f"{state}\n".encode("ascii"),
+                        content_type="text/plain; charset=utf-8")
 
     def _route(self, segments: list[str], request: Request) -> Response:
         head = segments[0] if segments else ""
@@ -390,10 +444,8 @@ class WebApp:
                 return Response.json({"error": "change your password first"}, status=403)
             return Response.redirect(f"{self.prefix}/password")
 
-        if int(session["user_level"]) < int(self.settings.min_level_view):
-            # Parsed and never checked before (review 0.25.0, B6.3): raising it hid nothing.
-            raise Refused(403, f"Viewing the console needs level {self.settings.min_level_view}; "
-                               f"{session['username']} is level {session['user_level']}.")
+        # Parsed and never checked before (review 0.25.0, B6.3): raising it hid nothing.
+        self._require_level(session, self.settings.min_level_view, "Viewing the console")
         # The pages decide whether to show the Administration links from the session itself.
         session["can_admin"] = self._can(session, self.settings.min_level_admin)
         # ... and what to call the assistant's page and its link (0.38.0, 1.326). Read only for
@@ -431,7 +483,7 @@ class WebApp:
         if name == "apps":
             return Response.json({"apps": self.app_blocks()})
         if name == "config":
-            return Response.json(self._api_config(request))
+            return Response.json(self._api_config(request, session))
         if name == "assist":
             return self._route_assist(rest[1:], request, session)
         if name == "logs":
@@ -452,16 +504,33 @@ class WebApp:
             return None
         return self.auth.resolve_session(token)
 
+    @property
+    def _login_cookie(self) -> str:
+        return f"{self.settings.cookie_name}_login"
+
+    def _login_page(self, request: Request, *, status: int = 200, **shown: Any) -> Response:
+        """The sign-in form with its own token - before a session there is none to carry one (2.7.0.79, ORD 572 N-14).
+
+        Without it a page anywhere could post somebody else's username and password here, and whoever had it open went on
+        working signed in as them. The same value goes into the form and into a cookie of this browser, and
+        :meth:`_post_login` asks for both alike: a foreign page can neither read the one nor send the other. Nothing is
+        kept on the node, so either node behind a proxy answers a form the other one gave - and a browser keeps its value,
+        so a second tab does not end the first one's form.
+        """
+        token = request.cookie(self._login_cookie)
+        if not _LOGIN_TOKEN.fullmatch(token):
+            token = web_auth.new_csrf_token()
+        page = pages.login_page(prefix=self.prefix, has_users=self.auth.has_any_user(), csrf=token, **shown)
+        return Response.html(page, status=status).with_cookie(
+            self._login_cookie, token, secure=self.settings.cookie_secure,
+            samesite=self.settings.cookie_samesite, path=f"{self.prefix}/login")
+
     def _get_login(self, request: Request) -> Response:
         if self.current_session(request) is not None:
             return Response.redirect(f"{self.prefix}/")
         self.auth.ensure_bootstrap_admin()
-        return Response.html(pages.login_page(
-            prefix=self.prefix,
-            next_url=request.first.get("next", ""),
-            has_users=self.auth.has_any_user(),
-            first_run=self.auth.bootstrap_pending(),
-        ))
+        return self._login_page(request, next_url=request.first.get("next", ""),
+                                first_run=self.auth.bootstrap_pending())
 
     def _route_password(self, request: Request, session: dict[str, Any]) -> Response:
         """Change one's own password - forced at the first sign-in of the bootstrap admin.
@@ -510,6 +579,12 @@ class WebApp:
     def _post_login(self, request: Request) -> Response:
         form = request.form
         self.auth.ensure_bootstrap_admin()
+        held = request.cookie(self._login_cookie)
+        if not _LOGIN_TOKEN.fullmatch(held) or not web_auth.tokens_match(form.get("csrf", ""), held):
+            # Before the password is looked at: a form this console did not give tries nobody's, and is counted
+            # against nobody.
+            return self._login_page(request, status=403, next_url=form.get("next", ""), username=form.get("username", ""),
+                                    error="This sign-in page had expired, or came from somewhere else. Sign in again.")
         user, reason = self.auth.authenticate(
             username=form.get("username", ""),
             password=form.get("password", ""),
@@ -536,10 +611,8 @@ class WebApp:
             # A failed login must not be instant: it is the cheapest possible rate limit against
             # a script, and a person notices nothing.
             time.sleep(0.4)
-            return Response.html(pages.login_page(
-                prefix=self.prefix, next_url=form.get("next", ""),
-                has_users=self.auth.has_any_user(), error=message,
-                username=form.get("username", "")), status=401)
+            return self._login_page(request, status=401, next_url=form.get("next", ""), error=message,
+                                    username=form.get("username", ""))
 
         issued = self.auth.issue_session(
             web_user_id=int(user["web_user_id"]),
@@ -580,6 +653,17 @@ class WebApp:
             raise Refused(403, f"{action} needs level {needed}; "
                                f"{session['username']} is level {session['user_level']}.")
 
+    def report_refusal(self, session: dict[str, Any]) -> Response | None:
+        """The page a signed-in user below ``min_level_view`` gets in place of a report; ``None`` for one who may read it.
+
+        The reports asked for a session and not for its level (2.7.0.79, ORD 572 N-14): an account kept out of the console
+        by its level read every server's name, address and health there."""
+        try:
+            self._require_level(session, self.settings.min_level_view, "Reading the reports")
+        except Refused as exc:
+            return Response.html(pages.error_page("Not allowed", exc.message, prefix=self.prefix), status=exc.status)
+        return None
+
     def _require_csrf(self, request: Request, session: dict[str, Any]) -> None:
         """Every state-changing POST carries the session's token.
 
@@ -615,6 +699,7 @@ class WebApp:
                                      back=f"{self.prefix}/config/{quote(source_file)}"),
                     status=400)
 
+        self._require_config_read(session, source_file)
         if len(rest) == 1:
             return self._get_config_file(source_file, request, session)
         if len(rest) == 3:
@@ -721,6 +806,7 @@ class WebApp:
         if action == "delete":
             if item_key is None:
                 raise Refused(400, "Which record should be retired?")
+            self._require_sensitive_confirmation(source_file, collection, item_key, None, request, session)
             config_edit.delete_record(
                 self.config, source_file=source_file, collection=collection, item_key=item_key,
                 actor=session["username"], data_dir=self.data_dir,
@@ -728,6 +814,9 @@ class WebApp:
             return Response.redirect(f"{back}?retired_ok=1")
 
         payload = self._submitted_payload(request)
+        if payload is None:
+            # `null` is no record - and None below means a retirement, which asks less.
+            raise Refused(400, "A config record must be a JSON object; got null.")
         self._require_sensitive_confirmation(source_file, collection, item_key, payload,
                                              request, session)
 
@@ -742,6 +831,7 @@ class WebApp:
                                         item_key: str | None, payload: Any, request: Request,
                                         session: dict[str, Any]) -> None:
         """A change to what runs, or to who may run it, needs admin level and the password again.
+        ``payload`` is the submitted record, ``None`` for a retirement.
 
         See :mod:`dbabrain.lib.config_exec_fields` (review 0.25.0, F9.1). The password is checked
         against the account in this session, so a script running in the operator's browser - the
@@ -757,7 +847,7 @@ class WebApp:
                                        item_key=item_key)
             if row is not None:
                 before = _json.loads(row["item_json"] or "{}")
-        changed = sensitive_changes(source_file, before, payload if isinstance(payload, dict) else None)
+        changed = sensitive_changes(source_file, before, payload)
         if not changed:
             return
         what = ", ".join(changed)
@@ -845,7 +935,7 @@ class WebApp:
         from dbabrain.lib import ai_assist as ai_assist_rules
 
         try:
-            document = load_json_file((self.data_dir / ai_assist_rules.FILE_NAME))
+            document = ai_assist_rules.load_document(self.data_dir / ai_assist_rules.FILE_NAME)
         except (OSError, ValueError, errors.InvalidConfig):
             # A file its model refuses (2.2, P4) cannot be read: here that is the assistant not configured.
             return ""
@@ -865,7 +955,7 @@ class WebApp:
         from dbabrain.lib import ai_assist as ai_assist_rules
 
         try:
-            document = load_json_file((self.data_dir / ai_assist_rules.FILE_NAME))
+            document = ai_assist_rules.load_document(self.data_dir / ai_assist_rules.FILE_NAME)
             settings = ai_assist_rules.parse_ai_assist(document)
         except (OSError, ValueError, errors.DbaBrainError):
             return None
@@ -1157,7 +1247,21 @@ class WebApp:
                 return row
         return None
 
-    def _api_config(self, request: Request) -> dict[str, Any]:
+    def _reads_config(self, session: dict[str, Any], source_file: str) -> bool:
+        """May this account read *source_file* here (2.7.0.63, ORD 572 N-08)? What the configuration names - every
+        server's address, its logins, the refs of their passwords, who may do what - was read by any account that could
+        sign in. It takes the level that edits it, and a permission file the admin's."""
+        from dbabrain.lib.config_exec_fields import is_permission_file
+
+        needed = self.settings.min_level_admin if is_permission_file(source_file) else self.settings.min_level_edit
+        return self._can(session, needed)
+
+    def _require_config_read(self, session: dict[str, Any], source_file: str) -> None:
+        if not self._reads_config(session, source_file):
+            raise Refused(403, f"Reading {source_file} needs a higher level than {session['username']} has "
+                               f"({session['user_level']}).")
+
+    def _api_config(self, request: Request, session: dict[str, Any]) -> dict[str, Any]:
         first = request.first
         rows = self.config.list_items(
             app_code=first.get("app_code") or None,
@@ -1177,7 +1281,7 @@ class WebApp:
             "updated_at": row["updated_at"],
             "updated_by": row["updated_by"],
             "payload": json.loads(row["item_json"]),
-        } for row in rows]}
+        } for row in rows if self._reads_config(session, str(row["source_file"]))]}
 
     # ------------------------------------------------------------------ #
     # Running an app
@@ -1329,6 +1433,21 @@ class WebApp:
         except Exception:  # noqa: BLE001 - a queue that cannot be read costs a badge, not the page.
             return {}
 
+    def scheduler_note(self) -> dict[str, Any] | None:
+        """Who schedules, as one sentence for the overview - ``None`` when this console was given no
+        way to read it. A lease that cannot be read costs the sentence its content, never the page."""
+        if self.scheduler is None:
+            return None
+        try:
+            from dbabrain.db import scheduler_commands
+
+            rep = self.scheduler()
+            return {"text": scheduler_commands.say(rep),
+                    "schedules_here": bool(rep.get("this_node_holds"))}
+        except Exception as exc:  # noqa: BLE001 - see the docstring
+            return {"text": f"the scheduler lease could not be read: {type(exc).__name__}: {str(exc)[:200]}",
+                    "schedules_here": False}
+
     # ------------------------------------------------------------------ #
     # Pages
     # ------------------------------------------------------------------ #
@@ -1338,6 +1457,7 @@ class WebApp:
             report_links=self.report_links,
             session=session,
             blocks=self.app_blocks(),
+            scheduler=self.scheduler_note(),
             can_edit=self._can(session, self.settings.min_level_edit),
             can_run=self._can(session, self.settings.min_level_run) and self.requests is not None,
             notice=_dashboard_notice(request.first),
@@ -1363,10 +1483,11 @@ class WebApp:
             notice=_dashboard_notice(request.first),
             logs=(self._logs_panel(app_code, request)
                   if self._can(session, self.settings.min_level_admin) else None),
-            config_inline=self._inline_config(block, request),
+            config_inline=self._inline_config(block, request, session),
         ))
 
-    def _inline_config(self, block: dict[str, Any], request: Request) -> dict[str, Any] | None:
+    def _inline_config(self, block: dict[str, Any], request: Request,
+                       session: dict[str, Any]) -> dict[str, Any] | None:
         """The app's config, opened here, when there is only one file to open.
 
         A table with a single row whose only purpose is to be clicked is a click that tells the
@@ -1376,7 +1497,7 @@ class WebApp:
         the choice is real.
         """
         config = block.get("config") or []
-        if len(config) != 1:
+        if len(config) != 1 or not self._reads_config(session, str(config[0]["source_file"])):
             return None
         return self._config_view(str(config[0]["source_file"]),
                                  include_retired=request.first.get("retired") == "1")

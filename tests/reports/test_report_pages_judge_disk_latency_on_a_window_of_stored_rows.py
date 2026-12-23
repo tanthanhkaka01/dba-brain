@@ -8,12 +8,18 @@ eight days after the stall that made it, at 2.3 ms over the last hour - while on
 file at 1752 ms over the last hour was missing from the list, its since-boot average still low.
 
 So the pages difference the counters the store already holds (``dbabrain.lib.report_windows``):
-graded on the last hour, the latest interval and the last 24 hours printed beside it, the
-since-boot figure printed and never graded, and no pair - a restart, one collection - means no
-grade rather than the since-boot average.
+read over the last hour, the latest interval and the last 24 hours printed beside it, the
+since-boot figure printed as what it is, and no pair - a restart, one collection - means no
+figure rather than the since-boot average.
+
+Since 2.7.0.39 disk latency's figure is shown and grades nothing: the interval metrics grade the same
+counters, on enough I/Os and only when it lasts, and the page's own rule beside them called one burst
+CRITICAL (test_one_disk_burst_is_shown_and_a_disk_that_stays_slow_is_critical.py). Page life expectancy
+is still graded here, by the hour.
 """
 
 from pathlib import Path
+from types import SimpleNamespace
 
 from dbabrain.lib import health_model, interval_rates, report_windows
 from dbabrain.reports import inventory_health
@@ -51,7 +57,7 @@ def _slow_history_fast_hour():
     return rows
 
 
-def test_a_file_slow_since_boot_and_fast_this_hour_is_graded_on_the_hour():
+def test_a_file_slow_since_boot_and_fast_this_hour_shows_the_hour():
     judged = report_windows.rejudge("PERFORMANCE_IO_LATENCY", _slow_history_fast_hour(), rules=page_rules())
 
     assert judged["value"] == 2.0
@@ -61,7 +67,7 @@ def test_a_file_slow_since_boot_and_fast_this_hour_is_graded_on_the_hour():
     assert "Since the engine started (2026-10-18 10:11:44), not graded: read 6" in judged["summary"]
 
 
-def test_a_stall_this_hour_is_found_though_the_average_since_boot_is_low():
+def test_a_stall_this_hour_is_shown_though_the_average_since_boot_is_low():
     """The other half of the same mistake: a long, healthy history dilutes a stall happening now."""
     rows, reads, stall = [], 10_000_000, 20_000_000
     for minute in range(0, 61, 15):
@@ -72,8 +78,9 @@ def test_a_stall_this_hour_is_found_though_the_average_since_boot_is_low():
 
     assert float(rows[-1]["metric_value"]) < 3
     assert judged["value"] == 300.0
+    # Shown, for the interval metric to grade: this hour's figure cannot say whether it lasted.
     assert health_model.current_severity(code="PERFORMANCE_IO_LATENCY", status="OK", rules=page_rules(),
-                                         value=judged["value"]) == "CRITICAL"
+                                         value=judged["value"]) == "OK"
 
 
 def test_a_direction_with_too_few_ios_is_not_graded():
@@ -131,7 +138,7 @@ def test_page_life_expectancy_is_graded_on_the_hours_average_not_one_reading():
                                          value=judged["value"]) == "OK"
 
 
-def test_the_server_page_problem_reads_the_window_and_the_tile_reads_the_interval_metrics():
+def test_the_server_page_shows_the_window_and_the_tile_reads_the_interval_metrics():
     rows = [_io_row(0, reads=10_000, writes=1000, stall_read=100_000, stall_write=1000),
             _io_row(15, reads=10_400, writes=1000, stall_read=124_000, stall_write=1000),
             _io_row(30, reads=10_800, writes=1000, stall_read=148_000, stall_write=1000),
@@ -141,15 +148,14 @@ def test_the_server_page_problem_reads_the_window_and_the_tile_reads_the_interva
              "unit": "ms", "status": "OK", "numeric": True, "static": False,
              "last": float(rows[-1]["metric_value"]), "lastText": rows[-1]["metric_value"],
              "message": rows[-1]["message"], "lastAt": 0, "points": [], "tier": "primary"}
-    _apply_report_window(entry, rows, {})
+    _apply_report_window(entry, {entry["item"]: SimpleNamespace(rows=lambda: rows)})
 
     assert entry["last"] == 60.0
     # The tile reads the engine's interval metrics since 2.2 (ORD 559) - never this one, windowed or not.
     area = next(a for a in build_areas([entry], db_type="sqlserver") if a["key"] == "disk_latency")
     assert (area["status"], area["value"]) == ("UNKNOWN", "not collected")
-    detail = build_problems([entry], now=0)[0]["items"][0]["detail"]
-    assert detail.startswith("Graded on the last hour")
-    assert "| database=SALESDB" in detail
+    assert build_problems([entry], now=0) == [], "the figure is on the page; the interval metric grades it"
+    assert entry["windowSummary"].startswith("The slower of read and write over the last hour")
 
 
 def test_the_inventory_judges_its_snapshot_row_on_the_same_window():
@@ -159,7 +165,7 @@ def test_the_inventory_judges_its_snapshot_row_on_the_same_window():
 
     assert rows[-1]["metric_value"] == "70.0" or float(rows[-1]["metric_value"]) > 60
     assert windowed["metric_value"] == "2"
-    assert windowed["message"].startswith("Graded on the last hour")
+    assert windowed["message"].startswith("The slower of read and write over the last hour")
     problems = inventory_health.build_metric_problems([windowed], now=0)
     assert problems == []
 

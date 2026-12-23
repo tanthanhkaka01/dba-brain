@@ -183,36 +183,17 @@ def test_no_page_leads_with_one_estate_s_company_name():
         assert "__PAGE_BANNER__" in markup, name
 
 
-def test_the_head_offers_the_index_report_when_the_root_holds_one():
-    """An estate published 14 index reports a night and no page linked to any of them.
-
-    `SIBLING_PAGES` cannot carry this one: there is a page per server and its file name is a
-    `server_id`, which is exactly what a shipped constant must never hold. So the href is the
-    caller's and only the label lives in this module - and the choice of *which* index page is one
-    rule in one place, because every index page carries a picker over all the others.
-    """
-    root = {"database-inventory.html", "server-metrics.html", "sla.html",
-            "index-usage_acme-192-0-2-9.html", "index-usage_acme-192-0-2-1.html"}
-
-    entry = page_banner.pick_index_usage(root)
-    links = page_banner.siblings_present(lambda name: name in root, index_usage=entry)
-
-    # Sorted, so the same root offers the same page every run instead of shuffling the link.
-    assert entry == "index-usage_acme-192-0-2-1.html"
-    assert links[-1] == ("Index usage", entry)
-    assert [label for label, _ in links[:-1]] == ["Fleet inventory", "Server metrics", "SLA"]
+def test_the_head_offers_the_list_of_index_reports_when_the_root_holds_it():
+    """An estate published 14 index reports a night and no page linked to any of them; then the menu opened one, the
+    first by name, which was twelve days old (2.7.0.52). There is a list of them, under a name of its own."""
+    root = {"database-inventory.html", "index-usage.html", "index-usage_acme-192-0-2-1.html"}
+    assert page_banner.siblings_present(lambda name: name in root) == (
+        ("Fleet inventory", "database-inventory.html"), ("Index usage", "index-usage.html"))
 
 
-def test_no_index_report_means_no_index_link_rather_than_a_404():
-    root = {"database-inventory.html"}
-
-    assert page_banner.pick_index_usage(root) == ""
-    assert page_banner.siblings_present(lambda name: name in root, index_usage="") == (
-        ("Fleet inventory", "database-inventory.html"),)
-    # ...and a name that is not in the root is refused even when the caller offers it.
-    assert page_banner.siblings_present(
-        lambda name: name in root, index_usage="index-usage_gone.html") == (
-        ("Fleet inventory", "database-inventory.html"),)
+def test_no_list_means_no_index_link_rather_than_a_404_or_one_of_the_reports():
+    root = {"database-inventory.html", "index-usage_acme-192-0-2-1.html"}
+    assert page_banner.siblings_present(lambda name: name in root) == (("Fleet inventory", "database-inventory.html"),)
 
 
 def test_the_console_is_offered_at_the_menus_foot_only_when_given():

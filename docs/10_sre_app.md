@@ -2,22 +2,24 @@
 
 ## Overview
 
-> **Needs the node's registration certificate (2.3; a dbabrain key 1.0.0 - 2.2).** The SRE commands (`run-cmd-adhoc` included) start only on a node holding the node's registration certificate (2.3 - whatever dbabrain key the node holds; its admin runs `dbabrain mcp register` once the node is linked, and again before each certificate's term ends, 14 days at most - [16](./16_mcp_app.md#the-certificate-opens-the-premium-features-23)). Without one the scheduler does not start them and a run by hand says how to get one and exits 0; once it expires, is revoked or superseded, new work stops - they refuse with exit 3. [03](./03_app_command_daemon.md#the-gate-what-starts-without-the-nodes-certificate-and-the-warnings-23) has the gate.
+> **Needs the node's registration certificate.** Every `sre` command (`run-cmd-adhoc` and `run-filled` included) starts only on a node that holds one: its admin runs `dbabrain mcp register` once the node is linked, and again before each certificate's term ends, 14 days at most ([16](./16_mcp_app.md#the-certificate-opens-the-premium-features)). Without one the scheduler does not start them and a run by hand says how to get one and exits 0; once it has expired, is revoked or superseded, they refuse with exit 3. [03](./03_app_command_daemon.md#the-gate-what-starts-without-the-nodes-certificate-and-the-warnings-23) has the gate.
 
-`dbabrain.sre` orchestrates the full lifecycle of a VMware Workstation lab: clone and provision VMs, deploy database clusters via Ansible, validate cluster health, and run ad-hoc commands through a bastion host.
+`dbabrain.sre` does three things: it builds a VMware Workstation lab (clone and provision VMs, deploy database clusters with Ansible, check them, run commands through a bastion host); it builds and moves lab database **containers** (`create-db-docker`, `move-db-docker`); and it runs one shell command (`run-cmd-adhoc`) or one `common.cli` command (`run-filled`) against a server of the inventory named by its `server_id`.
 
-**Working directory for all commands:** the repository root (`dbabrain`)
+**Working directory for all commands:** the tool root, where `config.json` and `data/` are.
+
+**The addresses and names below are examples**, in the documentation range `data/sre_config.example.json` uses. The lab's own are `sre.inventory` of `sre_config.json`. The shipped Ansible files carry a lab network of their own: `run-bastion-script bootstrap-bastion-ansible` rewrites the node names and addresses of the bastion's copy of `inventory/<group>/hosts.yml` from `sre.inventory`, and nothing rewrites the networks in `automation/ansible/group_vars/*.yml` (`mysql_replication_allowed_host`, `postgresql_client_network`, `postgresql_replication_network`, `mssql_replication_network`, Oracle RAC's `oracle_public_network`, `oracle_scan_ips` and `oracle_priv_ips`, `monitoring_node_targets`) - set those to the lab's network before the first playbook.
 
 ---
 
 ## Passwords in `sre_config.json`
 
-Every `<name>_password` in this config can be written three ways, read in this order:
+Every `<name>_password` in this config can be written three ways. A literal is taken first; `_env` and `_ref` are one ref, and the two naming different keys is refused:
 
 | Written as | Where the value comes from |
 | --- | --- |
 | `"sa_password": "..."` | the literal in the file |
-| `"sa_password_env": "LAB_SA"` | the key `LAB_SA` in the encrypted secret store - the old spelling of `_password_ref`. Until 0.26.0 the environment variable `LAB_SA`; no password is read from the environment now (owner decision G3.5) |
+| `"sa_password_env": "LAB_SA"` | the key `LAB_SA` in the encrypted secret store - the old spelling of `_password_ref`. Until 0.26.0 the environment variable `LAB_SA`; no password is read from the environment now |
 | `"sa_password_ref": "LAB_SA"` | the key `LAB_SA` in the encrypted secret store |
 
 **The ref is the form to use, and it is what `data/sre_config.example.json` now shows.** Put the
@@ -139,7 +141,7 @@ Pushes the Windows host public key into `~/.ssh/authorized_keys` on **bastion-01
 
 **Why only bastion?**
 - All SSH-based commands (`run-bastion-script`, `run-bastion-playbook`, `check-*`) use bastion as the entry point.
-- `check-mysql-cluster` and `check-postgresql-ha` route through bastion via SSH ProxyJump — the Windows host never connects directly to MySQL/PostgreSQL nodes.
+- `check-mysql-cluster` and `check-postgresql-ha` route through bastion, which runs a second `ssh` to the node with its own key — the Windows host never connects directly to MySQL/PostgreSQL nodes.
 - bastion's own key is deployed to MySQL nodes in Step 6 — that is the only key MySQL nodes need.
 
 Every SSH call is a key login with no password prompt, so the Windows host needs key-based auth on bastion. This is the only node that requires the host key.
@@ -155,7 +157,7 @@ python -m dbabrain.sre.cli run-powershell 07-bootstrap-bastion-ansible -- -Targe
 ```
 
 Runs via VMware Tools (no SSH from host required yet). Does three things:
-1. Packages the local repo and copies it to bastion-01 at `/opt/db-sre/repo`.
+1. Packages `dbabrain/sre/` and copies it to bastion-01 at `/opt/db-sre/repo`.
 2. Generates an ed25519 SSH key pair on bastion-01 (`~/.ssh/id_ed25519`).
 3. Appends bastion-01's public key to `~/.ssh/authorized_keys` on every MySQL node — so Ansible can reach them from bastion.
 
@@ -295,7 +297,7 @@ Assigns static IPs (198.51.100.21–23), sets hostnames pg-01/02/03, reboots.
 python -m dbabrain.sre.cli run-powershell 07-bootstrap-bastion-ansible -- -TargetGroup postgresql
 ```
 
-Re-syncs the repo to bastion-01 and deploys bastion's ed25519 public key to pg-01/02/03.
+Copies `dbabrain/sre/` to bastion-01 again (`/opt/db-sre/repo`) and deploys bastion's ed25519 public key to pg-01/02/03.
 
 ### Step 6 — Bootstrap Ansible on Bastion
 
@@ -397,7 +399,7 @@ Assigns static IPs (198.51.100.31–33), sets hostnames mssql-01/02/03, reboots.
 python -m dbabrain.sre.cli run-powershell 07-bootstrap-bastion-ansible -- -TargetGroup sqlserver
 ```
 
-Re-syncs the repo to bastion-01 and deploys bastion's ed25519 public key to mssql-01/02/03.
+Copies `dbabrain/sre/` to bastion-01 again (`/opt/db-sre/repo`) and deploys bastion's ed25519 public key to mssql-01/02/03.
 
 ### Step 6 — Bootstrap Ansible on Bastion
 
@@ -500,7 +502,7 @@ Verify the 5 shared disks appear in the guest as `/dev/sdb` through `/dev/sdf` b
 python -m dbabrain.sre.cli run-powershell 07-bootstrap-bastion-ansible -- -TargetGroup oracle_rac
 ```
 
-Re-syncs the repo to bastion-01 and deploys bastion's ed25519 public key to rac01/rac02.
+Copies `dbabrain/sre/` to bastion-01 again (`/opt/db-sre/repo`) and deploys bastion's ed25519 public key to rac01/rac02.
 
 ### Step 8 — Bootstrap Ansible on Bastion
 
@@ -624,7 +626,7 @@ Assigns static IPs (198.51.100.51 → orapri, 198.51.100.52 → orastb), sets ho
 python -m dbabrain.sre.cli run-powershell 07-bootstrap-bastion-ansible -- -TargetGroup oracle_dg
 ```
 
-Re-syncs the repo to bastion-01 and deploys bastion's ed25519 public key to orapri/orastb.
+Copies `dbabrain/sre/` to bastion-01 again (`/opt/db-sre/repo`) and deploys bastion's ed25519 public key to orapri/orastb.
 
 ### Step 6 — Bootstrap Ansible on Bastion
 
@@ -874,17 +876,19 @@ Use this flow when the DB VMs already exist and are reachable on the network but
 | bastion-key-to-sql-nodes | `ssh bastion-IP` → `sshpass ssh <sql-ip>` | None (SSH only) | SSH+password only |
 | bootstrap-bastion-ansible | `run-bastion-script bootstrap-bastion-ansible -- sqlserver` | None (SSH only) | Via Ansible key-auth |
 | playbook-sqlserver-ag | `run-bastion-playbook sqlserver-ag.yml` | None (SSH only) | Via Ansible key-auth |
-| verify-always-on | `ssh 198.51.100.31` (ProxyJump via bastion) | None (SSH only) | Via SSH ProxyJump |
+| verify-always-on | `ssh <primary_node>` (a second `ssh` run on the bastion) | None (SSH only) | Via the bastion's key |
 
 ---
 
 ### SQL Server 2025 AG — Pre-Existing VMs
 
-**Orchestrator:** `python dbabrain/sre/data_folder/deploy_sqlserver_ag.py`
+**Orchestrator:** `dbabrain/sre/data_folder/deploy_sqlserver_ag.py`, run from a source checkout. It reads
+`data/sre_config.json` for the bastion and the SSH key, and its own input file for the nodes.
 
 #### Input JSON
 
-Create `dbabrain/sre/data_folder/<date>_install_sql_server.json`:
+Copy `dbabrain/sre/data_folder/install_sql_server.example.json` to `<date>_install_sql_server.json` beside it and
+put your own hosts in. Keep `_install_` in the name: the result's name is made from it.
 
 ```json
 {
@@ -894,7 +898,7 @@ Create `dbabrain/sre/data_folder/<date>_install_sql_server.json`:
   "deployment_type": "always_on",
   "ssh": {
     "sudo_user": "dba_user",
-    "sudo_password": "123456"
+    "sudo_password_ref": "LAB_SQLSERVER_SUDO_PASSWORD"
   },
   "nodes": [
     {"name": "sql-01", "host": "198.51.100.31", "role": "primary",   "is_primary": true},
@@ -909,15 +913,22 @@ Create `dbabrain/sre/data_folder/<date>_install_sql_server.json`:
 }
 ```
 
+`sudo_password_ref` names a key of the encrypted secret store ([above](#passwords-in-sre_configjson)); a literal
+`sudo_password` is read too.
+
 #### Run
 
 ```powershell
-# from the repository root
+# from the repository root; the input file is the first argument
 $env:PYTHONIOENCODING = "utf-8"
-.venv\Scripts\python.exe dbabrain/sre/data_folder/deploy_sqlserver_ag.py
+.venv\Scripts\python.exe dbabrain/sre/data_folder/deploy_sqlserver_ag.py dbabrain/sre/data_folder/<date>_install_sql_server.json
 ```
 
-Results written to `dbabrain/sre/data_folder/<date>_result_install_sql_server.json`.
+With no argument it reads the shipped example, whose addresses are not routable. **Before the first step it
+rewrites two files of the tree from the input**: `dbabrain/sre/inventory/sqlserver/hosts.yml` (the three nodes,
+the primary first) and `mssql_ag_name` in `automation/ansible/group_vars/sqlserver.yml`. Results are written to
+`dbabrain/sre/data_folder/<date>_result_install_sql_server.json`; the exit code is 1 when a step but the last
+failed, and the steps after it are recorded as skipped.
 
 #### Pipeline steps (in order)
 
@@ -927,11 +938,11 @@ Results written to `dbabrain/sre/data_folder/<date>_result_install_sql_server.js
 | start-bastion | `run-powershell 03-start-vms -- -VmName bastion-01` (waits 30s) | bastion-01 only |
 | fix-bastion-identity | `run-powershell 04-fix-guest-identity -- -VmName bastion-01` (waits 40s) | bastion-01 only |
 | deploy-host-key-bastion | `run-powershell 08-deploy-host-ssh-key -- -VmName bastion-01` | bastion-01 only |
-| repo-sync-bastion | Tarballs `dbabrain/sre/`, SCPs to bastion `/opt/db-sre/repo/`, fixes CRLF | No |
+| repo-sync-bastion | Tarballs `dbabrain/sre/`, sends it to the bastion with `common push-file` (hashed on both ends), extracts it to `/opt/db-sre/repo/`, fixes CRLF | No |
 | bastion-key-to-sql-nodes | SSH→bastion → `sshpass` pushes bastion pubkey to each SQL node | No |
 | bootstrap-bastion-ansible | `run-bastion-script bootstrap-bastion-ansible -- sqlserver` | No |
 | playbook-sqlserver-ag | `run-bastion-playbook sqlserver-ag.yml -i inventory/sqlserver/hosts.yml` | No |
-| verify-always-on | `ssh 198.51.100.31` → `sqlcmd -Q "SELECT ... FROM sys.availability_groups ..."` (non-critical) | No |
+| verify-always-on | `ssh <primary_node>` → `sqlcmd -Q "SELECT ... FROM sys.availability_groups ..."` with the SA password `group_vars/sqlserver.yml` ships (non-critical) | No |
 
 ---
 
@@ -1089,7 +1100,7 @@ python -m dbabrain.sre.cli run-powershell stop-vms -- -Group all
 # Stop specific VMs by name
 python -m dbabrain.sre.cli run-powershell stop-vms -- -VmName mssql-01,mssql-02
 
-# Stop all currently running VMs (no grace period)
+# Stop every VM that is running, of the lab or not (soft stop, hard stop after 120 s)
 python -m dbabrain.sre.cli run-powershell stop-all-running-vms
 ```
 
@@ -1101,7 +1112,7 @@ python -m dbabrain.sre.cli run-powershell stop-all-running-vms
 
 `tests/sre_e2e_runner.py` runs the full provisioning → verify → teardown sequence for each cluster group. Each group is a self-contained test case executed by the Python runner — no manual step-by-step needed.
 
-**Working directory:** the repository root (`dbabrain`)
+**Working directory:** the repository root.
 
 ### Usage
 
@@ -1109,7 +1120,7 @@ python -m dbabrain.sre.cli run-powershell stop-all-running-vms
 # Run all groups
 python tests/sre_e2e_runner.py
 
-# Run specific groups
+# Run specific groups: shared mysql postgresql sqlserver oracle_rac oracle_dg
 python tests/sre_e2e_runner.py --groups shared mysql
 python tests/sre_e2e_runner.py --groups oracle_rac oracle_dg
 
@@ -1119,36 +1130,28 @@ python tests/sre_e2e_runner.py --groups all --dry-run
 # Skip teardown after test (keep VMs for debugging)
 python tests/sre_e2e_runner.py --groups mysql --no-cleanup
 
-# Custom config (default: a test config beside data/sre_config.json)
+# Another config
 python tests/sre_e2e_runner.py --config data/my_config.json --groups mysql
 ```
 
 ### Config
 
-| File | Purpose |
-|---|---|
-| a test-only config | Separate VM root and address range from `data/sre_config.json`, so a test run cannot touch the real lab |
-| `data/sre_config.json` | Production lab config (untouched by the test runner) |
+The runner passes its config to every `sre` command (`--config`). The default is `sre_test_config.json` in `data/`,
+which is yours to write - without it the runner ends *config not found*: a copy of `sre_config.json` with its own
+`vmware.vm_root` and its own addresses in `sre.inventory`, so a test run cannot touch the real lab.
 
-Templates directory junction (create once):
+Templates directory junction (create once, from the test config's VM root to the lab's):
 ```powershell
 cmd /c mklink /J C:\VMs_test\templates C:\VMs\templates
 ```
 
-### IP ranges (test config)
-
-| Group | VMs | IPs |
-|---|---|---|
-| shared | bastion-01 | .61 |
-| mysql | mysql-01/02/03 | .71–.73 |
-| postgresql | pg-01/02/03 | .81–.83 |
-| sqlserver | mssql-01/02/03 | .91–.93 |
-| oracle_rac | rac01, rac02 | .95–.96 |
-| oracle_dg | orapri, orastb | .97–.98 |
-
 ### Steps per test case
 
-**shared** — provisions bastion-01 only; mon-01/log-01 skipped to conserve RAM. Must run before any DB group.
+A group's cleanup is `stop-vms -Group <group>` then `delete-vms -Group <group>`, also after a failed step, and not
+with `--no-cleanup`.
+
+**shared** — provisions bastion-01 only; mon-01/log-01 skipped to conserve RAM. Runs first, whatever groups are
+asked; if it fails no database group runs.
 
 | Step | Command |
 |---|---|
@@ -1158,7 +1161,7 @@ cmd /c mklink /J C:\VMs_test\templates C:\VMs\templates
 | fix-identity | `04-fix-guest-identity -VmName bastion-01` |
 | deploy-key | `08-deploy-host-ssh-key -VmName bastion-01` |
 
-Teardown: `stop-vms -VmName bastion-01` (runs after all DB groups).
+Its cleanup - the whole `shared` group, stopped and deleted - runs after all database groups.
 
 ---
 
@@ -1171,14 +1174,13 @@ Teardown: `stop-vms -VmName bastion-01` (runs after all DB groups).
 | start-vms | `03-start-vms -Group mysql` |
 | fix-identity | `04-fix-guest-identity -Group mysql` |
 | bootstrap-bastion | `07-bootstrap-bastion-ansible -TargetGroup mysql` |
-| bootstrap-ansible | `run-bastion-script bootstrap-bastion-ansible mysql` |
+| bootstrap-ansible | `run-bastion-script bootstrap-bastion-ansible -- mysql` |
 | playbook:mysql-cluster | `run-bastion-playbook automation/ansible/playbooks/mysql-cluster.yml` |
 | verify:check-mysql-cluster | `check-mysql-cluster` (non-critical) |
-| stop | `stop-vms -Group mysql` (cleanup) |
 
 ---
 
-**mssql**
+**sqlserver**
 
 | Step | Command |
 |---|---|
@@ -1187,9 +1189,8 @@ Teardown: `stop-vms -VmName bastion-01` (runs after all DB groups).
 | start-vms | `03-start-vms -Group sqlserver` |
 | fix-identity | `04-fix-guest-identity -Group sqlserver` |
 | bootstrap-bastion | `07-bootstrap-bastion-ansible -TargetGroup sqlserver` |
-| bootstrap-ansible | `run-bastion-script bootstrap-bastion-ansible sqlserver` |
-| playbook:sqlserver-ag | `run-bastion-playbook automation/ansible/playbooks/sqlserver-ag.yml` (90 min) |
-| stop | `stop-vms -Group sqlserver` (cleanup) |
+| bootstrap-ansible | `run-bastion-script bootstrap-bastion-ansible -- sqlserver` |
+| playbook:sqlserver-ag | `run-bastion-playbook automation/ansible/playbooks/sqlserver-ag.yml -i inventory/sqlserver/hosts.yml` (90 min) |
 
 ---
 
@@ -1202,48 +1203,55 @@ Teardown: `stop-vms -VmName bastion-01` (runs after all DB groups).
 | start-vms | `03-start-vms -Group postgresql` |
 | fix-identity | `04-fix-guest-identity -Group postgresql` |
 | bootstrap-bastion | `07-bootstrap-bastion-ansible -TargetGroup postgresql` |
-| bootstrap-ansible | `run-bastion-script bootstrap-bastion-ansible postgresql` |
-| playbook:postgresql-ha | `run-bastion-playbook automation/ansible/playbooks/postgresql-ha.yml` |
+| bootstrap-ansible | `run-bastion-script bootstrap-bastion-ansible -- postgresql` |
+| playbook:postgresql-ha | `run-bastion-playbook automation/ansible/playbooks/postgresql-ha.yml -i inventory/postgresql/hosts.yml` |
 | verify:check-postgresql-ha | `check-postgresql-ha` (non-critical) |
-| stop | `stop-vms -Group postgresql` (cleanup) |
 
 ---
 
-**oracle_rac** — 2-phase due to shared ASM disks. Oracle Linux template required.
+**oracle_rac** — two phases: the Oracle Linux VMs answer no VMware Tools, so their DHCP addresses are found
+first. The shared ASM disks go on only after the identity is fixed.
 
 | Phase | Step | Command |
 |---|---|---|
 | 1 | clone-vms | `01-clone-vms -Group oracle_rac -Template tpl-oraclelinux-r9u6` |
 | 1 | set-resources | `02-set-vm-resources -Group oracle_rac -CpuCount 4 -MemoryGB 12` |
-| 1 | add-shared-disks | `08-add-oracle-shared-disks` |
-| 1 | start-vms | `03-start-vms -Group oracle_rac` |
-| — | IP discovery | ARP scan → MAC→IP map for fix-identity |
-| 2 | fix-identity | `04-fix-guest-identity -Group oracle_rac -CurrentIpMapJson ...` |
+| 1 | start-vms | `03-start-vms -Group oracle_rac` (no shared disks yet) |
+| — | IP discovery | the VMX files' MAC addresses matched to the ARP table after a ping sweep, up to 180 s → the map for fix-identity |
+| 2 | fix-identity | `04-fix-guest-identity -Group oracle_rac -CurrentIpMapJson ... -DisableKdumpMultipath` (40 min) |
+| 2 | stop-pre-disk | `stop-vms -Group oracle_rac` |
+| 2 | add-shared-disks | `08-add-oracle-shared-disks` |
+| 2 | start-vms-2 | `03-start-vms -Group oracle_rac` |
+| 2 | deploy-key | `08-deploy-host-ssh-key -Group oracle_rac` |
 | 2 | bootstrap-bastion | `07-bootstrap-bastion-ansible -TargetGroup oracle_rac` |
-| 2 | bootstrap-ansible | `run-bastion-script bootstrap-bastion-ansible oracle_rac` |
-| 2 | playbook:oracle-rac-os-prep | `run-bastion-playbook automation/ansible/playbooks/oracle-rac-os-prep.yml` |
-| 2 | stage-installer | `09-stage-oracle-installer -Group oracle_rac` |
-| 2 | playbook:oracle-rac-grid | `run-bastion-playbook oracle-rac-grid.yml` (20–40 min) |
-| 2 | playbook:oracle-rac-db | `run-bastion-playbook oracle-rac-db.yml` (20–40 min) |
-| cleanup | stop + delete | `stop-vms`, `delete-vms`, removes `C:\VMs_test\oracle_rac_shared\` |
+| 2 | bootstrap-ansible | `run-bastion-script bootstrap-bastion-ansible -- oracle_rac` |
+| 2 | playbook:oracle-rac-os-prep | `run-bastion-playbook automation/ansible/playbooks/oracle-rac-os-prep.yml -i inventory/oracle/rac/hosts.yml` |
+| 2 | stage-installer | `09-stage-oracle-installer -Group oracle_rac` (90 min) |
+| 2 | playbook:oracle-rac-grid | `run-bastion-playbook oracle-rac-grid.yml` (90 min) |
+| 2 | playbook:oracle-rac-db | `run-bastion-playbook oracle-rac-db.yml` (90 min) |
+| cleanup | stop + delete | `stop-vms`, `delete-vms`, then the folder `oracle_rac_shared` under the VM root is removed |
+
+The ping sweep reads `.100`–`.199` of the subnet written in the runner's `_discover_ips`: set it to the network
+the Oracle VMs take their DHCP addresses from.
 
 ---
 
-**dataguard** — 2-phase pattern, no shared disks. DB installer only.
+**oracle_dg** — the same two phases, no shared disks. DB installer only.
 
 | Phase | Step | Command |
 |---|---|---|
 | 1 | clone-vms | `01-clone-vms -Group oracle_dg -Template tpl-oraclelinux-r9u6` |
 | 1 | set-resources | `02-set-vm-resources -Group oracle_dg -CpuCount 4 -MemoryGB 16` |
 | 1 | start-vms | `03-start-vms -Group oracle_dg` |
-| — | IP discovery | ARP scan → MAC→IP map |
+| — | IP discovery | as for `oracle_rac` |
 | 2 | fix-identity | `04-fix-guest-identity -Group oracle_dg -CurrentIpMapJson ...` |
+| 2 | deploy-key | `08-deploy-host-ssh-key -Group oracle_dg` |
 | 2 | bootstrap-bastion | `07-bootstrap-bastion-ansible -TargetGroup oracle_dg` |
-| 2 | bootstrap-ansible | `run-bastion-script bootstrap-bastion-ansible oracle_dg` |
-| 2 | playbook:oracle-dg-os-prep | `run-bastion-playbook automation/ansible/playbooks/oracle-dg-os-prep.yml` |
-| 2 | stage-installer | `09-stage-oracle-installer -Group oracle_dg` |
-| 2 | playbook:oracle-dg-primary | `run-bastion-playbook oracle-dg-primary.yml` (20–40 min) |
-| 2 | playbook:oracle-dg-standby | `run-bastion-playbook oracle-dg-standby.yml` (20–40 min) |
+| 2 | bootstrap-ansible | `run-bastion-script bootstrap-bastion-ansible -- oracle_dg` |
+| 2 | playbook:oracle-dg-os-prep | `run-bastion-playbook automation/ansible/playbooks/oracle-dg-os-prep.yml -i inventory/oracle/dataguard/hosts.yml` |
+| 2 | stage-installer | `09-stage-oracle-installer -Group oracle_dg` (90 min) |
+| 2 | playbook:oracle-dg-primary | `run-bastion-playbook oracle-dg-primary.yml` (90 min) |
+| 2 | playbook:oracle-dg-standby | `run-bastion-playbook oracle-dg-standby.yml` (90 min) |
 | cleanup | stop + delete | `stop-vms`, `delete-vms` |
 
 ### Timeouts
@@ -1251,8 +1259,8 @@ Teardown: `stop-vms -VmName bastion-01` (runs after all DB groups).
 | Category | Value | Steps |
 |---|---|---|
 | Short | 5 min | clone, start, stop, delete |
-| Medium | 30 min | fix-identity, bootstrap, simple playbooks |
-| Long | 90 min | Oracle Grid, DB, DataGuard RMAN duplicate |
+| Medium | 30 min | set-resources, fix-identity, deploy-key, bootstrap, the MySQL, PostgreSQL and OS-prep playbooks |
+| Long | 90 min | the SQL Server playbook, Oracle installer staging, Grid, DB, the Data Guard primary and standby |
 
 Critical step failure aborts the group immediately and triggers cleanup. Non-critical steps (verify checks) report failure but do not abort.
 
@@ -1275,7 +1283,10 @@ Exit code `0` = all groups passed, `1` = at least one group failed.
 
 ## Template Bootstrap (One-Time)
 
-Before cloning, the template VM must have SSH and open-vm-tools configured.
+Before the first clone. `00-bootstrap-template-remote-access` starts each template under `<vm_root>\templates\`
+(`tpl-ubuntu-2404`, `tpl-oraclelinux-r9u6`, `tpl-win2025`) and works **inside it through VMware Tools**, which must
+already answer there with the guest login of `sre.credentials`: it turns on SSH (on Windows OpenSSH, RDP and WinRM)
+and sets the network - DHCP, or `-IpMode Static -IpAddress <ip>` for one template at a time.
 
 ```powershell
 # Bootstrap all templates (ubuntu + oraclelinux + windows)
@@ -1286,11 +1297,10 @@ python -m dbabrain.sre.cli run-powershell 00-bootstrap-template-remote-access --
 python -m dbabrain.sre.cli run-powershell 00-bootstrap-template-remote-access -- -Template oraclelinux
 ```
 
-After bootstrap, take a snapshot of the template so clones start from a clean state:
-
-```powershell
-python -m dbabrain.sre.cli run-powershell 06-snapshot-vms -- -Group shared   # if template is in shared
-```
+**It takes the Linux templates' snapshot itself**: each is shut down and the snapshot named by
+`vmware.template_snapshot_name` - the one `01-clone-vms` clones from - is deleted and taken again. The Windows
+template's snapshot is yours to take. The Windows guest login is `-WindowsGuestUser` / `-WindowsGuestPassword`:
+state your template's own. (`06-snapshot-vms` snapshots the lab's VMs, not a template.)
 
 ---
 
@@ -1462,6 +1472,8 @@ python -m dbabrain.sre.cli check-shared-vms --dry-run
 ```powershell
 python -m dbabrain.sre.cli ssh 198.51.100.3  -- uptime
 python -m dbabrain.sre.cli ssh 198.51.100.11 -- systemctl status mysql
+# a command that carries a secret: on stdin, sent as a script - never an argument here or on the bastion
+'<command>' | python -m dbabrain.sre.cli ssh --stdin 198.51.100.11
 ```
 
 ### run-cmd-adhoc
@@ -1470,7 +1482,7 @@ Run one shell command on a host named by `server_id`, with the host's login reso
 
 `common.cli run-cmd` runs a shell command from its request alone and reads no configuration (rules R09); `sre ssh` connects through a bastion host that is not reachable from every node. `run-cmd-adhoc` is the host twin of `sql_tasks run-sql-adhoc`: it resolves the target host's OS credentials from configuration and invokes `run-cmd` over the transport, passing the credentials on stdin.
 
-A shell command cannot be classified as read-only: what it does is what it says. Authorization is asked on every run via `common.cli authorize` (operation `run-cmd-adhoc`, level 50 on the emergency operations ladder), and the question names the command (and notes sudo if requested). A ladder that does not price `run-cmd-adhoc` prices it strictest - two answers - and the second is `"confirm_target": "<server_id>"` in the request (0.41.0, 1.403). Once authorized, `run-cmd` is invoked with `confirm: true` and `assume_yes: true`. The command's output is the answer and is not copied into the runtime log.
+A shell command cannot be classified as read-only: what it does is what it says. Authorization is asked on every run via `common.cli authorize` (operation `run-cmd-adhoc`, level 50 on the emergency operations ladder), and the question names the command (and notes sudo if requested). A ladder that does not price `run-cmd-adhoc` prices it strictest - two answers - and the second is `"confirm_target": "<server_id>"` in the request (0.41.0). Once authorized, `run-cmd` is invoked with `confirm: true` and `assume_yes: true`. The command's output is the answer and is not copied into the runtime log.
 
 #### Request Format
 
@@ -1559,7 +1571,7 @@ It can run three ways:
    - the DB password with `--password-text '<db-pass>'` (stored under `<NAME>_PASSWORD` in the master secret store, which needs `--key-base64 "<KEY>"`); or set an env var and pass `--password-ref`. The store is checked before the build, and the password is stored only **after** the build succeeds. Until 2026-09-25 it was stored first, so a failed build left the password of a lab that did not exist. A `{worker_host}` placeholder that nothing filled in is never recorded as the lab's host.
    - on the VM: **docker + the compose plugin installed**, and **both folders a lab writes** owned by the SSH user - the containers dir and the backup bind mount (one-time: `sudo mkdir -p /opt/db_ops/containers /opt/db_ops/backup && sudo chown <user>: /opt/db_ops/containers /opt/db_ops/backup`) — **or pass `--install-docker`** (`install_docker = yes` in `/spbot_create_db_docker`) to have the CLI do all of that over SSH for a bare Ubuntu VM (installs docker via `get.docker.com`, and falls back to the distro packages `docker.io` + `docker-compose-v2` whenever that script cannot be fetched or fails - a host behind a proxy often reaches its apt mirror and not Docker's site; until 0.26.0 the download was piped into `sh` without `pipefail`, so a failed download read as a finished install and the command then called Docker *installed but not usable* on a host that had none, which it now reports as *NOT installed*; adds the SSH user to the docker group, creates **both** folders and hands them to the SSH user; needs the SSH user to have sudo). `--install-docker` is idempotent: a host that already has Docker gets only the group and the folders. Until 2026-09-24 it prepared only the containers dir, and the backup mount - created later over SFTP, without sudo - failed with *Permission denied* for a user with full sudo rights; a failed preparation now says so instead of surfacing as that SFTP error. **The backup mount is handed over at its top only, never recursively**: the engines write their backups beneath it as their own users (SQL Server as uid 10001), and a `chown -R` there - which the first version of this fix ran on every lab created on the host - took every existing backup folder away from its engine, whose next LOG and FULL backups then failed *Access is denied*. The SQL Server backup job takes its own folder over when it has to (`docs/08_backup_restore_app.md`).
 
-   **`--timezone` (0.40.0, 1.385).** A single instance in a stated time zone (`--timezone Asia/Ho_Chi_Minh`):
+   **`--timezone` (0.40.0).** A single instance in a stated time zone (`--timezone Asia/Ho_Chi_Minh`):
    the container's `TZ`, so the database's own clock is off UTC - the lab a point in time from such a source
    is drilled on. Recorded with the connection; empty keeps the image's UTC.
 
@@ -1575,7 +1587,7 @@ It can run three ways:
 
    Long post-start steps (the Oracle Data Guard RMAN duplicate, ~3–4 min) run **detached on the remote host and are polled**, so a blip in the control SSH connection does not interrupt them — the one command runs to completion on its own.
 
-   **Every generated lab pins its own network subnet (2026-08-14).** The compose file carries
+   **Every generated lab pins its own network subnet.** The compose file carries
 
    ```yaml
    networks:
@@ -1595,7 +1607,7 @@ It can run three ways:
    ("Pool overlaps…"), settled with `--network-subnet 172.30.42.0/24`. The host-side half of the
    guard is `dbabrain/sre/host_config/docker-daemon.json`, which also moves `docker0` off `172.17.0.0/16`.
 
-   **`oracle` vs `oracle-xe` — two engines, not one with different tags (2026-08-14).**
+   **`oracle` vs `oracle-xe` — two engines, not one with different tags.**
    `--engine oracle` is Oracle Database **Free** (`gvenzl/oracle-free`, 23ai/26ai);
    `--engine oracle-xe` is Oracle Database **Express Edition** (`gvenzl/oracle-xe`), which is
    the only way to get **11g R2** in a container — tag `11` is 11.2.0.2. They are separate
@@ -1652,7 +1664,7 @@ It can run three ways:
    `timeout_seconds` (60 min). Every engine's budget must finish inside that with room for
    the image pull, or the run is killed mid-step and the operator gets a blunt "timed out"
    instead of the provisioner's message naming the failed step and how to resume. The two
-   numbers live in `models.py` (`CALLER_BUDGET_SECONDS`) and in the command config; a test
+   numbers live in `dbabrain/lib/docker_db_spec.py` (`CALLER_BUDGET_SECONDS`) and in the command config; a test
    (`tests/common/test_docker_db_oracle_remote.py`) fails if they drift apart. Raising one means
    raising the other.
 
@@ -1750,7 +1762,8 @@ Options for `create-db-docker`:
 | `--key` / `--key-base64` | Passphrase to resolve the password from the secret store when the env var is unset. |
 | `--remote-host` / `--remote-user` / `--remote-port` | Provision on that Ubuntu host over SSH instead of locally (CLI on the master, docker on the remote machine). |
 | `--remote-password-ref` / `--remote-password` | SSH password: a secret-store ref decrypted with `--key`/`--key-base64` (preferred), or the literal value. |
-| `--remote-password-env` | Name of an env var holding the SSH password - how the Telegram command passes it. |
+| `--remote-password-env` | The old spelling of `--remote-password-ref`: read as a ref of the secret store, never as an environment variable. |
+| `--stored-login-of-its-host` | With `--remote-password-ref`: the stored password is sent only to the host whose inventory record names it as its login, at the address the inventory reaches it by, and a stored key (`--remote-key`) is refused. The shipped `/spbot_create_db_docker` runs with it: whoever may run that command names the host and the ref. |
 | `--remote-key` | SSH private key for a key-auth host, instead of a password; a bare file name is looked up in `data/ssh_keys/`. |
 | `--install-docker` | With `--remote-host`: install docker + compose over SSH if missing and prepare the two folders (above). |
 | `--overwrite-secret` | Allow `--password-text-env` to replace an existing value for that ref. |
@@ -1925,6 +1938,18 @@ Override: `--config <path>` or `DBABRAIN_SRE_CONFIG` env var.
 | `gateway` | Default gateway IP |
 | `dns_servers` | Array of DNS IPs |
 
+### `sre.automation`
+
+| Key | Purpose |
+|---|---|
+| `powershell_dir` | Folder of the scripts `run-powershell` runs. Empty as `init` writes it, and `run-powershell` refuses until it is stated |
+| `bash_dir` | Folder of the scripts `run-bastion-script` runs. The same |
+
+A relative path starts at the folder the config file is in. The scripts ship inside the package, under
+`dbabrain/sre/automation/`: from `data/` of a source checkout that is `../dbabrain/sre/automation/powershell` and
+`../dbabrain/sre/automation/bash`, as `data/sre_config.example.json` has them; beside an installed package, state
+the absolute path.
+
 ### `sre.credentials`
 
 | Key | Purpose |
@@ -2053,11 +2078,11 @@ dbabrain.sre.cli
   │     SSH Windows → shared node IP (bastion, mon, log)
   │
   ├── check-mysql-cluster / check-postgresql-ha
-  │     SSH Windows → bastion-01 (ProxyJump) → primary node → mysqlsh / psql
+  │     SSH Windows → bastion-01 → nested ssh → primary node → mysqlsh / psql
   │     Windows host never connects directly to MySQL/PostgreSQL nodes
   │
   └── ssh <host>
-        SSH Windows → bastion-01 (ProxyJump) → target host
+        SSH Windows → bastion-01 → nested ssh → target host
 ```
 
 ### SSH Access Model

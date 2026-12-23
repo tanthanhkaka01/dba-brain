@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import shlex
 import time
 from typing import Any, Callable
@@ -57,6 +58,21 @@ KEY_VARIABLE = "__dbabrain_k"
 READ_KEY_LINE = f'IFS= read -r {KEY_VARIABLE} && [ -n "${KEY_VARIABLE}" ] || exit 4'
 
 _PASS_KEY = f"printf '%s\\n' \"${KEY_VARIABLE}\""
+
+#: The variable a node's compose file reads its pinned address through (2.7.0.20, ``control.node_compose``:
+#: ``ipv4_address: ${DBABRAIN_NODE_ADDRESS-<address>}``). Unset - every ``up`` - the address is the node's
+#: own. Every one-off run of the service sets it to nothing and takes an address of the network's
+#: choosing: run beside the node's container with the node's address, Docker refuses to start it
+#: (*Address already in use* - found on two real containers, 2026-12-22), and the checks a deploy makes
+#: before it stops anything could never run on a node behind the proxy.
+NODE_ADDRESS_VARIABLE = "DBABRAIN_NODE_ADDRESS"
+
+
+def named_exactly(container: str) -> str:
+    """``docker ps``'s filter for one container, quoted for the shell. Docker takes ``name=`` as a pattern found
+    anywhere: ``name=dbabrain`` is also ``dbabrain_b`` and ``dbabrain_proxy`` beside it, so a node whose container
+    was gone would have been said to run (the estate's two nodes, 2026-12-22)."""
+    return "--filter " + shlex.quote(f"name=^/?{re.escape(container)}$")
 
 
 def key_stdin(secret_key: str) -> str:
@@ -97,6 +113,7 @@ def keyed_compose_run(service: str, args: str, *, sealed: bool = False, options:
     inner = ('IFS= read -r k; DBABRAIN_SECRET_KEY="$(printf %s "$k" | base64 -d)"; unset k; '
              f'export DBABRAIN_SECRET_KEY; exec {program} "$@"')
     return (f"{_PASS_KEY} | "
+            f"{NODE_ADDRESS_VARIABLE}= "
             f"docker compose run --rm --no-deps -T {options + ' ' if options else ''}{shlex.quote(service)} "
             f"sh -c {shlex.quote(inner)} sh {args}")
 

@@ -5,11 +5,18 @@
     "The defaults assume the common plan: a daily full backup, and a log backup every couple of hours on any database in full or bulk-logged recovery. If your estate backs up weekly with daily incrementals, these numbers score six days out of seven as violations - write an override rather than raising the defaults for everyone.",
     "'overrides' ships empty because a per-server schedule is an estate fact. Each entry matches on server_id and/or database (case-insensitive, first match wins) and replaces only the type keys it names. data/backup_policy.example.json carries three worked examples: an incremental plan, a write-ahead-log plan, and a staging database deliberately not backed up.",
     "'required': false is what makes a missing type read 'not required' instead of 'missing'. Under a daily-full-plus-frequent-log plan a differential is genuinely optional; under an incremental plan it is the only thing standing between the weekly baseline and now, and leaving it not-required would let a silently failing incremental go unreported.",
+    "'evidence_late_after_intervals', 'evidence_late_status', 'catalog_unread_status', 'copy_failed_status', 'system_databases' and 'system_databases_at_most' say what a verdict may rest on, and each is required: a row older than that many of its metric's intervals is graded as it stood when it was read, and its database is at least 'evidence_late_status', never read as an old backup and never as a fine one; a copy to the repository that failed is 'copy_failed_status'; a system database is graded by BACKUP_AGE and held to 'system_databases_at_most'.",
     "'required_for_recovery_models' limits the log rule to databases where a log backup means anything. On a simple-recovery database there is nothing to back up and nothing to report.",
     "A stale log backup proves the recovery point objective was missed. It does not prove the log chain is broken - that needs backup LSNs and recovery-fork evidence no collector gathers - so the reports say 'LOG RPO violated' and never 'chain broken'. The difference matters: 'chain broken' reads as an instruction to take a fresh full backup, and taking one when the chain was intact discards a working restore path."
   ],
   "backup_policy": {
     "description": "Per-database backup requirements, evaluated one type at a time.",
+    "evidence_late_after_intervals": 1.5,
+    "evidence_late_status": "WARNING",
+    "catalog_unread_status": "WARNING",
+    "copy_failed_status": "CRITICAL",
+    "system_databases": ["master", "model", "msdb"],
+    "system_databases_at_most": "WARNING",
     "defaults": {
       "types": {
         "FULL": {

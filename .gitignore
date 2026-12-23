@@ -55,6 +55,7 @@ dist/
 # the only reason they appear here. Do not describe what is in them — the encrypted secret file IS
 # committed, so a comment saying where its key is kept is the disclosure the exclusion prevents.
 # .claude/settings.json (shared) stays committable.
+AGENTS.md
 CLAUDE.md
 CLAUDE.local.md
 .claude/settings.local.json

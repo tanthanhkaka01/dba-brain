@@ -43,6 +43,9 @@ from dbabrain.lib import ai_assist as ai_assist_rules
 from dbabrain.lib import mcp_tools as mcp_tools_rules
 from dbabrain.lib import sla_scope, sla_tiers
 from dbabrain.lib import metric_inputs_upgrade, store_reads_upgrade
+from dbabrain.lib import report_policy, sql_target_logins
+from dbabrain.lib import backup_evidence_upgrade
+from dbabrain.lib import scheduler_lease as scheduler_lease_rule
 from dbabrain.lib.json_io import atomic_write_text, indent_of
 from dbabrain.lib.moved_commands import MOVED_COMMANDS
 from dbabrain.lib.paths import PACKAGED_CATALOGUE
@@ -94,14 +97,21 @@ Steps, in order (each one idempotent - a file already moved plans nothing):
                       is added to APP-REPORTS-CREATE's, whose pass now builds it; the app command
                       and the console's reference to it are removed
   moved-commands      a command line naming a command that moved to another CLI is pointed at it:
-                      "dbabrain.common.cli", "self-status" -> "dbabrain.db.cli", "self-status" (the
-                      last-run column is read from the store, which only db.cli opens)
+                      "dbabrain.db.cli", "self-status" -> "dbabrain.common.cli", "self-status", and
+                      "ops-status" the other way, as it reads the store, which only db.cli opens
   console-apps        an app this version's console lists and webhost_config.json does not is
                       added to it. Only added: an entry the file already holds is left as it is
   unread-report-keys  an instance's report_policy loses enabled, severity_overrides,
                       disabled_event_codes and disabled_report_events - read by nothing, ever.
                       Only an empty default is removed; one holding a value is a conflict, named
                       for the operator, since whatever it was meant to do never happened
+  retired-alerts      2026-12-21 (ORD 552): an instance's alerts field is retired -
+                      report_policy.disabled_metric_codes is the one switch for a machine's alerts
+                      (["*"]: every metric). An alerts that says what the record's reports says
+                      changes nothing and is removed; one that says otherwise (alerts off on a
+                      machine still reported) is a conflict, named, and the file is not written:
+                      ["*"] also leaves the machine out of the hourly messages, so that choice is
+                      the operator's (dbabrain/lib/report_policy.py)
   stated-integrity    a restore entry with no integrity block is given one: copy_max_retry 3,
                       30 s between copies, the source hashed before the copy, sha256 (0.34.0 -
                       mandatory on every entry), and "action": "restore" into an entry that
@@ -135,7 +145,11 @@ Steps, in order (each one idempotent - a file already moved plans nothing):
                       those fields (assistant_name, at the shipped name). 2.6.0.5: the fields of
                       the assistant's own tools, dropped (store_query_*, files_enabled, file_roots,
                       run_sql_*, bot_commands_enabled, backup_runbook_enabled ...), are taken out -
-                      its tools are the MCP server's that only read
+                      its tools are the MCP server's that only read. 2.7.0.75: each person's tools run
+                      as an MCP user of the node - mcp_user_id on each users[] entry and web_users[]
+                      (the console's accounts) are written as null and [], never guessed, the people
+                      named as nobody listed; store_admin_level, which their user's level replaces,
+                      is taken out
   one-place           1.518: each backup field in one place - an entry's field (backup_dir,
                       cleanup_retention, env_secrets, server_metadata, ...) never on its job, a
                       job's (notify, env, time_window, script, databases) never on its entry. A
@@ -157,11 +171,17 @@ Steps, in order (each one idempotent - a file already moved plans nothing):
                       pass_clock_slack_seconds (the slack for this machine's clock when a
                       relayed frame's pass is read), at the shipped file's values
                       (dbabrain/lib/mcp_users.py). 2.90.07: so do redirect_hosts (where a
-                      tunnel key's sign-in may have sent its code) and redirect_host_required
+                      tunnel key's sign-in may have sent its code) and redirect_host_required.
+                      2.7.0.31: so do unsigned_tools (the changing tools that need no signature at
+                      security_level signed) and signed_call_seconds (how far off a signed call's
+                      deadline may be). 2.7.0.84: so does notice_level (whose Telegram chat
+                      hears every change of the MCP users; critical, as it was)
   report-texts        0.39.0: the texts a report page shows are data - they were tables in the
                       code. metric_definitions.json: a metric that states no What to do sentence
                       (report_policy.action, action_by_platform, action_by_db_type) or no label
-                      (report_policy.label) is given the shipped catalogue's. reports_config.json:
+                      (report_policy.label) is given the shipped catalogue's; so is (2.7.0.74) one
+                      that names no summary_items - its rows that only sum up the others, which the
+                      pages do not count beside them. reports_config.json:
                       each health area and each fleet card page_texts does not state is given
                       the shipped text, and (2.5) the table of which metric belongs to which
                       health area (health_areas) where the file states none. What a node states is
@@ -213,12 +233,52 @@ Steps, in order (each one idempotent - a file already moved plans nothing):
   job-runs-archive    2.3: store_config.json: job_runs_archive_after_seconds stated as 1296000 (15
                       days) - the move age of job_runs into job_runs_history, a constant in the
                       daemon until 2.3; without it nothing moves. A node's own value is kept
+  batch-workers       2.7 (2.7.0.34): metric_definitions.json: a collect pass keeps a few metric-batch
+                      processes and hands them its batches, instead of a process a batch. The
+                      collection block states batch_workers (the most it keeps - written as the
+                      node's own max_parallel_servers, 1 where it states none: a pass is as wide
+                      as it was), batch_worker_max_batches (a process is ended after that many)
+                      and batch_worker_leave_seconds (how long one asked to leave is waited for)
+                      - these two as the shipped catalog states them. Without them no batch
+                      runs. A node's own values are kept
   backup-level        2.5 (2.2.0.5): restore_config.json: every backup job states its level (full,
                       diff or log) - the kind of backup whose list of steps its run follows. Read
                       from its env.BACKUP_LEVEL in its engine's word, else from the files its
                       script writes (WAL, archivelog: log). A job neither tells, or whose level
                       and BACKUP_LEVEL disagree, is a conflict and its file is not written - a
                       level is never read off the job's name (dbabrain/lib/backup_level.py)
+  stated-sql-target-login
+                      2.7.0.28 (2026-12-21): sql_targets.json: every SQL target states its
+                      credential_name - no instance's default_credential_name stands in for it any
+                      more. A target that named none is given the one it ran with until now, its
+                      instance's default_credential_name; one whose instance names none, or whose
+                      server runs several instances it does not choose between, is a conflict,
+                      named, and the file is not written (dbabrain/lib/sql_target_logins.py)
+  backup-evidence     2.7 (2.7.0.39): backup_policy.json states what a verdict may rest on -
+                      evidence_late_after_intervals, evidence_late_status, catalog_unread_status,
+                      copy_failed_status, system_databases, system_databases_at_most - each
+                      required and without a default. metric_definitions.json: BACKUP_LAST_RESULT and
+                      STORAGE_FILE_PLACEMENT read the backup catalog and PERFORMANCE_IO_LATENCY_INTERVAL
+                      its own earlier samples, each through its grader, and BACKUP_LAST_RESULT is
+                      collected every 30 minutes where it had the shipped two hours. 2.7.0.43: an
+                      Oracle of before 10g is read, an export counts where it is the only backup, and
+                      POSTGRES_BACKUP_LAST_RESULT asks the catalog for the log backups and the copies,
+                      every 30 minutes where it had the shipped hour. 2.7.0.44:
+                      restore_drill_policy.json states never_drilled_status. 2.7.0.46:
+                      reports_config.json's backup_exempt_databases is taken out - the policy
+                      alone says which databases a backup is asked of. A node's own
+                      values are kept (dbabrain/lib/backup_evidence_upgrade.py). The disk latency
+                      limits leave reports_config.json's page_rules with the report-texts step
+  scheduler-lease     2.7 (2.7.0.20): which node schedules is a lease in the store, so two nodes can
+                      share it. store_config.json: the scheduler_lease block (lease_seconds 60,
+                      renew_seconds 10, handover_wait_seconds 1800) - a daemon whose node states
+                      none starts nothing; a node with app commands and no store_config.json is
+                      given one holding the block alone. app_commands.json: every command states
+                      on_standby (every node runs it - the console) and beside_another_node (the
+                      lease holder may start it while another node's run of it is open - SQL tasks
+                      and backup / restore, which claim each unit in the store). A node's own
+                      values are kept; a command the node made is given false / false
+                      (dbabrain/lib/scheduler_lease.py)
   notify-warning      2.3 (2026-12-18): restore_config.json, sql_targets.json: every notify object
                       states alert_on_warning, the rule a warning goes by - written as a copy of
                       that object's own alert_on_error, which its warnings went by until now. One
@@ -243,10 +303,11 @@ Exit code 1 when a conflict left a file unwritten.
 
 STEPS = ("reference-files", "package-rename", "field-names", "restore-machine-ids", "earlier-defaults",
          "telegram-active", "inventory-into-reports", "moved-commands", "console-apps",
-         "unread-report-keys", "one-place", "backup-level", "stated-integrity", "stated-ai-assist",
+         "unread-report-keys", "retired-alerts", "one-place", "backup-level", "stated-integrity", "stated-ai-assist",
          "retention-per-type", "stated-mcp-tools", "report-texts", "menu-descriptions", "sla-database-scope", "sla-tiers",
          "store-reads", "metric-inputs", "reports-async", "smb-entries", "instance-facts",
-         "job-runs-archive", "notify-warning")
+         "job-runs-archive", "notify-warning", "stated-sql-target-login", "scheduler-lease",
+         "batch-workers", "backup-evidence")
 
 
 #: The app command that was a report (0.22.0), and the report it becomes.
@@ -609,6 +670,31 @@ def _unread_report_keys(root: Path, *, dry_run: bool, before_write: Any) -> dict
     return {"files": files}
 
 
+def _retired_alerts(root: Path, *, dry_run: bool, before_write: Any) -> list[dict[str, Any]]:
+    """``db_instances.json`` and its example without the instance field ``alerts`` (2026-12-21, ORD 552).
+
+    The file's own text first, as :func:`_unread_report_keys` writes it, so a hand-formatted file keeps its layout;
+    trusted only when it parses to exactly the migrated document. A conflict leaves its file unwritten."""
+    files: list[dict[str, Any]] = []
+    for name in (INSTANCES_FILE, INSTANCES_FILE.replace(".json", ".example.json")):
+        path = root / name
+        if not path.is_file():
+            continue
+        raw = path.read_bytes().decode("utf-8-sig")
+        document = json.loads(raw)
+        changes, conflicts = report_policy.retire_alerts(document)
+        written = bool(changes) and not conflicts and not dry_run
+        if written:
+            before_write(path)
+            text = report_policy.without_alerts_lines(raw)
+            if json.loads(text) != document:
+                text = json.dumps(document, ensure_ascii=False, indent=indent_of(path, default=2)) + "\n"
+            atomic_write_text(path, text)
+        files.append({"file": name, "records_changed": len(changes), "changes": changes,
+                      "conflicts": conflicts, "written": written})
+    return files
+
+
 _UNREAD_LINE = re.compile(
     r'^[ \t]*"(?:enabled|severity_overrides|disabled_event_codes|disabled_report_events)"'
     r'[ \t]*:[ \t]*(?:true|\{[ \t]*\}|\[[ \t]*\])[ \t]*,?[ \t]*\r?\n', re.M)
@@ -962,6 +1048,29 @@ def _notify_warning(root: Path, *, dry_run: bool, before_write: Any) -> list[dic
     return files
 
 
+def _stated_sql_target_login(root: Path, *, dry_run: bool, before_write: Any) -> list[dict[str, Any]]:
+    """Every SQL target states its ``credential_name`` (2.7.0.28): the login it ran with until then - its instance's
+    ``default_credential_name`` - written on the target (``lib.sql_target_logins.state_target_logins``). A file with a
+    conflict is not written, as every step treats one."""
+    files: list[dict[str, Any]] = []
+    inventory = root / INSTANCES_FILE
+    instances = (json.loads(inventory.read_bytes().decode("utf-8-sig")).get("db_instances") or []
+                 if inventory.is_file() else [])
+    for name in ("sql_targets.json", "sql_targets.example.json"):
+        path = root / name
+        if not path.is_file():
+            continue
+        document = json.loads(path.read_bytes().decode("utf-8-sig"))
+        changes, conflicts = sql_target_logins.state_target_logins(document, instances)
+        written = bool(changes) and not conflicts and not dry_run
+        if written:
+            before_write(path)
+            atomic_write_text(path, json.dumps(document, ensure_ascii=False, indent=indent_of(path)) + "\n")
+        files.append({"file": name, "records_changed": len(changes), "changes": changes,
+                      "conflicts": conflicts, "written": written})
+    return files
+
+
 def _retention_per_type(root: Path, *, dry_run: bool, before_write: Any) -> dict[str, Any]:
     """Each backup entry states ``cleanup_retention`` once, for the folder its jobs write (0.35.0,
     1.232): the jobs' values folded onto the entry - lib.cleanup_retention.fold_entry says how, and
@@ -985,8 +1094,9 @@ def _retention_per_type(root: Path, *, dry_run: bool, before_write: Any) -> dict
 
 def _report_texts(root: Path, *, dry_run: bool, before_write: Any) -> dict[str, Any]:
     """The shipped texts of the report pages written into a node's own files where it states none
-    (0.39.0, lib.report_texts): each metric's What to do sentences and label in
-    ``metric_definitions.json``, the ``health_areas`` table, each ``page_rules`` setting and each area's and fleet card's text in ``reports_config.json`` - the
+    (0.39.0, lib.report_texts): each metric's What to do sentences, label and summary items in
+    ``metric_definitions.json``, the ``health_areas`` table, each ``page_rules`` setting, each area's and fleet card's text and
+    the environments whose asked restarts are no news (2.7.0.53) in ``reports_config.json`` - the
     examples beside them too, as the other steps treat a worked example."""
     from dbabrain.common import scaffold
     from dbabrain.lib import health_areas, page_rules, report_texts
@@ -995,7 +1105,8 @@ def _report_texts(root: Path, *, dry_run: bool, before_write: Any) -> dict[str, 
              ("reports_config.json", scaffold.packaged_default("data/reports_config.json") or {},
               lambda document, shipped: (health_areas.state_health_areas(document, shipped)
                                          + page_rules.state_page_rules(document, shipped)
-                                         + report_texts.state_page_texts(document, shipped))))
+                                         + report_texts.state_page_texts(document, shipped)
+                                         + report_texts.state_quiet_restarts(document, shipped))))
     files: list[dict[str, Any]] = []
     for stem, shipped, state in plans:
         files.extend(_state_shipped_texts(root, stem, shipped, state, dry_run=dry_run, before_write=before_write))
@@ -1106,8 +1217,22 @@ def _stated_ai_assist(root: Path, *, dry_run: bool, before_write: Any) -> dict[s
                 document.pop(field)
                 changes.append({"where": name, "field": field,
                                 "value": "removed - the assistant's tools are the MCP server's that only read"})
-        changes += [{"where": name, "field": field, "value": "the shipped value"}
-                    for field in ai_assist_rules.state_ai_assist(document)]
+        for field, why in ai_assist_rules.RETIRED_FIELDS.items():
+            if field in document:
+                was = document.pop(field)
+                changes.append({"where": name, "field": field, "value": f"removed (it said {was!r}): {why}"})
+        stated = ai_assist_rules.state_ai_assist(document)
+        changes += [{"where": name, "field": field, "value": "the shipped value"} for field in stated]
+        if any(field == "web_users" or field.endswith(f".{ai_assist_rules.MCP_USER_FIELD}") for field in stated):
+            # 2.7.0.75: which MCP user a person is cannot be read from anywhere - a guess would hand them another's
+            # rights. They are listed here, once, and each answer they get says it until an administrator names them.
+            nobody = ai_assist_rules.nobody_is(document)
+            changes.append({"where": name, "field": ai_assist_rules.MCP_USER_FIELD, "value": (
+                (f"null for {'; '.join(nobody)} - " if nobody else "")
+                + "the assistant runs no tool for a person named as no MCP user: set mcp_user_id on each users[] entry, "
+                  "and list each console account that asks in web_users[] as {username, mcp_user_id} "
+                  "(`dbabrain mcp user-list` names the users; `dbabrain telegram ai-ask` runs as local_user_id of "
+                  "mcp_tools.json)")})
         written = bool(changes) and not dry_run
         if written:
             before_write(path)
@@ -1128,7 +1253,8 @@ def _shipped_relay_fields() -> dict[str, Any]:
 
 def _stated_mcp_tools(root: Path, *, dry_run: bool, before_write: Any) -> dict[str, Any]:
     """Every field of ``mcp_tools.json`` stated (0.38.0, R50): the shipped file where a node has none,
-    the missing fields of its own file (and of its example) where it has one."""
+    the missing fields of its own file (and of its example) where it has one - and a field this version no longer
+    reads taken out (``lib.mcp_tools.RETIRED_FIELDS``, 2.7.0.27: ``tool_set``)."""
     files: list[dict[str, Any]] = []
     path = root / mcp_tools_rules.FILE_NAME
     relay = _shipped_relay_fields()
@@ -1151,6 +1277,11 @@ def _stated_mcp_tools(root: Path, *, dry_run: bool, before_write: Any) -> dict[s
             if field not in document:
                 document[field] = value
                 changes.append({"where": name, "field": field, "value": "the shipped value"})
+        for field, why in mcp_tools_rules.RETIRED_FIELDS.items():
+            # 2.7.0.27: a field this version no longer reads is refused by name, so it is taken out here.
+            if field in document:
+                was = document.pop(field)
+                changes.append({"where": name, "field": field, "value": f"removed (it said {was!r}): {why}"})
         written = bool(changes) and not dry_run
         if written:
             before_write(path)
@@ -1158,6 +1289,45 @@ def _stated_mcp_tools(root: Path, *, dry_run: bool, before_write: Any) -> dict[s
         files.append({"file": name, "records_changed": 1 if changes else 0, "changes": changes,
                       "conflicts": [], "written": written})
     return {"files": files}
+
+
+def _scheduler_lease(root: Path, *, dry_run: bool, before_write: Any) -> list[dict[str, Any]]:
+    """2.7 (2.7.0.20): the lease block of ``store_config.json`` and the two placement fields of every app
+    command (``lib.scheduler_lease``).
+
+    A node that schedules (it has ``app_commands.json``) and has no ``store_config.json`` runs on the
+    built-in SQLite store: its daemon would refuse to start for want of a lease, so it is given the file,
+    holding the block alone - every other setting of its store stays where it was read from until now.
+
+    Where a shipped command runs is read from the shipped ``app_commands.json`` - the one place that
+    states it. A package that does not hold that file readable is refused by its name: a placement
+    written from nothing would be a guess about which node runs the console.
+    """
+    from dbabrain.common import scaffold
+
+    written_as = "data/app_commands.json"
+    shipped_commands = scaffold.packaged_default(written_as)
+    if (root / "app_commands.json").is_file() and not scheduler_lease_rule.shipped_placement(shipped_commands):
+        raise ValueError(
+            f"step {scheduler_lease_rule.UPGRADE_STEP}: the shipped app commands "
+            f"({scaffold.PACKAGE_ROOT / scaffold.PACKAGED_DEFAULTS[written_as]}) could not be read, or state no "
+            f"{scheduler_lease_rule.ON_STANDBY_FIELD} / {scheduler_lease_rule.BESIDE_FIELD}: where each shipped "
+            "command runs on two nodes is read from that file, and nothing was written.")
+    files = _state_shipped_texts(root, "store_config.json", None, scheduler_lease_rule.state_lease,
+                                 dry_run=dry_run, before_write=before_write)
+    store_file = root / "store_config.json"
+    if not store_file.is_file() and (root / "app_commands.json").is_file():
+        document: dict[str, Any] = {}
+        changes = scheduler_lease_rule.state_lease(document)
+        if not dry_run:
+            atomic_write_text(store_file, json.dumps(document, ensure_ascii=False, indent=2) + "\n")
+        files.append({"file": store_file.name, "records_changed": len(changes),
+                      "changes": [{**changes[0], "value": changes[0]["value"]
+                                   + " (the file is new: this node ran on the built-in store location)"}],
+                      "conflicts": [], "written": not dry_run})
+    files += _state_shipped_texts(root, "app_commands.json", shipped_commands, scheduler_lease_rule.state_placement,
+                                  dry_run=dry_run, before_write=before_write)
+    return files
 
 
 def upgrade(request: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -1213,6 +1383,8 @@ def upgrade(request: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             files = _console_apps(root, dry_run=dry_run, before_write=before_write)["files"]
         elif step == "unread-report-keys":
             files = _unread_report_keys(root, dry_run=dry_run, before_write=before_write)["files"]
+        elif step == "retired-alerts":
+            files = _retired_alerts(root, dry_run=dry_run, before_write=before_write)
         elif step == "one-place":
             files = _one_place(root, dry_run=dry_run, before_write=before_write)["files"]
         elif step == "backup-level":
@@ -1262,8 +1434,34 @@ def upgrade(request: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         elif step == "job-runs-archive":
             files = _state_shipped_texts(root, "store_config.json", None, earlier_defaults.state_job_runs_archive,
                                          dry_run=dry_run, before_write=before_write)
+        elif step == "batch-workers":
+            from dbabrain.common import scaffold
+
+            files = _state_shipped_texts(root, "metric_definitions.json", scaffold.packaged_catalogue(),
+                                         earlier_defaults.state_batch_workers,
+                                         dry_run=dry_run, before_write=before_write)
+        elif step == "backup-evidence":
+            from dbabrain.common import scaffold
+
+            files = _state_shipped_texts(root, "backup_policy.json",
+                                         scaffold.packaged_default("data/backup_policy.json") or {},
+                                         backup_evidence_upgrade.state_policy, dry_run=dry_run,
+                                         before_write=before_write)
+            files += _state_shipped_texts(root, "restore_drill_policy.json",
+                                          scaffold.packaged_default("data/restore_drill_policy.json") or {},
+                                          backup_evidence_upgrade.state_drill_policy, dry_run=dry_run,
+                                          before_write=before_write)
+            files += _state_shipped_texts(root, "reports_config.json", None, backup_evidence_upgrade.drop_exempt_list,
+                                          dry_run=dry_run, before_write=before_write)
+            files += _state_shipped_texts(root, "metric_definitions.json", scaffold.packaged_catalogue(),
+                                          backup_evidence_upgrade.state_metrics, dry_run=dry_run,
+                                          before_write=before_write)
+        elif step == "scheduler-lease":
+            files = _scheduler_lease(root, dry_run=dry_run, before_write=before_write)
         elif step == "notify-warning":
             files = _notify_warning(root, dry_run=dry_run, before_write=before_write)
+        elif step == "stated-sql-target-login":
+            files = _stated_sql_target_login(root, dry_run=dry_run, before_write=before_write)
         else:
             files = _inventory_into_reports(root, dry_run=dry_run, before_write=before_write)["files"]
         results.append({

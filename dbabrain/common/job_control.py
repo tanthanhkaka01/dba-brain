@@ -47,6 +47,7 @@ from typing import Any, Callable
 
 from dbabrain.common import confirm, db_catalog, sql_run
 from dbabrain.common.evidence import FAIL, OK, WARN, GateReport
+from dbabrain.lib.sql_text import sql_literal
 
 __all__ = ["JobControlError", "disable_job", "start_job"]
 
@@ -61,11 +62,6 @@ _DBMS_JOB_PREFIX = "DBMS_JOB:"
 
 class JobControlError(errors.OperationFailed):
     """A user-facing failure: unknown target, unsupported engine, no such job."""
-
-
-def _literal(value: str) -> str:
-    """A SQL string literal. Doubling the quote is the whole escape in every engine here."""
-    return "'" + str(value).replace("'", "''") + "'"
 
 
 def disable_job(
@@ -184,8 +180,8 @@ def _scheduler_name(owner: str, job: str) -> str:
     """``"OWNER"."JOB"`` as a literal: a bare name is resolved in the login's own schema, so a DBA login
     reached nobody else's job - DBMS_SCHEDULER answered ORA-27476 (does not exist)."""
     if not owner:
-        return _literal(job)
-    return _literal('"' + owner.replace('"', '""') + '"."' + job.replace('"', '""') + '"')
+        return sql_literal(job, "oracle")
+    return sql_literal('"' + owner.replace('"', '""') + '"."' + job.replace('"', '""') + '"', "oracle")
 
 
 def _mysql_event(job: str, owner: str) -> str:
@@ -195,14 +191,14 @@ def _mysql_event(job: str, owner: str) -> str:
     if not event:
         raise JobControlError(f"{job!r} is not a MySQL event as list-jobs names it: schema.event.")
     user, _at, host = owner.rpartition("@")
-    definer = f"DEFINER = {_literal(user)}@{_literal(host)} " if user else ""
+    definer = f"DEFINER = {sql_literal(user, 'mysql')}@{sql_literal(host, 'mysql')} " if user else ""
     return definer + "EVENT `" + schema.replace("`", "``") + "`.`" + event.replace("`", "``") + "`"
 
 
 def _disable_statement(db_type: str, job: str, source: str, *, owner: str = "") -> str:
     """The one statement that switches this job off, for the engine that owns it."""
     if db_type == "sqlserver":
-        return f"EXEC msdb.dbo.sp_update_job @job_name = {_literal(job)}, @enabled = 0;"
+        return f"EXEC msdb.dbo.sp_update_job @job_name = {sql_literal(job, db_type)}, @enabled = 0;"
     if db_type == "oracle":
         if source == "dbms_job" or job.startswith(_DBMS_JOB_PREFIX):
             job_number = job[len(_DBMS_JOB_PREFIX):].strip()
@@ -213,7 +209,7 @@ def _disable_statement(db_type: str, job: str, source: str, *, owner: str = "") 
             return f"BEGIN DBMS_JOB.BROKEN({job_number}, TRUE); END;"
         return f"BEGIN DBMS_SCHEDULER.DISABLE({_scheduler_name(owner, job)}); END;"
     if db_type == "postgresql":
-        return f"UPDATE cron.job SET active = false WHERE jobname = {_literal(job)};"
+        return f"UPDATE cron.job SET active = false WHERE jobname = {sql_literal(job, db_type)};"
     if db_type == "mysql":
         return f"ALTER {_mysql_event(job, owner)} DISABLE"
     raise JobControlError(
@@ -289,7 +285,7 @@ def start_job(
         statement = f"BEGIN DBMS_JOB.NEXT_DATE({number}, SYSDATE); END;"
     else:
         running = _read(request, "SELECT COUNT(*) AS n FROM dba_scheduler_running_jobs WHERE owner = "
-                                 f"{_literal(owner)} AND job_name = {_literal(job)}")
+                                 f"{sql_literal(owner, db_type)} AND job_name = {sql_literal(job, db_type)}")
         statement = (f"BEGIN DBMS_SCHEDULER.RUN_JOB({_scheduler_name(owner, job)}, "
                      "use_current_session => FALSE); END;")
     if running and int(running[0].get("n") or 0):

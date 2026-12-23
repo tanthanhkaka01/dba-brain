@@ -17,7 +17,11 @@ the whole reason ``artifacts_in_order`` sorts rather than returning the policy's
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any
+
+from dbabrain.lib.errors import RequestError
 
 
 #: The two halves of a replay, named because they are not interchangeable: ``pre-database`` must
@@ -34,7 +38,37 @@ SERVER_DIR = "server"
 #: executes anything — source build, edition, collation, and every secret reference emitted.
 MANIFEST_NAME = "manifest.json"
 
-__all__ = ["MANIFEST_NAME", "POST_DATABASE", "PRE_DATABASE", "SERVER_DIR", "artifacts_in_order"]
+#: Where the node keeps a bundle for each server, under its root: a folder named by the server_id.
+BUNDLES = "runtime/instance_bundles"
+
+#: What a bundle's secret references may begin with: the start of a name in the secret store, nothing a path or a
+#: script would read as its own.
+_PREFIX = re.compile(r"[A-Za-z0-9_.\-]{1,64}")
+
+__all__ = ["BUNDLES", "MANIFEST_NAME", "POST_DATABASE", "PRE_DATABASE", "SERVER_DIR", "artifacts_in_order", "bundle_folder",
+           "one_line", "secret_prefix"]
+
+
+def one_line(value: Any) -> str:
+    """``value`` on one line, for a ``--`` comment: what follows a line break there is a statement the replay runs with
+    the node's own login - a job's name on the source server is enough to write one (the review of 2026-12-22, R-07)."""
+    return " ".join("".join(char if ord(char) >= 32 and ord(char) != 127 else " " for char in str("" if value is None else value)).split())
+
+
+def secret_prefix(request: dict[str, Any], resolved: dict[str, Any], otherwise: str) -> str:
+    """What this bundle's secret references begin with: ``secret_prefix`` as asked - a name, or refused (R-01) - else the
+    server's id, else ``otherwise``."""
+    stated = str(request.get("secret_prefix") or "").strip()
+    if stated and (not _PREFIX.fullmatch(stated) or not stated.strip(".")):
+        raise RequestError(f"secret_prefix {stated[:60]!r} is not a name: letters, digits, _ . - and 64 characters at most.")
+    return stated or str(resolved.get("server_id") or otherwise)
+
+
+def bundle_folder(request: dict[str, Any], resolved: dict[str, Any], prefix: str, *, root: Path) -> Path:
+    """Where the bundle is written: ``output_dir`` as asked, else the server's own folder under :data:`BUNDLES`. Never a
+    folder the prefix names while the server has an id: that wrote one server's bundle over another's (R-01)."""
+    stated = str(request.get("output_dir") or "").strip()
+    return Path(stated) if stated else root / BUNDLES / str(resolved.get("server_id") or prefix)
 
 
 def artifacts_in_order(policy: dict[str, Any], *, phase: str = "") -> list[str]:

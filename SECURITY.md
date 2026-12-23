@@ -37,9 +37,9 @@ intend to publish. If a fix is taking too long, say so; a deadline is fair.
 
 | Version | Supported |
 | --- | --- |
-| Latest `1.x` minor | ✅ Fixes land here |
-| Older `1.x` minors | ❌ Upgrade to the latest minor |
-| `0.x` | ❌ Upgrade to the latest `1.x` - the changelog's *Upgrading* steps say what to run |
+| Latest `2.x` minor | ✅ Fixes land here |
+| Older `2.x` minors | ❌ Upgrade to the latest minor |
+| `1.x`, `0.x` | ❌ Upgrade to the latest `2.x` - the changelog's *Upgrading* steps say what to run |
 
 Only the most recent minor receives security fixes: a fix ships as the next patch or minor release,
 not as a backport.
@@ -68,12 +68,20 @@ not as a backport.
 
 - **DBA Brain sends nothing you did not switch on.** No telemetry, no analytics, no usage
   reporting, no update check. It talks to the databases, hosts and delivery channels you configure;
-  with a dbabrain key (1.0.0), once a day to `mcp.dbabrain.dev` to check that key - the key alone,
-  nothing about the estate - and when the key is asked for or renewed; and, only if the assistant is
-  used, to the AI through dbabrain.dev (or a model's API on your own key). Details:
+  once linked and registered, to `mcp.dbabrain.dev` every hour or two to confirm that registration -
+  its node_id, version and package digest, nothing about the estate; only if you connect an AI app, for
+  the calls that app makes; and only if the assistant is used, to its model. Details:
   [`docs/security.md`](./docs/security.md).
-- **dbabrain.dev collects none of your data.** It keeps what a key and the AI relay need - the
-  email, the key's SHA-256, its term and state, and per AI turn the model, tokens and cost.
+- **What dbabrain.dev keeps if you use its MCP connector**, for security and for the development of
+  dbabrain: every request it receives, with the body: the
+  SQL text or the command an AI app asks your node to run is stored there, a field named like a secret as
+  its SHA-256. Never an answer - no rows, no command output - and never a login or a password of yours.
+  Without the connector it holds your email, and your keys and your node's registration by their SHA-256.
+- **The MCP connector, `https://mcp.dbabrain.dev/mcp`, is open to everybody, and each account reaches only
+  its own node.** dbabrain.dev proves the email and signs a pass for every call; your node checks that
+  pass again by itself, then the user, their level and their grants, before anything runs. dbabrain.dev
+  is trusted to say who is asking unless you turn on calls signed by each person's own key. The steps and
+  the limits: [`docs/16_mcp_app.md`](./docs/16_mcp_app.md#one-call-step-by-step).
 - **Secrets are encrypted at rest** and are decrypted with a passphrase supplied at run time - by
   environment variable or CLI flag, or, on a container worker, handed to the running daemon by
   `control unlock-worker` so that no Docker setting carries it. The passphrase itself is never
@@ -81,18 +89,18 @@ not as a backport.
 - **Credentials are named, not embedded.** Configuration refers to a credential by name; the value
   is resolved from the environment or the encrypted store at use time.
 - **The tool acts with the rights of the logins you give it.** Metric collection only reads.
-  Backups, restores, scheduled SQL, the emergency operations and the MCP tools `run-sql` /
+  Backups, restores, scheduled SQL, the emergency operations and the MCP tools `run-select` /
   `run-sql-write` run with the rights of the login stored for that server - DML and DDL included
   where the login has them. An approval, a typed `yes` or `commit` stands before what writes, not a
   narrower login.
 - **Over MCP, "read only" is a hint to the client, not a security boundary.** Connect only clients
   and accounts you trust, keep the approval prompts on, and switch off the tools you do not need
   (`disabled_tools`).
-- **Most of it runs without internet access.** Metrics, scheduled SQL, the SLA checks and the
-  console need no network beyond the systems you point them at. Reports, backup / restore, the SRE
-  commands, the assistant, the MCP tools that change something and `mcp connect` need a dbabrain
-  key (the MCP tools that only read answer without one), which is requested and renewed
-  (every 14 days) through dbabrain.dev and then checked on the node offline.
+- **Not all of it runs without internet access.** Collecting metrics, scheduled SQL, the SLA checks and the
+  console need no network beyond the systems you point them at. Reports, metric alerts, backup / restore, the
+  SRE commands, the assistant and the MCP tools that change something need the node's registration certificate:
+  renewed by its admin every 14 days, and confirmed by dbabrain.dev within the last 6 hours. **A node that cannot
+  reach dbabrain.dev for longer than that takes no backups** until it can - plan for it.
 
 ## Hardening checklist for operators
 

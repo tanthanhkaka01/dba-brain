@@ -1,14 +1,12 @@
-"""An Oracle or PostgreSQL point in time is read in the source database's own clock (0.40.0, 1.385).
+"""An Oracle restore's ``UNTIL TIME`` is written in the source database's own clock (0.40.0, 1.385).
 
-Oracle's ``UNTIL TIME`` is read against the times the source's archived logs carry, and PostgreSQL's
-``recovery_target_time`` without an offset in the cluster's own ``timezone``. Every lab and drill ran on
-UTC, and the restore took the database's clock to be UTC: from a source on +07 an Oracle restore would
-have stopped seven hours off and said it was done - the database opens, and the missing afternoon is
-found by someone looking for a row. The operator, 2026-11-16: *build it in 0.40.0* - ask the source
-database its offset and read the moment by it; what cannot be read is refused, never assumed.
+Oracle reads it against the times the source's archived logs carry. Every lab and drill ran on UTC, and the restore
+took the database's clock to be UTC: from a source on +07 it would have stopped seven hours off and said it was done -
+the database opens, and the missing afternoon is found by someone looking for a row. So the source database is asked
+its offset, or the one its backup recorded is read; with neither the restore is refused, never assumed UTC.
 
-The moment is carried in UTC with its offset stated from then on: the chain chosen by it, PostgreSQL
-honouring the offset, Oracle's ``UNTIL TIME`` turned back into the source's clock.
+The moment itself always states its offset and is carried in UTC
+(``test_a_moment_without_its_offset_is_refused_on_every_engine``).
 """
 
 from __future__ import annotations
@@ -22,26 +20,6 @@ from conftest import restore_target
 
 from dbabrain.backup_restore import restore_by_id as R
 from dbabrain.backup_restore import source_clock
-from dbabrain.lib.restore.moment import MomentError, utc_moment_text
-
-
-# --------------------------------------------------------------------------- #
-# The moment
-# --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("text, offset, utc", [
-    ("2026-11-16 15:00:00", 420, "2026-11-16 08:00:00 +00:00"),       # bare: the source's clock, +07
-    ("2026-11-16 15:00:00 +07:00", None, "2026-11-16 08:00:00 +00:00"),  # stated: no clock needed
-    ("2026-11-16 15:00:00 +07:00", -300, "2026-11-16 08:00:00 +00:00"),  # stated wins over the clock
-    ("2026-11-16 08:00:00", 0, "2026-11-16 08:00:00 +00:00"),
-    ("2026-11-16 01:30:00", 330, "2026-11-15 20:00:00 +00:00"),       # a half-hour zone, across a day
-])
-def test_a_moment_is_carried_in_utc_with_its_offset_stated(text, offset, utc):
-    assert utc_moment_text(text, source_offset_minutes=offset) == utc
-
-
-def test_a_bare_moment_whose_clock_is_unknown_is_refused_not_taken_as_utc():
-    with pytest.raises(MomentError, match="state it with its offset|State it with its offset"):
-        utc_moment_text("2026-11-16 15:00:00", source_offset_minutes=None)
 
 
 @pytest.mark.parametrize("text, minutes", [
@@ -131,32 +109,23 @@ def clock(monkeypatch):
     return state
 
 
-def _utc(engine, moment):
-    return R._moment_in_utc(_job(), moment, engine=engine, catalog=None, data_dir=None, key=None, key_base64=None)
+def _clock():
+    return R._oracle_clock(_job(), catalog=None, data_dir=None, key=None, key_base64=None)
 
 
 def test_a_source_that_answers_gives_the_clock(clock):
     clock["asked"] = (420, "")
-    assert _utc("oracle", "2026-11-16 15:00:00") == ("2026-11-16 08:00:00 +00:00", 420)
+    assert _clock() == 420
 
 
 def test_an_oracle_source_gone_is_read_by_the_clock_its_backup_recorded(clock):
     clock["recorded"] = 420
-    assert _utc("oracle", "2026-11-16 15:00:00") == ("2026-11-16 08:00:00 +00:00", 420)
+    assert _clock() == 420
 
 
-def test_an_oracle_restore_with_no_clock_at_all_is_refused_even_with_a_stated_offset(clock):
-    with pytest.raises(R.RestoreByIdError, match="UNTIL TIME is read in the source's clock"):
-        _utc("oracle", "2026-11-16 15:00:00 +07:00")
-
-
-def test_postgresql_needs_no_clock_for_a_moment_that_states_its_offset(clock):
-    assert _utc("postgresql", "2026-11-16 15:00:00 +07:00") == ("2026-11-16 08:00:00 +00:00", None)
-
-
-def test_a_bare_moment_with_no_clock_is_refused_with_why(clock):
-    with pytest.raises(R.RestoreByIdError, match="ORA_TO_LAB: .*State it with its offset.*TimeoutError"):
-        _utc("postgresql", "2026-11-16 15:00:00")
+def test_an_oracle_restore_with_no_clock_at_all_is_refused_with_why(clock):
+    with pytest.raises(R.RestoreByIdError, match="UNTIL TIME is read in the source's clock.*TimeoutError"):
+        _clock()
 
 
 # --------------------------------------------------------------------------- #

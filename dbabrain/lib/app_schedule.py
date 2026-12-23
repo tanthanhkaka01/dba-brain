@@ -19,6 +19,7 @@ from typing import Any
 
 from dbabrain.lib import node_role as node_role_rule
 from dbabrain.lib import run_mode as run_mode_lib
+from dbabrain.lib import scheduler_lease as scheduler_lease_rule
 from dbabrain.lib.time_window import (DueVerdict, TimeWindow, due_from_row, is_time_window_open,
                                       parse_time_window_config)
 
@@ -45,6 +46,22 @@ class AppCommand:
     #: it starts the command whenever it is due, in flight or not, up to max_parallel. An async
     #: command must refuse its own duplicate work — see dbabrain/lib/run_mode.py.
     run_mode: run_mode_lib.RunMode = field(default_factory=run_mode_lib.RunMode)
+    #: Where the command runs on an estate of two nodes (2.7.0.20). ``on_standby``: true = every node's
+    #: daemon runs it (the console); false = only the node that holds the scheduler lease.
+    #: ``beside_another_node``: true = the holder starts it while another node that is still reporting
+    #: has a run of it open (safe only when the app claims each unit of its work in the store, as SQL
+    #: tasks and backup / restore do); false = the holder waits for that node's runs of it to end.
+    #: ``None`` is "the record does not state it" - no value stands in: the daemon refuses to schedule
+    #: that command and names the field (``jobs.scheduler_lease``, rules R50).
+    on_standby: bool | None = None
+    beside_another_node: bool | None = None
+
+    @property
+    def placement_unstated(self) -> tuple[str, ...]:
+        """Which of the two placement fields this record leaves out."""
+        return tuple(name for name, value in ((scheduler_lease_rule.ON_STANDBY_FIELD, self.on_standby),
+                                              (scheduler_lease_rule.BESIDE_FIELD, self.beside_another_node))
+                     if value is None)
 
     @property
     def repeat_interval_seconds(self) -> int | None:
@@ -89,8 +106,17 @@ def parse_app_command(item: dict[str, Any], *, log_scope: str) -> tuple[AppComma
         active=bool(item.get("active", True)),
         node_role=(str(item.get("node_role", "all")).strip().lower() or "all"),
         run_mode=run_mode_lib.parse(item),
+        on_standby=_stated_flag(item, scheduler_lease_rule.ON_STANDBY_FIELD),
+        beside_another_node=_stated_flag(item, scheduler_lease_rule.BESIDE_FIELD),
     )
     return command, tuple(parsed.warnings)
+
+
+def _stated_flag(item: dict[str, Any], name: str) -> bool | None:
+    """``true`` / ``false`` as the record states it; anything else - left out, a word, a number - is
+    ``None``, which the daemon refuses by name where it would have to choose."""
+    value = item.get(name)
+    return value if isinstance(value, bool) else None
 
 
 def runs_on_node(command: AppCommand, node_role: str) -> bool:
@@ -100,13 +126,20 @@ def runs_on_node(command: AppCommand, node_role: str) -> bool:
     return node_role_rule.runs_on(command.node_role, node_role, default="all")
 
 
-def due(command: AppCommand, latest_run: Any | None, now: datetime | None = None) -> DueVerdict:
+def due(command: AppCommand, latest_run: Any | None, now: datetime | None = None, *,
+        other_nodes_run: bool = False) -> DueVerdict:
     """Whether this command runs now, with the reason when it does not.
 
     An ``async`` command's own run in flight is not a reason to withhold the next one - that is what
     the field means, and ``max_parallel`` is the cap. Without this the store-side due check answered
     "running within timeout" and the concurrency never happened (measured 2026-09-19). What keeps the
     *work* from doubling is the claim, not this check.
+
+    ``other_nodes_run`` says the newest run is **another node's**, still open, and the scheduler has
+    already decided it does not hold this command (that node is silent, or the command may run beside
+    it): the interval is then measured from that run's start as always, and its being open is not
+    waited for - a node that died mid-run must not keep the command from the node that took over
+    until the dead run's timeout.
     """
     return due_from_row(
         time_window=command.time_window,
@@ -114,7 +147,7 @@ def due(command: AppCommand, latest_run: Any | None, now: datetime | None = None
         now=now or datetime.now(timezone.utc),
         retry_default=RETRY_DEFAULT_SECONDS,
         timeout_default=TIMEOUT_DEFAULT_SECONDS,
-        running_blocks=not command.run_mode.is_async,
+        running_blocks=not command.run_mode.is_async and not other_nodes_run,
     )
 
 

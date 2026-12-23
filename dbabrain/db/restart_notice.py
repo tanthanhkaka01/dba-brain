@@ -13,19 +13,33 @@ Telegram message is the alert, the block its reminder.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, NamedTuple
 
 from dbabrain.db import lockdown_store
 from dbabrain.db.metric_store import MetricStore
 from dbabrain.lib import data_sources, page_banner, restart_events, severity_map
 from dbabrain.lib.text_format import format_utc
 
-_CACHE: dict[int, tuple[float, dict[str, str]]] = {}
+#: One server's restarts for a page: its line and the earlier ones under it (``restart_events.page_line``).
+Entry = tuple[str, tuple[str, ...]]
 
 
-def _restarts(now: datetime | None = None) -> tuple[float, dict[str, str]]:
-    """``(hours, {server_id: line})`` of the servers that restarted in the last ``restart_notice_hours``,
-    in the order they came back. Only the events told at CRITICAL: a lab's ``severity_map`` logs its findings and
+class Restarts(NamedTuple):
+    """What a page says of the last ``hours``: the servers of the red block, and the ones a folded line is enough for."""
+
+    hours: float
+    loud: tuple[Entry, ...] = ()
+    quiet: tuple[Entry, ...] = ()
+
+
+_CACHE: dict[int, tuple[float, dict[str, tuple[Entry, bool]]]] = {}
+
+
+def _restarts(now: datetime | None = None) -> tuple[float, dict[str, tuple[Entry, bool]]]:
+    """``(hours, {server_id: (entry, quiet)})`` of the servers that restarted in the last ``restart_notice_hours``,
+    in the order they came back. ``quiet``: every restart of it was clean and asked for, and its ``environment`` is one of
+    ``restart_notice_quiet_environments`` (2.7.0.53: nine servers of a sandbox somebody was restarting stood in red above
+    everything the page had to say). Its alert is as it was: every reboot is critical to the chat. Only the events told at CRITICAL: a lab's ``severity_map`` logs its findings and
     alerts none, so its restarts are no red block either (the operator, 2026-12-11: a lab VM's container restart was
     on every page). The block is the alert's reminder, so it reads the alert level - since 2.4.0.3 the store holds the
     grade and the map is applied here, as the alerts apply it (``lib.severity_map.told_rows``)."""
@@ -34,20 +48,24 @@ def _restarts(now: datetime | None = None) -> tuple[float, dict[str, str]]:
         return 0.0, {}
     if id(source) in _CACHE:
         return _CACHE[id(source)]
-    answer: tuple[float, dict[str, str]] = (0.0, {})
+    answer: tuple[float, dict[str, tuple[Entry, bool]]] = (0.0, {})
     try:
         hours = data_sources.restart_notice_hours()
         if hours:
             store = MetricStore.from_config(source) if hasattr(source, "store") else MetricStore(source)
             moment = now or datetime.now(timezone.utc)
-            maps = {str(target.target_id): getattr(target, "metrics_config", None) or {}
+            maps = {str(target.target_id): target.metrics_config
                     for target in data_sources.load_config_metric_targets()}
             rows = [row for row in severity_map.told_rows(
                         store.restart_event_rows(since=format_utc(moment - timedelta(hours=hours + 1))), maps)
                     if str(row["status"] or "").upper() == "CRITICAL"]
             grouped = restart_events.group_by_server(restart_events.in_window(rows, hours=hours, now=moment))
-            answer = (hours, {server: line for server, events in grouped.items()
-                              for line in restart_events.page_lines(events)})
+            quiet = set(data_sources.restart_notice_quiet_environments())
+            environments = {str(record.get("server_id") or ""): str(record.get("environment") or "").strip().lower()
+                            for record in data_sources.load_db_instances()}
+            answer = (hours, {server: (restart_events.page_line(server, events),
+                                       environments.get(server) in quiet and restart_events.clean_and_asked(events))
+                              for server, events in grouped.items()})
     except Exception:  # noqa: BLE001 - see the module docstring
         answer = (0.0, {})
     _CACHE.clear()
@@ -55,18 +73,18 @@ def _restarts(now: datetime | None = None) -> tuple[float, dict[str, str]]:
     return answer
 
 
-def page_restarts(now: datetime | None = None) -> tuple[float, tuple[str, ...]]:
-    """``(hours, lines)`` for :func:`dbabrain.lib.page_banner.render`'s ``restarts`` - the inventory
-    page's block: one line per server; ``(0, ())`` when there is none to show."""
+def page_restarts(now: datetime | None = None) -> Restarts:
+    """The inventory page's block, :func:`dbabrain.lib.page_banner.render`'s ``restarts``."""
     hours, by_server = _restarts(now)
-    return (hours, tuple(by_server.values())) if by_server else (hours, ())
+    return Restarts(hours, *(tuple(entry for entry, quiet in by_server.values() if quiet is wanted) for wanted in (False, True)))
 
 
 def server_restart_blocks(now: datetime | None = None) -> dict[str, str]:
     """``{server_id: block HTML}`` for the server page: the block it shows when that server is picked,
     and no other server's."""
     hours, by_server = _restarts(now)
-    return {server: page_banner.restart_block(hours, [line]) for server, line in by_server.items()}
+    return {server: page_banner.restart_block(hours, *(([], [entry]) if quiet else ([entry], [])))
+            for server, (entry, quiet) in by_server.items()}
 
 
 def forget() -> None:

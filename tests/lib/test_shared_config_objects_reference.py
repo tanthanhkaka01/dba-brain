@@ -81,6 +81,8 @@ def test_the_eighteen_shared_objects_are_described_and_nothing_else_is(reference
         "store_postgresql",
         # 0.37.0: the certificate vault's sealed files - for dbabrain and an offline recovery key.
         "store_certificate_vault",
+        # 2.7 (2.7.0.20): the lease by which one node at a time schedules.
+        "store_scheduler_lease",
         "telegram_settings", "telegram_bot", "backup_policy",
         "backup_policy_override", "backup_type_rule", "capacity_defaults", "capacity_override",
         "restore_drill_defaults", "restore_drill_override", "maintenance_settings", "emergency_level",
@@ -101,6 +103,8 @@ def test_the_eighteen_shared_objects_are_described_and_nothing_else_is(reference
         "reference_entry", "reference_field", "reference_site", "reference_constraint",
         # 0.34.0: the AI assistant in Telegram - its settings, a model's price, a user switched on.
         "ai_assist_settings", "ai_assist_price", "ai_assist_user",
+        # 2.7.0.75: which MCP user each console account is that asks in the report pages' box.
+        "ai_assist_web_user",
         # 0.38.0: the MCP server for Claude - its terms.
         "mcp_tools_settings",
         # 2.6.0.2: the store tables read below the admin level, by group, and the rows of them held back.

@@ -362,7 +362,7 @@ def test_inodes_are_graded_as_space_is_and_file_handles_against_file_max(tmp_pat
 
 
 def test_a_metric_whose_sql_differs_by_version_is_not_guessed_for_a_target_that_states_none():
-    """ORD 535 P17 (the tanthanhkaka02 run): a PostgreSQL 18.6 target registered without major_version was handed the
+    """ORD 535 P17 (a first-install run): a PostgreSQL 18.6 target registered without major_version was handed the
     pre-17 checkpoint query - every variant matched an unknown version and the last listed answered - and graded
     WARNING for `column "checkpoints_timed" does not exist`, as if the server had the problem. Now it is not
     applicable, saying what to state; with the version stated the right file runs."""

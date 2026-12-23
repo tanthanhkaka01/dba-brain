@@ -209,7 +209,7 @@ def test_a_start_after_a_log_without_a_shutdown_line_tells_the_last_write_as_its
 
 # ------------------------------------------------------------------------------------------- the page
 def test_every_page_leads_with_the_servers_that_restarted_in_the_stated_hours():
-    html = page_banner.render(title="Restores", restarts=(24, [f"{SERVER} 192.0.2.10 - host restarted 2x: ..."]))
+    html = page_banner.render(title="Restores", restarts=(24, [(f"{SERVER} 192.0.2.10 - host restarted 2x: ...", ())]))
     alert = html[html.index("<!--dbo:alert-->"):html.index("<!--/dbo:alert-->")]
     assert 'class="dbo-alert dbo-restarts" role="alert"' in alert
     assert "Restarted in the last 24 h - 1 server" in alert and f"<li>{SERVER} 192.0.2.10" in alert
@@ -224,16 +224,16 @@ def test_the_page_block_reads_the_store_the_pages_watch_and_only_the_stated_wind
     # No store named for the pages (a page rendered in a test or by hand): no block, nothing read.
     monkeypatch.setattr(lockdown_store, "_PAGE_SOURCE", [])
     restart_notice.forget()
-    assert restart_notice.page_restarts() == (0.0, ())
+    assert restart_notice.page_restarts() == (0.0, (), ())
     monkeypatch.setattr(lockdown_store, "_PAGE_SOURCE", [path])
     monkeypatch.setattr(data_sources, "restart_notice_hours", lambda data_dir=None: 24.0)
     restart_notice.forget()
-    hours, lines = restart_notice.page_restarts()
-    assert hours == 24.0 and len(lines) == 1
-    assert lines[0].startswith(f"{SERVER} 192.0.2.10 - host restarted 1x: host down ") and "old" not in lines[0]
+    hours, [(line, earlier)], quiet = restart_notice.page_restarts()
+    assert (hours, earlier, quiet) == (24.0, (), ())
+    assert line.startswith(f"{SERVER} 192.0.2.10 - host restarted 1x: host down ") and "old" not in line
     monkeypatch.setattr(data_sources, "restart_notice_hours", lambda data_dir=None: 0.0)
     restart_notice.forget()
-    assert restart_notice.page_restarts() == (0.0, ())
+    assert restart_notice.page_restarts() == (0.0, (), ())
     restart_notice.forget()
 
 
@@ -248,29 +248,26 @@ def test_a_lab_restart_its_severity_map_logs_is_no_block_and_the_server_page_get
     monkeypatch.setattr(lockdown_store, "_PAGE_SOURCE", [path])
     monkeypatch.setattr(data_sources, "restart_notice_hours", lambda data_dir=None: 24.0)
     restart_notice.forget()
-    hours, lines = restart_notice.page_restarts()
-    assert hours == 24.0 and len(lines) == 1 and lines[0].startswith(SERVER)
+    hours, [(line, _earlier)], _quiet = restart_notice.page_restarts()
+    assert hours == 24.0 and line.startswith(SERVER)
     blocks = restart_notice.server_restart_blocks()
     assert list(blocks) == [SERVER]
     assert 'class="dbo-alert dbo-restarts"' in blocks[SERVER] and "1 server" in blocks[SERVER]
     restart_notice.forget()
 
 
-def test_a_restart_graded_critical_on_a_target_whose_map_logs_it_is_no_block(tmp_path, monkeypatch):
+def test_a_restart_graded_critical_on_a_target_whose_map_logs_it_is_no_block(tmp_path, estate, monkeypatch):
     # 2.4.0.3: the store holds the grade (CRITICAL) and the target's severity_map lowers its alert to LOGGING; the
     # block is the alert's reminder, so it reads the alert level, as a row the collector lowered was read before.
-    from types import SimpleNamespace
-
     path = tmp_path / "runtime.sqlite"
     _insert(path, [_host_restart(_at(40), _at(38), "dockerd", "lab", read_at=_at(36))])
-    lab = SimpleNamespace(target_id=f"{SERVER}/sqlserver/MSSQLSERVER",
-                          metrics_config={"severity_map": {"CRITICAL": "LOGGING"}})
+    lab = estate.instance(server_id=SERVER, service_name="MSSQLSERVER")
+    estate.db_instances({**lab, "metrics": {"enabled": True, "severity_map": {"CRITICAL": "LOGGING"}}})
     monkeypatch.setattr(lockdown_store, "_PAGE_SOURCE", [path])
     monkeypatch.setattr(data_sources, "restart_notice_hours", lambda data_dir=None: 24.0)
-    monkeypatch.setattr(data_sources, "load_config_metric_targets", lambda **_: [lab])
     restart_notice.forget()
-    assert restart_notice.page_restarts() == (24.0, ())
-    monkeypatch.setattr(data_sources, "load_config_metric_targets", lambda **_: [])
+    assert restart_notice.page_restarts() == (24.0, (), ())
+    estate.db_instances({**lab, "metrics": {"enabled": True}})
     restart_notice.forget()
     assert len(restart_notice.page_restarts()[1]) == 1
     restart_notice.forget()

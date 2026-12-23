@@ -7,11 +7,13 @@ any restore has ever used the file, and with what result: when, onto which targe
 was restored OK. Backup and restore go in one report, not two, filterable by file type and by "used
 for a restore".
 
-A restore marks each file it used, on the file's own row, and the mark follows the run to its end.
+A restore marks each file it APPLIED, on the file's own row, and the mark follows the run to its end.
 A file "restored OK" is one a restore copied intact, APPLIED, and verified. A copy-only run proves a
 copy, never a restore; and a file a restore copied but never applied - one a `window` copy added, a log that holds
 nothing past its differential - is not restored either (2.2.0, 1.592: drill 5 of ORD 531 counted such a log; the
-operator, 2026-12-14). What a run applied is the file's place in the chain it read by position (`chain_position`).
+operator, 2026-12-14). What a run applied is its chain's line that ended `applied` (2.7.0.12: a `chain_position`
+is the line chosen, before anything is applied - run 23677 failed before its first RESTORE and its 239 copied files
+read as used by a restore).
 """
 
 from __future__ import annotations
@@ -60,6 +62,8 @@ def _use(catalog, file_id, name, *, action="restore", phase="done", verdict="cop
                          copy_max_retry=3, checksum_after_backup=SHA_A, checksum_source_before_copy=SHA_A,
                          size_source_bytes=4096, verdict="copying", chain_position=1 if applied else None)
     run_file = catalog.run_files(run)[0]["run_file_id"]
+    if applied and action == "restore":
+        _apply(catalog, run, file_id, name, target=target)
     if verdict != "copying":
         catalog.set_run_file(run_file, verdict=verdict, copy_attempts=1,
                              **({"checksum_target_after_copy": SHA_A} if verdict in ("copied", "match", "recopied")
@@ -67,6 +71,14 @@ def _use(catalog, file_id, name, *, action="restore", phase="done", verdict="cop
     # Ended on the clock it started on: a fixed end fell before the later starts some cases give (2.2.0.13).
     catalog.set_restore_run(run, phase=phase, end=True)
     return run
+
+
+def _apply(catalog, run, file_id, name, *, target=TARGET):
+    """The run's chain line for the file, applied - what a restore step writes when the engine took it."""
+    catalog.plan_chain(run, [{"source_server_id": SERVER, "target_server_id": target, "database_name": "APPDB",
+                              "restored_as": "APPDB", "step": "restore-full", "file_id": file_id, "file_name": name,
+                              "file_path": f"/t/{name}"}])
+    catalog.set_chain_step(run, [1], result="applied")
 
 
 def _row(catalog, name):
@@ -89,19 +101,24 @@ def test_a_restore_marks_every_file_it_used_with_when_where_and_its_result(catal
     assert row["server_id"] == SERVER, "the source of the use is the file's own server"
 
 
-def test_the_mark_follows_the_run_to_its_end(catalog):
+def test_the_mark_moves_when_the_file_is_applied_and_follows_the_run_to_its_end(catalog):
+    """2.7.0.12: the mark moved the moment a run copied the file; a copy is not a restore."""
     file_id = _backup(catalog, "APPDB_FULL_1.bak")
     run = catalog.start_restore_run(action="restore", source_server_id=SERVER, target_server_id=TARGET,
                                     copy_max_retry=3, phase="copying")
     catalog.add_run_file(restore_run_id=run, file_id=file_id, source_server_id=SERVER, target_server_id=TARGET,
                          file_name="APPDB_FULL_1.bak", file_type="FULL", source_path="/b/x", target_path="/t/x",
                          copy_max_retry=3, checksum_source_before_copy=SHA_A, verdict="copying")
-    assert (_row(catalog, "APPDB_FULL_1.bak")["last_restore_result"],
-            _row(catalog, "APPDB_FULL_1.bak")["last_restore_verdict"]) == ("copying", "copying"), \
-        "marked the moment the run takes the file, not only when it ends"
+    assert _row(catalog, "APPDB_FULL_1.bak")["last_restore_run_id"] is None, "copied, not applied: no mark"
+
+    catalog.set_restore_run(run, phase="restoring")
+    _apply(catalog, run, file_id, "APPDB_FULL_1.bak")
+    assert (_row(catalog, "APPDB_FULL_1.bak")["last_restore_run_id"],
+            _row(catalog, "APPDB_FULL_1.bak")["last_restore_result"]) == (run, "restoring"), \
+        "marked the moment the run applies the file, not only when it ends"
 
     catalog.set_restore_run(run, phase="error", error_text="RESTORE failed")
-    assert _row(catalog, "APPDB_FULL_1.bak")["last_restore_result"] == "error"
+    assert _row(catalog, "APPDB_FULL_1.bak")["last_restore_result"] == "error", "it went in; the run failed after"
 
 
 def test_an_older_run_finishing_late_never_covers_a_newer_runs_mark(catalog):
@@ -111,6 +128,7 @@ def test_an_older_run_finishing_late_never_covers_a_newer_runs_mark(catalog):
     catalog.add_run_file(restore_run_id=older, file_id=file_id, source_server_id=SERVER, target_server_id=TARGET,
                          file_name="APPDB_FULL_1.bak", file_type="FULL", source_path="/b/x", target_path="/t/x",
                          copy_max_retry=3, checksum_source_before_copy=SHA_A, verdict="copying")
+    _apply(catalog, older, file_id, "APPDB_FULL_1.bak")
     newer = _use(catalog, file_id, "APPDB_FULL_1.bak", target="LAB-192-0-2-41")
 
     catalog.set_restore_run(older, phase="error")

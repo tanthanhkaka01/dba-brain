@@ -45,7 +45,9 @@ STAGED = (
 
 def _plan(monkeypatch, staged: str, *, chosen: list[str], point_in_time: str = "") -> list[str]:
     """The backups the real plan restores, over the real listing of ``staged``, for the chain the copy chose."""
-    monkeypatch.setattr(rbi, "_position_members", lambda job, **kw: list(chosen))
+    from conftest import chain_read_by_position
+
+    chain_read_by_position(monkeypatch, [f"base/{name}" for name in chosen], engine="postgresql")
     monkeypatch.setattr("dbabrain.common.backupfiles.postgresql.run",
                         lambda *a, **k: {"exit_code": 0, "stdout": staged, "stderr": ""})
     monkeypatch.setattr(rbi, "_list_backup_files", lambda request: list_backup_files(request))

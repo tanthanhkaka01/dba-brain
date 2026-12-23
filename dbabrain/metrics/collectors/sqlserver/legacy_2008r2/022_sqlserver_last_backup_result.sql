@@ -67,6 +67,8 @@ SELECT
               END
         + ', backup_finish_date='
             + ISNULL(CONVERT(varchar(19), lb.backup_finish_date, 120), 'NULL')
+        -- The limits are 90 and 120 minutes for a log: whole hours are both sides of each (2.7.0.39).
+        + ', age_minutes=' + ISNULL(CAST(DATEDIFF(minute, lb.backup_finish_date, GETDATE()) AS varchar(32)), 'NULL')
         + ', backup_size_mb='
             + ISNULL(
                 CAST(CAST(lb.backup_size / 1024.0 / 1024.0 AS decimal(19,2)) AS varchar(32)),

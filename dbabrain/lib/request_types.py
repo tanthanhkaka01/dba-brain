@@ -168,15 +168,16 @@ Rendered from ``shared_config_objects.json`` by ``dbabrain.lib.request_types.ren
 name, and the readings they deliberately leave out - is ``dbabrain.lib.model_rules``.
 
 ``MODELS`` maps each object's name in the reference to its class, built the first time it is asked for;
-``COMMAND_REQUESTS`` / ``COMMAND_ANSWERS`` name each ``common.cli`` command's request and answer objects.
+``COMMAND_REQUESTS`` / ``COMMAND_ANSWERS`` name each ``common.cli`` command's request and answer objects, and
+``MCP_REQUESTS`` / ``MCP_ANSWERS`` each MCP tool's own, where the reference declares one (``mcp_tools``).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
-from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr
+from pydantic import Field, JsonValue, StrictBool, StrictFloat, StrictInt, StrictStr
 
 from dbabrain.lib.model_rules import NOT_BLANK, UNIQUE, Declared, Models, checked_by, map_of
 '''
@@ -186,7 +187,7 @@ _RESERVED = {"schema", "json", "copy", "dict", "construct", "validate", "fields"
              "parse_file", "from_orm", "update_forward_refs", "object_name", "as_json"}
 
 #: The module-level names the rendered annotations use: a field of one of these names would hide it too.
-_MODULE_NAMES = {"Annotated", "Any", "Literal", "Field", "Callable", "Mapping", "Models", "StrictBool", "StrictFloat", "StrictInt", "StrictStr",
+_MODULE_NAMES = {"Annotated", "Any", "ClassVar", "JsonValue", "Literal", "Field", "Callable", "Mapping", "Models", "StrictBool", "StrictFloat", "StrictInt", "StrictStr",
                  "NOT_BLANK", "UNIQUE", "Declared", "checked_by", "map_of", "MODELS"}
 
 _STRICT = {"string": "StrictStr", "integer": "StrictInt", "number": "StrictFloat", "boolean": "StrictBool"}
@@ -238,6 +239,10 @@ def _scalar(kind: str, constraint: dict[str, Any], *, item: bool = False) -> str
         return "StrictBool"
     if kind == "object":
         return "dict[str, Any]"
+    if kind == "json":
+        # Any JSON value - a cell of a row, which an engine answers as text, a number, true/false, null, or a json
+        # or array column's own list or object (2.7.0.25). Still strict: never a Python object JSON cannot carry.
+        return "JsonValue"
     return "Any"
 
 
@@ -245,8 +250,12 @@ def _annotation(constraint: dict[str, Any], names: set[str]) -> str:
     kind = str(constraint.get("kind") or "")
     if kind == "array":
         item_object = str(constraint.get("item_object") or "")
+        item_constraint = constraint.get("item_constraint")
         if item_object and item_object in names:
             inner = model_name(item_object)
+        elif isinstance(item_constraint, dict):
+            # An item that is itself a list (a row of cells, 2.7.0.25): its own constraint, never null.
+            inner = _annotation({"nullable": False, **item_constraint}, names)
         else:
             inner = _scalar(str(constraint.get("item_kind") or ""), constraint, item=True)
         text = f"list[{inner}]"
@@ -264,6 +273,9 @@ def _annotation(constraint: dict[str, Any], names: set[str]) -> str:
             text = f"Annotated[dict[str, Any], checked_by({str(constraint['object_checked_by'])!r})]"
         elif target in names and not constraint.get("free_form"):
             text = model_name(target)
+        elif isinstance(constraint.get("value_constraint"), dict):
+            # The keys are the caller's own, the values are not (2.7.0.38): {NAME: text}, held as a map of texts.
+            text = f"dict[str, {_annotation({'nullable': False, **constraint['value_constraint']}, names)}]"
         else:
             # free_form: the keys are the estate's own (a job's env, server_metadata) - a map, not an object.
             text = "dict[str, Any]"
@@ -275,7 +287,10 @@ def _annotation(constraint: dict[str, Any], names: set[str]) -> str:
             text = (f"{text} | Annotated[dict[str, Any], "
                     f"checked_by({str(constraint['object_checked_by'])!r})]")
         elif other == "array":
-            text = f"{text} | list[{text}]"
+            # Its own items, where they are not the single value's (copy-schema's partition_boundaries, 2.7.0.38).
+            items = constraint.get("item_constraint")
+            inner = _annotation({"nullable": False, **items}, names) if isinstance(items, dict) else text
+            text = f"{text} | list[{inner}]"
         else:
             # The second form's own closed list (``confirm``: true, or the typed word "yes").
             text = f"{text} | {_scalar(str(other), {'item_enum': constraint.get('enum')}, item=True)}"
@@ -290,18 +305,51 @@ def _children(constraint: dict[str, Any], names: set[str]) -> list[str]:
     return [name for name in found if name in names and not constraint.get("free_form")]
 
 
+def _said_to_agents(reference: list[dict[str, Any]]) -> set[str]:
+    """The objects an MCP tool's request is made of - its own entry, and every object below it, at any depth: the
+    models that carry each field's purpose (2.7.0.38). Only these: a purpose on every model of the module would be
+    read by each ``common.cli`` process and shown to nobody."""
+    entries = {str(entry.get("object") or ""): entry for entry in reference}
+
+    def named(constraint: dict[str, Any]) -> set[str]:
+        found = {str(constraint.get(key) or "") for key in ("object", "item_object", "checked_by")}
+        for key in ("item_constraint", "value_constraint"):
+            if isinstance(constraint.get(key), dict):
+                found |= named(constraint[key])
+        return found
+
+    waiting = [name for name, entry in entries.items() if entry.get("kind") == "input" and entry.get("mcp_tools")]
+    said: set[str] = set()
+    while waiting:
+        name = waiting.pop()
+        if name in said or name not in entries:
+            continue
+        said.add(name)
+        entry = entries[name]
+        waiting.append(str(entry.get("extends") or ""))
+        for field in entry.get("fields") or []:
+            waiting.extend(named(field.get("constraint") or {}))
+    return said
+
+
 def render_models(reference: list[dict[str, Any]]) -> str:
     """The module text of ``lib/models.py``: one class per object, each built the first time it is asked for.
 
     319 classes built at import cost a ``common.cli`` process (155 ms) another 400 ms; a command asks for two -
     its request's and its answer's - and each class is made by a factory of its own, with the objects it refers
     to, when :data:`MODELS` is first asked for it."""
-    names = {str(entry.get("object") or "") for entry in reference}
+    from dbabrain.lib.mcp_tools import said_to_an_agent
+
+    by_name = {str(entry.get("object") or ""): entry for entry in reference}
+    names = set(by_name)
+    to_agents = _said_to_agents(reference)
     classes: dict[str, str] = {}
     blocks = [MODELS_HEADER]
     table: list[str] = []
     requests: dict[str, str] = {}
     answers: dict[str, str] = {}
+    mcp_requests: dict[str, str] = {}
+    mcp_answers: dict[str, list[str]] = {}
     for entry in reference:
         name = str(entry.get("object") or "")
         cls = model_name(name)
@@ -314,6 +362,13 @@ def render_models(reference: list[dict[str, Any]]) -> str:
                 requests[str(command)] = name
             elif command != "*" and entry.get("kind") == "output" and name.startswith("output_"):
                 answers[str(command)] = name
+        # An MCP tool's own request or answers, where they are not its command's (2.7.0.25: run-select). One request
+        # each; an answer per shape the request can choose (run-select's format: rows as data, or as text).
+        for tool in entry.get("mcp_tools") or []:
+            if entry.get("kind") == "input":
+                mcp_requests[str(tool)] = name
+            else:
+                mcp_answers.setdefault(str(tool), []).append(name)
         # ``extends``: the object IS another one plus its own fields (instance-add's request is a db_instance
         # record and a login) - the child named, never its fields copied.
         base = f"MODELS[{str(entry['extends'])!r}]" if entry.get("extends") else "Declared"
@@ -322,6 +377,9 @@ def render_models(reference: list[dict[str, Any]]) -> str:
                  f"        {(str(entry.get('one_line') or name).strip() or name)!r}",
                  "",
                  f"        object_name = {name!r}"]
+        if entry.get("one_of"):
+            groups = tuple(tuple(str(field) for field in group) for group in entry["one_of"])
+            lines.append(f"        exactly_one_of: ClassVar[tuple[tuple[str, ...], ...]] = {groups!r}")
         children: list[str] = []
         for field in entry.get("fields") or []:
             field_name = str(field["field"])
@@ -332,6 +390,11 @@ def render_models(reference: list[dict[str, Any]]) -> str:
             options = [] if attribute == field_name else [f"alias={field_name!r}"]
             if not field.get("required"):
                 options.insert(0, "default=None")
+            if name in to_agents:
+                # A purpose speaks of its entry's commands: of the entry narrowed, where the field was taken from it.
+                said = said_to_an_agent(field, by_name.get(str(entry.get("narrows") or ""), entry))
+                if said:
+                    options.append(f"description={said!r}")
             if options == ["default=None"]:
                 lines.append(f"        {attribute}: {annotation} = None")
             elif options:
@@ -355,6 +418,11 @@ def render_models(reference: list[dict[str, Any]]) -> str:
         "COMMAND_REQUESTS: dict[str, str] = {\n"
         + "".join(f"    {command!r}: {requests[command]!r},\n" for command in sorted(requests)) + "}\n"
         "COMMAND_ANSWERS: dict[str, str] = {\n"
-        + "".join(f"    {command!r}: {answers[command]!r},\n" for command in sorted(answers)) + "}\n\n"
+        + "".join(f"    {command!r}: {answers[command]!r},\n" for command in sorted(answers)) + "}\n"
+        "#: An MCP tool's own request and answer, where the reference declares one (``mcp_tools``).\n"
+        "MCP_REQUESTS: dict[str, str] = {\n"
+        + "".join(f"    {tool!r}: {mcp_requests[tool]!r},\n" for tool in sorted(mcp_requests)) + "}\n"
+        "MCP_ANSWERS: dict[str, tuple[str, ...]] = {\n"
+        + "".join(f"    {tool!r}: {tuple(mcp_answers[tool])!r},\n" for tool in sorted(mcp_answers)) + "}\n\n"
         "MODELS: Mapping[str, type[Declared]] = Models(_FACTORIES, globals())")
     return "\n\n\n".join(blocks) + "\n"

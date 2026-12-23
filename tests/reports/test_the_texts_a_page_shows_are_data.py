@@ -189,8 +189,8 @@ def test_a_metric_with_no_sentence_falls_back_to_its_areas_note_as_that_engine_r
 # --------------------------------------------------------------------------- #
 # The fleet page's cards
 # --------------------------------------------------------------------------- #
-CARDS = ("metric_problem", "metrics_failing", "metrics_overdue", "metrics_no_evidence", "stale_servers",
-         "services_stopped", "log_rpo_violated", "backup_not_graded", "backup_aging", "not_inventoried",
+CARDS = ("metric_problem", "standing_debt", "metrics_failing", "metrics_overdue", "metrics_no_evidence", "stale_servers",
+         "services_stopped", "backup_policy_violated", "backup_not_graded", "backup_aging", "not_inventoried",
          "no_log_requirement", "failed_logins", "passwords_old", "low_ple", "disk_critical", "disk_failing",
          "disk_low",
          "wrong_edition", "not_encrypted", "xp_cmdshell", "no_dr", "inventory_notes", "config_drift",
@@ -223,7 +223,7 @@ def test_a_placeholder_the_page_did_not_fill_stays_as_written_and_fails_nothing(
 def test_the_card_sentences_are_no_longer_in_the_fleet_pages_code():
     shown = " ".join(_strings(inventory_report))
 
-    for sentence in ("Metrics currently failing on", "Transaction-log RPO violated", "Apply a documented SQL config baseline",
+    for sentence in ("Metrics currently failing on", "Backup policy violated", "Apply a documented SQL config baseline",
                      "xp_cmdshell is ON for", "Free space / extend the volume now"):
         assert sentence not in shown, sentence
 

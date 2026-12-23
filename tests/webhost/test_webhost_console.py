@@ -139,10 +139,16 @@ def get(path: str, *, cookie: str = "", **query: str) -> Request:
                    headers={"cookie": cookie} if cookie else {})
 
 
+LOGIN_TOKEN = "a-token-as-the-sign-in-page-gives-one-000"
+
+
 def post_form(path: str, fields: dict[str, str], *, cookie: str = "") -> Request:
     from urllib.parse import urlencode
 
     headers = {"content-type": "application/x-www-form-urlencoded"}
+    if path.endswith("/login"):
+        # As a browser that opened the page posts it: the form's token, and the cookie that came with it.
+        fields, cookie = {"csrf": LOGIN_TOKEN, **fields}, cookie or f"dbabrain_session_login={LOGIN_TOKEN}"
     if cookie:
         headers["cookie"] = cookie
     return Request(method="POST", path=path, headers=headers,
@@ -214,11 +220,11 @@ def test_the_login_cookie_survives_closing_the_browser(console: WebApp) -> None:
     assert "SameSite=Lax" in header
 
 
-def test_a_wrong_password_re_renders_the_form_and_sets_no_cookie(console: WebApp) -> None:
+def test_a_wrong_password_re_renders_the_form_and_signs_nobody_in(console: WebApp) -> None:
     response = console.handle(post_form("/dbabrain/login",
                                         {"username": "thanh", "password": "wrong"}))
     assert response.status == 401
-    assert not any(name == "Set-Cookie" for name, _ in response.headers)
+    assert not any(name == "Set-Cookie" and value.startswith("dbabrain_session=") for name, value in response.headers)
     assert b"Wrong username or password" in response.body
 
 
@@ -620,7 +626,7 @@ def test_retiring_a_record_from_the_console_keeps_its_row(console: WebApp) -> No
     target = users_on_disk(console)[0]["user_id"]
     response = console.handle(post_form(
         f"/dbabrain/config/telegram_users.json/telegram_users/{target}/delete",
-        {"csrf": token}, cookie=cookie))
+        {"confirm_password": PASSWORD, "csrf": token}, cookie=cookie))
 
     assert response.status == 303
     assert not any(user["user_id"] == target for user in users_on_disk(console))
@@ -658,7 +664,7 @@ def test_the_retired_records_are_hidden_until_asked_for(console: WebApp) -> None
     target = users_on_disk(console)[0]["user_id"]
     console.handle(post_form(
         f"/dbabrain/config/telegram_users.json/telegram_users/{target}/delete",
-        {"csrf": token}, cookie=cookie))
+        {"confirm_password": PASSWORD, "csrf": token}, cookie=cookie))
 
     # Asserted on the row marker, not on the word: the page's own hint text explains what
     # retiring does, so a substring search for it matches whether or not any row is shown.
@@ -695,10 +701,16 @@ def test_a_write_with_no_csrf_field_at_all_is_refused(console: WebApp) -> None:
     assert response.status == 403
 
 
-def test_a_viewer_may_read_config_but_not_change_it(console: WebApp) -> None:
-    """Level 1 is the read gate; editing needs 50."""
+def test_a_viewer_reads_no_configuration_and_changes_none(console: WebApp) -> None:
+    """What the configuration names - every server's address, its logins, the refs of their passwords, who may do
+    what - was read by any account that could sign in (2.7.0.63, the review of 2026-12-22, N-08)."""
     cookie = sign_in(console, "viewer")
-    assert console.handle(get("/dbabrain/config/telegram_users.json", cookie=cookie)).status == 200
+    for path in ("/dbabrain/config/telegram_users.json", "/dbabrain/config/telegram_users.json/telegram_users/100000001",
+                 "/dbabrain/config/db_instances.json"):
+        refused = console.handle(get(path, cookie=cookie))
+        assert refused.status == 403 and b"needs a higher level than viewer has (1)" in refused.body, path
+        assert b"100000001" not in refused.body
+    assert json.loads(console.handle(get("/dbabrain/api/config", cookie=cookie)).body)["items"] == []
 
     before = users_on_disk(console)
     response = console.handle(post_form(
@@ -709,15 +721,15 @@ def test_a_viewer_may_read_config_but_not_change_it(console: WebApp) -> None:
     assert users_on_disk(console) == before
 
 
-def test_a_viewer_sees_no_edit_controls(console: WebApp) -> None:
-    """A button that answers 403 is a worse answer than no button."""
-    cookie = sign_in(console, "viewer")
-    body = console.handle(get("/dbabrain/config/telegram_users.json", cookie=cookie)).body
-    assert b"Add a record" not in body
-    record = console.handle(
-        get("/dbabrain/config/telegram_users.json/telegram_users/100000001", cookie=cookie)).body
-    assert b"Retire this record" not in record
-    assert b"read-only access" in record
+def test_an_editor_reads_what_it_edits_and_a_permission_file_is_the_admins(console: WebApp) -> None:
+    console.auth.create_user(username="editor", password=PASSWORD, level=50, display_name="Editor")
+    cookie = sign_in(console, "editor")
+
+    assert console.handle(get("/dbabrain/config/db_instances.json", cookie=cookie)).status == 200
+    assert console.handle(get("/dbabrain/config/telegram_users.json", cookie=cookie)).status == 403
+    sources = {item["source_file"] for item in json.loads(console.handle(get("/dbabrain/api/config", cookie=cookie)).body)["items"]}
+    assert "db_instances.json" in sources and "telegram_users.json" not in sources
+    assert console.handle(get("/dbabrain/config/telegram_users.json", cookie=sign_in(console))).status == 200, "the admin"
 
 
 def test_editing_config_needs_a_session_at_all(console: WebApp) -> None:
@@ -998,14 +1010,12 @@ def test_the_json_box_still_saves_and_is_how_a_key_is_added(console: WebApp) -> 
     assert saved["nickname"] == "added via json"
 
 
-def test_a_viewer_gets_the_grid_read_only(console: WebApp) -> None:
+def test_an_account_that_cannot_edit_is_given_no_controls(console: WebApp) -> None:
+    """A button that answers 403 is a worse answer than no button."""
     cookie = sign_in(console, "viewer")
-    html = console.handle(
-        get("/dbabrain/config/telegram_users.json/telegram_users/100000001", cookie=cookie)
-    ).body.decode()
-    assert '<table class="fields">' in html
-    assert "readonly" in html
-    assert "Retire this record" not in html
+    for path in ("/dbabrain/", "/dbabrain/app/jobs"):
+        body = console.handle(get(path, cookie=cookie)).body
+        assert b"Add a record" not in body and b"Retire this record" not in body, path
 
 
 # --------------------------------------------------------------------------- #
@@ -1254,6 +1264,60 @@ def test_the_command_a_daemon_runs_needs_the_password_and_its_schedule_does_not(
     saved = console.handle(post_form(url, {"csrf": csrf_of(console, cookie),
                                            "payload": json.dumps(harmless)}, cookie=cookie))
     assert saved.status == 303
+
+
+def test_a_record_of_a_permission_file_is_not_retired_without_the_password(console: WebApp) -> None:
+    """Retiring asked for nothing, whatever the file (ORD 572, N-03): the record taken away may be the one that held
+    somebody back."""
+    cookie = sign_in(console)
+    before = users_on_disk(console)
+    response = console.handle(post_form(
+        f"/dbabrain/config/telegram_users.json/telegram_users/{before[0]['user_id']}/delete",
+        {"csrf": csrf_of(console, cookie)}, cookie=cookie))
+
+    assert response.status == 403 and b"enter your password" in response.body
+    assert users_on_disk(console) == before
+
+
+def test_an_edit_account_does_not_reach_a_permission_file_with_its_own_password(console: WebApp) -> None:
+    console.auth.create_user(username="editor", password=PASSWORD, level=50, actor="test")
+    cookie = sign_in(console, "editor")
+    before = users_on_disk(console)
+    for url, form in (("/dbabrain/config/telegram_users.json/telegram_users", {"payload": json.dumps(NEW_USER)}),
+                      (f"/dbabrain/config/telegram_users.json/telegram_users/{before[0]['user_id']}/delete", {})):
+        answer = console.handle(post_form(url, {"confirm_password": PASSWORD, "csrf": csrf_of(console, cookie), **form},
+                                          cookie=cookie))
+        assert answer.status == 403, url
+    assert users_on_disk(console) == before
+
+
+def test_a_record_that_is_null_is_no_retirement_in_disguise(console: WebApp) -> None:
+    """None means *retire* to the check, and retiring what would run asks for nothing: a posted ``null`` is refused
+    before it is asked."""
+    cookie = sign_in(console)
+    response = console.handle(post_form(
+        "/dbabrain/config/app_commands.json/app_commands/APP-METRICS",
+        {"csrf": csrf_of(console, cookie), "payload": "null"}, cookie=cookie))
+
+    assert response.status == 400 and b"must be a JSON object" in response.body
+
+
+def test_the_retire_button_is_a_form_of_its_own_with_the_password_where_it_is_asked(console: WebApp) -> None:
+    """It stood inside the record's own form. A browser drops a form inside a form, so the button saved the record
+    instead of retiring it - and a password typed for one was the other's."""
+    cookie = sign_in(console)
+    target = users_on_disk(console)[0]["user_id"]
+    pages = {name: console.handle(get(url, cookie=cookie)).body.decode() for name, url in (
+        ("permissions", f"/dbabrain/config/telegram_users.json/telegram_users/{target}"),
+        ("schedule", "/dbabrain/config/app_commands.json/app_commands/APP-METRICS"))}
+
+    for name, html in pages.items():
+        depth = 0
+        for tag in re.findall(r"<form\b|</form>", html):
+            depth += 1 if tag != "</form>" else -1
+            assert depth in (0, 1), f"{name}: a form inside a form"
+        retire = html[html.index('/delete"'):html.index("Retire this record")]
+        assert ('name="confirm_password"' in retire) == (name == "permissions")
 
 
 def test_what_counts_as_a_sensitive_change() -> None:

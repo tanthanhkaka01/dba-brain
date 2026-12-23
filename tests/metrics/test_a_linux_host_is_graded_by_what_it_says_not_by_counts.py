@@ -60,7 +60,8 @@ def _run(tmp_path: Path, script: Path, **env: str) -> dict[str, dict]:
 # --------------------------------------------------------------------------- #
 # OS_EVENTLOG_CRITICAL: graded by what the kernel said
 # --------------------------------------------------------------------------- #
-def _journal(tmp_path: Path, *, boot: str, kernel: str | list[tuple[int, str]], errors: str = "") -> None:
+def _journal(tmp_path: Path, *, boot: str, kernel: str | list[tuple[int, str]], errors: str = "",
+             crashes: str = "") -> None:
     # `-k -b -n 1` is the readability check, `-k -p 4` the kernel's warnings of this boot over `--since -Ns`
     # (the signal window), `_TRANSPORT=kernel -p 4` those of every boot kept (the lasting window, in short-iso); %b turns the \n json.dumps wrote back into
     # the newlines journalctl prints. A kernel line is (age in seconds, text), oldest first as
@@ -82,6 +83,7 @@ case "$args" in
   *"-k -p 4"*|*"_TRANSPORT=kernel -p 4"*)
     since=$(printf '%s' "$args" | sed -n 's/.*--since -\\([0-9]*\\)s.*/\\1/p')
 {emits}    ;;
+  *"SYSLOG_IDENTIFIER=systemd-coredump"*) printf '%s' {shlex.quote(crashes)} ;;
   *) printf '%b' {json.dumps(errors)} ;;
 esac
 """)
@@ -121,6 +123,46 @@ def test_errors_past_the_critical_count_in_the_window_are_critical(tmp_path):
     assert (rows["signal:filesystem"]["metric_value"], rows["signal:filesystem"]["status"]) == ("10", "CRITICAL")
     assert _run(tmp_path, LINUX / "012_os_eventlog_critical.sh",
                 OS_EVENT_SIGNAL_CRITICAL_COUNT="11")["signal:filesystem"]["status"] == "WARNING"
+
+
+# A program that crashes all day is told, whoever started it (2.7.0.35). The kernel, systemd-coredump and systemd each
+# write the same crash.
+def test_one_crash_written_by_the_kernel_the_core_dump_and_systemd_is_one_crash(tmp_path):
+    _journal(tmp_path, boot="Linux version 6.8.0", kernel="", crashes=(
+        "mysqld[1234]: segfault at 0 ip 00005581 sp 00007ffd error 4 in mysqld[5581+1000]\n"
+        "Process 1234 (mysqld) of user 27 dumped core.\n"
+        "mysql.service: Main process exited, code=dumped, status=11/SEGV\n"))
+    row = _run(tmp_path, LINUX / "012_os_eventlog_critical.sh")["signal:app_crash"]
+
+    assert (row["metric_value"], row["status"]) == ("1", "WARNING")
+    assert "crashed=mysqld x1, units=mysql.service SEGV x1." in row["message"]
+
+
+def test_ten_crashes_are_critical_and_the_program_that_crashed_most_is_named_first(tmp_path):
+    _journal(tmp_path, boot="Linux version 6.8.0", kernel="", crashes="".join(
+        f"traps: web app[{pid}] general protection fault ip:5581 sp:7ffd error:0\n" for pid in range(100, 109))
+        + "tool[7]: segfault at 0 ip 0 sp 0 error 4\n")
+    row = _run(tmp_path, LINUX / "012_os_eventlog_critical.sh")["signal:app_crash"]
+
+    assert (row["metric_value"], row["status"]) == ("10", "CRITICAL")
+    assert "crashed=web app x9; tool x1, units=none." in row["message"]
+
+
+def test_a_unit_that_aborted_with_no_core_dump_kept_is_still_a_crash_and_a_plain_exit_is_not(tmp_path):
+    _journal(tmp_path, boot="Linux version 6.8.0", kernel="", crashes=(
+        "app.service: Main process exited, code=killed, status=6/ABRT\n"
+        "stopped.service: Main process exited, code=killed, status=15/TERM\n"
+        "failed.service: Main process exited, code=exited, status=1/FAILURE\n"))
+    row = _run(tmp_path, LINUX / "012_os_eventlog_critical.sh")["signal:app_crash"]
+
+    assert (row["metric_value"], row["status"]) == ("1", "WARNING")
+    assert "crashed=not named, units=app.service ABRT x1." in row["message"]
+
+
+def test_no_crash_in_the_hour_is_one_ok_row(tmp_path):
+    _journal(tmp_path, boot="Linux version 6.8.0", kernel="")
+    row = _run(tmp_path, LINUX / "012_os_eventlog_critical.sh")["signal:app_crash"]
+    assert (row["metric_value"], row["status"]) == ("0", "OK")
 
 
 # --------------------------------------------------------------------------- #

@@ -117,7 +117,7 @@ Registers WHAT a SQL task runs, in data/sql_commands.json. Where it runs is sql-
              "args": ["--target", "{target_server_id}", "--database", "{target_database}"],
              "rows_path": "data", "parameter": "payload", "batch_rows": 2000,
              "timeout_seconds": 600, "accept_exit_codes": [0]},
-   "parameters": [{"name": "payload", "type": "nvarchar(max)"}]}
+   "parameters": [{"name": "payload", "type": "nvarchar(max)", "description": "the rows, as JSON"}]}
 
 A script that reaches the database itself adds "target_connection": true to "input" and reads
 {"connection": {...}} - its target's one login - from stdin. No script is handed DBABRAIN_SECRET_KEY.
@@ -144,7 +144,7 @@ Registers WHERE a SQL task runs, in data/sql_targets.json. One call per server.
    "server_id": "ACME-192-0-2-111",                 // required
    "database_name": "PAYROLL_Test",
    "instance_name": "MSSQLSERVER", "service_name": "PAYROLL-DEV",
-   "credential_name": "sqlserver_...",              // default: the instance's own
+   "credential_name": "sqlserver_...",              // required: the login the task runs with
    "target_no": 2,                                  // optional; the next free one when absent
    "time_window": {"from_hour": 0, "to_hour": 23, "from_day": 1, "to_day": 31,
                    "repeat_interval": 60, "timeout": 600},
@@ -559,6 +559,12 @@ def add_sql_target(request: dict[str, Any], *,
     server_id = str(request.get("server_id") or "").strip()
     if not server_id:
         raise SqlTaskAdminError("server_id is required.")
+    credential_name = str(request.get("credential_name") or "").strip()
+    if not credential_name:
+        # 2.7.0.28: no instance's login stands in for the task's - it is named here, or the target is not written.
+        raise SqlTaskAdminError(
+            f"credential_name is required: the login in users.json the task runs with on {server_id}. "
+            "No instance's default_credential_name stands in for it.")
 
     commands = _read_json_or_empty(data_root / "sql_commands.json")
     command = next((c for c in commands.get("sql_commands", [])
@@ -608,7 +614,7 @@ def add_sql_target(request: dict[str, Any], *,
         "service_name": request.get("service_name"),
         "instance_name": request.get("instance_name"),
         "database_name": request.get("database_name"),
-        "credential_name": request.get("credential_name"),
+        "credential_name": credential_name,
         "time_window": window,
         "active": coerce.as_bool(request.get("active"), default=True),
         "notify": _notify_block(request, logging_chat=logging_chat, error_chat=error_chat),

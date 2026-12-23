@@ -28,6 +28,8 @@ from pathlib import Path
 import pytest
 from conftest import run_locally_as_an_admin
 
+from answer_samples import command_answer
+
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib import shared_objects
 from dbabrain.lib.data_sources import request_fill
@@ -40,7 +42,7 @@ OLD_TO_NEW = {
     "app-command-set": ("manage-app-command", "set"), "backup-database": ("run-backup", "start"),
     "backup-stop": ("run-backup", "stop"), "check-identifiers": ("check-config", "identifiers"),
     "check-secret": ("check-config", "secrets"), "check-secret-literals": ("check-config", "secret-literals"),
-    "create-db-docker": ("manage-lab-database", "create"), "create-table-from-xlsx": ("load-table", ""),
+    "create-db-docker": ("manage-lab-database", "create"),
     "credential-remove": ("manage-credential", "remove"), "db-activity": ("read-instance", "requests"),
     "db-status": ("read-instance", "status"), "delete-empty-folders": ("delete-files", "empty-folders"),
     "delete-file": ("delete-files", "stray-file"), "delete-verified-files": ("delete-files", "verified"),
@@ -54,11 +56,11 @@ OLD_TO_NEW = {
     "instance-remove": ("manage-instance", "remove"), "inventory-summary": ("build-inventory-summary", ""),
     "key-request": ("request-key", ""), "key-status": ("read-node", "key"), "kill-spid": ("kill-session", ""),
     "lift-example": ("manage-config", "lift-example"), "list-backup-files": ("list-files", "backup-sets"),
-    "metric-batch": ("run-metric-batch", ""), "metric-env": ("manage-metric", "set-env"),
+    "metric-env": ("manage-metric", "set-env"),
     "metric-severity": ("manage-metric", "set-severity"), "metric-toggle": ("manage-metric", "switch"),
     "move-db-docker": ("manage-lab-database", "move"), "object-source": ("read-object", "source"),
-    "pack-backup": ("pack-files", "backup-folder"), "prepare-staging": ("manage-staging", "prepare"),
-    "probe-host": ("read-host", "ports"), "pull-file": ("fetch-file", "archive"), "push-file": ("send-file", "archive"),
+    "prepare-staging": ("manage-staging", "prepare"),
+    "probe-host": ("read-host", "ports"), "push-file": ("send-file", "archive"),
     "query-plan": ("read-query-plan", ""), "relay-file": ("copy-files", "relay"),
     "remote-credential-add": ("manage-credential", "add-host-login"),
     "report-server-remove": ("manage-instance", "remove-from-report"), "restore": ("run-restore", "entry"),
@@ -67,7 +69,7 @@ OLD_TO_NEW = {
     "rotate-password": ("manage-credential", "rotate-password"), "run-sqlcmd": ("run-sql-script", ""), "run-sql": ("run-select", ""),
     "seal-ssh-key": ("manage-credential", "seal-ssh-key"), "self-status": ("read-node", "status"),
     "smb-credential": ("manage-credential", "add-share-login"), "smb-delete": ("delete-files", "share-file"),
-    "smb-get": ("fetch-file", "share-file"), "smb-list": ("list-files", "share-folder"),
+    "smb-list": ("list-files", "share-folder"),
     "sql-command-add": ("manage-sql-task", "add-command"), "sql-target-add": ("manage-sql-task", "add-target"),
     "sqlserver-apply-cu": ("apply-patch", ""), "sqlserver-export-instance": ("copy-instance-metadata", "export"),
     "sqlserver-cu-check": ("check-instance", "patch-precheck"),
@@ -79,8 +81,8 @@ OLD_TO_NEW = {
     "store-schema": ("read-store", "schema"), "store-query": ("read-store", "query"),
 }
 #: The verbs a tool's name starts with, one meaning each (the table's section 2).
-VERBS = ("list", "read", "check", "run", "manage", "copy", "fetch", "send", "delete", "kill", "shrink", "apply", "load",
-         "pack", "encrypt", "request", "create", "export", "import", "build")
+VERBS = ("list", "read", "check", "run", "manage", "copy", "send", "delete", "kill", "shrink", "apply", "encrypt",
+         "request", "create", "export", "import", "build")
 
 
 def _catalogue():
@@ -104,7 +106,7 @@ def ran(monkeypatch):
 
     def spawn(command, request, **_k):
         calls.append((command, request))
-        return type("R", (), {"stdout": json.dumps({"success": True, "operation": command}), "stderr": "",
+        return type("R", (), {"stdout": json.dumps(command_answer(command)), "stderr": "",
                               "returncode": 0})(), ""
     monkeypatch.setattr(S.common_cli, "spawn", spawn)
     monkeypatch.setattr(S, "_log", lambda node, **row: None)
@@ -151,15 +153,25 @@ def test_every_tool_is_named_verb_then_object_in_kebab_case():
 
 
 def test_the_old_tools_are_the_new_ones_and_none_is_lost():
-    """All 94 tools of 2026-12-08 have a place; only due-check left MCP (the operator: *superfluous*)."""
-    kept = {"check-config", "copy-files", "copy-schema", "encrypt-file", "fetch-file", "list-files", "list-objects",
-            "list-targets", "pack-files", "read-file", "run-cmd", "run-sql-write", "send-file", "shrink-log",
+    """All 94 tools of 2026-12-08 have a place, or left MCP by the operator's word: due-check (*superfluous*), and in
+    2.7.0.59 the seven commands of four tools nobody had called (*these tools have no meaning*)."""
+    kept = {"check-config", "copy-files", "copy-schema", "encrypt-file", "list-files", "list-objects",
+            "list-targets", "read-file", "run-cmd", "run-sql-write", "send-file", "shrink-log",
             "build-showcase"}
     assert kept <= set(M.TOOLS) and not kept & set(OLD_TO_NEW)
     assert len(OLD_TO_NEW) + len(kept) + len(M.OFF_MCP_TOOLS) == 94
     for old, (tool, value) in OLD_TO_NEW.items():
         assert value in M.TOOLS[tool].operations, (old, tool, value)
-    assert len(M.TOOLS) == 49
+    assert len(M.TOOLS) == 45
+
+
+def test_a_tool_that_left_mcp_is_answered_with_the_command_that_does_it_at_the_node(tmp_path, ran):
+    S, node = _node(tmp_path)
+    for name, command in {**{name: name for name in M.OFF_MCP_TOOLS}, **M.OFF_MCP_NAMES}.items():
+        answer = json.loads(S.call_tool(node, name, {"request": {"server_id": "S"}}))
+        assert answer["success"] is False and f"(dbabrain common {command})" in answer["error"], name
+        assert name not in _names(S, node)
+    assert ran == []
 
 
 # --------------------------------------------------------------------------- #
@@ -194,8 +206,9 @@ def test_a_tools_hints_come_from_its_commands_never_from_its_name(tmp_path):
     ("check-config", {"check": "references"}, "check-references", {}),
     ("check-instance", {"check": "patch-build", "server_id": "S"}, "sqlserver-verify-build", {}),
     ("list-files", {"view": "prune-plan", "db_type": "sqlserver", "path": "/b"}, "prune-backup-files", {}),
-    ("delete-files", {"operation": "empty-folders", "folders": ["/x"], "dry_run": True}, "delete-empty-folders", {}),
-    ("kill-session", {"server_id": "S", "spid": 77}, "kill-spid", {}),
+    ("delete-files", {"operation": "empty-folders", "folders": [{"path": "/x/y", "must_be_under": "/x"}], "dry_run": True, "timeout_seconds": 60},
+     "delete-empty-folders", {}),
+    ("kill-session", {"server_id": "S", "session_id": 77}, "kill-spid", {}),
 ])
 def test_an_operation_runs_its_own_command_with_the_fields_it_states(tmp_path, ran, monkeypatch, tool, request_,
                                                                        command, stated):
@@ -322,11 +335,11 @@ def test_a_tool_switched_off_by_its_own_name_is_off_whole(tmp_path):
 
 
 def test_a_tool_named_as_one_of_its_commands_keeps_the_commands_meaning(tmp_path):
-    """`fetch-file` in a node's file meant the command before 2026-12-08; it still does - pull-file's `archive`
-    and smb-get's `share-file` stay as the node had them."""
-    S, node = _node(tmp_path, disabled_tools=["fetch-file", "read-file"])
+    """`send-file` in a node's file meant the command before 2026-12-08; it still does - push-file's `archive`
+    stays as the node had it."""
+    S, node = _node(tmp_path, disabled_tools=["send-file", "read-file"])
     tools = {tool["name"]: tool for tool in S.tool_list(node)}
-    assert tools["fetch-file"]["operations"] == ["archive", "share-file"]
+    assert tools["send-file"]["operations"] == ["archive"]
     assert tools["read-file"]["operations"] == ["sha256"]
 
 
@@ -452,8 +465,7 @@ def test_a_description_opens_with_what_the_tool_does(tmp_path):
 
 
 @pytest.mark.parametrize("tool,siblings", [
-    ("fetch-file", ("send-file", "copy-files")), ("send-file", ("fetch-file", "copy-files")),
-    ("copy-files", ("fetch-file", "send-file")), ("pack-files", ("fetch-file",)),
+    ("send-file", ("copy-files",)), ("copy-files", ("send-file",)),
     ("run-select", ("run-sql-write", "run-sql-script")), ("run-sql-script", ("run-select", "run-sql-write")),
     ("read-host", ("manage-host", "run-cmd")), ("list-files", ("read-file", "delete-files")),
     ("copy-instance-metadata", ("check-instance", "run-restore")), ("manage-sql-task", ("manage-config",)),

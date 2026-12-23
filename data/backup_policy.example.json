@@ -4,6 +4,7 @@
     "Evaluated per database and per backup type, not per server. Taking the newest backup on an instance as the instance's answer hides the one database that stopped being backed up three weeks ago, which is the failure this file exists to catch.",
     "A database not named in 'overrides' follows 'defaults'. Overrides match on server_id and/or database name, case-insensitively, first match wins.",
     "'required' false is what makes a missing backup type read as 'not required' instead of 'missing'. Under a daily-full-plus-frequent-log plan a differential is genuinely optional; under an incremental plan it is the only thing standing between the weekly baseline and now, and leaving it not-required would let a silently failing incremental go unreported.",
+    "'evidence_late_after_intervals', 'evidence_late_status', 'catalog_unread_status', 'copy_failed_status', 'system_databases' and 'system_databases_at_most' say what a verdict may rest on, and each is required: a row older than that many of its metric's intervals is graded as it stood when it was read, and its database is at least 'evidence_late_status', never read as an old backup and never as a fine one; a copy to the repository that failed is 'copy_failed_status'; a system database is graded by BACKUP_AGE and held to 'system_databases_at_most'.",
     "'required_for_recovery_models' limits the log-backup rule to the databases where a log backup is meaningful. On a simple-recovery database there is nothing to back up and nothing to report.",
     "The thresholds follow the schedule that actually runs. Defaults assume a daily full; an estate backing up weekly with daily incrementals needs its own numbers, or six days out of seven are scored as violations.",
     "A wide log-backup window is sometimes correct rather than lax: an engine that archives only the log it produces archives nothing while idle, so the age of its last log backup grows while the archiver is perfectly healthy. Tell the two apart by the failure count in the metric, not by the age alone."
@@ -11,6 +12,12 @@
 
   "backup_policy": {
     "description": "Per-database backup requirements, evaluated one type at a time.",
+    "evidence_late_after_intervals": 1.5,
+    "evidence_late_status": "WARNING",
+    "catalog_unread_status": "WARNING",
+    "copy_failed_status": "CRITICAL",
+    "system_databases": ["master", "model", "msdb"],
+    "system_databases_at_most": "WARNING",
     "defaults": {
       "data_backup": {
         "of_types": [

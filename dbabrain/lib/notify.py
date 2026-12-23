@@ -39,8 +39,10 @@ boolean form (``"logging_on_run": true``). Both are normalized to the same
 from __future__ import annotations
 
 from dbabrain.lib import errors
+import contextlib
+import contextvars
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Iterator
 
 __all__ = [
     "DEFAULT_ERROR_LEVEL",
@@ -50,6 +52,7 @@ __all__ = [
     "WARNING_RAN_ON",
     "WARNING_RULE",
     "known_chat_levels",
+    "levels_read_once",
     "NotifyConfig",
     "NotifyRule",
     "notify_rule_dict",
@@ -103,6 +106,38 @@ def known_chat_levels() -> tuple[str, ...]:
     return NOTIFY_CHAT_LEVELS + tuple(
         level for level in configured if level and level not in NOTIFY_CHAT_LEVELS
     )
+
+
+#: The levels one load has read, while :func:`levels_read_once` is open; ``None`` outside it.
+_READ_LEVELS: contextvars.ContextVar[list[tuple[str, ...]] | None] = contextvars.ContextVar(
+    "dbabrain_notify_levels", default=None)
+
+
+@contextlib.contextmanager
+def levels_read_once() -> Iterator[None]:
+    """The levels are read once for all the notify objects parsed inside - what a loader of many entries wears.
+
+    :func:`known_chat_levels` loads the whole configuration, and it was asked for every rule of every entry: on
+    2026-12-23 one pass of the backup workflow read it 363 times and one of the SQL tasks 117, each pass a new
+    process started every second - most of what those passes took of the CPU. Kept for the length of one load and
+    no longer, so a level added to the configuration is known at the next load, in a process that stays too."""
+    if _READ_LEVELS.get() is not None:   # inside another load: its reading is this one's
+        yield
+        return
+    token = _READ_LEVELS.set([])
+    try:
+        yield
+    finally:
+        _READ_LEVELS.reset(token)
+
+
+def _levels() -> tuple[str, ...]:
+    held = _READ_LEVELS.get()
+    if held is None:
+        return known_chat_levels()
+    if not held:
+        held.append(known_chat_levels())
+    return held[0]
 
 
 @dataclass(frozen=True)
@@ -190,7 +225,7 @@ def parse_notify_rule(value: Any, *, default: NotifyRule, context: str = "notify
     # rather than falsiness.
     raw_level = value["telegram_chat"] if "telegram_chat" in value else default.telegram_chat
     level = str(raw_level or "").strip().lower()
-    known = known_chat_levels()
+    known = _levels()
     if level and level not in known:
         raise NotifyConfigError(
             f"{context}.telegram_chat must be one of {', '.join(known)}, got {level!r}. "

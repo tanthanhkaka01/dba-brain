@@ -12,8 +12,13 @@ than as maintenance.
 
 import pytest
 
+from pathlib import Path
+
 from dbabrain.reports import index_report as ir
 from conftest import shipped_config
+
+#: The SQL Server collector whose words the page reads.
+SQL_068 = Path(__file__).resolve().parents[2] / "dbabrain" / "metrics" / "collectors" / "sqlserver" / "068_sqlserver_index_usage.sql"
 
 
 def _row(**over):
@@ -438,7 +443,9 @@ def test_a_sample_shorter_than_a_business_week_warns_against_dropping(monkeypatc
     right next to a column headed "droppable"."""
     summary = _row(metric_item="index_usage :: summary", metric_unit="summary",
                    message="indexes_total=1, used=0, unused=1, cold=0, uptime_days=0.5, "
-                           "counters_since=2026-07-26 18:33:25")
+                           "counters_since=2026-07-26 18:33:25 | SHORT SAMPLE: the usage DMVs reset on restart and this one "
+                           "covers only 0.5 day(s). Read the detail, but treat every unused/cold/droppable count as "
+                           "provisional until 7 days of uptime")
     entry = _collect([summary, _detail("db.dbo.T.IX_a")], monkeypatch)["S1"]
 
     text = ir.format_index_report(entry, limit=None)
@@ -459,11 +466,11 @@ def test_a_full_sample_carries_no_short_sample_warning(monkeypatch):
     assert "Short sample" not in ir.format_index_report(entry, limit=None)
 
 
-def test_an_unreadable_uptime_does_not_cry_wolf():
-    assert ir._is_short_sample("") is False
-    assert ir._is_short_sample(None) is False
-    assert ir._is_short_sample("0.5") is True
-    assert ir._is_short_sample("278.4") is False
+def test_only_the_collectors_own_word_makes_a_sample_short():
+    """It knows the uptime and the limit it held it to; the page judged the uptime again, by a limit of its own."""
+    assert ir._short_sample("indexes_total=1, uptime_days=0.5") == {}
+    assert ir._short_sample("") == {} == ir._short_sample(None)
+    assert ir._short_sample("uptime_days=0.2 | sample too short: the usage DMVs reset on restart") == {"needs": ""}
 
 
 def test_the_statistics_date_is_a_different_clock_and_says_so(monkeypatch):

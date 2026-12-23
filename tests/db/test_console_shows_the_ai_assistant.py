@@ -106,11 +106,16 @@ def _console(tmp_path: Path, template, *, with_ai: bool = True) -> WebApp:
                   log_dir=tmp_path, settings=WebSettings(), now=lambda: NOW)
 
 
+#: The sign-in form's token as its page gives one, and the cookie that comes with it (2.7.0.79).
+LOGIN_TOKEN = "a-token-as-the-sign-in-page-gives-one-000"
+
+
 def _sign_in(console: WebApp, username: str) -> str:
     response = console.handle(Request(
         method="POST", path="/dbabrain/login",
-        body=urlencode({"username": username, "password": PASSWORD}).encode("utf-8"),
-        headers={"content-type": "application/x-www-form-urlencoded"}, client_ip="10.0.0.5"))
+        body=urlencode({"csrf": LOGIN_TOKEN, "username": username, "password": PASSWORD}).encode("utf-8"),
+        headers={"content-type": "application/x-www-form-urlencoded", "cookie": f"dbabrain_session_login={LOGIN_TOKEN}"},
+        client_ip="10.0.0.5"))
     assert response.status == 303
     return next(v for n, v in response.headers if n == "Set-Cookie").split(";")[0]
 

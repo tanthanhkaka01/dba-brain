@@ -61,24 +61,24 @@ export DBABRAIN_SECRET_KEY='<passphrase>'     # PowerShell: $env:DBABRAIN_SECRET
 Commands also take `--key` or `--key-base64` (base64 is safer where `$`, `#` or `^` mean something). Without the key,
 anything that needs a password fails - each app says so in its run, and a store on PostgreSQL cannot be opened at all.
 
-### The key from dbabrain.dev - get it first
+### Register the node with dbabrain.dev
 
-A **free key from dbabrain.dev** (an email sign-in a person approves) links the node (`mcp connect`) and relays its AI
-turns - dbabrain.dev collects none of your data. 14 days unless the account was given longer, no grace; **one key per
-email** (another node asking replaces it). **Reports and their alerts, backup / restore, SRE, the MCP tools that change
-something and the assistant run on the node's registration certificate**: the admin runs `dbabrain mcp register` (again
-before each ends, 14 days at most); dbabrain.dev must have confirmed it within the window it signs into the
-certificate - none confirmed within it, and they stop, a restore a person asks for too. Metrics, SLA and SQL tasks
-need neither. A local MCP call runs as `local_user_id` of `mcp_tools.json` (null: refused). The assistant answers
-through dbabrain.dev; with your own Anthropic key, `dbabrain ai-key` (the certificate is still needed). Commands:
+Free, with a person's own email. **Reports and their alerts, backup / restore, SRE, the MCP tools that change something and
+the assistant run only while the node's registration certificate holds**: its admin runs `dbabrain mcp register` again every
+14 days, and dbabrain.dev must have confirmed it within the last 6 hours - else they stop, a restore a person asks for too.
+Metrics, SLA and SQL tasks need neither. `register` is refused until Telegram has a `critical` chat (section 12).
 ```bash
-dbabrain key-request '{"server": "https://mcp.dbabrain.dev"}'   # dbabrain.dev's address, stated (no default);
-                                                    # prints a link; a person approves; later key-renew
-dbabrain key-status                                 # the key's days left, asked at the address the key names
-dbabrain mcp connect                                # link the node with the key
-dbabrain mcp register @admin.json                   # the node and its admin: the certificate (again every 14 days)
+dbabrain key-request '{"server": "https://mcp.dbabrain.dev"}'   # prints a link a person approves; later key-renew
+dbabrain key-status                                 # the key's days left
+dbabrain mcp connect                                # links the node with the key, then ends
+dbabrain mcp register @admin.json                   # the node and its admin: the certificate
+dbabrain mcp connect                                # keep running: an AI app signed in with that email reaches this
+                                                    # node at https://mcp.dbabrain.dev/mcp
+dbabrain ai-key                                     # the assistant, on your own Anthropic key
 dbabrain telegram ai-ask "What do I set up next?"   # ask here; in Telegram: section 12
 ```
+A local MCP call and `ai-ask` run as `local_user_id` of `mcp_tools.json` (null: refused). One key per email. dbabrain.dev
+keeps each request an AI app sends through it, the SQL included, never an answer.
 
 ## 3. The clock
 
@@ -188,7 +188,7 @@ Both exit 1 on a violation. `deprecated` and `unlisted` are notices, not failure
 | the database to connect to | `database_name` | `database`, `db_name` |
 | a restore's source -> target pairs | `database_mappings` | `databases` |
 | a restore's machines, on the entry | `server_id`, `target_server_id` | `source.id`, `target.id` |
-| a password, as a key into the encrypted store | `password_ref` | `password_env` (which now means only an environment variable's name: SSH auth, `--remote-password-env`) |
+| a password, as a key into the encrypted store | `password_ref` | `password_env` (read as the same ref; for an SSH or host login never an environment variable) |
 | a title shown to people | `display_name` | `sql_name`, an SLA's `name` |
 | free text on a login | `note` | `notes` |
 | environment | `environment` | `env` |
@@ -345,14 +345,14 @@ Send the bot one message yourself and one in each group, then name their levels 
 
 ```bash
 dbabrain telegram user-level --user "@you" --level 100      # quote @: PowerShell reads @x as splatting
-dbabrain telegram group-level --group "<group title>" --level warning   # logging|warning|error|critical|sla|backup|restore|sql|control|test|ai_assist, or your own
+dbabrain telegram group-level --group "<group title>" --level warning   # logging|warning|error|critical|sla|backup|restore|sql|control|test|ai_assist|mcp, or your own
 dbabrain telegram route critical                            # which chat a level reaches
 ```
 
 **One bot token, one poller.** Two nodes polling one token get HTTP 409 and send twice. A test
 node gets its own bot. Message bodies cap at 4096 characters. The AI assistant answers in a group
 given a level that `ai_assist.json` `telegram_chat` names (shipped empty, so no group: `group-level --level
-ai_assist`, then `"telegram_chat": "ai_assist"`), to each person `users[]` lists with `"active": true`.
+ai_assist`, then `"telegram_chat": "ai_assist"`), to each person `users[]` lists `"active": true`, as their `mcp_user_id`.
 
 ## 13. Web console and reports
 

@@ -25,7 +25,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import landing_of
+from conftest import landing_of, listing_of
 
 from dbabrain.backup_restore import restore_by_id, restore_script
 from dbabrain.db.backup_catalog import BackupCatalogStore
@@ -270,16 +270,11 @@ def test_the_dry_run_says_which_database_goes_on_and_which_is_kept(monkeypatch):
 @pytest.fixture
 def plan(monkeypatch):
     def build(resume, *, diff=True, logs=LOGS, point_in_time=""):
-        def listing(request):
-            kinds = request.get("kinds") or []
-            files = {"full": [FULL], "diff": [DIFF] if diff else [], "log": list(logs)}[kinds[0]]
-            return {"files": files, "newest_finished_at": files[-1]["finished_at"] if files else ""}
-
-        monkeypatch.setattr(restore_by_id, "_list_backup_files", listing)
+        monkeypatch.setattr(restore_by_id, "_list_backup_files", listing_of(
+            {"full": [FULL], "diff": [DIFF] if diff else [], "log": list(logs)}, database="APP"))
         monkeypatch.setattr(restore_by_id, "_sqlserver_port", lambda job, **_: 1433)
         monkeypatch.setattr(restore_by_id, "_visible_dir", lambda job: "/stage")
         monkeypatch.setattr(restore_by_id.restore_integrity, "sqlserver_chain_break", lambda *a, **k: "")
-        monkeypatch.setattr(restore_by_id, "source_offset_minutes", lambda files: 0)
         job = _job(landing=landing_of("APP"), checkdb=True)
         return restore_by_id._plan_sqlserver(job, {}, point_in_time=point_in_time, host={"host": "h"},
                                              data_dir=None, resume=resume)

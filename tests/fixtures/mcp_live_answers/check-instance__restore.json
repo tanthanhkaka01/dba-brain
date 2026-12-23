@@ -1,0 +1,22 @@
+{
+ "operation": "check-instance restore",
+ "samples": [
+  {
+   "called_on": "2026-12-21",
+   "call": {
+    "tool": "check-instance",
+    "request": {
+     "check": "restore",
+     "restore_id": "ACME_PG_STORE_TO_LAB01"
+    }
+   },
+   "answer": {
+    "success": true,
+    "operation": "restore-entry-plan",
+    "restore_id": "ACME_PG_STORE_TO_LAB01",
+    "dry_run": true,
+    "output": "\",\n            \"size_bytes\": 16777216\n          },\n ... \"changed\": \"nothing - no file copied, no folder made, nothing restored, deleted or written\"\n}\n"
+   }
+  }
+ ]
+}

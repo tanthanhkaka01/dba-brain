@@ -14,12 +14,22 @@ registering the admin email with it; only after that can other emails register t
     dbabrain mcp invite-revoke --invite ID
     dbabrain mcp client-allow --user ID --client CLIENT_ID     an app (OAuth client_id) the user's tie may call from
     dbabrain mcp client-revoke --user ID --client CLIENT_ID    take it off, ending its live keys
-    dbabrain mcp user-list | role-list | invite-list | client-list --user ID | requests [--user ID] [--day YYYY-MM-DD]
+    dbabrain mcp signing-key-add REQUEST       the public key a user's machine signs its changing calls with
+    dbabrain mcp signing-key-rotate REQUEST    a new pair in a key's place (same user, label and permission)
+    dbabrain mcp signing-key-revoke --key ID   end one for good
+    dbabrain mcp user-list | role-list | invite-list | client-list --user ID | signing-key-list [--user ID]
+                 | requests [--user ID] [--day YYYY-MM-DD]
 
 A tie calls only from the apps it lists (2.90.07, ORD 568): an app's name is the app's own word, so the node holds each
 tie to the client_ids dbabrain.dev signed - the first app a tie's keys come from is listed by the node itself, any other
 (a connector added again, an app nobody allowed) is refused until the admin runs ``client-allow``; ``client-list`` shows
 the client_ids refused lately.
+
+A signing key (2.7.0.31) is added here, on the node, and nowhere else - no MCP tool and no ``common.cli`` command does it:
+the signature is what proves a call to a node that does not trust dbabrain.dev, so a key that came by way of dbabrain.dev
+would prove nothing. A key is never deleted: one expired, rotated or revoked keeps its row with its status, and never
+runs again. The answer shows the key's fingerprint, which the admin compares with what the person's own machine
+shows (``dbabrain mcp signer-show``).
 
 REQUEST is one JSON object - inline, ``@file`` or ``-`` (stdin): every field stated, nothing defaulted. Every command
 that writes:
@@ -31,8 +41,9 @@ that writes:
 2. holds the **whole set** as it would be after the change (``lib.mcp_users.parse_mcp_users`` and ``check_admins``)
    before one store write - a change the rules refuse writes nothing, and says which rule;
 3. writes ``by`` = this machine's OS user and host (refused when it has no name), and says the change in one Telegram
-   message to the operator - the critical level's chat - **in the change's own store transaction**: a node with no
-   such chat refuses the change, naming the setting (the operator, 2026-12-17: no fallback).
+   message to the operator - the chat of ``mcp_tools.json``'s ``notice_level`` - **in the change's own store
+   transaction**: a node with no such chat refuses the change, naming the setting (the operator, 2026-12-17: no
+   fallback).
 
 Every answer is one JSON object; the exit code is 0 for done, 1 refused, 2 a request that cannot be read.
 """
@@ -49,21 +60,28 @@ from pathlib import Path
 from typing import Any
 
 from dbabrain.db import mcp_requests as R
+from dbabrain.db import mcp_signing
 from dbabrain.lib import errors
+from dbabrain.lib import mcp_tools as M
 from dbabrain.lib.mcp_users import McpUsersError, check_admins, normalise_account
 from dbabrain.mcp.users import NodeUsers, NoticeRouteMissing, by_whom, set_document
 
 #: The fields each request states - all of them, none defaulted (R50's habit).
 REGISTER_FIELDS = ("user_id", "account", "allowed_apps", "tunnel_key_seconds", "note")
+#: What a registration that hands the node to another account states besides: the admin it takes the place of.
+REPLACES = "replaces_admin"
 USER_FIELDS = ("user_id", "level", "roles", "grants", "allowed_apps", "tunnel_key_seconds", "active", "note")
 ROLE_FIELDS = ("role_id", "grants", "note")
 TIE_FIELDS = ("user_id", "account")
+SIGNING_KEY_FIELDS = ("user_id", "public_key", "label", "permission", "expires_at")
+SIGNING_KEY_ROTATE_FIELDS = ("signing_key_id", "public_key", "expires_at")
 #: The commands, in the order ``--help`` lists them.
 COMMANDS = ("register", "user-set", "user-remove", "user-list", "role-set", "role-remove", "role-list", "tie",
             "untie", "invite", "invite-revoke", "invite-list", "client-allow", "client-revoke", "client-list",
-            "requests")
+            "signing-key-add", "signing-key-rotate", "signing-key-revoke", "signing-key-list", "requests")
 WRITING = frozenset({"register", "user-set", "user-remove", "role-set", "role-remove", "tie", "untie", "invite",
-                     "invite-revoke", "client-allow", "client-revoke"})
+                     "invite-revoke", "client-allow", "client-revoke", "signing-key-add", "signing-key-rotate",
+                     "signing-key-revoke"})
 #: What an answer says of a lifetime dbabrain.dev has not answered in this process (the relay's process keeps it).
 NOT_YET_ANSWERED = "not yet answered by dbabrain.dev (the relay's process holds its answer)"
 #: The path an invite is opened at on the connector, after its node_id and its token.
@@ -155,7 +173,8 @@ def _server_of(node: Any) -> str:
 def add_arguments(subparsers: Any) -> None:
     """Add every command to ``dbabrain mcp``'s subparsers; each parsed namespace carries ``users_command``."""
     helps = {
-        "register": "register this node with dbabrain.dev with its admin (the linked account) - first of all",
+        "register": "register this node with dbabrain.dev with its admin (the linked account) - first of all; linked "
+                    "again for another account, the request names the admin before as replaces_admin",
         "user-set": "add or change one MCP user (a JSON request, every field stated)",
         "user-remove": "take one MCP user away (soft delete; its requests stay)",
         "user-list": "the MCP users, their ties and their tunnel key lifetimes",
@@ -170,16 +189,23 @@ def add_arguments(subparsers: Any) -> None:
         "client-allow": "allow an app (OAuth client_id) for a user's tie - a connector added again, or another app",
         "client-revoke": "take an app off a user's tie and end its live keys",
         "client-list": "the apps a user's tie may call from, and the client_ids refused lately",
+        "signing-key-add": "keep the public key a user's machine signs its changing calls with (a JSON request)",
+        "signing-key-rotate": "put a new public key in a live key's place, which ends (a JSON request)",
+        "signing-key-revoke": "end a signing key for good - no call it signs runs again",
+        "signing-key-list": "every signing key ever held: its status, end, expiry, fingerprint and last nonce",
         "requests": "the MCP requests this node stored, by user and day",
     }
     for name in COMMANDS:
         command = subparsers.add_parser(name, help=helps[name])
         command.set_defaults(users_command=name)
         command.add_argument("--home", help="the tool root (DBABRAIN_HOME); default: the usual resolution")
-        if name in ("register", "user-set", "role-set", "tie"):
+        if name in ("register", "user-set", "role-set", "tie", "signing-key-add", "signing-key-rotate"):
             command.add_argument("request", help="one JSON object: inline, @file or - (stdin)")
         if name in ("user-remove", "untie", "invite"):
             command.add_argument("--user", required=True, help="the user_id")
+        if name == "invite":
+            command.add_argument("--email", help="the one email that may open it, when you know it (without it: whoever "
+                                                 "opens the URL first)")
         if name == "role-remove":
             command.add_argument("--role", required=True, help="the role_id")
         if name == "invite-revoke":
@@ -188,8 +214,11 @@ def add_arguments(subparsers: Any) -> None:
             command.add_argument("--user", required=True, help="the user_id")
         if name in ("client-allow", "client-revoke"):
             command.add_argument("--client", required=True, help="the app's OAuth client_id (client-list shows it)")
-        if name == "requests":
+        if name == "signing-key-revoke":
+            command.add_argument("--key", required=True, help="the signing_key_id (signing-key-list shows it)")
+        if name in ("requests", "signing-key-list"):
             command.add_argument("--user", help="only this user_id")
+        if name == "requests":
             command.add_argument("--day", help="only this UTC day, YYYY-MM-DD")
             command.add_argument("--limit", type=int, default=100, help="the most rows (default 100)")
         if name == "invite-list":
@@ -252,6 +281,9 @@ def handle(name: str, args: argparse.Namespace, node: Any) -> dict[str, Any]:
         return {"success": True, "command": name, "invites": R.invites_listed(users.store(), limit=args.limit)}
     if name == "client-list":
         return {"success": True, "command": name, **R.clients_of(users.store(), args.user)}
+    if name == "signing-key-list":
+        return {"success": True, "command": name,
+                "signing_keys": mcp_signing.signing_keys_listed(users.store(), user_id=args.user)}
     if name == "requests":
         if args.day:
             try:
@@ -274,13 +306,19 @@ def handle(name: str, args: argparse.Namespace, node: Any) -> dict[str, Any]:
     if name == "untie":
         return untie(users, admin, args.user)
     if name == "invite":
-        return invite(users, admin, args.user, server=_server_of(node))
+        return invite(users, admin, args.user, server=_server_of(node), email=args.email)
     if name == "invite-revoke":
         return invite_revoke(users, admin, args.invite)
     if name == "client-allow":
         return client_allow(users, admin, args.user, args.client)
     if name == "client-revoke":
         return client_revoke(users, admin, args.user, args.client)
+    if name == "signing-key-add":
+        return signing_key_add(users, admin, read_request(args.request))
+    if name == "signing-key-rotate":
+        return signing_key_rotate(users, admin, read_request(args.request))
+    if name == "signing-key-revoke":
+        return signing_key_revoke(users, admin, args.key)
     raise Unreadable(f"no command {name}.")
 
 
@@ -373,8 +411,15 @@ def register(node: Any, users: NodeUsers, request: dict[str, Any]) -> dict[str, 
 
     After dbabrain.dev registers the node its signed status is asked and kept (``relay.keep_status``) - the first proof
     of contact; a status that cannot be kept writes no user. The admin and its tie are one transaction with their
-    Telegram notice (``db.mcp_requests.user_upsert_tied``)."""
-    stated = _stated(request, REGISTER_FIELDS, "register")
+    Telegram notice (``db.mcp_requests.user_upsert_tied``).
+
+    **A node handed to another account** (2.7.0.64, ORD 577): linked again with that account's key, its set still holds
+    the admin of the account before, whom the relay's own rule (``check_admins``) does not let beside the new one - so
+    no command could write anything. The request then names that admin as ``replaces_admin``: it is taken away as
+    ``user-remove`` does (its tie, its keys and its invitations end, its requests stay), and everybody it had added is
+    the new one's - a user is always one an admin of the set gives. Named, never taken for granted: without it the registration is refused as before."""
+    replaced = str(request.get(REPLACES) or "").strip() if isinstance(request, dict) else ""
+    stated = _stated({key: value for key, value in request.items() if key != REPLACES}, REGISTER_FIELDS, "register")
     linked_text = _linked_account(node)
     if not linked_text:
         raise Refused("not_linked", "this node is not linked to dbabrain.dev - run `dbabrain mcp connect` first; the "
@@ -403,10 +448,12 @@ def register(node: Any, users: NodeUsers, request: dict[str, Any]) -> dict[str, 
             raise Refused("registered_for_another", "this node is registered with dbabrain.dev for another account "
                                                     "- nothing is written.")
     current = {k: v for k, v in (holder or {}).items() if k in record}
-    unchanged = holder is not None and current == record
+    # A hand-over cut half way left the new admin written and the one before still there: it is not done yet.
+    unchanged = holder is not None and current == record and not replaced
     document = _after(users)
     document["users"] = [user for user in document["users"] if user["user_id"] != record["user_id"]]
     document["users"].append({**record, "account": account})
+    inherited = _without_the_former_admin(document, replaced, record, users) if replaced else []
     held = _hold(users, document, linked)
     who = by_whom()
     # The route is read before dbabrain.dev is asked: a change that cannot be said is not made (NoticeRouteMissing).
@@ -444,6 +491,7 @@ def register(node: Any, users: NodeUsers, request: dict[str, Any]) -> dict[str, 
                 **told, "telegram": _told(notice)}
     changed = R.user_upsert_tied(store, record, account, by=who, notice=notice)
     changed.pop("tie")
+    told.update(_hand_over(users, store, replaced, inherited, record, by=who) if replaced else {})
     effective = certificate.get("tunnel_key_seconds")
     seconds = _seconds(users, record["user_id"], held)
     if isinstance(effective, int):
@@ -452,6 +500,40 @@ def register(node: Any, users: NodeUsers, request: dict[str, Any]) -> dict[str, 
             "registered_at": certificate.get("registered_at"), "status": status.get("state"),
             "user_id": record["user_id"], "account": account, "action": changed["action"],
             "tunnel_key_seconds": seconds, **told, "telegram": _told(notice)}
+
+
+def _without_the_former_admin(document: dict[str, Any], replaced: str, record: dict[str, Any],
+                              users: NodeUsers) -> list[dict[str, Any]]:
+    """*document* as it will be once *replaced* is gone, and whoever it had added, now the new one's."""
+    level = users.levels().admin_level
+    former = next((user for user in document["users"] if user["user_id"] == replaced), None)
+    if replaced == record["user_id"] or former is None or former["level"] < level:
+        raise Refused("unknown", f"{REPLACES} names the admin the node had before, and {replaced} is not one - nothing "
+                                 "is written.")
+    document["users"] = [user for user in document["users"] if user["user_id"] != replaced]
+    inherited = [user for user in document["users"]
+                 if user["user_id"] != record["user_id"] and user["added_by"] == replaced]
+    for user in inherited:
+        user["added_by"] = record["user_id"]
+    return inherited
+
+
+def _hand_over(users: NodeUsers, store: Any, replaced: str, inherited: list[dict[str, Any]], record: dict[str, Any], *,
+               by: str) -> dict[str, Any]:
+    """Write what :func:`_without_the_former_admin` judged - the new admin is written already. Stopped half way, the same
+    registration run again goes on: each step is of a set the rules hold."""
+    for user in inherited:
+        fields = {name: user[name] for name in (*USER_FIELDS, "added_by")}
+        notice = users.notice(lambda changed, name=user["user_id"]: None if changed["action"] == "unchanged"
+                              else f"user {name} is given by {record['user_id']} from now on - the node changed hands, by {by}.")
+        if user["level"] >= users.levels().admin_level:
+            R.user_upsert_tied(store, fields, user["account"], by=by, notice=notice)
+        else:
+            R.user_upsert(store, fields, by=by, notice=notice)
+    removed = R.user_remove(store, replaced, by=by, notice=users.notice(
+        lambda gone: f"user {replaced} removed by {by}: the node is {record['user_id']}'s now"
+                     + (f"; its tie to {gone['account_untied']} ended" if gone["account_untied"] else "") + "."))
+    return {"replaced_admin": removed}
 
 
 def user_set(users: NodeUsers, admin: Admin, request: dict[str, Any]) -> dict[str, Any]:
@@ -507,7 +589,8 @@ def user_remove(users: NodeUsers, admin: Admin, user_id: str) -> dict[str, Any]:
     _hold(users, document, admin["account"])
     who = by_whom()
     notice = users.notice(lambda removed: f"user {user_id} removed by {who}" + (
-        f"; its tie to {removed['account_untied']} ended" if removed["account_untied"] else "") + ".")
+        f"; its tie to {removed['account_untied']} ended" if removed["account_untied"] else "") + (
+        f"; {removed['signing_keys_revoked']} signing key(s) revoked" if removed["signing_keys_revoked"] else "") + ".")
     removed = R.user_remove(users.store(), user_id, by=who, notice=notice)
     return {"success": True, "command": "user-remove", **removed, "telegram": _told(notice)}
 
@@ -567,12 +650,13 @@ def untie(users: NodeUsers, admin: Admin, user_id: str) -> dict[str, Any]:
     return {"success": True, "command": "untie", **untied, "telegram": _told(notice)}
 
 
-def invite(users: NodeUsers, admin: Admin, user_id: str, *, server: str) -> dict[str, Any]:
+def invite(users: NodeUsers, admin: Admin, user_id: str, *, server: str, email: str | None = None) -> dict[str, Any]:
     """A one-time URL for ``user_id``: whoever opens it and signs in at dbabrain.dev has their own email tied to that
     user. The token is random and only its SHA-256 is stored; it lives ``invite_seconds`` (``mcp_tools.json``). An
     admin's invite ties nobody (T21): it is made only once the admin is tied to its email (``user-set``), and opens only
     for that email - dbabrain.dev makes an email's route from a redeemed invite alone, so without one a second admin
-    reached no tool (2026-12-19)."""
+    reached no tool (2026-12-19). ``email`` (2.7.0.36, ``--email``; the operator, 2026-12-22): the one email that may open it, held to
+    the whole set as a tie is, so one another user has is refused now and not at the opening."""
     document = _after(users)
     user = next((item for item in document["users"] if item["user_id"] == user_id), None)
     if user is None:
@@ -581,21 +665,36 @@ def invite(users: NodeUsers, admin: Admin, user_id: str, *, server: str) -> dict
     if is_admin and not user.get("account"):
         raise Refused("admin_not_tied", f"{user_id} is an admin tied to no email - an invite never ties an admin: state "
                                         "its account with `user-set` first.")
+    expected = None if email is None else normalise_account(email)
+    if is_admin and expected not in (None, user["account"]):
+        raise Refused("admin_other_email", f"{user_id} is an admin tied to another email - its invite opens only for the "
+                                           "email it is tied to.")
+    if expected is not None:
+        user["account"] = expected
+    settings = users.settings()
+    # A node with a list of its own answers nobody outside it (ORD 577): said now, not to the person who opens it.
+    opens_for = expected or user.get("account")
+    if settings.accepted_accounts is not None and not settings.accepts(opens_for):
+        raise Refused("not_accepted", f"{opens_for or 'whoever opens it'} is not on this node's accepted_accounts "
+                                      "(mcp_tools.json): name the email with --email, one the list has.")
     _hold(users, document, admin["account"])
     token = secrets.token_urlsafe(INVITE_TOKEN_BYTES)
     now = datetime.now(timezone.utc)
-    expires = now + timedelta(seconds=users.settings().invite_seconds)
+    expires = now + timedelta(seconds=settings.invite_seconds)
     who = by_whom()
-    notice = users.notice(lambda invite_id: f"invite {invite_id} for user {user_id} made by {who}, open until "
+    for_whom = f" and the email {expected}" if expected else ""
+    notice = users.notice(lambda invite_id: f"invite {invite_id} for user {user_id}{for_whom} made by {who}, open until "
                                             f"{expires.strftime('%Y-%m-%dT%H:%M:%SZ')}.")
     invite_id = R.invite_created(users.store(), user_id=user_id, token_sha256=hashlib.sha256(token.encode()).hexdigest(),
-                                 created_by=who, expires_at=expires, now=now, notice=notice)
-    return {"success": True, "command": "invite", "invite_id": invite_id, "user_id": user_id,
+                                 created_by=who, expires_at=expires, expected_account=expected, now=now, notice=notice)
+    return {"success": True, "command": "invite", "invite_id": invite_id, "user_id": user_id, "email": expected,
             "url": f"{server.rstrip('/')}/{INVITE_PATH}/{admin['node_id']}/{token}",
             "expires_at": expires.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "note": "the URL is shown once and the node keeps only its SHA-256; a running relay states the invite to "
                     "dbabrain.dev within its next turn."
-                    + (f" It opens only for {user['account']}, the email this admin is tied to." if is_admin else ""),
+                    + (f" It opens only for {user['account']}, the email this admin is tied to." if is_admin else
+                       f" It opens only for {expected}." if expected else
+                       " Whoever opens it first is tied to the user - with --email it opens for that email only."),
             "telegram": _told(notice)}
 
 
@@ -626,6 +725,54 @@ def client_revoke(users: NodeUsers, admin: Admin, user_id: str, client: str) -> 
                                           "revoked).")
     revoked = R.client_revoke(users.store(), user_id, client, by=who, notice=notice)
     return {"success": True, "command": "client-revoke", **revoked, "telegram": _told(notice)}
+
+
+def signing_key_add(users: NodeUsers, admin: Admin, request: dict[str, Any]) -> dict[str, Any]:
+    """The public key ``user_id``'s machine signs its changing calls with (2.7.0.31). A tool its permission names must be
+    one of the catalogue: a name misspelt would be a key that runs nothing, found out at the first call."""
+    stated = _stated(request, SIGNING_KEY_FIELDS, "signing-key-add")
+    unknown = sorted(set(mcp_signing.method_names(stated["permission"]) or ()) - set(M.TOOLS))
+    if unknown:
+        raise Refused("invalid", f"permission names no tool of this version: {', '.join(unknown)} (`dbabrain mcp tools` "
+                                 "lists them).")
+    _hold(users, _after(users), admin["account"])
+    who = by_whom()
+    notice = users.notice(lambda added: f"signing key '{added['label']}' ({added['fingerprint']}) added for user "
+                                        f"{added['user_id']} by {who}, {_until(added)}.")
+    added = mcp_signing.signing_key_add(users.store(), **stated, by=who, notice=notice)
+    return {"success": True, "command": "signing-key-add", **added, "note": _compare(added), "telegram": _told(notice)}
+
+
+def _until(key: dict[str, Any]) -> str:
+    return f"until {key['expires_at']}" if key["expires_at"] else "with no expiry"
+
+
+def _compare(key: dict[str, Any]) -> str:
+    return (f"compare the fingerprint {key['fingerprint']} with the one `dbabrain mcp signer-show` shows on the person's "
+            "machine - one that differs is not their key: end it with `dbabrain mcp signing-key-revoke --key "
+            f"{key['signing_key_id']}`.")
+
+
+def signing_key_rotate(users: NodeUsers, admin: Admin, request: dict[str, Any]) -> dict[str, Any]:
+    """A new pair in the place of a live key: the new one is kept and the old one ends in one change, so the person's
+    machine is never left with no key, nor with two."""
+    stated = _stated(request, SIGNING_KEY_ROTATE_FIELDS, "signing-key-rotate")
+    _hold(users, _after(users), admin["account"])
+    who = by_whom()
+    notice = users.notice(lambda key: f"signing key '{key['label']}' of user {key['user_id']} rotated by {who}: "
+                                      f"{key['replaces_fingerprint']} ended, {key['fingerprint']} added, {_until(key)}.")
+    key = mcp_signing.signing_key_rotate(users.store(), stated.pop("signing_key_id"), **stated, by=who, notice=notice)
+    return {"success": True, "command": "signing-key-rotate", **key, "note": _compare(key), "telegram": _told(notice)}
+
+
+def signing_key_revoke(users: NodeUsers, admin: Admin, signing_key_id: str) -> dict[str, Any]:
+    """End a signing key for good - a machine lost, or a key somebody else may hold."""
+    _hold(users, _after(users), admin["account"])
+    who = by_whom()
+    notice = users.notice(lambda ended: f"signing key '{ended['label']}' ({ended['fingerprint']}) of user "
+                                        f"{ended['user_id']} revoked by {who}.")
+    ended = mcp_signing.signing_key_revoke(users.store(), signing_key_id, by=who, notice=notice)
+    return {"success": True, "command": "signing-key-revoke", **ended, "telegram": _told(notice)}
 
 
 def user_list(users: NodeUsers) -> dict[str, Any]:

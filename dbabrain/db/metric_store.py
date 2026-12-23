@@ -1,6 +1,8 @@
 from __future__ import annotations
 from dbabrain.db.store import ensure_sqlite_column  # noqa: F401 - one definition, see that module
 
+import itertools
+import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -43,6 +45,15 @@ def _newest_cte(window: str) -> str:
     return ("newest(server_id, metric_code, collected_at) AS (SELECT p.server_id, p.metric_code, "
             "(SELECT max(m.collected_at) FROM metric_results m WHERE m.server_id = p.server_id "
             f"AND m.metric_code = p.metric_code AND {window}) FROM pairs p WHERE p.metric_code IS NOT NULL)")
+
+
+#: How many (server, metric, moment) one statement of :meth:`MetricStore._say_the_newest` asks for: three parameters
+#: each, and an OR the planner answers with one probe of the index per term.
+_MOMENTS_A_STATEMENT = 200
+
+
+def _marks(values: Iterable[Any]) -> str:
+    return ", ".join("?" for _ in values)
 
 
 class MetricStore:
@@ -275,68 +286,10 @@ class MetricStore:
                 )
             )
 
-    def fetch_severity_by_server(self, *, days: int, as_of: str | None = None) -> dict[str, dict]:
-        """Worst collector-assigned status per server, with the metric codes responsible.
-
-        The fleet report used to re-derive severity from a hand-picked set of signals, while the
-        per-server detail page reports the status **the collector computed**. The two disagreed:
-        a server with 1533 stack dumps in ``LOG_RECENT_CRITICAL`` read CRITICAL on its own page and
-        healthy on the fleet page, because that metric was not one of the signals the fleet rule
-        looked at - and was not even loaded.
-
-        Deliberately not restricted to ``HEALTH_CODES``: the point is to see every metric the
-        collectors judged, which is exactly what the detail page sees. One aggregate query.
-
-        ``as_of`` closes the window at a past moment, the same way the two sibling queries take it.
-        It was the only one of the three without it, so its callers could ask for "the last seven
-        days" and nothing else - which is fine for a live report and is why the tests covering it
-        expired on a clock rather than on a defect, twice in one day.
-        """
-        cutoff = cutoff_text(days, as_of=as_of)
-        ceiling = as_of_text(as_of)
-        with self.connect() as conn:
-            # Only the rows of each metric's newest collection - see
-            # dbabrain.lib.health_model for why the newest row *per item* is not current state.
-            # Partitioning by item kept a CRITICAL lock row "current" for the whole window,
-            # because the collection that cleared it wrote its OK under metric_item = NULL and
-            # therefore landed in a different partition. 192.0.2.250 showed 17 critical lock
-            # results on the fleet page while its own page showed blocking at zero.
-            rows = conn.execute(
-                f"WITH RECURSIVE {_PAIRS_CTE}, "
-                + _newest_cte("m.collected_at >= ?" + (" AND m.collected_at <= ?" if ceiling else ""))
-                + " SELECT r.server_id, r.status, r.metric_code, count(*) AS n, max(r.collected_at) AS newest "
-                "FROM newest n JOIN metric_results r ON r.server_id = n.server_id "
-                "AND r.metric_code = n.metric_code AND r.collected_at = n.collected_at "
-                "GROUP BY r.server_id, r.status, r.metric_code",
-                (cutoff, *((ceiling,) if ceiling else ())),
-            ).fetchall()
-
-        severity: dict[str, dict] = {}
-        for row in rows:
-            server_id = str(row["server_id"])
-            state = str(row["status"] or "").upper()
-            entry = severity.setdefault(
-                server_id,
-                {"worst": "OK", "critical_codes": [], "warning_codes": [],
-                 "critical_rows": 0, "warning_rows": 0, "as_of": ""},
-            )
-            entry["as_of"] = max(entry["as_of"], str(row["newest"] or ""))
-            if state in ("CRITICAL", "ERROR"):
-                entry["worst"] = "CRITICAL"
-                entry["critical_codes"].append(str(row["metric_code"]))
-                entry["critical_rows"] += int(row["n"])
-            elif state == "WARNING":
-                if entry["worst"] != "CRITICAL":
-                    entry["worst"] = "WARNING"
-                entry["warning_codes"].append(str(row["metric_code"]))
-                entry["warning_rows"] += int(row["n"])
-        for entry in severity.values():
-            entry["critical_codes"] = sorted(set(entry["critical_codes"]))
-            entry["warning_codes"] = sorted(set(entry["warning_codes"]))
-        return severity
-
-    def fetch_current_problems(self, *, days: int, judged_codes: list[str], limit: int = 4000) -> dict[str, list[dict]]:
-        """Every not-OK row of each metric's newest collection, per server.
+    def fetch_current_problems(self, *, days: int, judged_codes: list[str], as_of: str | None = None) -> dict[str, list[dict]]:
+        """Every not-OK row of each metric's newest collection, per server - and never of an older one: the collection
+        that cleared a finding may name no item at all (*SQL returned no rows*), so the newest row per item kept a lock
+        that was gone CRITICAL for the whole window.
 
         This is the fleet page's half of "one classifier, two pages". The fleet page used to
         re-derive its own findings from a hand-picked set of signals and then bury the rest in a
@@ -346,20 +299,22 @@ class MetricStore:
         ``judged_codes`` - the metrics the page grades by value (``page_rules.graded_codes``) - are pulled in whatever
         their status says, because their SQL returns OK on every branch. Everything else is filtered in SQL: not-OK rows are a small fraction of a snapshot,
         and a metric like MAINTENANCE_INDEX_USAGE emits ~29k rows per collection that must never
-        be pulled into a report process.
+        be pulled into a report process. Every one of them: the fleet's status is counted from this list (2.7.0.51), and
+        a limit on it would leave the servers at its end green.
         """
+        cutoff, ceiling = cutoff_text(days, as_of=as_of), as_of_text(as_of)
         judged = (f" OR r.metric_code IN ({', '.join('?' for _ in judged_codes)})" if judged_codes else "")
         with self.connect() as conn:
             rows = conn.execute(
-                f"WITH RECURSIVE {_PAIRS_CTE}, {_newest_cte('m.collected_at >= ?')} "
-                "SELECT r.server_id, r.metric_code, r.metric_item, r.metric_value, r.metric_unit, r.status, "
-                "       r.message, r.collected_at "
+                f"WITH RECURSIVE {_PAIRS_CTE}, "
+                + _newest_cte("m.collected_at >= ?" + (" AND m.collected_at <= ?" if ceiling else "")) +
+                " SELECT r.server_id, r.metric_code, r.metric_item, r.metric_value, r.metric_unit, r.status, "
+                "       r.message, r.error_type, r.collected_at "
                 "FROM newest n JOIN metric_results r ON r.server_id = n.server_id "
                 "AND r.metric_code = n.metric_code AND r.collected_at = n.collected_at "
                 f"WHERE (upper(COALESCE(r.status, '')) NOT IN ('OK', 'LOGGING'){judged}) "
-                "ORDER BY r.server_id, r.metric_code, r.metric_item "
-                "LIMIT ?",
-                (cutoff_text(days), *judged_codes, int(limit)),
+                "ORDER BY r.server_id, r.metric_code, r.metric_item",
+                (cutoff, *((ceiling,) if ceiling else ()), *judged_codes),
             ).fetchall()
         by_server: dict[str, list[dict]] = {}
         for row in rows:
@@ -386,69 +341,137 @@ class MetricStore:
         cutoff = cutoff_text(days, as_of=as_of)
         ceiling = as_of_text(as_of)
         failures = ", ".join(f"'{name}'" for name in event_policy.COLLECTOR_FAILURE_ERROR_TYPES)
-        # The aggregates are read from ix_metric_results_server_metric_time_status alone, then the newest
-        # row's own status and message are fetched beside them: "this metric last succeeded 37 hours ago" is
-        # only half an answer without "and what it says now is Login failed for user 'dbabrain'". Windowed
-        # over whole rows, every message of the window was read and sorted for the one kept (2.5.0.9).
-        success = ("upper(COALESCE(status, '')) <> 'ERROR' "
-                   f"AND upper(COALESCE(error_type, '')) NOT IN ({failures})")
+        # Two probes of ix_metric_results_server_metric_time_status for each metric of each server: the newest
+        # attempt, and the newest one that succeeded. Aggregated over the window they were a scan of the whole
+        # table - 39.5 s for 10.8 million rows, twice a build of the pages (2.7.0.40). The newest row's own status and
+        # message are fetched beside them: "this metric last succeeded 37 hours ago" is only half an answer
+        # without "and what it says now is Login failed for user 'dbabrain'".
+        success = ("upper(COALESCE(m.status, '')) <> 'ERROR' "
+                   f"AND upper(COALESCE(m.error_type, '')) NOT IN ({failures})")
+        window = "m.collected_at >= ?" + (" AND m.collected_at <= ?" if ceiling else "")
+        bounds = (cutoff, *((ceiling,) if ceiling else ()))
         with self.connect() as conn:
             rows = conn.execute(
-                "WITH attempts AS ("
-                "  SELECT server_id, metric_code, MAX(collected_at) AS last_attempt,"
-                f"         MAX(CASE WHEN {success} THEN collected_at END) AS last_success,"
-                "         COUNT(*) AS rows_in_window"
-                "  FROM metric_results"
-                "  WHERE collected_at >= ? AND server_id IS NOT NULL AND server_id <> ''"
-                + ("  AND collected_at <= ? " if ceiling else "")
-                + "  GROUP BY server_id, metric_code) "
-                "SELECT server_id, metric_code, db_type, collector_type, status, message, "
-                "       last_attempt, last_success, rows_in_window "
+                f"WITH RECURSIVE {_PAIRS_CTE}, {_newest_cte(window)}, "
+                "attempts AS (SELECT n.server_id, n.metric_code, n.collected_at AS last_attempt, "
+                "(SELECT m.collected_at FROM metric_results m WHERE m.server_id = n.server_id "
+                f"AND m.metric_code = n.metric_code AND {window} AND {success} "
+                "ORDER BY m.collected_at DESC LIMIT 1) AS last_success "
+                "FROM newest n WHERE n.collected_at IS NOT NULL) "
+                "SELECT server_id, metric_code, db_type, collector_type, status, message, last_attempt, last_success "
                 "FROM ("
                 "  SELECT r.server_id, r.metric_code, r.db_type, r.collector_type, r.status, r.message,"
-                "         a.last_attempt, a.last_success, a.rows_in_window,"
+                "         a.last_attempt, a.last_success,"
                 "         ROW_NUMBER() OVER (PARTITION BY r.server_id, r.metric_code"
                 "                            ORDER BY r.result_id DESC) AS recency"
                 "  FROM attempts a JOIN metric_results r ON r.server_id = a.server_id"
                 "   AND r.metric_code = a.metric_code AND r.collected_at = a.last_attempt"
                 ") latest "
                 "WHERE recency = 1",
-                (cutoff, *((ceiling,) if ceiling else ())),
+                (*bounds, *bounds),
             ).fetchall()
         by_server: dict[str, list[dict]] = {}
         for row in rows:
             by_server.setdefault(str(row["server_id"]), []).append(dict(row))
         return by_server
 
-    def fetch_server_series(self, *, server_id: str, days: int,
-                            as_of: str | None = None) -> list[dict]:
-        """Chartable metric history for one server, oldest first.
+    def fetch_fleet_series(self, *, days: int, summary_only_codes: Iterable[str], message_codes: Iterable[str],
+                           as_of: str | None = None) -> dict[str, list[dict]]:
+        """Every server's metric history over the window, read once: ``{server_id: [series]}``.
 
-        NULL-item rows are relabelled rather than dropped. The old ``metric_item IS NOT NULL``
-        filter discarded exactly the rows that say a metric is currently failing or currently
-        empty, so the page kept charting the last values the metric produced *before* it broke and
-        presented them as the present.
+        One series is one ``(metric_code, metric_item)``: ``samples``, JSON text of ``[epoch, value, status]`` for
+        each row, oldest first; ``last_at``, the moment of its newest row; and, where that is the metric's newest
+        collection, its ``metric_unit``, ``message`` and ``error_type`` - what a page prints is what is said now. The rows of
+        ``message_codes``, whose message carries the figures, are ``[epoch, value, status, message]``. Of
+        ``summary_only_codes`` only the rows with ``metric_unit = 'summary'`` are read: one metric's 29,000 rows
+        an index list has no line to draw.
 
-        **All** of them come through, including the OK "SQL returned no rows" ones, even though
-        those are never charted. They are what makes a metric's newest-collection timestamp
-        correct, and :func:`server_report.load_server_series` drops them once it has used them.
-        Filtering them out here instead looked equivalent and was not: with the OK rows gone, a
-        *cleared* collector failure became the newest thing the metric had, so a target that
-        recovered hours ago still reported the failure as current.
+        Read server by server, 78 statements visited the same blocks again and again - every server's rows lie
+        mixed in the same seven days of the table - and every row crossed on its own, message and all: about nine
+        minutes of a build (2.7.0.40). One pass, grouped by the store, is about a minute.
+
+        The messages are statements of their own on purpose. Named in the grouped one, each row's message is
+        carried through the store's sort of nine million rows whatever a CASE keeps of it: it had not answered after
+        100 s, where the figures alone took 53.
+
+        NULL-item rows are relabelled rather than dropped. The old ``metric_item IS NOT NULL`` filter discarded
+        exactly the rows that say a metric is currently failing or currently empty, so the page kept charting the
+        last values the metric produced *before* it broke and presented them as the present. **All** of them come
+        through, including the OK "SQL returned no rows" ones: they are what makes a metric's newest moment
+        correct, and :func:`server_series.load_server_series` drops them once it has used them.
         """
+        ceiling = as_of_text(as_of)
+        window = "r.collected_at >= ?" + (" AND r.collected_at <= ?" if ceiling else "")
+        bounds = (cutoff_text(days, as_of=as_of), *((ceiling,) if ceiling else ()))
+        summary_only, with_message = sorted(set(summary_only_codes)), sorted(set(message_codes))
+        summary = (f" AND (r.metric_code NOT IN ({_marks(summary_only)}) "
+                   "OR lower(COALESCE(r.metric_unit, '')) = 'summary')" if summary_only else "")
+        fleet: dict[str, list[dict]] = {}
         with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT metric_code, "
-                "       COALESCE(metric_item, ?) AS metric_item, "
-                "       metric_value, metric_unit, status, message, collected_at "
-                "FROM metric_results "
-                "WHERE server_id = ? AND collected_at >= ? "
-                + ("AND collected_at <= ? " if as_of_text(as_of) else "")
-                + "ORDER BY collected_at ASC",
-                (health_model.COLLECTOR_ITEM, server_id, cutoff_text(days, as_of=as_of),
-                 *((as_of_text(as_of),) if as_of_text(as_of) else ())),
-            ).fetchall()
-        return [dict(row) for row in rows]
+            for series in self._grouped_series(
+                    conn, f"{window}{summary}" + (f" AND r.metric_code NOT IN ({_marks(with_message)})"
+                                                  if with_message else ""),
+                    (*bounds, *summary_only, *with_message), message=False):
+                fleet.setdefault(series.pop("server_id"), []).append(series)
+            if with_message:
+                for series in self._grouped_series(
+                        conn, f"{window}{summary} AND r.metric_code IN ({_marks(with_message)})",
+                        (*bounds, *summary_only, *with_message), message=True):
+                    fleet.setdefault(series.pop("server_id"), []).append(series)
+            self._say_the_newest(conn, fleet, summary, tuple(summary_only))
+        return fleet
+
+    def _grouped_series(self, conn: Any, where: str, parameters: tuple, *, message: bool) -> Iterable[dict]:
+        """The rows ``where`` keeps, one dict per (server, metric, item), its samples oldest first."""
+        epoch = ("CAST(strftime('%s', r.collected_at) AS INTEGER)" if self.target.is_sqlite
+                 else "CAST(floor(extract(epoch FROM r.collected_at)) AS BIGINT)")
+        fields = [epoch, "r.metric_value", "r.status", *(["r.message"] if message else [])]
+        select = (f"SELECT r.server_id, r.metric_code, COALESCE(r.metric_item, '{health_model.COLLECTOR_ITEM}') "
+                  "AS metric_item, ")
+        source = f" FROM metric_results r WHERE r.server_id <> '' AND {where} "
+        if not self.target.is_sqlite:
+            for row in conn.execute(
+                    f"{select} max(r.collected_at) AS last_at, CAST(json_agg(json_build_array({', '.join(fields)}) "
+                    f"ORDER BY r.collected_at, r.result_id) AS text) AS samples{source}"
+                    "GROUP BY 1, 2, 3 ORDER BY 1, 2, 3", parameters).fetchall():
+                yield {name: row[name] for name in ("server_id", "metric_code", "metric_item", "last_at", "samples")}
+            return
+        # An aggregate's own ORDER BY is SQLite 3.44's; the rows come ordered and are grouped here.
+        rows = conn.execute(f"{select} r.collected_at, " + ", ".join(f"{sql} AS f{at}" for at, sql in enumerate(fields))
+                            + f"{source}ORDER BY 1, 2, 3, r.collected_at, r.result_id", parameters).fetchall()
+        for (server_id, code, item), group in itertools.groupby(
+                rows, key=lambda row: (row["server_id"], row["metric_code"], row["metric_item"])):
+            held = list(group)
+            yield {"server_id": server_id, "metric_code": code, "metric_item": item,
+                   "last_at": held[-1]["collected_at"],
+                   "samples": json.dumps([[row[f"f{at}"] for at in range(len(fields))] for row in held],
+                                         ensure_ascii=False)}
+
+    @staticmethod
+    def _say_the_newest(conn: Any, fleet: dict[str, list[dict]], summary: str, summary_only: tuple) -> None:
+        """Put the unit, the message and the error type of each metric's newest collection on its series, by index probes."""
+        newest: dict[tuple[str, str], str] = {}
+        said: dict[tuple[str, str, str], dict] = {}
+        for server_id, held in fleet.items():
+            for series in held:
+                series.update(metric_unit=None, message=None, error_type=None)
+                pair = (server_id, series["metric_code"])
+                newest[pair] = max(newest.get(pair, ""), str(series["last_at"]))
+        for server_id, held in fleet.items():
+            for series in held:
+                if str(series["last_at"]) == newest[server_id, series["metric_code"]]:
+                    said[server_id, series["metric_code"], series["metric_item"]] = series
+        moments = [(server_id, code, at) for (server_id, code), at in newest.items()]
+        for start in range(0, len(moments), _MOMENTS_A_STATEMENT):
+            part = moments[start:start + _MOMENTS_A_STATEMENT]
+            same = " OR ".join("(r.server_id = ? AND r.metric_code = ? AND r.collected_at = ?)" for _ in part)
+            for row in conn.execute(
+                    f"SELECT r.server_id, r.metric_code, COALESCE(r.metric_item, '{health_model.COLLECTOR_ITEM}') "
+                    f"AS metric_item, r.metric_unit, r.message, r.error_type FROM metric_results r WHERE ({same}){summary} "
+                    "ORDER BY r.result_id", (*(value for moment in part for value in moment), *summary_only)).fetchall():
+                series = said.get((row["server_id"], row["metric_code"], row["metric_item"]))
+                if series is not None:
+                    series.update(metric_unit=row["metric_unit"], message=row["message"], error_type=row["error_type"])
 
     def archive_old_results(self, *, retention_days: int = 30) -> int:
         """Move metric_results rows older than ``retention_days`` into
@@ -810,6 +833,25 @@ class MetricStore:
             ).fetchall()
         return {str(row["metric_item"]) for row in rows}
 
+    def cleared_between(self, *, target_id: str, metric_code: str, metric_item: str, after: str, before: str) -> bool:
+        """Was there a collection of this metric between the two moments that read it and did not find ``metric_item`` in a
+        state other than OK? One that failed says nothing of the item, so it clears nothing."""
+        self.initialize()
+        with self.connect() as conn:
+            return conn.execute(
+                """
+                SELECT collected_at
+                FROM metric_results
+                WHERE target_id = ? AND metric_code = ? AND collected_at > ? AND collected_at < ?
+                GROUP BY collected_at
+                HAVING SUM(CASE WHEN COALESCE(metric_item, '') = ? AND upper(COALESCE(status, '')) NOT IN ('OK', 'LOGGING')
+                                THEN 1 ELSE 0 END) = 0
+                   AND SUM(CASE WHEN COALESCE(error_type, '') = '' THEN 1 ELSE 0 END) > 0
+                LIMIT 1;
+                """,
+                (target_id, metric_code, after, before, metric_item),
+            ).fetchone() is not None
+
     def restart_event_rows(self, *, since: str, server_id: str | None = None) -> list[sqlite3.Row]:
         """The restart events (``HOST_RESTART`` / ``INSTANCE_RESTART``, unit ``event``) stored since
         ``since``, of one server or all - what a restart message counts as "told before" and what the
@@ -957,22 +999,6 @@ class MetricStore:
                     (*params, limit),
                 )
             )
-
-    def latest_values(self, *, metric_code: str, since: str) -> dict[tuple[str, str], str]:
-        """``{(server_id, metric_item): metric_value}`` - each item's newest value of ``metric_code``
-        collected since ``since`` (UTC text). The backup page's coverage reads each database's
-        recovery model from ``DATABASE_CONFIG`` with it (0.41.0, 1.396): a SIMPLE database has no log
-        to back up, and was called incomplete for want of one."""
-        self.initialize()
-        with self.connect() as conn:
-            rows = conn.execute(
-                # A collection that failed writes its row with no item: it names no database, and
-                # str(None) would have been read as one called "None" (1.533).
-                "SELECT server_id, metric_item, metric_value FROM metric_results "
-                "WHERE metric_code = ? AND collected_at >= ? AND metric_item IS NOT NULL "
-                "ORDER BY collected_at, result_id;",
-                (metric_code, since)).fetchall()
-        return {(str(row["server_id"]), str(row["metric_item"])): str(row["metric_value"] or "") for row in rows}
 
     def mount_readings(self, *, server_ids: list[str], since: str) -> list[sqlite3.Row]:
         """Every ``OS_DISK_USAGE`` reading of a mount (an item that is a path) of the given hosts since ``since``,

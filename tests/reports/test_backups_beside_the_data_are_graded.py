@@ -24,15 +24,16 @@ SQL = (Path(__file__).resolve().parents[2] / "dbabrain" / "metrics" / "collector
 
 def test_the_collector_grades_same_drive_critical_and_same_host_warning():
     assert "'PLACEMENT | ' + p.db" in SQL
-    assert "WHEN p.same_drive = 1 THEN 'CRITICAL'" in SQL
-    assert "WHEN p.off_host = 0 THEN 'WARNING'" in SQL
+    # 0 the data's drive, 4 off the host (2.7.0.74: the best copy of each kind). What each copy is graded, run and not read:
+    # tests/metrics/test_a_grade_says_only_what_was_read.py.
+    assert "CASE p.placed WHEN 4 THEN 'OK' WHEN 0 THEN 'CRITICAL' ELSE 'WARNING' END" in SQL
     assert "LIKE '\\\\%'" in SQL, "a UNC share is off the host"
 
 
 def test_it_runs_on_the_oldest_supported_engine():
     code = " ".join(line.split("--", 1)[0] for line in SQL.splitlines())
     assert "STRING_AGG" not in code, "SQL Server 2008 R2 has no STRING_AGG"
-    assert "MAX(b.same_drive)" in SQL, "graded per path, aggregated after (Msg 130)"
+    assert SQL.index("END AS placed") > SQL.index("MAX(c.placed) AS placed"), "graded per path, aggregated outside it (Msg 130)"
 
 
 def test_the_inventory_disk_block_skips_the_grade(monkeypatch):

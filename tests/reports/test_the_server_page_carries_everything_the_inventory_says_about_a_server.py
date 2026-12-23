@@ -208,6 +208,7 @@ ELSEWHERE_ON_THE_PAGE = {
     "damaged": "the verdict's findings and the Backup tile (server_health.build_findings / _backup_area_state)",
     "unwatched": "the verdict's findings and each tile that reads the OS (server_health.os_unwatched)",
     "silenced": "the 'silenced' mark on each tile and problem item (server_health.mark_silenced)",
+    "silencedOnly": "the 'all silenced' mark beside the verdict (server_health.all_silenced)",
 }
 
 

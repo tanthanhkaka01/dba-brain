@@ -1383,8 +1383,8 @@ def resolve_stated_host(request: dict[str, Any], *, what: str = "this command") 
     0.24.0 (rules R09). ``target`` is only the label it is called by.
 
     Every way the block could still send this process to the data folder is refused rather than
-    followed: a ``credential_name`` (a ``users.json`` entry), a ``password_ref`` the environment does
-    not hold (the secret store), a key file named rather than located (``data/ssh_keys``).
+    followed: a ``credential_name`` (a ``users.json`` entry), a ``password_ref`` (the secret store - and
+    never this process's environment, G3.5), a key file named rather than located (``data/ssh_keys``).
     """
     access = request.get("access") if isinstance(request, dict) else None
     if not isinstance(access, dict) or not access:
@@ -1394,10 +1394,10 @@ def resolve_stated_host(request: dict[str, Any], *, what: str = "this command") 
             f"access.credential_name names a login in users.json, which {what} does not read "
             '(rules R09): state "username" with "password" or "key_file".')
     ref = str(access.get("password_ref") or "").strip()
-    if ref and not access.get("password") and not os.getenv(ref, "").strip():
+    if ref and not access.get("password"):
         raise HostOpsError(
-            f"access.password_ref {ref!r} is not in this process's environment, and {what} reads no "
-            'secret store (rules R09): send "password".')
+            f"access.password_ref {ref!r} is not resolved here: {what} reads no secret store and no "
+            'environment (rules R09, G3.5). Send "password".')
     key_file = str(access.get("key_file") or "").strip()
     if is_key_name(key_file):
         raise HostOpsError(

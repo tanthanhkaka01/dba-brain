@@ -14,6 +14,7 @@ import dataclasses
 import json
 import time
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,6 +25,7 @@ from dbabrain.backup_restore import backup_recover as BR
 from dbabrain.backup_restore import lost_full as LF
 from dbabrain.backup_restore import offload as O
 from dbabrain.backup_restore import unrecorded as UR
+from dbabrain.backup_restore import workflow
 from dbabrain.db import flow_steps as FS
 from dbabrain.db.store import RunAlreadyClaimed
 from dbabrain.lib.backup_scope import BackupScope
@@ -431,6 +433,31 @@ def test_an_offload_pass_carries_on_a_run_with_nothing_left_to_copy(nights):
     assert len(w.events) == said, "nothing open, nothing said"
 
 
+def test_an_offload_pass_carries_on_a_run_knowing_the_servers_instance_bundle(nights, monkeypatch):
+    """The bundle is the FULL entry's; the run carried on is a LOG's. Its own jobs alone name no bundle, and the
+    repository check called the two files strays: 12 of 12 copied, and the pass FAILED (50.253, 2026-12-22)."""
+    w = nights()
+    w.encrypt_fails = {"APPDB1_0.bak"}
+    log = w.run("log")
+    assert w.rows(log)["encrypt_done"]["state"] == "failed", "every file copied: only the run carried on is left to do"
+    w.encrypt_fails = set()
+    bundle = SimpleNamespace(enabled=True, repository_path="/mnt/nas/SRV/_instance")
+    w.every[:] = [dataclasses.replace(job, server_metadata=bundle) if job.level == "full" else job for job in w.every]
+    allowed = []
+    offload = workflow._offload
+
+    def seen(entry, **kwargs):
+        allowed.append((entry.backup_id, sorted(path.rsplit("/", 1)[-1] for path in entry.bundle_paths)))
+        return offload(entry, **kwargs)
+
+    monkeypatch.setattr(workflow, "_offload", seen)
+    w.offload_pass()
+
+    assert w.states(log) == {"done"}
+    assert ("SRV_LOG", ["instance_bundle.json", "instance_bundle.tar.age"]) in allowed
+    assert all(names for backup_id, names in allowed if backup_id == "SRV_LOG")
+
+
 def test_an_offload_pass_abandons_a_run_whose_files_are_gone_once_and_says_so(nights):
     w = nights()
     full = _failed_at_its_copy(w, "full")
@@ -522,6 +549,11 @@ class _Unrecorded:
     def step(self) -> dict:
         return self.w.rows(self.run_id)["backup_done"]
 
+    def verifies(self) -> bool:
+        """Every file's row held to its signatures and its entry's chain, as the copy to the repository holds it."""
+        verdicts = self.w.catalog.file_verdicts([file["file_id"] for file in self.files])
+        return bool(verdicts) and all(v.ok for v in verdicts.values()) and self.w.catalog.verify_row_chain()["broken"] == 0
+
 
 @pytest.fixture
 def unrecorded_run(nights, monkeypatch):
@@ -535,7 +567,9 @@ def test_an_unrecorded_run_within_the_late_hash_window_is_recorded(unrecorded_ru
 
     assert (u.step["state"], u.step["recovered_by_backup_run_id"]) == ("recovered", diff)
     assert UR.LATE_HASH in u.step["error_text"] and "the store did not answer" in u.step["error_text"]
-    assert all(600 <= file["checksum_late_gap_seconds"] < 660 for file in u.files) and len(u.files) == 2
+    assert len(u.files) == 2 and {file["checksum_taken_late_at"] for file in u.files} == {None}, (
+        "its run took each checksum: the row is late, the checksum is not")
+    assert u.verifies()
     assert all(file["offload_state"] == "verified" for file in u.files), "recorded, then carried to the repository"
     assert u.w.catalog.backup_run(u.run_id)["status"] == "DONE"
     assert not u.path.exists(), "its receipt is on its row; the file is done with"
@@ -554,11 +588,28 @@ def test_a_file_never_hashed_is_hashed_now_within_the_first_window_only(unrecord
                                                   ended_at=ended, whole=False)
 
 
+def test_a_file_its_run_could_not_hash_is_recorded_with_a_late_checksum_that_verifies(unrecorded_run):
+    """One file of the receipt has no sha256: its row is written so, and the hash read now is a late one, signed."""
+    u = unrecorded_run(age=600, store_row=False)
+    unhashed = u.receipt["files"][0]["file_name"]
+    u.receipt["files"][0]["sha256"] = None
+    u.path.write_text(json.dumps(u.receipt), encoding="utf-8")
+
+    u.w.run("diff")
+
+    late = {file["file_name"]: file["checksum_late_gap_seconds"] for file in u.files}
+    assert 600 <= late.pop(unhashed) < 660 and set(late.values()) == {None}
+    assert {file["verdict"] for file in u.files} == {"ok"} and u.verifies()
+    assert u.w.catalog.backup_run(u.run_id)["status"] == "DONE"
+    assert {file["offload_state"] for file in u.files} == {"verified"}
+
+
 def test_an_unrecorded_run_matching_its_receipt_within_a_day_is_recorded(unrecorded_run):
     u = unrecorded_run(age=40000)
 
     u.w.run("diff")
 
+    assert u.verifies()
     assert u.step["state"] == "recovered" and UR.RECEIPT_MATCH in u.step["error_text"]
     assert {file["verdict"] for file in u.files} == {"ok"}
 

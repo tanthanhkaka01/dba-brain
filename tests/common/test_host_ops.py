@@ -196,7 +196,7 @@ class _LinuxHostRunningTheScript(FakeSession):
 
 
 def test_a_linux_hosts_facts_name_the_login_they_were_read_as():
-    """The ttkk03 run (2026-12-17): read-host on Linux answered `whoami: ""` beside `is_admin: false`, while every
+    """A trial run (2026-12-17): read-host on Linux answered `whoami: ""` beside `is_admin: false`, while every
     Windows host named its login - the Linux facts script never printed the record."""
     facts = host_ops.read_facts(_LinuxHostRunningTheScript(["unused"], platform="linux", username="tuser"),
                                 platform="linux")

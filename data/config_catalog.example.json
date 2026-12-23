@@ -151,7 +151,8 @@
       "description": "The AI assistant in Telegram: its chats, model, limits, tools, prices and who may ask.",
       "collections": [
           {"collection": "users", "key_fields": ["telegram_user_id"], "label_field": "name"},
-          {"collection": "prices", "key_fields": ["model"], "label_field": "model"}
+          {"collection": "prices", "key_fields": ["model"], "label_field": "model"},
+          {"collection": "web_users", "key_fields": ["username"], "label_field": "username"}
       ]
     },
     {

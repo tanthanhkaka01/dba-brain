@@ -163,17 +163,15 @@ def test_the_engine_reads_the_staging_and_the_vault_pair_by_windows_paths():
 
 
 def test_the_plan_lists_and_restores_the_windows_staging_by_sql_servers_own_path(monkeypatch):
+    from conftest import listing_of
+
     asked: list[dict] = []
     full = {"path": "C:\\dbabrain_restore\\ACME_MSSQL_TO_WIN\\APP\\FULL\\APP_FULL_20261114_010000Z.bak",
             "database_name": "APP", "finished_at": "2026-11-14T08:00:05", "first_lsn": 100, "checkpoint_lsn": 150,
             "last_lsn": 200}
 
-    def listing(request):
-        asked.append(request)
-        files = [full] if request["kinds"] == ["full"] else []
-        return {"files": files, "newest_finished_at": files[0]["finished_at"] if files else None}
-
-    monkeypatch.setattr(restore_by_id, "_list_backup_files", listing)
+    monkeypatch.setattr(restore_by_id, "_list_backup_files",
+                        listing_of({"full": [full]}, database="APP", asked=asked))
     monkeypatch.setattr(restore_by_id, "_locked", lambda: False)
     job = _job(env={"MSSQL_USER": "sa", "MSSQL_PORT": "14330"}, env_secrets={}, overwrite_existing=False,
                landing=restore_landing.parse_landing(

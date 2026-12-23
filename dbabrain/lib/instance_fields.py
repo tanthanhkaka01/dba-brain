@@ -68,6 +68,9 @@ TABLE: dict[str, dict[str, str]] = {
     "server_id": _every(REQUIRED),
     "site": _every(REQUIRED),
     "environment": _every(REQUIRED),
+    # The system or service the machine is part of (ORD 552): a label the SLA page groups by, read as it
+    # is stated and never inferred, so no record is refused without it and none for stating it.
+    "system": _every(OPTIONAL),
     "ip": _every(REQUIRED),
     "db_type": _every(REQUIRED),
     "active": _every(REQUIRED),
@@ -110,7 +113,6 @@ TABLE: dict[str, dict[str, str]] = {
     "metrics": _every(OPTIONAL),
     "report_policy": _every(OPTIONAL),
     "reports": _every(OPTIONAL),
-    "alerts": _every(OPTIONAL),
     "status_os": _every(OPTIONAL),
     "status_db": _every(OPTIONAL),
     "status_connect": _every(OPTIONAL),

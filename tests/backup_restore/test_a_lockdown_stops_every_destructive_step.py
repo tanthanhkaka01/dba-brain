@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import landing_of
+from conftest import landing_of, listing_of
 from dbabrain.db import lockdown_store as L
 
 pytestmark = pytest.mark.real_lockdown
@@ -81,8 +81,7 @@ def test_a_sql_server_restore_loses_its_overwrite(monkeypatch):
     from dbabrain.backup_restore import restore_by_id
 
     full = {"path": "/b/S/FULL/S.bak", "first_lsn": 1, "last_lsn": 2, "checkpoint_lsn": 1}
-    monkeypatch.setattr(restore_by_id, "_list_backup_files", lambda request: {
-        "files": [full] if request["kinds"] == ["full"] else [], "newest_finished_at": "2026-11-01 01:00:00"})
+    monkeypatch.setattr(restore_by_id, "_list_backup_files", listing_of({"full": [full]}, database="S"))
     monkeypatch.setattr(restore_by_id, "_visible_dir", lambda job: "/b")
     monkeypatch.setattr(restore_by_id, "_sqlserver_port", lambda job, data_dir=None: 1433)
     job = SimpleNamespace(checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="R", env={"MSSQL_USER": "dba"}, landing=landing_of("S"), env_secrets={},

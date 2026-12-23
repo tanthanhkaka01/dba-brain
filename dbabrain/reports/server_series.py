@@ -114,6 +114,7 @@ SEVERITY_RANK = health_model.SEVERITY_RANK
 # table here until 0.39.0 (the operator, 2026-11-13: *fix what is hard-coded, the texts too*): one
 # more place a new metric had to be remembered in, and one that called a Linux journal the event log.
 _METRIC_LABELS: dict[str, str] | None = None
+_METRIC_SUMMARY_ITEMS: dict[str, tuple[str, ...]] | None = None
 
 
 def metric_labels(path: Path | None = None) -> dict[str, str]:
@@ -134,6 +135,27 @@ def metric_labels(path: Path | None = None) -> dict[str, str]:
     if path is None:
         _METRIC_LABELS = labels
     return labels
+
+
+def metric_summary_items(path: Path | None = None) -> dict[str, tuple[str, ...]]:
+    """``{metric_code: the items that only sum up its others}`` from each metric's ``report_policy.summary_items``, cached -
+    what neither page counts beside the rows it sums up (``health_model.without_sums``). Without the catalog every row
+    counts, as before 2.7.0.74: more findings than there are, never fewer."""
+    global _METRIC_SUMMARY_ITEMS
+    if _METRIC_SUMMARY_ITEMS is not None and path is None:
+        return _METRIC_SUMMARY_ITEMS
+    found: dict[str, tuple[str, ...]] = {}
+    try:
+        for definition in data_sources.load_metric_definition_records(Path(path or METRIC_DEFINITIONS)):
+            policy = definition.get("report_policy") if isinstance(definition.get("report_policy"), dict) else {}
+            names = tuple(str(name) for name in policy.get("summary_items") or () if str(name).strip())
+            if names:
+                found[str(definition.get("metric_code") or "")] = names
+    except (OSError, ValueError, AttributeError, TypeError):
+        found = {}
+    if path is None:
+        _METRIC_SUMMARY_ITEMS = found
+    return found
 
 
 def _tier(code: str) -> str:
@@ -263,6 +285,10 @@ def _downsample(points: list) -> list:
     return out
 
 
+#: The two metrics whose message carries the size of a file or a log, read whole by :func:`_database_size_rows`.
+DATABASE_SIZE_CODES = ("STORAGE_DATA_FILE_SPACE", "LOG_FILE_SPACE")
+
+
 def _database_size_rows(rows: list) -> list[dict]:
     """Derive per-database allocated data/log sizes from the existing SQL Server metrics.
 
@@ -272,8 +298,7 @@ def _database_size_rows(rows: list) -> list[dict]:
     synthetic GB series deliberately have status OK: they describe capacity history; the
     source percentage metrics remain responsible for space alerts.
 
-    The derivation happens while reading the worker SQLite history. It therefore provides the
-    full retained chart immediately after a report rebuild without adding a new collector or
+    The derivation happens while reading the store's history. It therefore provides the full retained chart immediately after a report rebuild without adding a new collector or
     waiting for new samples.
     """
     data_files: dict[tuple[str, str], dict[str, float]] = {}
@@ -281,7 +306,7 @@ def _database_size_rows(rows: list) -> list[dict]:
 
     for row in rows:
         code = str(row["metric_code"] or "")
-        if code not in {"STORAGE_DATA_FILE_SPACE", "LOG_FILE_SPACE"}:
+        if code not in DATABASE_SIZE_CODES:
             continue
         fields = _message_kv(str(row["message"] or ""))
         database = str(fields.get("database") or "").strip()
@@ -520,7 +545,6 @@ def build_freshness(rows: list[dict], *, now: int, days: int) -> dict:
             "state": state,
             "status": str(row.get("status") or ""),
             "error": str(row.get("message") or "") if state == "FAILED" else "",
-            "rows": int(row.get("rows_in_window") or 0),
         }
 
     expected = [
@@ -558,86 +582,131 @@ def _worst_items(live: dict) -> list[str]:
     """
     def rank(item: str):
         last = live[item][-1]
-        severity = SEVERITY_RANK[severity_of(str(last["status"] or ""))]
-        value = as_float(last["metric_value"])
+        severity = SEVERITY_RANK[severity_of(str(last[2] or ""))]
+        value = as_float(last[1])
         return (-severity, -(value if value is not None else float("-inf")), item.casefold())
 
     return sorted(live, key=rank)
 
 
-def _drop_collect_only(rows: list[dict]) -> list[dict]:
-    """Remove inventory metrics from a per-server chart series.
+def load_fleet_series(source: Any, *, days: int, as_of: str | None = None) -> dict[str, list[dict]]:
+    """``{server_id: its series}`` for :func:`load_server_series`, read once for every server of the build.
 
-    ``fetch_server_series`` deliberately reads every metric for the server, which is right for
-    chartable signals and wrong for an inventory: MAINTENANCE_INDEX_USAGE emits one row per index —
-    ~29,000 for a single large database — so a 7-day window would pull hundreds of thousands of rows
-    into memory to chart nothing, since a per-index inventory has no time series to plot.
-
-    Keyed on ``report_policy.chart_summary_only``, NOT on ``collect_only``: a metric can be
-    maintenance work rather than an alert (fragmentation) while still being small enough to chart
-    per item. Only the metrics that emit tens of thousands of rows lose their detail here.
+    A metric whose ``report_policy.chart_summary_only`` is set gives its aggregate rows only (``metric_unit``
+    ``summary``, set in the metric's SQL for this): MAINTENANCE_INDEX_USAGE emits one row per index, ~29,000 for a
+    large database, and an inventory of indexes has no line to plot. Not ``collect_only``: a metric can be maintenance
+    work rather than an alert (fragmentation) and small enough to chart per item. The messages asked for whole are
+    those a figure is read from: the file sizes, and the counters a ``counter`` rule differences.
     """
     from dbabrain.reports.metrics_reports import _chart_summary_only_metric_codes
 
-    codes = _chart_summary_only_metric_codes()
-    if not codes:
-        return rows
-    # Drop the per-index DETAIL, keep the aggregate. The counts (total / disabled / cold /
-    # droppable) are exactly what a server report should show for indexes; the ~29k rows behind
-    # them are what must never be loaded to draw it. Summary rows carry metric_unit='summary',
-    # set in the metric SQL for this purpose.
-    return [
-        row for row in rows
-        if str(row["metric_code"] or "").upper() not in codes
-        or str(row["metric_unit"] or "").lower() == "summary"
-    ]
+    rules = page_rules()
+    counters = {code for code in report_windows.history_codes(rules)
+                if any(rule["code"] == code and rule["how"] == "counter" for rule in rules["judged_metrics"])}
+    return MetricStore(source).fetch_fleet_series(
+        days=int(days), as_of=as_of, summary_only_codes=_chart_summary_only_metric_codes(),
+        message_codes={*DATABASE_SIZE_CODES, *counters})
 
 
-def load_server_series(sqlite_path: str | Path, *, server_id: str, days: int,
-                       as_of: str | None = None) -> tuple[list[dict], list[dict]]:
-    """Chartable series for one server, plus notes about anything deliberately left out."""
-    # Read through the store layer rather than opening SQLite here. The window used to be applied
-    # with strftime('...','now',?) - the modifier arrived as a *bound parameter*, so no dialect
-    # rewrite could have reached it; MetricStore computes the cutoff in Python instead.
-    rows = MetricStore(sqlite_path).fetch_server_series(server_id=server_id, days=int(days),
-                                                        as_of=as_of)
-    rows = _drop_collect_only(rows)
+class _Samples:
+    """One series' rows as the store grouped them, opened only when a page needs them."""
 
-    # Build database-size history from the raw rows before the generic grouping/chart path.
-    # Keep the source rows too: their used-percentage charts answer a different question.
-    rows = list(rows) + _database_size_rows(rows)
+    __slots__ = ("code", "item", "last_at", "unit", "message", "error_type", "_text", "_rows", "_moments")
 
-    by_code: dict[str, dict[str, list]] = {}
-    newest_at: dict[str, str] = {}
+    def __init__(self, series: dict, moments: dict[int, str]) -> None:
+        self.code, self.item, self.last_at = series["metric_code"], series["metric_item"], str(series["last_at"] or "")
+        self.unit, self.message = str(series["metric_unit"] or ""), str(series["message"] or "")
+        self.error_type = str(series.get("error_type") or "")
+        self._text, self._rows, self._moments = series["samples"], None, moments
+
+    def absorb(self, other: "_Samples") -> None:
+        """Take in the same item read from a second source, in the order of time."""
+        if other.last_at >= self.last_at:
+            self.last_at, self.unit, self.message = other.last_at, other.unit, other.message
+            self.error_type = other.error_type
+        self._rows = sorted(self.samples + other.samples, key=lambda sample: sample[0] or 0)
+
+    @property
+    def samples(self) -> list[list]:
+        """``[epoch, value, status]`` per row, oldest first - and the message, of a metric whose figures are in it."""
+        if self._rows is None:
+            self._rows, self._text = json.loads(self._text), ""
+        return self._rows
+
+    def rows(self) -> list[dict]:
+        """The rows by their column names, for the rules that read a stored row. A message not read with its row is
+        ``""``: a rule that needs it asks for the metric's messages (:func:`load_fleet_series`)."""
+        return [{"metric_code": self.code, "metric_item": self.item, "metric_value": sample[1],
+                 "metric_unit": self.unit, "status": sample[2], "message": sample[3] if len(sample) > 3 else "",
+                 "collected_at": self._moment(sample[0])} for sample in self.samples]
+
+    def _moment(self, epoch: int | None) -> str:
+        if epoch is None:
+            return ""
+        text = self._moments.get(epoch)
+        if text is None:
+            moment = datetime.datetime.fromtimestamp(epoch, tz=datetime.timezone.utc)
+            text = self._moments[epoch] = moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return text
+
+
+def _size_series(rows: list[dict]) -> list[dict]:
+    """:func:`_database_size_rows` as series, the shape the store answers."""
+    grouped: dict[tuple[str, str], list[dict]] = {}
     for row in rows:
-        code, item = row["metric_code"], row["metric_item"]
-        by_code.setdefault(code, {}).setdefault(item, []).append(row)
-        collected = str(row["collected_at"] or "")
-        if collected > newest_at.get(code, ""):
-            newest_at[code] = collected
+        grouped.setdefault((row["metric_code"], row["metric_item"]), []).append(row)
+    return [{"metric_code": code, "metric_item": item, "last_at": held[-1]["collected_at"],
+             "metric_unit": held[-1]["metric_unit"], "message": held[-1]["message"],
+             "samples": json.dumps([[_epoch(row["collected_at"]), row["metric_value"], row["status"]]
+                                    for row in held])}
+            for (code, item), held in grouped.items()]
+
+
+def load_server_series(stored: list[dict], *, days: int) -> tuple[list[dict], list[dict]]:
+    """Chartable series for one server, plus notes about anything deliberately left out.
+
+    ``stored`` is the server's part of :func:`load_fleet_series`."""
+    moments: dict[int, str] = {}
+    held = [_Samples(one, moments) for one in stored]
+    # The database-size history is made of these two metrics' own rows; their used-percentage charts answer a
+    # different question and stay.
+    sizes = sorted((row for one in held if one.code in DATABASE_SIZE_CODES for row in one.rows()),
+                   key=lambda row: row["collected_at"])
+    held += [_Samples(one, moments) for one in _size_series(_database_size_rows(sizes))]
+
+    by_code: dict[str, dict[str, _Samples]] = {}
+    newest_at: dict[str, str] = {}
+    for one in held:
+        # A database's size has two sources: the metric of that name, once a day, and its files' own rows.
+        known = by_code.setdefault(one.code, {}).setdefault(one.item, one)
+        if known is not one:
+            known.absorb(one)
+        if one.last_at > newest_at.get(one.code, ""):
+            newest_at[one.code] = one.last_at
 
     series: list[dict] = []
     omitted: list[dict] = []
     intervals = metric_intervals()
     min_points = page_rules()["charts"]["min_points"]
+    # A value repeats: a gauge that reads 0 all week is one text, read once.
+    numbers: dict[Any, float | None] = {}
     for code, items in by_code.items():
         item_limit = _metric_item_limit(code)
         low_cadence = _is_low_cadence(code, days=days, intervals=intervals)
         # An OK collector row is "SQL returned no rows" — the condition clearing. Its whole job
         # was setting this metric's newest timestamp above, which is what drops the items it
         # cleared; charting it would add a flat empty series per metric per server.
-        items = {item: item_rows for item, item_rows in items.items()
+        items = {item: one for item, one in items.items()
                  if item != health_model.COLLECTOR_ITEM
-                 or severity_of(str(item_rows[-1]["status"] or "")) != "OK"}
+                 or severity_of(str(one.samples[-1][2] or "")) != "OK"}
         live = {
-            item: item_rows for item, item_rows in items.items()
-            if str(item_rows[-1]["collected_at"] or "") == newest_at.get(code)
+            item: one.samples for item, one in items.items()
+            if one.last_at == newest_at.get(code)
             # A collector-*failure* row is exempt from ``min_points``. It is not a series and never
             # will be — it is the metric saying it cannot run — and dropping it for having too
             # few samples is how a whole health area went back to reading "not collected"
             # instead of naming the credential that broke it.
-            and (len(item_rows) >= min_points or low_cadence
-                 or item == health_model.COLLECTOR_ITEM)
+            and (low_cadence or item == health_model.COLLECTOR_ITEM or len(one.samples) >= min_points)
         }
         dropped = len(items) - len(live)
         shown = min(len(live), item_limit)
@@ -649,44 +718,47 @@ def load_server_series(sqlite_path: str | Path, *, server_id: str, days: int,
                 "shown": shown,
             })
         for item in _worst_items(live)[:item_limit]:
-            item_rows = live[item]
+            samples = live[item]
             points = []
-            for row in item_rows:
-                epoch = _epoch(row["collected_at"])
+            for sample in samples:
+                epoch, stored_value, status = sample[0], sample[1], sample[2]
                 if epoch is None:
                     continue
-                points.append([epoch, as_float(row["metric_value"]), str(row["status"] or "")])
+                if stored_value not in numbers:
+                    numbers[stored_value] = as_float(stored_value)
+                points.append([epoch, numbers[stored_value], status or ""])
             if not points:
                 continue
             values = [p[1] for p in points if p[1] is not None]
             numeric = len(values) >= max(2, len(points) // 2)  # a value column that is really a number
-            last_row = item_rows[-1]
-            texts = {str(row["metric_value"] or "") for row in item_rows}
+            last_value, last_status = samples[-1][1], samples[-1][2]
+            unit, message = items[item].unit, items[item].message
+            texts = {str(sample[1] or "") for sample in samples}
             observed_min = round(min(values), 2) if values else None
             observed_max = round(max(values), 2) if values else None
             scale_min, scale_max, scale_kind, capacity = _series_scale(
-                code, item, str(last_row["metric_unit"] or ""), str(last_row["message"] or ""),
+                code, item, unit, message,
                 values if numeric else [],
             )
             entry = {
                 "code": code,
                 "label": metric_label(code),
                 "item": item,
-                "unit": str(last_row["metric_unit"] or ""),
-                "status": str(last_row["status"] or ""),
+                "unit": unit,
+                "status": str(last_status or ""),
                 "numeric": numeric,
                 # A value that is a word and never changed (ONLINE, RUNNING, NOT_CONFIGURED) has
                 # no shape to plot: charting it draws a flat bar that says nothing. It becomes a
                 # status card instead. A word that *did* change (Running -> Stopped) is exactly
                 # what a strip chart is for, so that one keeps its chart.
                 "static": not numeric and len(texts) <= 1,
-                "last": as_float(last_row["metric_value"]) if numeric else None,
-                "lastText": str(last_row["metric_value"] or ""),
+                "last": as_float(last_value) if numeric else None,
+                "lastText": str(last_value or ""),
                 # The collector already explains itself — "password_age_days=1335 last_set=…
                 # (threshold=180d)", "page_count=5645 | action=REBUILD". Dropping it left rows
                 # reading `Maintenance statistics age — SALESDB\\X._WA_Sys_0001 · 2026-05-10`,
                 # which says nothing about what is wrong or why it matters.
-                "message": str(last_row["message"] or ""),
+                "message": message,
                 "lastAt": points[-1][0],
                 # min/max are the chart domain. Window statistics remain explicit so the UI
                 # never presents a seven-day high as a physical maximum.
@@ -699,14 +771,16 @@ def load_server_series(sqlite_path: str | Path, *, server_id: str, days: int,
                 "avg": round(sum(values) / len(values), 2) if values else None,
                 "points": _downsample(points),
             }
+            if health_model.is_unread(status=last_status, item=item, value=last_value, error_type=items[item].error_type):
+                entry["unread"] = True
             entry["tier"] = _tier(code)
             entry["lowCadence"] = low_cadence
-            _apply_report_window(entry, item_rows, by_code[code])
+            _apply_report_window(entry, by_code[code])
             series.append(entry)
     return series, omitted
 
 
-def _apply_report_window(entry: dict, item_rows: list, code_items: dict) -> None:
+def _apply_report_window(entry: dict, code_items: dict[str, _Samples]) -> None:
     """Judge an entry on the graded window of its stored rows (``page_rules``), where its newest row is not "now".
 
     Disk latency's newest row is its average since the engine started, page life expectancy's one
@@ -715,24 +789,30 @@ def _apply_report_window(entry: dict, item_rows: list, code_items: dict) -> None
     the problem list and the chart all read the entry, so the entry carries the hour's figure or
     status, the three readings, and the sentence that says which one decided.
 
-    ``code_items`` is every item's rows of the entry's metric: the wait sample is judged per
+    ``code_items`` is every item's series of the entry's metric: the wait sample is judged per
     collection, across items that change from one collection to the next.
     """
     rules, code = page_rules(), entry["code"]
+    # A reading nobody could take is not judged by the readings before it: page life expectancy, graded by its value, had
+    # none and was OK on the page while its collector failed.
+    if entry.get("unread") or not report_windows.is_judged(code, str(entry["item"] or ""), rules):
+        return
     per_collection = report_windows.is_per_collection(code, rules)
-    rows = [row for rows in code_items.values() for row in rows] if per_collection else item_rows
+    item_rows = code_items[entry["item"]].rows()
+    rows = [row for one in code_items.values() for row in one.rows()] if per_collection else item_rows
     judged = report_windows.rejudge(code, rows, item=str(entry["item"] or ""), rules=rules)
     if judged is None:
         return
     entry.update({"windows": judged["windows"], "windowSummary": judged["summary"],
                   "windowLine": judged["line"]})
+    metric = rules_table.judged_rule(rules, code, str(entry["item"] or ""))
     if judged["status"] is not None:
-        # Collector-graded: the severity the hour held, and the hour's average beside it.
         entry["status"] = report_windows.judged_status(entry["status"], judged)
+    if judged["status"] is not None and metric["how"] != "counter":
+        # Collector-graded: the severity the hour held, and the hour's average beside it.
         if not per_collection and judged["value"] is not None:
             entry.update({"last": judged["value"], "lastText": f"{judged['value']:g}"})
         return
-    metric = rules_table.judged_rule(rules, code, str(entry["item"] or ""))
     if metric["how"] == "counter":
         # One point per collection interval instead of the running average, which drifts by
         # hundredths a day and draws a flat line through a stall.

@@ -20,11 +20,13 @@ Two rules shape what is listed:
 
 from __future__ import annotations
 
-from datetime import datetime
+import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from dbabrain.lib import data_sources, engine_sections, page_banner, page_kit, page_style, report_archive
+from dbabrain.lib.json_io import atomic_write_text
 from dbabrain.db import lockdown_store
 from dbabrain.db.metric_store import MetricStore
 from dbabrain.lib.timezone import display_now, format_display, format_display_text
@@ -68,6 +70,10 @@ def server_dashboard_url(server_id: str) -> str:
 #: dbabrain.webhost.cli), not this run's stamped file. Same href the server metrics page links
 #: back to, so the three reports agree on where "the fleet" is.
 INVENTORY_PAGE = "database-inventory.html"
+
+
+#: The list of these reports, which every page's menu opens (:func:`write_index_list`).
+INDEX_PAGE = "index-usage.html"
 
 
 def inventory_url() -> str:
@@ -127,11 +133,12 @@ def _kv(message: str) -> dict[str, str]:
     return by_pipe if len(by_pipe) > len(by_comma) else by_comma
 
 
-#: Uptime a usage sample needs before its "unused"/"cold"/"droppable" counts mean anything —
-#: one full business week, matching @trusted_min_hours in 068_sqlserver_index_usage.sql. Below it
-#: the metric still reports detail (from 12 hours), and both it and this report say so on every
-#: line that recommends a DROP.
-TRUSTED_SAMPLE_DAYS = 7
+#: What the collector says of counters that do not reach back far enough for *unused*, *cold* and *droppable* to mean
+#: anything (``068_sqlserver_index_usage.sql``). How far is its own setting, ``sql_settings`` ``trusted_min_hours``: a week
+#: as shipped, and an ERP with a month-end close states more. This report held a second one, seven days, of its own.
+_SHORT_SAMPLE = re.compile(r"SHORT SAMPLE.*?until (\d+) days of uptime|(sample too short)", re.S)
+#: The counts that are of the sample, not of the indexes.
+_OF_THE_SAMPLE = ("unused", "cold", "droppable")
 
 
 def _int(value: Any) -> int:
@@ -141,16 +148,11 @@ def _int(value: Any) -> int:
         return 0
 
 
-def _is_short_sample(uptime_days: Any) -> bool:
-    """True when the usage counters do not yet cover a full business week.
-
-    Unparseable uptime is **not** treated as short: the warning has to be right when it fires, and
-    a report that cries wolf on every server teaches people to skip the one line that matters.
-    """
-    try:
-        return float(str(uptime_days).strip()) < TRUSTED_SAMPLE_DAYS
-    except (TypeError, ValueError):
-        return False
+def _short_sample(message: str) -> dict[str, str]:
+    """``{"needs": "7"}`` where the collector says its counters are provisional, ``""`` where it withheld the detail; ``{}``
+    for a sample to act on. Read, never judged again here: the row knows the uptime and the limit it was held to."""
+    found = _SHORT_SAMPLE.search(str(message or ""))
+    return {"needs": found.group(1) or ""} if found else {}
 
 
 def collect_index_rows(store_source, *, days: int = 3,
@@ -279,12 +281,14 @@ def collect_index_rows(store_source, *, days: int = 3,
             else:
                 entry["totals"] = {k: _int(v) for k, v in fields.items()}
                 # A timestamp, not a count - keep the text rather than _int()'ing it to 0.
-                entry["totals"]["counters_since"] = fields.get("counters_since", "")
-                entry["counters_since"] = fields.get("counters_since", "")
+                # The collector's sentence about the sample follows it, after a pipe: it is not part of the moment.
+                since = fields.get("counters_since", "").partition("|")[0].strip()
+                entry["totals"]["counters_since"] = entry["counters_since"] = since
                 # Fractional days matter here: the metric reports detail from 12 hours of uptime,
                 # and _int() would render 0.5 as "0 day(s)" - which reads as no sample at all.
                 entry["totals"]["uptime_days"] = fields.get("uptime_days", "")
                 entry["uptime_days"] = fields.get("uptime_days", "")
+                entry["short_sample"] = _short_sample(row["message"])
             continue
 
         item = str(row["metric_item"] or "")
@@ -399,11 +403,11 @@ def _markdown_tables_to_html(text: str) -> str:
             cells = [c.strip() for c in stripped.strip("|").split("|")]
             if not in_table:
                 html.append('<div class="tbl-scroll"><table><thead><tr>'
-                            + "".join(f"<th>{_escape(c)}</th>" for c in cells)
+                            + "".join(f"<th>{_inline(c)}</th>" for c in cells)
                             + "</tr></thead><tbody>")
                 in_table = True
             else:
-                html.append("<tr>" + "".join(f"<td>{_escape(c)}</td>" for c in cells) + "</tr>")
+                html.append("<tr>" + "".join(f"<td>{_inline(c)}</td>" for c in cells) + "</tr>")
             continue
         if is_rule:
             continue
@@ -419,10 +423,15 @@ def _markdown_tables_to_html(text: str) -> str:
         elif stripped.startswith("http://") or stripped.startswith("https://"):
             html.append(f'<p><a href="{_escape(_page_href(stripped))}">{_escape(stripped)}</a></p>')
         elif stripped:
-            html.append(f"<p>{_link_urls(_escape(stripped))}</p>")
+            html.append(f"<p>{_link_urls(_inline(stripped.removeprefix('> ')))}</p>")
     if in_table:
         html.append("</tbody></table></div>")
     return chr(10).join(html)
+
+
+def _inline(text: str) -> str:
+    """:func:`_escape`, with ``**bold**`` drawn: the page printed the asterisks around the two sentences that matter most."""
+    return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", _escape(text))
 
 
 def _escape(text: str) -> str:
@@ -473,7 +482,7 @@ def peer_status(entry: dict[str, Any]) -> str:
     """
     if any(d.get("clustered") for d in entry.get("disabled", [])):
         return "crit"
-    if entry.get("disabled") or entry.get("droppable") or entry.get("fragmented"):
+    if entry.get("disabled") or entry.get("fragmented") or (entry.get("droppable") and not entry.get("short_sample")):
         return "warn"
     return "ok"
 
@@ -577,34 +586,27 @@ def write_index_report_html(entry: dict[str, Any], text: str, out_dir: Path,
             # rebuilt for a past day by the backfill must say that day, or the stamp is a lie that
             # looks like a fact.
             snapshot_at=format_display_text(entry.get("collected_at")),
-            here=html_file_name(server_id),
+            here=INDEX_PAGE,
             # Only the pages this report root actually holds. A root whose SLA app has never run
             # has no sla.html, and offering it produces the one thing every page rule here
-            # forbids: a link that 404s.
-            # Its own page, so the head says where the reader is rather than offering a way out
-            # of a family it does not mention. `here` marks it current; every index page carries a
-            # picker over the others.
-            # The page itself counts as present: on its first run its file is not written yet, and
-            # its own tab went missing from its head until the next run.
-            links=page_banner.siblings_present(
-                lambda name: name == html_file_name(server_id) or (out_dir / name).exists(),
-                index_usage=html_file_name(server_id)))
+            # forbids: a link that 404s. The menu's entry is the list of these pages, which a whole pass
+            # writes before them; every index page carries a picker over the others too.
+            links=page_banner.siblings_present(lambda name: (out_dir / name).exists()))
         + f'<h1 class="title">{_escape(server_id)}</h1>'
         + f'<p class="subtitle">{_escape(engine)} · index '
-        + ("inventory" if engine == "Oracle" else "usage") + "</p>"
+        + ("inventory" if engine == "Oracle" else "usage") + _age_html(entry.get("collected_at")) + "</p>"
         + _kpi_strip(entry)
         + "</div></header><div class=\"wrap content\">"
         + _peer_nav_html(peers or [], server_id)
         + _markdown_tables_to_html(body)
-        + "</div></body></html>"
+        + "</div>" + _AGE_JS + "</body></html>"
     )
     page = page_kit.inline(page)
     if stamp:
-        (out_dir / report_archive.archive_name(
-            stamp, html_file_name(entry["server_id"]))).write_text(page, encoding="utf-8")
+        atomic_write_text(out_dir / report_archive.archive_name(stamp, html_file_name(entry["server_id"])), page)
     if archive_only:
         return path
-    path.write_text(page, encoding="utf-8")
+    atomic_write_text(path, page)
     return path
 
 
@@ -646,7 +648,13 @@ def _kpi_strip(entry: dict[str, Any]) -> str:
     keys = [key for key in _KPI_ORDER if key in totals]
     keys += [key for key in totals if key not in keys and isinstance(totals.get(key), int)][:4]
     cards = []
+    short = entry.get("short_sample")
     for key in keys[:10]:
+        if short and key in _OF_THE_SAMPLE:
+            # 7,159 droppable from a day and a half of counters led the page, over a line that said to drop nothing.
+            cards.append(f'<div class="kpi"><div class="num">-</div><div class="lbl">{_escape(key)} - {_escape(_covers(entry))}'
+                         "</div></div>")
+            continue
         value = _int(totals.get(key))
         level = page_style.kpi_class(value, _KPI_LEVEL.get(key, ""))
         cards.append(f'<div class="kpi {level}"><div class="num">{value:,}</div>'
@@ -654,8 +662,16 @@ def _kpi_strip(entry: dict[str, Any]) -> str:
     return f'<div class="kpi-strip">{"".join(cards)}</div>' if cards else ""
 
 
-def _recommend(row: dict[str, Any]) -> str:
-    """The action for one index, by the same rules the summary tables use.
+def _covers(entry: dict[str, Any]) -> str:
+    """``short sample: 1.5 of 7 days`` - how far the counters reach, and how far the collector needs them to."""
+    needs = (entry.get("short_sample") or {}).get("needs")
+    days = entry.get("uptime_days") or "?"
+    return f"short sample: {days} of {needs} days" if needs else f"sample too short: {days} day(s)"
+
+
+def _recommend(row: dict[str, Any], *, short: bool = False) -> str:
+    """The action for one index, by the same rules the summary tables use. ``short``: its counters do not reach back far
+    enough to say that nobody reads it.
 
     PostgreSQL differs on the two lines that name a command. It has no REBUILD — an invalid index
     is dropped and re-created — and an index a constraint owns refuses ``DROP INDEX`` outright, so
@@ -680,7 +696,7 @@ def _recommend(row: dict[str, Any]) -> str:
         return "keep — in use"
     if row["is_unique"]:
         return "review carefully — unique"
-    return "review, then DROP"
+    return "wait — short sample" if short else "review, then DROP"
 
 
 def _cap(rows: list, limit: int | None) -> tuple[list, int]:
@@ -800,7 +816,7 @@ def _format_oracle_index_report(entry: dict[str, Any], *, limit: int | None) -> 
     if entry.get("ip"):
         out.append(f"Host: {entry['ip']}")
     if entry.get("collected_at"):
-        out.append(f"Collected: {entry['collected_at']}")
+        out.append(f"Collected: {format_display_text(entry['collected_at'])}")
     out.append(f"Server dashboard: {server_dashboard_url(entry['server_id'])}")
     out.append(f"Fleet inventory: {inventory_url()}")
     out.append("")
@@ -906,11 +922,17 @@ def format_index_report(entry: dict[str, Any], *, limit: int | None = DEFAULT_DE
     if str(entry.get("engine") or "") == "oracle":
         return _format_oracle_index_report(entry, limit=limit)
     totals = entry.get("totals") or {}
+    short = entry.get("short_sample") or {}
+
+    def of_sample(key: str) -> object:
+        """A count that is of the sample: none on a short one, where it says how little was seen."""
+        return "-" if short else totals.get(key, 0)
+
     out: list[str] = [f"Index Usage Report — {entry['server_id']}"]
     if entry.get("ip"):
         out.append(f"Host: {entry['ip']}")
     if entry.get("collected_at"):
-        out.append(f"Collected: {entry['collected_at']}")
+        out.append(f"Collected: {format_display_text(entry['collected_at'])}")
     out.append(f"Server dashboard: {server_dashboard_url(entry['server_id'])}")
     # Up, not sideways. A "This report:" line pointing at the page the reader already has open
     # answers a question nobody asked; the link that is missing from here is the one back to the
@@ -938,10 +960,11 @@ def format_index_report(entry: dict[str, Any], *, limit: int | None = DEFAULT_DE
         # before the sample is safe to act on. The counts below are the same either way; what
         # changes is whether "droppable" means anything yet, and that has to be stated where the
         # counts are, not left to whoever remembers the collector's rule.
-        if _is_short_sample(uptime):
+        if short:
+            needs = f" of the {short['needs']} they need" if short["needs"] else ""
             out.append(f"> **Short sample — do not drop anything on the strength of this report.**"
-                       f" The counters cover only {uptime} day(s) of the {TRUSTED_SAMPLE_DAYS} that"
-                       " make a full business week. A weekly report, a month-end close or a"
+                       f" The counters cover only {uptime} day(s){needs}"
+                       " (`trusted_min_hours` of MAINTENANCE_INDEX_USAGE). A weekly report, a month-end close or a"
                        " quarterly batch has not necessarily run yet, so an index serving one of"
                        " them still reads as cold. Use this to see the shape of the instance;"
                        " re-read it after the sample is complete before dropping anything.")
@@ -951,10 +974,10 @@ def format_index_report(entry: dict[str, Any], *, limit: int | None = DEFAULT_DE
             "| --- | ---: | --- |",
             f"| indexes_total | {totals.get('indexes_total', 0)} | every index on a user table |",
             f"| used | {totals.get('used', 0)} | had a seek, scan or lookup |",
-            f"| unused | {totals.get('unused', 0)} | written but never read |",
-            f"| cold | {totals.get('cold', 0)} | never read AND never written since restart |",
+            f"| unused | {of_sample('unused')} | written but never read |",
+            f"| cold | {of_sample('cold')} | never read AND never written since restart |",
             f"| disabled | {totals.get('disabled', 0)} | ALTER INDEX ... DISABLE was run |",
-            f"| droppable | {totals.get('droppable', 0)} | nonclustered, not unique, no constraint, never read |"]
+            f"| droppable | {of_sample('droppable')} | nonclustered, not unique, no constraint, never read |"]
     if totals.get("fragmented") or entry.get("fragmented"):
         out.append(f"| fragmented | {len(entry.get('fragmented') or [])} | above the rebuild threshold |")
     out.append("")
@@ -995,7 +1018,7 @@ def format_index_report(entry: dict[str, Any], *, limit: int | None = DEFAULT_DE
         shown, _hidden = _cap(listed, limit)
         for row in shown:
             drop = row.get("droppable", 0)
-            action = ("review the drop candidates above" if drop
+            action = ("wait — short sample" if drop and short else "review the drop candidates above" if drop
                       else "no action — cold indexes here are constraints or clustered")
             out.append(f"| {row['database']} | {row.get('indexes_total', 0)} | {row.get('cold', 0)} "
                        f"| {row.get('disabled', 0)} | {drop} | {action} |")
@@ -1003,7 +1026,8 @@ def format_index_report(entry: dict[str, Any], *, limit: int | None = DEFAULT_DE
 
     droppable = sorted(entry.get("droppable", []), key=lambda r: r["writes"], reverse=True)
     if droppable:
-        out += [f"### Drop candidates ({len(droppable)})",
+        out += [f"### Never read in {entry.get('uptime_days') or '?'} day(s) of counters, no drop candidates yet ({len(droppable)})"
+                if short else f"### Drop candidates ({len(droppable)})",
                 "",
                 "Nonclustered, not unique, not enforcing a constraint, never read. "
                 "Highest write cost first — that is what the index is charging for.",
@@ -1013,7 +1037,7 @@ def format_index_report(entry: dict[str, Any], *, limit: int | None = DEFAULT_DE
         shown, hidden = _cap(droppable, limit)
         for row in shown:
             out.append(f"| `{row['item']}` | {row['writes']} | {row['last_read']} | {row['kind']} | "
-                       "review, then DROP |")
+                       f"{'wait — short sample' if short else 'review, then DROP'} |")
         if hidden:
             out.append(f"| _... and {hidden} more_ | | | | |")
         out.append("")
@@ -1046,7 +1070,7 @@ def format_index_report(entry: dict[str, Any], *, limit: int | None = DEFAULT_DE
                     seeks=row["seeks"], scans=row["scans"], lookups=row["lookups"],
                     writes=row["writes"], last_read=row["last_read"],
                     last_stats=row.get("last_stats", "never"),
-                    state=row["kind"] or "-", action=_recommend(row)))
+                    state=row["kind"] or "-", action=_recommend(row, short=bool(short))))
         if hidden:
             out.append(f"| _... and {hidden} more_ |" + " |" * 15)
         out.append("")
@@ -1054,6 +1078,78 @@ def format_index_report(entry: dict[str, Any], *, limit: int | None = DEFAULT_DE
     if not (clustered or other_disabled or droppable or fragmented):
         out.append("No disabled indexes, no drop candidates and nothing fragmented.")
     return "\n".join(out).rstrip() + "\n"
+
+
+def _age_html(collected_at: Any) -> str:
+    """Where the page says how long ago it was read - counted by the browser: a page whose server is no longer collected is
+    written by nobody again, and only its reader's clock knows its age."""
+    return f' · <span data-read-at="{_escape(str(collected_at))}"></span>' if collected_at else ""
+
+
+#: Fills :func:`_age_html`; a dated copy (``?date=``) is of its day and says nothing.
+_AGE_JS = ("<script>(function(){if(new URLSearchParams(location.search).get('date'))return;"
+           "document.querySelectorAll('[data-read-at]').forEach(function(e){"
+           "var h=(Date.now()-Date.parse(e.getAttribute('data-read-at')))/36e5;if(!(h>=0))return;"
+           "e.textContent=h<1?'read less than an hour ago':'read '+(h<48?Math.floor(h)+' h':Math.floor(h/24)+' days')+' ago';"
+           "});})();</script>")
+
+
+def write_index_list(fleet: dict[str, dict[str, Any]], out_dir: Path, *, order: list[str] | None = None,
+                     stamp: str | None = None, archive_only: bool = False) -> Path:
+    """``index-usage.html``: every server's index report in one table - when it was read, how far its counters reach and what
+    it found - and, apart, the pages no pass writes any more (2.7.0.52).
+
+    The menu opened one server's page, the first by name; each carries a picker over the others, but the one it opened was
+    of a server whose index metric had stopped, twelve days old under a menu entry of today."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rows = []
+    peers = build_peer_links(fleet, order)
+    for peer in peers:
+        entry = fleet[peer["server_id"]]
+        totals, short = entry.get("totals") or {}, entry.get("short_sample")
+        oracle = str(entry.get("engine") or "") == "oracle"
+        covers = "-" if oracle else f"{entry.get('uptime_days')} days" if entry.get("uptime_days") else (
+            f"since {entry['counters_since']}" if entry.get("counters_since") else "-")
+        candidates = ("no usage is read" if oracle else f"<span class='badge bg-yellow-lt'>{_escape(_covers(entry))}</span>" if short
+                      else f"{len(entry.get('droppable') or []):,}")
+        dot = f'<span class="dot" style="background:{_PEER_COLORS[peer["status"]]};margin-right:7px"></span>'
+        rows.append(
+            f"<tr><td>{dot}<a href='{_escape(peer['file'])}'>{_escape(peer['server_id'])}</a></td>"
+            f"<td>{_escape(engine_sections.section_label(peer['engine']))}</td>"
+            f"<td>{_escape(format_display_text(entry.get('collected_at')))}</td><td>{_escape(covers)}</td>"
+            f"<td class='num-cell'>{_int(totals.get('indexes_total')) or len(entry.get('indexes') or []):,}</td>"
+            f"<td class='num-cell'>{candidates}</td><td class='num-cell'>{len(entry.get('disabled') or []):,}</td>"
+            f"<td class='num-cell'>{len(entry.get('fragmented') or []):,}</td></tr>")
+    written = {peer["file"] for peer in peers}
+    left = [] if archive_only else sorted(path for path in out_dir.glob("index-usage_*.html") if path.name not in written)
+    stale = "".join(
+        f"<tr><td><a href='{_escape(path.name)}'>{_escape(path.stem.removeprefix('index-usage_'))}</a></td>"
+        f"<td>{_escape(format_display(datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)))}</td></tr>" for path in left)
+    newest = max((str(entry.get("collected_at") or "") for entry in fleet.values()), default="")
+    head = "".join(f"<th>{name}</th>" for name in ("Server", "Engine", "Read at", "Counters cover")) + "".join(
+        f"<th class='num-cell'>{name}</th>" for name in ("Indexes", "Drop candidates", "Disabled or unusable", "Fragmented"))
+    page = page_kit.inline(
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'><title>Index usage</title>"
+        "<style>" + page_style.CSS + page_banner.CSS + '</style></head><body><header class="masthead"><div class="wrap">'
+        + page_banner.render(alert=lockdown_store.page_notice(), console=data_sources.console_href(), title="Index usage",
+                             snapshot_at=format_display_text(newest), here=INDEX_PAGE,
+                             state=("", f"{len(rows)} servers read" + (f"; {len(left)} no longer collected" if left else "")),
+                             links=page_banner.siblings_present(lambda name: name == INDEX_PAGE or (out_dir / name).exists()))
+        + '<h1 class="title">Index usage</h1><p class="subtitle">one report per server: which indexes are used, disabled, '
+        "fragmented, and which nobody read since the counters began"
+        + _age_html(newest) + '</p></div></header><div class="wrap content">'
+        + f"<div class='table-responsive'><table class='table table-sm'><thead><tr>{head}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
+        + (f"<h3 class='part'>Not collected any more</h3><p class='subtitle'>The last pass read no index metric of these servers. Their pages are as "
+           "they were last written.</p><div class='table-responsive'><table class='table table-sm'><thead><tr><th>Page</th>"
+           f"<th>Last written</th></tr></thead><tbody>{stale}</tbody></table></div>" if stale else "")
+        + "</div>" + _AGE_JS + "</body></html>")
+    if stamp:
+        atomic_write_text(out_dir / report_archive.archive_name(stamp, INDEX_PAGE), page)
+    path = out_dir / INDEX_PAGE
+    if not archive_only:
+        atomic_write_text(path, page)
+    return path
 
 
 def create_index_reports(*, sqlite_path: str | Path, days: int = 3,
@@ -1093,8 +1189,11 @@ def create_index_reports(*, sqlite_path: str | Path, days: int = 3,
     generated_at = format_display()
     # A backfill is dated by the day it describes, not by the day it is run.
     day = (as_of or "")[:10].replace("-", "") or display_now().strftime("%Y%m%d")
+    if output_dir and not server_id:
+        # Before the pages, whose menu offers it.
+        write_index_list(fleet, Path(output_dir), order=order, stamp=day, archive_only=archive_only)
     report_ids: list[int] = []
-    published_count = 0
+    published_count = unchanged = 0
     for name in sorted(rendered):
         entry = rendered[name]
         # Two renderings on purpose. The published page is the one an operator reads and scrolls,
@@ -1116,6 +1215,12 @@ def create_index_reports(*, sqlite_path: str | Path, days: int = 3,
         # as new store reports, which would re-alert on things already dealt with days ago.
         if archive_only:
             continue
+        # The pages are rebuilt every pass and the metric is read once a night: the same report was stored 67 times a
+        # day for each server (3,519 rows in three days, 2.7.0.54 IX-3). A row is one reading's.
+        source_id = f"index_usage:{name}:{entry.get('collected_at', '')}:{entry.get('fragmentation_as_of', '')}"
+        if store.report_exists(report_code=INDEX_REPORT_CODE, source_id=source_id, since=str(entry.get("collected_at") or "")):
+            unchanged += 1
+            continue
         report_ids.append(store.insert_report(
             report_code=INDEX_REPORT_CODE,
             report_name=display_name or f"Index Usage — {name}",
@@ -1123,7 +1228,7 @@ def create_index_reports(*, sqlite_path: str | Path, days: int = 3,
             report_level=level,
             report_text=text,
             source_type="metric_results",
-            source_id=f"index_usage:{name}",
+            source_id=source_id,
             metadata={
                 "server_id": name, "ip": entry.get("ip", ""),
                 "collected_at": entry.get("collected_at", ""),
@@ -1138,5 +1243,5 @@ def create_index_reports(*, sqlite_path: str | Path, days: int = 3,
         ))
     # `created` counts stored reports; `published` counts pages on disk. A backfill writes pages
     # without filing reports, so the two deliberately differ there.
-    return {"created": len(report_ids), "published": published_count,
+    return {"created": len(report_ids), "published": published_count, "unchanged": unchanged,
             "report_ids": report_ids, "skipped": []}

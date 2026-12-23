@@ -29,7 +29,10 @@ from dbabrain.db import cli
 #: deliberately not in scope: they provision and migrate a store, they are not the tool's API.
 STORE_COMMANDS = ["queue-telegram-message", "ops-status", "restore-drill-status", "flow-steps",
                   "sql-run-history", "telegram-command-history", "sync-config", "config-items",
-                  "export-config", "run-app"]
+                  "export-config", "run-app",
+                  # 2.7.0.20: the scheduler lease's three; what each does is held in
+                  # tests/db/test_a_person_reads_and_moves_the_scheduler_lease.py.
+                  "scheduler-status", "scheduler-handover", "scheduler-node-gone"]
 
 
 def test_the_command_list_matches_the_dispatcher() -> None:

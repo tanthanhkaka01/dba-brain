@@ -33,6 +33,7 @@ for a spreadsheet is the more likely reading.
 from __future__ import annotations
 
 from dbabrain.lib import errors
+from dbabrain.lib.coerce import span_text
 import datetime
 import decimal
 import json
@@ -159,6 +160,8 @@ def _cell_text(value: Any) -> str:
         return "true" if value else "false"
     if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
         return value.isoformat()
+    if isinstance(value, datetime.timedelta):
+        return span_text(value)
     if isinstance(value, decimal.Decimal):
         return format(value, "f")
     if isinstance(value, (bytes, bytearray)):

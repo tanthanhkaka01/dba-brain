@@ -29,7 +29,7 @@ import sys
 from dataclasses import dataclass
 from typing import Any
 
-from dbabrain.lib import errors
+from dbabrain.lib import errors, standing_form
 
 
 class CommonCliError(errors.DbaBrainError, RuntimeError):
@@ -99,6 +99,20 @@ def build_command(command: str, request: dict[str, Any], *, module: str = DEFAUL
                        stdin=payload, timeout_seconds=timeout_seconds, stream_stderr=stream_stderr)
 
 
+def build_standing_command(command: str, *, module: str = DEFAULT_MODULE) -> CommandSpec:
+    """The call ``python -m <module> <command> - --standing``: a process that stays.
+
+    Nothing is handed to it here. Each request reaches it later as one line
+    (``lib.standing_form.request_line``) on the stdin a one-shot's request travels - never argv
+    (R14) - and each carries its own deadline, held by ``transport.standing``: the process itself
+    has none.
+    """
+    if module not in MODULES:
+        raise ValueError(f"{module!r} is not a CLI a command is built for; expected one of {MODULES}.")
+    return CommandSpec(command=command, executable=sys.executable,
+                       args=("-m", module, command, "-", standing_form.FLAG), stdin=b"")
+
+
 def decode(raw: bytes | None) -> str:
     """What came back, as text: UTF-8, with any byte that is not replaced rather than raised.
 
@@ -140,6 +154,13 @@ def _envelope(text: str) -> Any:
     return None
 
 
+def quoted(stderr: str, stdout: str) -> str:
+    """What a process that gave no answer wrote, as the sentence that says so quotes it: its stderr, its
+    stdout where it wrote none, cut where :func:`read_answer` always cut it. One function, so that the
+    sentence of a process that stays (``transport.standing``) quotes exactly what a one-shot's does."""
+    return (stderr or stdout or "").strip()[:400]
+
+
 def read_answer(command: str, *, returncode: int | None, stdout: str,
                 stderr: str) -> tuple[bool, dict[str, Any], str]:
     """``(success, data, error)`` from the envelope a command printed.
@@ -150,8 +171,7 @@ def read_answer(command: str, *, returncode: int | None, stdout: str,
     text = (stdout or "").strip()
     answer = _envelope(text)
     if not isinstance(answer, dict):
-        detail = (stderr or text or "").strip()[:400]
-        raise CommonCliError(f"{command} exited {returncode} without a JSON response: {detail}",
+        raise CommonCliError(f"{command} exited {returncode} without a JSON response: {quoted(stderr, text)}",
                              kind=errors.KIND_INTERNAL) from None
     data = answer.get("data")
     success = bool(answer.get("success"))

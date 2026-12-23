@@ -98,6 +98,14 @@ def build_status(*, config_path: str | None = None, data_dir: Path | None = None
     from dbabrain.db import data_keys
 
     out["build"] = data_keys.build_report(store, key=key)
+    # Which node schedules (2.7.0.20): on an estate of two nodes the standby's report must say that the
+    # commands above are the other node's to run, and whose. Said, never a reason for the report to fail.
+    try:
+        from dbabrain.db import scheduler_commands
+
+        out["scheduler"] = scheduler_commands.report(store, config)
+    except Exception as exc:  # noqa: BLE001 - a status report reports
+        out["scheduler"] = {"error": f"{type(exc).__name__}: {str(exc)[:300]}"}
     if with_metrics:
         # Through the store layer, not by opening SQLite here: the store's backend decides.
         out["metrics"] = MetricStore.from_config(config, key=key).fetch_freshness()
@@ -131,6 +139,13 @@ def render(rep: dict[str, Any], *, as_json: bool) -> str:
     if build is not None:
         lines.append("")
         lines.extend(_build_lines(build))
+    scheduler = rep.get("scheduler")
+    if scheduler is not None:
+        from dbabrain.db import scheduler_commands
+
+        lines.append("")
+        lines.extend([f"scheduler: not read - {scheduler['error']}"] if scheduler.get("error")
+                     else scheduler_commands.lines(scheduler))
     m = rep.get("metrics")
     if m:
         lines.append(f"\nmetric_results: newest={m['overall_last']}  rows={m['overall_rows']}")

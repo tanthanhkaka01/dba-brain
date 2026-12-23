@@ -20,6 +20,8 @@
       "active": false,
       "run_mode": "async",
       "max_parallel": 4,
+      "on_standby": false,
+      "beside_another_node": false,
       "time_window": {
         "from_day": 1, "to_day": 31,
         "from_hour": 0, "to_hour": 23,
@@ -42,6 +44,8 @@
       "active": false,
       "run_mode": "sync",
       "max_parallel": 1,
+      "on_standby": false,
+      "beside_another_node": false,
       "time_window": {
         "from_day": 1, "to_day": 31,
         "from_hour": 0, "to_hour": 23,

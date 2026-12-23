@@ -11,6 +11,7 @@ import re
 from dbabrain.lib import data_sources
 from dbabrain.lib import backup_policy, capacity_forecast
 from dbabrain.lib import health_model, page_rules as rule_table
+from dbabrain.lib.inventory_render import named_by_folder
 from dbabrain.reports import inventory_health
 from dbabrain.reports.page_texts import page_rules
 from dbabrain.reports.server_series import DISK_SIGNAL_CODE, DISK_SIGNAL_ITEM, OS_DISK_NOT_A_VOLUME_ITEMS, QUERY_STORE_CODE, SEVERITY_RANK, _int_or_none, _int_or_zero, _message_kv, failing_disk, severity_of, volume_key as _volume_key
@@ -264,6 +265,10 @@ def build_volumes(rows: list[dict]) -> dict:
             volume = parse(row)
             if volume is None:
                 continue
+            if named_by_folder(row.get("message")) and any(
+                    held["source"] == "os" and not _stopped_before(held["collectedAt"], volume["collectedAt"])
+                    for held in volumes.values()):
+                continue                    # one of the volumes the OS named just above, under a folder of its files
             # The newer reading wins when the other collector has stopped (older by more than
             # STOPPED_AFTER); inside one collection cycle the OS row, read first, keeps its file
             # system and device. Taking a source first kept an OS row its collector
@@ -813,7 +818,7 @@ def build_databases(code_map, backup_result=None) -> dict:
             # "never" and "" both mean no known-good CHECKDB has ever been recorded.
             "neverCheckdb": sum(1 for row in rows if row["checkdb"] in ("", "never")),
             "backupOk": protected,
-            "backupGraded": sum(1 for row in rows if row.get("backupStatus")),
+            "backupGraded": sum(1 for row in rows if row.get("backupStatus") not in (None, "", backup_policy.NOT_REQUIRED)),
             "asOf": max((row["asOf"] for row in rows if row["asOf"]), default=""),
             # The oldest input of any row: a daily size sits beside a 15-minute log % (B9).
             "oldestAsOf": min((row["oldestAsOf"] for row in rows if row.get("oldestAsOf")), default=""),

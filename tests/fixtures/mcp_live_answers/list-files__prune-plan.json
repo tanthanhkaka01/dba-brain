@@ -1,0 +1,49 @@
+{
+ "operation": "list-files prune-plan",
+ "samples": [
+  {
+   "called_on": "2026-12-21",
+   "call": {
+    "tool": "list-files",
+    "request": {
+     "view": "prune-plan",
+     "db_type": "postgresql",
+     "path": "/app/tools/dbabrain/runtime",
+     "timeout_seconds": 10,
+     "cleanup_retention": 604800
+    }
+   },
+   "answer": {
+    "success": true,
+    "operation": "prune-backup-files",
+    "message": "0 of 0 backup file(s) obsolete under a 7-day age rule (0 bytes). Nothing deleted: this command only answers.",
+    "error": null,
+    "error_kind": null,
+    "data": {
+     "mode": "age",
+     "retention_days": 7,
+     "retention_seconds": 604800,
+     "window": "7-day",
+     "cutoff": "2026-12-14 07:40:08",
+     "obsolete": [],
+     "keep": [],
+     "obsolete_paths": [],
+     "counts": {
+      "obsolete": 0,
+      "keep": 0,
+      "total": 0
+     },
+     "reclaimable_bytes": 0,
+     "sizes_known": true
+    },
+    "metrics": {
+     "duration_ms": 61,
+     "reclaimable_bytes": 0,
+     "obsolete": 0,
+     "keep": 0,
+     "total": 0
+    }
+   }
+  }
+ ]
+}

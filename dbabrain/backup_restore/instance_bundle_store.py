@@ -190,8 +190,14 @@ def _pull_folder(host: dict[str, Any], folder: str, *, into: Path, timeout: int)
         raise BundleError(f"{folder}: holds no bundle file")
     root = folder.rstrip("/\\")
     for item in files:
-        relative = str(item["path"])[len(root):].lstrip("/\\").replace("\\", "/")
+        # What the host says it holds is the host's word: a path that is not under the folder asked for, or leaves it by
+        # `..`, would be written wherever it pointed on this machine (the review of 2026-12-22, R-06).
+        stated = str(item["path"])
+        relative = stated[len(root):].lstrip("/\\").replace("\\", "/")
         local = into / PurePosixPath(relative)
+        if not stated.startswith(root) or stated[len(root):len(root) + 1] not in ("/", "\\") \
+                or into.resolve() not in local.resolve().parents:
+            raise BundleError(f"{folder}: the host lists a file outside that folder: {stated[:200]}")
         local.parent.mkdir(parents=True, exist_ok=True)
         common_cli.run("pull-file", {"remote_path": item["path"], "local_path": str(local), "host": host})
     if not (into / "server").is_dir():

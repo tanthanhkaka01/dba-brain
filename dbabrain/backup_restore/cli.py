@@ -313,15 +313,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     restore_workflow.add_argument("--restore-id", help="The restore entry to run. Example: python -m dbabrain.backup_restore.cli restore-workflow --config data/restore_config.json --restore-id ACME_APPDB_TO_DRILL")
     restore_workflow.add_argument(
         "--dry-run", action="store_true",
-        help="Rehearse without writing: the space check runs (it only reads), the copy is not run, "
-             "the restore and the cleanup are dry runs over what is staged now.")
+        help="The plan, read only: the chain it would copy, whether it fits on the target, where each database "
+             "lands and what would refuse it. Nothing is copied, restored or deleted.")
     restore_workflow.add_argument("--force", action="store_true",
                                   help="Accepted for older callers: an entry named by id always runs, active or not.")
     restore_workflow.add_argument(
         "--point-in-time",
         default=None,
         help="Restore to a specific point in time (PITR). Format: 'YYYY-MM-DD HH:MM:SS +HH:MM'. "
-             "Requires transaction log backups. If omitted, restores to the latest available state.",
+             "The offset is required (+00:00 is UTC); the moment is turned into UTC. Requires log backups. "
+             "If omitted, restores to the latest available state.",
     )
     restore_workflow.add_argument(
         "--copy-only", action="store_true",
@@ -950,7 +951,14 @@ def main(argv: list[str]) -> int:
             # scheduler reported four events. Whoever starts a run brackets it, so this one
             # brackets its own.
             _rbid_app_config = load_config(resolved_config_path)
-            _rbid_id = str((_json.loads(args.request) or {}).get("restore_id") or "")
+            _rbid_request = _json.loads(args.request) or {}
+            _rbid_id = str(_rbid_request.get("restore_id") or "")
+            from dbabrain.backup_restore.restore_by_id import RestoreByIdError, moment_asked
+
+            try:
+                moment_asked(_rbid_request.get("point_in_time"), restore_id=_rbid_id)
+            except RestoreByIdError as exc:   # refused before anything is claimed or said
+                return _emit(_response.fail("restore-by-id", str(exc)))
             _rbid_meta = {"restore_id": _rbid_id}
             _rbid_started = utc_now_text()
             _rbid_notify = _restore_entry_notify(resolved_config_path, _rbid_id)
@@ -1167,8 +1175,9 @@ def main(argv: list[str]) -> int:
                 limit=int(getattr(args, "limit", 500) or 500),
                 key=getattr(args, "key", None), key_base64=getattr(args, "key_base64", None))
             sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
-            # A changed or vanished backup is the answer this exists to give - a non-zero exit.
-            return 1 if summary["mismatch"] or summary["missing"] else 0
+            # A changed, vanished or damaged backup is the answer this exists to give - a non-zero exit. A server that
+            # did not answer (`unreadable`) says nothing about its files: it is in the summary.
+            return 1 if summary["mismatch"] or summary["missing"] or summary["damaged"] else 0
         if args.command == "backup":
             logger = setup_app_logger(app_config, app_name=log_scope, log_scope=log_scope,
                                       enable_telegram_alerts=False, enable_console=False)
@@ -1269,6 +1278,13 @@ def main(argv: list[str]) -> int:
                 "or by hand; `list-restores` shows what the file declares.")
         raise ValueError(f"No backup_restore entry found with restore_id={restore_id_filter}.")
     except Exception as exc:  # noqa: BLE001 - command-line failure path.
+        if bool(getattr(args, "dry_run", False)):
+            # A plan that cannot be made answers so to its caller only (2.7.0.13): nothing ran, so nothing is
+            # alerted. On 2026-12-19 08:21Z `check-instance` view `restore` - a read-only plan, run as
+            # `restore-workflow --dry-run` - asked for a restore_id not yet registered, and a CRITICAL
+            # *Restore workflow FAILED ... No backup_restore entry found* reached Telegram.
+            print(sanitize_text(f"ERROR: {exc}"), file=sys.stderr)
+            return 1
         if logger:
             _failed_command = getattr(args, "command", "cli")
             _, _failed_id = resolve_run_id(_failed_command, _id_meta)
@@ -1401,7 +1417,22 @@ def _claim_restore_by_id(app_config: object, job: object) -> tuple[object, int |
         raise
     except Exception:  # noqa: BLE001 - the claim is a guard, not a condition of a restore by hand
         return None, None
+    _close_this_hosts_ended_runs(app_config, store)
     return store, log_id
+
+
+def _close_this_hosts_ended_runs(app_config: object, store: object) -> list[dict[str, object]]:
+    """The catalog's runs whose process is proven ended, closed as abandoned with why (2.7.0.4) - before this restore
+    opens its own. A host with no daemon runs no restore scan or offload pass, the only places that swept: restores
+    run by hand on the master PC on 2026-12-14 (19941, 19954) ended with their processes and stayed open a week, and
+    only the host a run ran on can prove its pid gone. Bookkeeping: never raises, never stops the restore."""
+    from dbabrain.backup_restore import schedule
+    from dbabrain.db.backup_catalog import BackupCatalogStore
+
+    try:
+        return schedule.close_ended_restore_runs(catalog=BackupCatalogStore.from_config(app_config), store=store)
+    except Exception:  # noqa: BLE001 - a catalog that cannot be opened closes nothing; the restore goes on
+        return []
 
 
 def _close_restore_by_id(store: object, log_id: int | None, *, restore_id: str, started: float, status: str,

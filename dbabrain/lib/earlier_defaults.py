@@ -186,6 +186,10 @@ APP_COMMAND_FIELDS = (
     "active",
     "run_mode",
     "max_parallel",
+    # Where the command runs on an estate of two nodes (2.7.0.20). Not stated here: no daemon before the
+    # lease gave them a value - `upgrade-config`'s scheduler-lease step writes them (lib.scheduler_lease).
+    "on_standby",
+    "beside_another_node",
     "time_window",
     "note",
 )
@@ -290,6 +294,66 @@ def state_job_runs_archive(document: Any, _shipped: Any = None) -> list[dict[str
     document[JOB_RUNS_ARCHIVE_FIELD] = JOB_RUNS_ARCHIVE_BEFORE_SECONDS
     return [{"where": "store_config.json", "field": JOB_RUNS_ARCHIVE_FIELD,
              "value": f"{JOB_RUNS_ARCHIVE_BEFORE_SECONDS} (15 days - the move age this node ran on before 2.3)"}]
+
+
+#: The ``metric-batch`` processes a collect pass keeps since 2.7.0.34: the three ``collection`` fields
+#: ``metrics.definitions.load_batch_workers`` reads, none of which has a default in code.
+BATCH_WORKERS_FIELD = "batch_workers"
+#: The two the shipped catalog's value is written for: nothing a node ran on says them.
+BATCH_WORKER_SHIPPED_FIELDS = {
+    "batch_worker_max_batches": "batches one kept process serves before it is ended",
+    "batch_worker_leave_seconds": "seconds a kept process that was asked to leave, or was ended, is waited for",
+}
+#: How many batches a pass ran at once where its node states no ``collection.max_parallel_servers``: one - a
+#: serial pass (``metrics.definitions.load_max_parallel_servers``). Not a setting: the earlier behaviour, written
+#: into the node's file once so that it is stated there, and the node's to change, from then on.
+SERIAL_PASS = 1
+
+
+def state_batch_workers(document: Any, shipped: Any) -> list[dict[str, str]]:
+    """Write into a ``metric_definitions.json`` the processes its collect pass keeps (2.7.0.34).
+
+    Until then a pass started a process for every batch and ran ``collection.max_parallel_servers`` of them at
+    once. ``batch_workers`` is written as that same number - the serial pass's one where the file states none -
+    so a pass is exactly as wide after the upgrade as before it. How many batches a kept process serves and how
+    long it is waited for on its way out are numbers no node ran on: they are written **as the shipped catalog
+    states them** (``shipped``), so no number of them is in code - a shipped catalog that states none is a
+    broken build and is said, never filled in. A node that states its own value of any keeps it. A
+    ``collection`` that is not an object is left alone: the file's reader refuses it, and a number is not
+    written into something unread."""
+    if not isinstance(document, dict):
+        return []
+    collection = document.get("collection")
+    if collection is None:
+        collection = document["collection"] = {}
+    if not isinstance(collection, dict):
+        return []
+    changes: list[dict[str, str]] = []
+    if BATCH_WORKERS_FIELD not in collection:
+        ran = collection.get("max_parallel_servers")
+        stated = isinstance(ran, int) and not isinstance(ran, bool) and ran >= 1
+        collection[BATCH_WORKERS_FIELD] = ran if stated else SERIAL_PASS
+        changes.append({
+            "where": "collection", "field": BATCH_WORKERS_FIELD,
+            "value": (f"{ran} (its max_parallel_servers - as many processes as this node's pass ran batches at once)"
+                      if stated else
+                      f"{SERIAL_PASS} (no max_parallel_servers stated - the serial pass this node ran)")})
+    wanted = [name for name in BATCH_WORKER_SHIPPED_FIELDS if name not in collection]
+    if wanted:
+        stated_by_shipped = shipped.get("collection") if isinstance(shipped, dict) else None
+        stated_by_shipped = stated_by_shipped if isinstance(stated_by_shipped, dict) else {}
+        absent = [name for name in wanted if stated_by_shipped.get(name) is None]
+        if absent:
+            raise ValueError(
+                f"the shipped metric_definitions.json states no collection.{' or collection.'.join(absent)}, "
+                "so there is no value to write into this node's file and none is made up - this build is "
+                "broken. Nothing was written.")
+        for name in wanted:
+            collection[name] = stated_by_shipped[name]
+            changes.append({"where": "collection", "field": name,
+                            "value": f"{stated_by_shipped[name]} ({BATCH_WORKER_SHIPPED_FIELDS[name]} - as the "
+                                     "shipped catalog states it)"})
+    return changes
 
 
 #: The notify rule a warning goes by since 2026-12-18, and the one it went by before - ``lib.notify``'s

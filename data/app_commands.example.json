@@ -13,6 +13,8 @@
       "active": true,
       "run_mode": "async",
       "max_parallel": 4,
+      "on_standby": false,
+      "beside_another_node": true,
       "time_window": {
         "from_year": null,
         "to_year": null,
@@ -43,6 +45,8 @@
       "active": true,
       "run_mode": "async",
       "max_parallel": 4,
+      "on_standby": false,
+      "beside_another_node": false,
       "time_window": {
         "from_year": null,
         "to_year": null,
@@ -73,6 +77,8 @@
       "active": true,
       "run_mode": "async",
       "max_parallel": 3,
+      "on_standby": false,
+      "beside_another_node": false,
       "time_window": {
         "from_year": null,
         "to_year": null,
@@ -103,6 +109,8 @@
       "active": true,
       "run_mode": "sync",
       "max_parallel": 1,
+      "on_standby": false,
+      "beside_another_node": false,
       "time_window": {
         "from_year": null,
         "to_year": null,
@@ -133,6 +141,8 @@
       "active": true,
       "run_mode": "sync",
       "max_parallel": 1,
+      "on_standby": false,
+      "beside_another_node": false,
       "time_window": {
         "from_year": null,
         "to_year": null,
@@ -163,6 +173,8 @@
       "active": true,
       "run_mode": "sync",
       "max_parallel": 1,
+      "on_standby": false,
+      "beside_another_node": false,
       "time_window": {
         "from_year": null,
         "to_year": null,
@@ -193,6 +205,8 @@
       "active": true,
       "run_mode": "sync",
       "max_parallel": 1,
+      "on_standby": true,
+      "beside_another_node": false,
       "time_window": {
         "from_year": null,
         "to_year": null,
@@ -223,6 +237,8 @@
       "active": true,
       "run_mode": "async",
       "max_parallel": 4,
+      "on_standby": false,
+      "beside_another_node": true,
       "time_window": {
         "from_year": null,
         "to_year": null,
@@ -253,6 +269,8 @@
       "active": true,
       "run_mode": "sync",
       "max_parallel": 1,
+      "on_standby": false,
+      "beside_another_node": false,
       "time_window": {
         "from_year": null,
         "to_year": null,

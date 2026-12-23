@@ -1453,13 +1453,14 @@ RESTORE_DRILL_USAGE = (
     "\n"
     "Has a restore actually been PROVEN lately, per database.\n"
     "'There is a backup' and 'we can restore' are different claims and only one can be\n"
-    "tested; dbabrain.backup_restore already runs the drills and records every one - this\n"
-    "reads that history against a policy.\n"
+    "tested; dbabrain.backup_restore runs the drills and the backup catalog records every\n"
+    "one - this answers what the pages and the SLA say of each database a backup is held of.\n"
     "\n"
     "The request is a JSON object, given inline, as @path/to/request.json, or on stdin (-):\n"
-    '  {"max_age_hours": 168,      // optional; default 168 (24*7 = one week), or\n'
-    "                             // per-database in data/restore_drill_policy.json\n"
-    '   "database": "APPDB_Prod",   // optional; default = every database with history\n'
+    '  {"max_age_hours": 168,      // optional; ask with this age instead of the one stated:\n'
+    "                             // restore_drill_policy.json, or the server's tier in\n"
+    "                             // sla_policies.json\n"
+    '   "database": "APPDB_Prod",   // optional; default = every database a backup is held of\n'
     '   "status": "CRITICAL"}      // optional; only report this verdict\n'
     "\n"
     "Exit 0 when every database is within policy, 1 when any is not.\n"
@@ -1467,11 +1468,11 @@ RESTORE_DRILL_USAGE = (
 
 
 def _restore_drill_command(argv: list[str]) -> int:
-    """``restore-drill-status`` — read backup_restore_history against the drill-age policy.
+    """``restore-drill-status`` — what :mod:`dbabrain.db.restore_drill` says of every database held.
 
     Lives here rather than in ``backup_restore`` because the question is asked BY reports and
     operators, not by the app that performs the restores: ``backup_restore`` runs drills and
-    records them, ``common`` reads them, and the two never import each other.
+    records them, this reads them, and the two never import each other.
     """
     from dbabrain.db import restore_drill
 
@@ -1500,16 +1501,18 @@ def _restore_drill_command(argv: list[str]) -> int:
 
     try:
         store = DbaBrainStore.from_config(load_config(resolve_config_path("backup_restore", config_path)))
-        from dbabrain.db.backup_restore_history import drill_rows
+        from dbabrain.lib import data_sources, target_flags
 
+        override = request.get("max_age_hours")
+        servers = [str(record.get("server_id") or "") for record in data_sources.load_db_instances()
+                   if target_flags.is_target_enabled(record)]
         with store.connect() as conn:
-            rows = drill_rows(conn)
+            results = restore_drill.evaluate(
+                restore_drill.drill_runs(conn), rule=restore_drill.load_rule(), held=restore_drill.held_databases(conn),
+                servers=servers, override_hours=float(override) if override is not None else None)
     except Exception as exc:  # noqa: BLE001 - report as a response like every other command.
         return response.emit(response.fail("restore-drill-status", str(exc)))
 
-    override = request.get("max_age_hours")
-    results = restore_drill.evaluate(
-        rows, override_hours=float(override) if override is not None else None)
     wanted_db = str(request.get("database") or "").strip().lower()
     if wanted_db:
         results = [r for r in results if r["database_name"].lower() == wanted_db]
@@ -2353,6 +2356,50 @@ def _run_app_command(argv: list[str]) -> int:
     return response.emit(response.ok("run-app", message=message, data=answer))
 
 
+def _scheduler_command(argv: list[str], *, usage: str, run) -> int:
+    """One of the scheduler lease's commands (2.7.0.20): the shared flags, the JSON request, this node's
+    store, and the envelope ``db.scheduler_commands`` answers."""
+    from dbabrain.db import DbaBrainStore
+
+    source, config_path, key, key_base64, code = _config_command_args(argv, usage)
+    if code:
+        return 0 if code < 0 else code
+    try:
+        secret_text.set_key_env(key, key_base64)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    request, code = read_json_request_answered(source)
+    if request is None:
+        return code
+    operation = usage.split("dbabrain.db.cli ", 1)[1].split(" ", 1)[0]
+    try:
+        config = load_config(config_path)
+        store = DbaBrainStore.from_config(config)
+        return response.emit(run(store, config, request))
+    except Exception as exc:  # noqa: BLE001 - the envelope says what failed, whatever it was
+        return response.emit(response.fail(operation, f"{type(exc).__name__}: {exc}"))
+
+
+def _scheduler_status_command(argv: list[str]) -> int:
+    from dbabrain.db import scheduler_commands
+
+    return _scheduler_command(argv, usage=scheduler_commands.STATUS_USAGE,
+                              run=lambda store, config, _request: scheduler_commands.status(store, config))
+
+
+def _scheduler_handover_command(argv: list[str]) -> int:
+    from dbabrain.db import scheduler_commands
+
+    return _scheduler_command(argv, usage=scheduler_commands.HANDOVER_USAGE, run=scheduler_commands.handover)
+
+
+def _scheduler_node_gone_command(argv: list[str]) -> int:
+    from dbabrain.db import scheduler_commands
+
+    return _scheduler_command(argv, usage=scheduler_commands.NODE_GONE_USAGE, run=scheduler_commands.node_gone)
+
+
 #: The JSON-object commands, and the handler each dispatches to. They are matched before argparse
 #: sees the arguments: their payload is an object, not a set of flags, and argparse has no shape
 #: for that.
@@ -2367,6 +2414,10 @@ _JSON_COMMANDS = {
     "export-config": lambda rest: _export_config_command(rest),
     "run-app": lambda rest: _run_app_command(rest),
     "flow-steps": lambda rest: _flow_steps_command(rest),
+    # 2.7.0.20: which node schedules, handing that over without a stop, and saying a node is gone.
+    "scheduler-status": lambda rest: _scheduler_status_command(rest),
+    "scheduler-handover": lambda rest: _scheduler_handover_command(rest),
+    "scheduler-node-gone": lambda rest: _scheduler_node_gone_command(rest),
 }
 
 #: Options that carry a separate value, so the token after them is not a command name.

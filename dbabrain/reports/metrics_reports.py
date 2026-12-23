@@ -7,7 +7,9 @@ from dbabrain.lib.text_format import format_utc as _format_utc  # noqa: F401 - o
 from dbabrain.lib.timezone import display_now, format_display, format_display_text, format_offset, offset_minutes, to_display  # noqa: F401 - one definition, see that module
 
 import json
+import logging
 import re
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from pathlib import Path
@@ -15,12 +17,14 @@ from typing import Any
 
 from dbabrain.lib.data_sources import DEFAULT_DATA_DIR, load_config_metric_targets, resolve_config_metric_target
 from dbabrain.lib.policy_engine import apply_report_policy, render_policy_event, row_status, status_rank
+from dbabrain.lib.report_policy import ReportPolicyError, report_policy_codes
 from dbabrain.lib.rows import row_text
 from dbabrain.lib.file_lock import FileLock, LockHeld
 from dbabrain.db.queue_message import queue_message, store_block_from
 from dbabrain.lib.time_window import TimeWindow, is_time_window_open, parse_time_window_config, repeat_due, time_window_closed_reason
 from dbabrain.lib import data_sources
 from dbabrain.lib import restart_events, severity_map
+from dbabrain.reports.backup_health_report import backup_health_text
 from dbabrain.db.metric_definitions import definition_supports_db_type
 from dbabrain.db.metric_store import MetricStore
 from dbabrain.db.metric_results import rows_by_target
@@ -35,6 +39,8 @@ from dbabrain.lib.telegram_text import (
     split_telegram_message,
     split_text_by_lines,
 )
+
+_LOG = logging.getLogger(__name__)
 
 CRITICAL_LINE_LIMIT = 30
 WARNING_LINE_LIMIT = 40
@@ -311,11 +317,11 @@ def create_backup_health_report(
         }
 
     day_count = max(1, int(days))
-    cutoff = (local_now - timedelta(days=day_count)).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
-    rows = _fetch_backup_metric_rows(store, cutoff=cutoff)
-    targets = [target for target in _targets_from_rows(rows) if str(target.db_type).lower() == "sqlserver"]
     report_title = display_name or _metric_report_display_name(BACKUP_HEALTH_CODE)
-    text = _format_backup_health_report(rows=rows, targets=targets, days=day_count, generated_at=local_now, report_title=report_title)
+    instances, failed_jobs, quiet = _backup_state(store, days=day_count, now=local_now.astimezone(timezone.utc))
+    text = backup_health_text(instances, title=report_title, generated=format_display(local_now), failed_jobs=failed_jobs,
+                              quiet=quiet)
+    server_count = sum(1 for one in instances if one["current"])
     report_id = store.insert_report(
         report_code=BACKUP_HEALTH_CODE,
         report_name=report_title,
@@ -327,8 +333,8 @@ def create_backup_health_report(
         metadata={
             "days": day_count,
             "run_hour": run_hour,
-            "row_count": len(rows),
-            "target_count": len(targets),
+            "server_count": server_count,
+            "failed_job_count": len(failed_jobs),
             "generated_local_date": local_now.date().isoformat(),
         },
     )
@@ -336,10 +342,33 @@ def create_backup_health_report(
         "created": 1,
         "report_ids": [report_id],
         "days": day_count,
-        "row_count": len(rows),
-        "target_count": len(targets),
+        "server_count": server_count,
         "skipped": [],
     }
+
+
+def _backup_state(store: DbaBrainStore, *, days: int, now: datetime
+                  ) -> tuple[list[dict[str, Any]], list[tuple[str, str, str]], set[str]]:
+    """What the daily backup report says: every server's instance as the Backups page draws it (the policy's verdict and
+    the restores' proof), the backup jobs whose newest reading is not OK, and the servers whose backup alerts are lowered."""
+    from dbabrain.db.backup_catalog import BackupCatalogStore
+    from dbabrain.reports import backup_restore_report
+
+    records = backup_restore_report.register()
+    instances, _proofs = backup_restore_report.load_instances(
+        store.target, BackupCatalogStore(store.target), records=records, days=days, now=now)
+    codes = [code for code, role in _backup_health_roles().items() if role == "job_status"]
+    jobs = [row for row in MetricStore(store.target).fetch_newest_collections(codes=codes, days=days)
+            if str(row["status"] or "").upper() in ("WARNING", "CRITICAL", "ERROR") and str(row["server_id"] or "").lower() in records]
+    quiet = set()
+    for target in load_config_metric_targets(data_dir=DEFAULT_DATA_DIR):
+        every, silenced = _report_disabled_metric_codes(target)
+        if every or "BACKUP_AGE" in silenced or severity_map.alert_level(
+                target.metrics_config, "BACKUP_AGE", None, "CRITICAL") != "CRITICAL":
+            quiet.add(str(getattr(target, "server_id", "") or "").lower())
+    failed = sorted((str(row["server_id"]), str(row["metric_item"] or "the job list"), _short_message(
+        str(row["message"] or "").replace(f"backup_job={row['metric_item']}, ", ""))) for row in jobs)
+    return instances, failed, quiet
 
 
 def run_scheduled_reports(
@@ -502,7 +531,10 @@ def create_metric_report_for_level(
     freshness_seconds: int | None = None,
     unreported_only: bool = False,
     display_name: str | None = None,
+    repeat_after_seconds: int = 0,
 ) -> dict[str, Any]:
+    """One level's report. ``repeat_after_seconds``: how long a finding this report told stays untold while it stands
+    (:func:`_standing_left_out`); 0, every collection of it is told."""
     report_store = DbaBrainStore(sqlite_path)
     target_id = _resolve_report_target_id(store=report_store, target_ip=target_ip, target_id=target_id)
     if freshness_seconds is None:
@@ -518,6 +550,10 @@ def create_metric_report_for_level(
     rows = _filter_rows_for_reports(rows)
     if level != "logging":
         rows = _events_not_told(report_store=report_store, rows=rows)
+    standing: list[Any] = []
+    if level != "logging" and repeat_after_seconds:
+        rows, standing = _standing_left_out(report_store=report_store, report_code=report_code, level=level, rows=rows,
+                                            repeat_after_seconds=repeat_after_seconds)
     run_meta = report_store.fetch_latest_metric_run_meta()
     active_target_ids = {str(row["target_id"] or "") for row in rows if str(row["target_id"] or "")}
     target_labels = _target_config_labels_from_rows(rows)
@@ -550,7 +586,8 @@ def create_metric_report_for_level(
             "summary_limit": summary_limit,
             "target_ip": target_ip,
             "target_id": target_id,
-            "skipped": [{"reason": f"no {level} metric data"}],
+            "skipped": [{"reason": f"no {level} metric data" if not standing else
+                         f"{len(standing)} standing {level} finding(s), each told less than {repeat_after_seconds} s ago"}],
         }
     text = _format_level_report(
         rows=bundle_rows,
@@ -562,6 +599,8 @@ def create_metric_report_for_level(
         run_meta=run_meta,
         report_title=report_title,
         report_window_seconds=freshness_seconds,
+        critical_before=(report_store.newest_metadata(report_code=report_code).get("critical")
+                         if level == "logging" else None),
     )
     if not text.strip():
         return {
@@ -573,6 +612,9 @@ def create_metric_report_for_level(
             "skipped": [{"reason": f"empty {level} report text"}],
         }
 
+    if standing:
+        text = (f"{text.rstrip()}\n\nStanding: {len(standing)} finding(s) told before and still so are not repeated here; each is told "
+                f"again {restart_events.duration(repeat_after_seconds)} after its last time.")
     report_type = f"instancely_{level}"
     generated_at = _format_utc(datetime.now(timezone.utc))
     report_id = report_store.insert_report(
@@ -593,6 +635,10 @@ def create_metric_report_for_level(
             "row_count": len(rows),
             "report_generated_at": generated_at,
             "metric_run": run_meta or {},
+            # What this report told, for :func:`_standing_left_out`. The mark on a row says only that it is dealt with.
+            "told": sorted({_told_key(row) for row in level_rows}) if level != "logging" else [],
+            # Which metric of which server was critical in the day, for the next day's report to say what is new.
+            **({"critical": sorted(_critical_samples(rows))} if level == "logging" else {}),
         },
     )
     marked_daily_report_rows = 0
@@ -643,6 +689,39 @@ def create_metric_report_for_level(
         "marked_daily_report_rows": marked_daily_report_rows,
         "skipped": [],
     }
+
+
+def _told_key(row: Any) -> tuple[str, str, str]:
+    return str(row["target_id"] or ""), str(row["metric_code"] or ""), str(row["metric_item"] or "")
+
+
+def _standing_left_out(*, report_store: Any, report_code: str, level: str, rows: list[Any], repeat_after_seconds: int
+                       ) -> tuple[list[Any], list[Any]]:
+    """``(rows, the ones left out)``: a finding this report told less than ``repeat_after_seconds`` ago and that has stood
+    since is not told again - its new collection is one more reading of what the chat already has (2.7.0.50).
+
+    On 2026-12-21 a stopped service was in 295 of the day's 475 critical reports, and 1,050 critical messages told 328
+    different things. What was told is what the reports say they told (``metadata.told``). A finding that went and came back
+    is news: a collection in between that did not hold it (``MetricStore.cleared_between``). A finding of another level is
+    another report's, so one that got worse is told at once. The rows left out are marked as dealt with."""
+    since = _format_utc(datetime.now(timezone.utc) - timedelta(seconds=repeat_after_seconds))
+    told = report_store.told_since(report_code=report_code, since=since)
+    metric_store = MetricStore(report_store.target)
+    verdict: dict[tuple[str, str, str], bool] = {}
+    kept, standing = [], []
+    level_ids = {id(row) for row in _rows_for_level(rows, level) if not restart_events.is_restart_row(row)}
+    for row in rows:
+        key = _told_key(row)
+        if id(row) not in level_ids or key not in told:
+            kept.append(row)
+            continue
+        if key not in verdict:
+            verdict[key] = not metric_store.cleared_between(
+                target_id=key[0], metric_code=key[1], metric_item=key[2], after=told[key], before=str(row["collected_at"]))
+        (standing if verdict[key] else kept).append(row)
+    if standing:
+        _mark_level_rows(report_store=report_store, level_rows=standing)
+    return kept, standing
 
 
 def _mark_level_rows(*, report_store: Any, level_rows: list[Any]) -> int:
@@ -807,8 +886,10 @@ def push_report_alerts(
         report_id = int(report["report_id"])
         report_code = str(report["report_code"] or "")
         alert_target_id = _report_target_id(report)
-        if alert_target_id and not _target_alerts_enabled(alert_target_id):
-            reason = f"alerts disabled for target {alert_target_id}"
+        # The target's `reports` flag - what its `alerts` flag said unless it was stated, and `alerts` is retired
+        # (2026-12-21, ORD 552: report_policy.disabled_metric_codes is the one switch for a machine's alerts).
+        if alert_target_id and not _target_reports_enabled(alert_target_id):
+            reason = f"reports disabled for target {alert_target_id}"
             store.mark_report_skipped(report_id=report_id, reason=reason)
             skipped.append({"report_id": report_id, "level": level, "reason": reason})
             continue
@@ -1123,6 +1204,7 @@ def _create_scheduled_report(
             freshness_seconds=_metric_max_age_seconds(report_config),
             unreported_only=True,
             display_name=str(report_config.get("display_name") or "").strip() or None,
+            repeat_after_seconds=int(report_config.get("repeat_after_seconds") or 0),
         )
     if report_code == BACKUP_HEALTH_CODE:
         return create_backup_health_report(
@@ -1393,8 +1475,10 @@ def _chart_summary_only_metric_codes() -> set[str]:
 
 def _filter_rows_for_reports(rows: list[object], *, alert: bool = True) -> list[object]:
     """The rows a metric report reads: not a collect-only metric, not a target whose reports are off, not a metric its
-    target does not report - and, for an ``alert``, each told at the level its target's severity_map says
-    (:func:`_told_at_alert_level`). A history of one metric (``alert=False``) shows each row at its grade."""
+    target does not report (``report_policy.disabled_metric_codes``; ``["*"]`` every metric of it, a metric added to
+    the catalogue later included - :func:`_report_disabled_metric_codes`) - and, for an ``alert``, each told at the
+    level its target's severity_map says (:func:`_told_at_alert_level`). A history of one metric (``alert=False``)
+    shows each row at its grade."""
     collect_only = _collect_only_metric_codes()
     if collect_only:
         # Rows are mapping-like (sqlite3.Row / dict), the same access the target filter below
@@ -1402,17 +1486,19 @@ def _filter_rows_for_reports(rows: list[object], *, alert: bool = True) -> list[
         # hide metrics rather than filter them.
         # An inventory metric contributes no alerts, so both its detail AND its aggregate stay out
         # of the warning/critical reports. The aggregate is for the inventory and per-server
-        # reports, which apply this same rule in reverse - see server_report._drop_collect_only.
+        # reports, which apply this same rule in reverse - see server_series.load_fleet_series.
         rows = [row for row in rows if row_text(row, "metric_code").upper() not in collect_only]
     targets = load_config_metric_targets(data_dir=DEFAULT_DATA_DIR)
     if not targets:
         return rows
     reports_enabled_by_id = {str(target.target_id): bool(getattr(target, "reports_enabled", True)) for target in targets}
     silenced_by_id = {str(target.target_id): _report_disabled_metric_codes(target) for target in targets}
+    every_metric = {target_id for target_id, (every, _codes) in silenced_by_id.items() if every}
     kept = [row for row in rows
-            if reports_enabled_by_id.get(str(row["target_id"] or ""), True)
+            if str(row["target_id"] or "") not in every_metric
+            and reports_enabled_by_id.get(str(row["target_id"] or ""), True)
             and row_text(row, "metric_code").upper()
-            not in silenced_by_id.get(str(row["target_id"] or ""), frozenset())]
+            not in silenced_by_id.get(str(row["target_id"] or ""), (False, frozenset()))[1]]
     return _told_at_alert_level(kept, targets) if alert else kept
 
 
@@ -1425,34 +1511,39 @@ def _told_at_alert_level(rows: list[object], targets: list[object]) -> list[obje
     is a copy whose ``status`` is that level and whose message ends with the words the collector used to write -
     every reader after this one (the levels, the counts, the lines) reads it as it read a lowered row before. A row
     no map touches is returned as it came."""
-    return severity_map.told_rows(rows, {str(target.target_id): getattr(target, "metrics_config", None) or {}
-                                         for target in targets})
+    # Read by its name, no default: a target without the field is a fault, never a server with no map (2.7.0.37).
+    return severity_map.told_rows(rows, {str(target.target_id): target.metrics_config for target in targets})
 
 
-def _report_disabled_metric_codes(target: object) -> frozenset[str]:
-    """``report_policy.disabled_metric_codes``: metrics collected on this target and not alerted on.
+def _report_disabled_metric_codes(target: object) -> tuple[bool, frozenset[str]]:
+    """``report_policy.disabled_metric_codes``: ``(every_metric, codes)`` collected on this target and not alerted on
+    (``lib.report_policy.report_policy_codes`` - ``["*"]`` is every metric).
 
     The per-target twin of ``collect_only``. Until 0.34.0 the collector read the list too, and a
     code put there for a noisy alert stopped being collected - the store and the server page lost
-    it with the alert (0.31.0 sheet 1.189). Now the reports read it, here and in the SLA's scope
-    (``sla.compliance``), and collection does not.
+    it with the alert (0.31.0 sheet 1.189). Now only the reports read it: collection does not, and since
+    2026-12-21 the SLA does not either (``sla.compliance._policy_is_switched_off_for``) - a machine kept out of
+    the alerts is still graded.
+
+    A list ``check-objects`` refuses (``*`` beside codes) keeps nothing out, and says so in the log: the dangerous
+    failure here is the filter removing too much - a machine silenced by a typo - not too little.
     """
     raw = getattr(target, "raw_config", None)
-    policy = raw.get("report_policy") if isinstance(raw, dict) else None
-    codes = policy.get("disabled_metric_codes") if isinstance(policy, dict) else None
-    if not isinstance(codes, list):
-        return frozenset()
-    return frozenset(str(code or "").strip().upper() for code in codes if str(code or "").strip())
+    try:
+        return report_policy_codes(raw.get("report_policy") if isinstance(raw, dict) else None)
+    except ReportPolicyError as exc:
+        _LOG.warning("report_policy of %s not applied: %s", getattr(target, "target_id", "?"), exc)
+        return False, frozenset()
 
 
-def _target_alerts_enabled(target_id: str) -> bool:
+def _target_reports_enabled(target_id: str) -> bool:
     targets = load_config_metric_targets(data_dir=DEFAULT_DATA_DIR)
     if not targets:
         return True
     matches = [target for target in targets if str(target.target_id) == str(target_id)]
     if not matches:
         return True
-    return bool(getattr(matches[0], "alerts_enabled", True))
+    return bool(getattr(matches[0], "reports_enabled", True))
 
 
 def _report_target_id(report: object) -> str:
@@ -1463,39 +1554,14 @@ def _report_target_id(report: object) -> str:
     return str(metadata.get("target_id") or "")
 
 
-def _fetch_backup_metric_rows(store: DbaBrainStore, *, cutoff: datetime) -> list[object]:
-    """The backup-health evidence rows, from the store that owns ``metric_results``.
-
-    A MetricStore built on the same target rather than a raw query through ``store``: both wrap the
-    one physical store, but the table belongs to MetricStore and the SQL belongs with the table
-    (2026-08-11 audit). Cheap — the target is already resolved and each call opens its own
-    connection either way.
-    """
-    metric_codes = _backup_health_metric_codes()
-    if not metric_codes:
-        return []
-    metric_store = MetricStore(store.target)
-    metric_store.initialize()
-    # Told at each target's alert level, as the report read them while the collector lowered them (2.4.0.3).
-    return _told_at_alert_level(list(metric_store.fetch_results_since(
-        metric_codes=metric_codes,
-        since=cutoff.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        db_type="sqlserver",
-    )), load_config_metric_targets(data_dir=DEFAULT_DATA_DIR))
-
-
-def _backup_health_metric_codes() -> list[str]:
-    return sorted(_backup_health_roles())
-
-
 def _backup_health_roles() -> dict[str, str]:
     policies = _load_report_policy_context()["metric_policies"]
     roles: dict[str, str] = {}
     for metric_code, policy in policies.items():
-        backup_policy = policy.get("backup_health")
-        if not isinstance(backup_policy, dict):
+        stated = policy.get("backup_health")
+        if not isinstance(stated, dict):
             continue
-        role = str(backup_policy.get("role") or "").strip()
+        role = str(stated.get("role") or "").strip()
         if role:
             roles[metric_code] = role
     return roles
@@ -1564,243 +1630,6 @@ def _metric_history_cell(value: object, *, limit: int) -> str:
     return text[: max(1, limit - 3)].rstrip() + "..."
 
 
-def _format_backup_health_report(
-    *,
-    rows: list[object],
-    targets: list[object],
-    days: int,
-    generated_at: datetime,
-    report_title: str,
-) -> str:
-    target_lookup = {str(target.target_id): target for target in targets}
-    instance_stats = _backup_instance_stats(rows=rows, target_lookup=target_lookup)
-    db_stats = [db for instance in instance_stats for db in instance["databases"]]
-
-    full_ok = sum(_backup_type_ok_count(item, "FULL") for item in db_stats)
-    full_obs = sum(_backup_type_observed_count(item, "FULL") for item in db_stats)
-    diff_ok = sum(_backup_type_ok_count(item, "DIFF") for item in db_stats)
-    diff_obs = sum(_backup_type_observed_count(item, "DIFF") for item in db_stats)
-    log_ok = sum(_backup_type_ok_count(item, "LOG") for item in db_stats)
-    log_obs = sum(_backup_type_observed_count(item, "LOG") for item in db_stats)
-    stale_count = sum(1 for item in db_stats if item["backup_age_status"] in {"WARNING", "CRITICAL", "ERROR"})
-    job_issue_count = sum(1 for item in instance_stats if item["job_status"] in {"WARNING", "CRITICAL", "ERROR"})
-
-    lines = [
-        f"[{report_title}]",
-        f"Generated: {format_display(generated_at)}",
-        f"Window: last {days} days",
-        "Source: SQLite metric_results only; grouped by SQL Server database",
-        "",
-        "[SUMMARY]",
-        f"SQL Server instances: {len(instance_stats)}",
-        f"SQL Server databases: {len(db_stats)}",
-        f"FULL events: {full_ok}/{full_obs} OK",
-        f"DIFF events: {diff_ok}/{diff_obs} OK",
-        f"LOG events: {log_ok}/{log_obs} OK",
-        f"Backup age issues: {stale_count}",
-        f"Backup job issues: {job_issue_count}",
-        "",
-    ]
-
-    for instance in sorted(instance_stats, key=lambda item: str(item["server_label"]).lower()):
-        items = instance["databases"]
-        server_full_ok = sum(_backup_type_ok_count(item, "FULL") for item in items)
-        server_full_obs = sum(_backup_type_observed_count(item, "FULL") for item in items)
-        server_diff_ok = sum(_backup_type_ok_count(item, "DIFF") for item in items)
-        server_diff_obs = sum(_backup_type_observed_count(item, "DIFF") for item in items)
-        server_log_ok = sum(_backup_type_ok_count(item, "LOG") for item in items)
-        server_log_obs = sum(_backup_type_observed_count(item, "LOG") for item in items)
-        lines.append(
-            f"[{instance['server_label']}] DB={len(items)} "
-            f"FULL={server_full_ok}/{server_full_obs} DIFF={server_diff_ok}/{server_diff_obs} "
-            f"LOG={server_log_ok}/{server_log_obs} job={instance['job_status'] or 'unknown'}"
-        )
-        for item in sorted(items, key=lambda value: str(value["database_name"]).lower()):
-            lines.append(_backup_db_line(item))
-        lines.append("")
-
-    return "\n".join(lines).strip()
-
-
-def _backup_instance_stats(*, rows: list[object], target_lookup: dict[str, object]) -> list[dict[str, Any]]:
-    instances: dict[str, dict[str, Any]] = {}
-    roles = _backup_health_roles()
-    for row in rows:
-        target_id = str(row["target_id"] or "")
-        if not target_id:
-            continue
-        instance = instances.setdefault(target_id, _empty_backup_instance(target_id, target_lookup.get(target_id), row))
-        role = roles.get(str(row["metric_code"] or "").upper(), "")
-        status = str(row["status"] or "").upper()
-        if role == "job_status":
-            instance["job_status"] = _worse_status(str(instance["job_status"]), status)
-            if not instance["job_message"] and str(row["message"] or "").strip():
-                instance["job_message"] = _short_message(str(row["message"] or ""))
-            continue
-
-        if _synthetic_backup_metric_row(row, role):
-            continue
-
-        database_name = _backup_database_name(row)
-        if not database_name:
-            continue
-        db_stats = instance["database_map"].setdefault(database_name, _empty_backup_database(target_id, database_name))
-        if role == "last_result":
-            backup_type = _backup_type(row)
-            if backup_type in db_stats["types"]:
-                event_key = _backup_event_key(row, backup_type=backup_type)
-                db_stats["types"][backup_type]["observed_events"].add(event_key)
-                if status in {"OK", "LOGGING"}:
-                    db_stats["types"][backup_type]["ok_events"].add(event_key)
-                finish = _message_field(str(row["message"] or ""), "backup_finish_date")
-                if finish and finish != "NULL":
-                    current = str(db_stats["types"][backup_type]["last_finish"])
-                    db_stats["types"][backup_type]["last_finish"] = max(current, finish) if current else finish
-        elif role == "age":
-            db_stats["backup_age_status"] = _worse_status(str(db_stats["backup_age_status"]), status)
-            value = str(row["metric_value"] or "").strip()
-            if value and (not db_stats["backup_age_hours"] or _safe_float(value) > _safe_float(str(db_stats["backup_age_hours"]))):
-                db_stats["backup_age_hours"] = value
-
-    for target_id, target in target_lookup.items():
-        instances.setdefault(target_id, _empty_backup_instance(target_id, target, None))
-
-    result = []
-    for instance in instances.values():
-        instance["databases"] = list(instance["database_map"].values())
-        if instance["databases"]:
-            result.append(instance)
-    return result
-
-
-def _empty_backup_instance(target_id: str, target: object | None, row: object | None) -> dict[str, Any]:
-    ip = str(getattr(target, "ip", "") or (row["ip"] if row else "") or "")
-    instance = str(getattr(target, "instance_name", "") or "")
-    server = str(getattr(target, "server_id", "") or (row["server_id"] if row else "") or "")
-    server_label = " ".join(part for part in [server, ip, instance] if part).strip() or target_id or "unknown"
-    return {
-        "target_id": target_id,
-        "server_label": server_label,
-        "database_map": {},
-        "databases": [],
-        "job_status": "",
-        "job_message": "",
-    }
-
-
-def _empty_backup_database(target_id: str, database_name: str) -> dict[str, Any]:
-    type_stats = {
-        "FULL": {"observed_events": set(), "ok_events": set(), "last_finish": ""},
-        "DIFF": {"observed_events": set(), "ok_events": set(), "last_finish": ""},
-        "LOG": {"observed_events": set(), "ok_events": set(), "last_finish": ""},
-    }
-    return {
-        "target_id": target_id,
-        "database_name": database_name,
-        "types": type_stats,
-        "backup_age_status": "",
-        "backup_age_hours": "",
-    }
-
-
-def _backup_db_line(item: dict[str, Any]) -> str:
-    age = f"age={item['backup_age_hours']}h/{item['backup_age_status']}" if item["backup_age_hours"] else "age=unknown"
-    return (
-        f"- {item['database_name']}: "
-        f"FULL {_backup_type_ok_count(item, 'FULL')}/{_backup_type_observed_count(item, 'FULL')}; "
-        f"DIFF {_backup_type_ok_count(item, 'DIFF')}/{_backup_type_observed_count(item, 'DIFF')}; "
-        f"LOG {_backup_type_ok_count(item, 'LOG')}/{_backup_type_observed_count(item, 'LOG')}; "
-        f"{age}"
-    )
-
-
-def _backup_type(row: object) -> str:
-    message_type = _message_field(str(row["message"] or ""), "backup_type")
-    if message_type:
-        return message_type.upper()
-    item = str(row["metric_item"] or "").upper()
-    if "FULL" in item:
-        return "FULL"
-    if "DIFF" in item:
-        return "DIFF"
-    if "LOG" in item:
-        return "LOG"
-    return "UNKNOWN"
-
-
-def _backup_database_name(row: object) -> str:
-    message_database = _message_field(str(row["message"] or ""), "database")
-    if message_database:
-        return message_database
-    item = str(row["metric_item"] or "").strip()
-    if " / " in item:
-        return item.split(" / ", 1)[0].strip()
-    return item
-
-
-def _synthetic_backup_metric_row(row: object, role: str) -> bool:
-    """``role`` is the caller's: read here, the whole metric policy was loaded again for every row - about 40 ms
-    each, 30 minutes for a week's 46,000 rows, and the report was stopped at its limit every time (2026-12-19)."""
-    if role not in {"last_result", "age"}:
-        return False
-    message = _short_message(str(row["message"] or "")).lower()
-    if not message:
-        return False
-    return (
-        "sql returned no rows" in message
-        or "sql execution failed" in message
-        or message in {"connection failed", "connection timeout"}
-    )
-
-
-def _backup_type_observed_count(item: dict[str, Any], backup_type: str) -> int:
-    return len(item["types"][backup_type]["observed_events"])
-
-
-def _backup_type_ok_count(item: dict[str, Any], backup_type: str) -> int:
-    return len(item["types"][backup_type]["ok_events"])
-
-
-def _backup_event_key(row: object, *, backup_type: str) -> str:
-    finish = _message_field(str(row["message"] or ""), "backup_finish_date")
-    if finish and finish != "NULL":
-        return f"{backup_type}:{finish}"
-    inferred = _inferred_backup_finish_hour(row)
-    if inferred:
-        return f"{backup_type}:inferred:{inferred}"
-    return f"{backup_type}:result:{row['result_id']}"
-
-
-def _inferred_backup_finish_hour(row: object) -> str:
-    value = str(row["metric_value"] or "").strip()
-    if not value:
-        return ""
-    try:
-        age_hours = float(value)
-        collected_at = datetime.fromisoformat(str(row["collected_at"]).replace("Z", "+00:00"))
-    except (TypeError, ValueError):
-        return ""
-    finish_at = collected_at - timedelta(hours=age_hours)
-    return finish_at.strftime("%Y-%m-%d %H")
-
-
-def _message_field(message: str, field_name: str) -> str:
-    match = re.search(rf"(?:^|,\s*){re.escape(field_name)}=([^,]+)", message)
-    return match.group(1).strip() if match else ""
-
-
-def _worse_status(left: str, right: str) -> str:
-    order = {"": 0, "OK": 1, "LOGGING": 1, "NO_DATA": 2, "WARNING": 3, "ERROR": 3, "CRITICAL": 4}
-    return right if order.get(right.upper(), 0) >= order.get(left.upper(), 0) else left
-
-
-def _safe_float(value: str) -> float:
-    try:
-        return float(value)
-    except ValueError:
-        return -1.0
-
-
 def _format_level_report(
     *,
     rows: list[object],
@@ -1812,6 +1641,7 @@ def _format_level_report(
     run_meta: dict[str, Any] | None,
     report_title: str,
     report_window_seconds: int | None,
+    critical_before: list[Any] | None = None,
 ) -> str:
     policy_context = _load_report_policy_context()
     policy_result = apply_report_policy(
@@ -1836,6 +1666,7 @@ def _format_level_report(
             targets=targets,
             definitions=definitions,
             report_window_seconds=report_window_seconds,
+            critical_before=critical_before,
         )
     if level == "critical":
         return _format_metric_event_report(
@@ -1871,27 +1702,57 @@ def _format_logging_report(
     targets: list[object],
     definitions: list[object],
     report_window_seconds: int | None,
+    critical_before: list[Any] | None = None,
 ) -> str:
+    """The day in a message: the totals and what made the critical ones first (2.7.0.54, T-5). It said *CRITICAL: 15,376* at
+    the end of two messages of cadences that are the same every day, and nothing of which server or metric that was."""
     lines = [
         f"[{report_title}]",
         f"Run: {run_time}",
         f"Duration: {duration_text}",
+        "",
+        "[RESULT SUMMARY]",
+        f"OK: {counts['OK']}",
+        f"WARNING: {counts['WARNING'] + counts['NO_DATA'] + counts['ERROR']}",
+        f"CRITICAL: {counts['CRITICAL']}",
+        *_critical_lines(_critical_samples(rows), critical_before),
         "",
         "[TRACKING TARGETS]",
     ]
     lines.extend(_tracking_targets_lines(targets))
     lines.extend(["", "[TRACKING METRICS]"])
     lines.extend(_tracking_metrics_lines(definitions, targets=targets, rows=rows, report_window_seconds=report_window_seconds))
-    lines.extend(
-        [
-            "",
-            "[RESULT SUMMARY]",
-            f"OK: {counts['OK']}",
-            f"WARNING: {counts['WARNING'] + counts['NO_DATA'] + counts['ERROR']}",
-            f"CRITICAL: {counts['CRITICAL']}",
-        ]
-    )
     return "\n".join(lines).strip()
+
+
+#: The most lines the daily report spends on each of its lists of critical samples.
+_MOST_CRITICAL = 10
+
+
+def _critical_samples(rows: list[object]) -> Counter:
+    """``{(server_id, metric_code): critical samples}`` of a day, as they are told."""
+    return Counter((str(row["server_id"] or row["target_id"] or ""), str(row["metric_code"] or "")) for row in _rows_for_level(rows, "critical"))
+
+
+def _critical_lines(samples: Counter, before: list[Any] | None) -> list[str]:
+    """What made the day's critical samples, most first, and what is new or gone since the report before. ``before``: that
+    report's own list, ``None`` where it kept none - then nothing is called new."""
+    known = None if before is None else {tuple(one) for one in before}
+    if not samples and not known:
+        return []
+    ordered = sorted(samples.items(), key=lambda pair: (-pair[1], pair[0]))
+    lines = ["", "[MOST CRITICAL SAMPLES]"] if ordered else []
+    for (server, code), count in ordered[:_MOST_CRITICAL]:
+        lines.append(f"- {server} / {code}: {count}" + (" - new" if known is not None and (server, code) not in known else ""))
+    if len(ordered) > _MOST_CRITICAL:
+        rest = ordered[_MOST_CRITICAL:]
+        lines.append(f"... {sum(count for _key, count in rest)} more of {len(rest)} other metrics")
+    if known is not None:
+        for head, found in (("New since the report before", sorted(set(samples) - known)), ("No longer critical", sorted(known - set(samples)))):
+            if found:
+                shown = ", ".join(f"{server} / {code}" for server, code in found[:_MOST_CRITICAL])
+                lines.append(f"{head} ({len(found)}): {shown}" + (f", +{len(found) - _MOST_CRITICAL} more" if len(found) > _MOST_CRITICAL else ""))
+    return lines
 
 
 def _format_metric_event_report(
@@ -2267,7 +2128,7 @@ def _tracking_metrics_lines(
         if db_type not in active_db_types:
             continue
         type_definitions = [definition for definition in definitions if definition_supports_db_type(definition, db_type)]
-        lines.append(f"{_db_type_label(db_type)}:")
+        cadences: Counter = Counter()
         for definition in type_definitions:
             metric_code = str(definition.metric_code).upper()
             interval_seconds = int(getattr(definition, "interval_seconds", 0) or 0)
@@ -2277,8 +2138,10 @@ def _tracking_metrics_lines(
                 interval_seconds = observed_intervals.get((db_type, metric_code), 0)
             if interval_seconds <= 0 and report_window_seconds is not None and report_window_seconds > 0:
                 interval_seconds = int(report_window_seconds)
-            lines.append(f"- {definition.metric_code} / {interval_seconds}s")
-        lines.append("")
+            cadences[interval_seconds] += 1
+        # A line an engine: every metric with its cadence was two messages of 250 lines, the same every day (T-5).
+        lines.append(f"{_db_type_label(db_type)}: {len(type_definitions)} metrics - "
+                     + ", ".join(f"{count} every {seconds}s" for seconds, count in sorted(cadences.items())))
     while lines and lines[-1] == "":
         lines.pop()
     return lines

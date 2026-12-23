@@ -16,14 +16,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dbabrain"
-description = "Open-source DBA tool: graded health metrics and alerts for SQL Server, Oracle, PostgreSQL and MySQL, backups proven by restore, reports, scheduled SQL, SLA checks and a database MCP server for AI agents."
+description = "Open-source multi-engine DBA ops & MCP control plane: one multi-purpose tool for SQL Server, Oracle, PostgreSQL and MySQL - graded health and alerts, backups proven by restore, scheduled SQL, reports, SLA checks, and an MCP server AI agents work through."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Trieu Tan Thanh" }]
 keywords = ["dba", "dba-tool", "database", "database-tools", "sqlserver", "sql-server", "oracle", "postgresql", "mysql",
             "monitoring", "backup", "restore", "operations", "mcp", "mcp-server", "ai-agents", "claude"]
-version = "2.6.0"
+version = "2.7.0"
 
 # Measured 2026-08-21, not guessed (D-05):
 #
@@ -74,10 +74,13 @@ classifiers = [
 #                  timezone stopped being optional the moment the field became required.
 # Every database driver is an extra: a DBA who runs only PostgreSQL must not be made to install
 # an ODBC driver and an Oracle client to start.
+#   PyNaCl, base58 - an MCP call signed as NEAR signs (2.7.0.31): the two libraries NEAR's Python client uses.
 dependencies = [
+    "base58>=2.1.1",
     "cryptography>=42.0.0",
     # Every input and output is a strict model generated from the shared config (2.2): validate_by_alias is 2.11's.
     "pydantic>=2.11,<3",
+    "PyNaCl>=1.5.0",
     "pyrage>=1.2.0",
     "PyYAML>=6.0.2",
     "tzdata>=2024.1",

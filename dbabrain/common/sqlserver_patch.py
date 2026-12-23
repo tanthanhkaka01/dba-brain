@@ -206,6 +206,29 @@ def patch_arguments(instance_name: str) -> list[str]:
     ]
 
 
+#: A cumulative update's setup on the host's own disk, and one instance's key in the registry.
+_LOCAL_INSTALLER = re.compile(r"[A-Za-z]:\\[^:*?\"<>|\x00-\x1f]+\.exe", re.IGNORECASE)
+_REGISTRY_KEY = re.compile(r"MSSQL\d+\.[A-Za-z0-9_$#]+")
+
+
+def local_installer(stated: Any) -> str:
+    """``installer`` as a file on the host's own drive, or "" when none is stated. A share is refused: opening one signs
+    the host's login in to the machine it names (the review of 2026-12-22, R-08)."""
+    path = str(stated or "").strip()
+    if path and (not _LOCAL_INSTALLER.fullmatch(path) or ".." in path.split("\\")):
+        raise SqlServerPatchError(f"installer {path[:120]!r} is not the update's .exe on a drive of the host (D:\\cu\\setup.exe) - "
+                                  "copy it there first; a share is not opened.")
+    return path
+
+
+def stated_registry_key(stated: Any) -> str:
+    """``registry_key`` as one instance's own key (MSSQL16.MSSQLSERVER), or "" when none is stated."""
+    key = str(stated or "").strip()
+    if key and not _REGISTRY_KEY.fullmatch(key):
+        raise SqlServerPatchError(f"registry_key {key[:80]!r} is not an instance's key, MSSQL<major>.<instance>.")
+    return key
+
+
 def _probe(session, *, installer: str, registry_key: str, skip_hash: bool, timeout_seconds: int) -> dict[str, Any]:
     script = (
         _PROBE_PS.replace("__INSTALLER__", quote_powershell(installer) if installer else "$null")
@@ -432,7 +455,7 @@ def precheck(
         )
         return host_ops._finish(report, request, overrides) if own_report else {}  # noqa: SLF001
 
-    installer = str(request.get("installer") or "").strip()
+    installer = local_installer(request.get("installer"))
     expected_build = str(request.get("expected_build") or "").strip()
     skip_hash = bool(request.get("skip_hash"))
     host_ops.check_maintenance_window(
@@ -451,7 +474,7 @@ def precheck(
     instance_name = str(request.get("instance_name") or info.get("instance_name") or
                         resolved.get("instance_name") or "")
     current_build = str(info.get("product_version") or "")
-    registry_key = str(request.get("registry_key") or "") or sqlserver_registry_key(
+    registry_key = stated_registry_key(request.get("registry_key")) or sqlserver_registry_key(
         expected_build or current_build, instance_name
     )
     services = host_ops._services_of(request) or sqlserver_service_names(instance_name)  # noqa: SLF001

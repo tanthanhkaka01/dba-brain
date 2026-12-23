@@ -25,10 +25,10 @@ from __future__ import annotations
 
 import importlib
 import re
-from collections.abc import Mapping
-from typing import Any, ClassVar, get_args
+from collections.abc import Callable, Iterator, Mapping
+from typing import Any, ClassVar, get_args, get_origin
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, ValidationError, model_validator
 
 from dbabrain.lib import errors
 
@@ -43,6 +43,21 @@ class Declared(BaseModel):
 
     #: The object's name in the reference (``input_run_sql``) - set on each generated class.
     object_name: ClassVar[str] = ""
+    #: The reference's ``one_of`` (2.7.0.25): groups of fields of which a record states exactly one - ``run-select``
+    #: takes its statement as ``sql_text`` or as ``sql_file``, never both and never neither. Set on a generated class;
+    #: not named ``one_of``, which ``reference_entry`` has as a field of its own.
+    exactly_one_of: ClassVar[tuple[tuple[str, ...], ...]] = ()
+
+    @model_validator(mode="after")
+    def _exactly_one_of_each_group(self) -> "Declared":
+        given = {(field.alias or name) for name, field in type(self).model_fields.items()
+                 if name in self.model_fields_set and getattr(self, name) is not None}
+        for group in self.exactly_one_of:
+            stated = [name for name in group if name in given]
+            if len(stated) != 1:
+                said = ", ".join(stated) if stated else "none"
+                raise ValueError(f"exactly one of {', '.join(group)} - this states {said}")
+        return self
 
     def as_json(self) -> dict[str, Any]:
         """The record as JSON: the reference's own field names, only what was given."""
@@ -165,15 +180,16 @@ def _is_tag(part: Any) -> bool:
     return not isinstance(part, int) and (bool(_UNION_TAG.match(str(part))) or str(part) in _CLASS_NAMES)
 
 
-def _findings(error: ValidationError, where: str) -> list[dict[str, str]]:
+def _findings(error: ValidationError, where: str, got: Callable[[Any], str] = repr) -> list[dict[str, str]]:
     merged: dict[tuple[str, str], list[str]] = {}
     for item in error.errors(include_url=False):
         parts = [part for part in item.get("loc") or () if not _is_tag(part)]
         location = ".".join(str(part) for part in parts) or "(record)"
         kind = {"missing": "missing", "extra_forbidden": "unknown"}.get(str(item.get("type")), "value")
         detail = str(item.get("msg") or "")
-        if kind == "value" and "input" in item:
-            detail += f"; got {item['input']!r}"[:300]
+        # The value of a field, not of the whole record: a rule over the record (one_of) would echo all of it.
+        if kind == "value" and "input" in item and parts:
+            detail += f"; got {got(item['input'])}"[:300]
         # Each member of a union refuses on its own line; the field gets one finding with every reason.
         merged.setdefault((location, kind), [])
         if detail not in merged[(location, kind)]:
@@ -213,12 +229,13 @@ def models_of(reference: list[dict[str, Any]]) -> Mapping[str, type[Declared]]:
 
 
 def problems(object_name: str, record: Any, *, where: str = "",
-             reference: list[dict[str, Any]] | None = None) -> list[dict[str, str]]:
-    """Every way ``record`` fails ``object_name``'s model; empty when it holds."""
+             reference: list[dict[str, Any]] | None = None, got: Callable[[Any], str] = repr) -> list[dict[str, str]]:
+    """Every way ``record`` fails ``object_name``'s model; empty when it holds. ``got``: how a refused value is said
+    back - a caller whose records may carry a secret says an object as what it is, not as what it holds."""
     try:
         model_of(object_name, reference).model_validate(record)
     except ValidationError as error:
-        return _findings(error, where or object_name)
+        return _findings(error, where or object_name, got)
     return []
 
 
@@ -275,6 +292,46 @@ def declares(object_name: str, field: str) -> bool:
             return False
         model = _declared_in(info.annotation)
     return True
+
+
+def fields_at(object_name: str, path: str) -> list[str]:
+    """The fields the object at ``path`` takes (``source``, ``items.0.clock``, ``status.last_runs.metrics``) - of
+    every object the place may hold; empty where it holds none."""
+    here: list[Any] = [model_of(object_name)]
+    for part in path.split(".") if path else []:
+        here = [inner for annotation in here for inner in _under(annotation, part)]
+    names: dict[str, None] = {}
+    for annotation in here:
+        for model in _objects_of(annotation):
+            names.update(dict.fromkeys(info.alias or name for name, info in model.model_fields.items()))
+    return list(names)
+
+
+def _objects_of(annotation: Any) -> Iterator[type[Declared]]:
+    """The objects a value of ``annotation`` may itself be - not those inside a list or a map it may be."""
+    if isinstance(annotation, type) and issubclass(annotation, Declared):
+        # The generated classes refer to one another by name: resolved here as a first validation resolves them.
+        annotation.model_rebuild()
+        yield annotation
+    elif get_origin(annotation) not in (list, dict):
+        for argument in get_args(annotation):
+            yield from _objects_of(argument)
+
+
+def _under(annotation: Any, part: str) -> Iterator[Any]:
+    """What ``part`` of a value of ``annotation`` holds: an object's field, a list's item, a map's value."""
+    origin, args = get_origin(annotation), get_args(annotation)
+    if origin is list:
+        if part.isdigit():
+            yield args[0]
+    elif origin is dict:
+        yield args[1]
+    elif isinstance(annotation, type) and issubclass(annotation, Declared):
+        annotation.model_rebuild()
+        yield from (info.annotation for name, info in annotation.model_fields.items() if (info.alias or name) == part)
+    else:
+        for argument in args:
+            yield from _under(argument, part)
 
 
 def _declared_in(annotation: Any) -> type[Declared] | None:

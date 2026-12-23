@@ -80,7 +80,7 @@ def test_step_2_a_file_that_differs_from_its_catalog_is_not_carried_on(restore_f
 
 
 def test_step_3_metadata_that_cannot_be_read_fails_its_own_step(restore_from_the_store):
-    def unread(job, *, phase, data_dir=None, on_phase=None):
+    def unread(job, *, phase, data_dir=None, on_phase=None, restored=None):
         raise RuntimeError("the bundle could not be read")
 
     entry = {"server_metadata": restore_entry().server_metadata.__class__(
@@ -150,8 +150,11 @@ def test_step_8_a_corrupt_database_is_not_carried_on(restore_from_the_store):
     assert rows[9]["state"] == "off" and rows[10]["state"] == "planned"
 
 
-def test_step_9_metadata_after_the_restore_that_cannot_be_read_fails_its_step(restore_from_the_store):
-    def after_fails(job, *, phase, data_dir=None, on_phase=None):
+def test_step_9_metadata_after_the_restore_that_cannot_be_read_fails_its_step(restore_from_the_store, monkeypatch):
+    # Which databases the restore landed (2.7.0.9) is another case's: here they are named and the replay itself fails.
+    monkeypatch.setattr(R, "landed_names", lambda _prep: [("APP", "APP")])
+
+    def after_fails(job, *, phase, data_dir=None, on_phase=None, restored=None):
         if phase == "post-database":
             raise RuntimeError("the Agent jobs' replay could not start")
         return "", {"ok": True, "target": "LAB-01"}

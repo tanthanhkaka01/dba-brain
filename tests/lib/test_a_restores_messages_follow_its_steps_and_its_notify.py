@@ -111,7 +111,7 @@ class _World:
         monkeypatch.setattr(restore_script, "prune_staged_backups",
                         lambda *a, **k: {"ran": True, "pruned": 0, "retention_seconds": 0})
         monkeypatch.setattr(restore_script, "replay_metadata_phase",
-                            lambda job, *, phase, data_dir=None, on_phase=None: ("", {"ok": True, "target": "TGT"}))
+                            lambda job, *, phase, data_dir=None, on_phase=None, restored=None: ("", {"ok": True, "target": "TGT"}))
 
         def execute(op, request):
             if op == fail_op:
@@ -288,7 +288,7 @@ def test_each_step_reaches_the_chat_its_notify_says_and_no_other(world, logging_
 def test_a_metadata_phase_that_failed_is_a_warning_and_the_restore_still_ends_done(world, monkeypatch):
     w = world(metadata=True)
     monkeypatch.setattr(restore_script, "replay_metadata_phase",
-                        lambda job, *, phase, data_dir=None, on_phase=None: ("", {"ok": False, "error": "login failed"}))
+                        lambda job, *, phase, data_dir=None, on_phase=None, restored=None: ("", {"ok": False, "error": "login failed"}))
     w.run()
     pre = next(e for e in w.events if "3. Instance metadata" in e["metadata"]["flow_title"])
     assert pre["level"] == "warning" and "login failed" in pre["message"]

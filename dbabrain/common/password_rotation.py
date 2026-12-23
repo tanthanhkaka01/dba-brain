@@ -39,6 +39,7 @@ from dbabrain.common import db_connect, sql_run
 
 from dbabrain.lib import data_sources
 from dbabrain.lib.data_sources import request_fill
+from dbabrain.lib.sql_text import sql_literal
 
 # Symbols restricted to ones that survive an ODBC connection string, a SQL string literal and shell
 # quoting without escaping. No quote, semicolon, backslash or brace: those are what turn a generated
@@ -82,11 +83,6 @@ def generate_password(length: int = DEFAULT_PASSWORD_LENGTH) -> str:
             return candidate
 
 
-def _quote_literal(value: str) -> str:
-    """A single-quoted SQL literal with embedded quotes doubled."""
-    return "'" + str(value).replace("'", "''") + "'"
-
-
 def _quote_identifier(value: str, style: str) -> str:
     if style == "bracket":
         return "[" + str(value).replace("]", "]]") + "]"
@@ -100,7 +96,7 @@ def build_change_statement(db_type: str, username: str, new_password: str, old_p
 
     Literals, not bound parameters: these are DDL, and every one of these engines rejects a
     parameter marker in this position — SQL Server answers ``Incorrect syntax near '@P1'``. The
-    quoting helpers double any embedded quote so a widened alphabet cannot break out of the literal.
+    quoting is each engine's own (``lib.sql_text.sql_literal``), so a widened alphabet cannot break out of the literal.
 
     SQL Server and Oracle are given the old password too, so the statement is the *self-service*
     form and works for a login changing its own password without ``ALTER ANY LOGIN`` / ``ALTER USER``.
@@ -114,13 +110,13 @@ def build_change_statement(db_type: str, username: str, new_password: str, old_p
     if engine == "sqlserver":
         return (
             f"ALTER LOGIN {_quote_identifier(username, 'bracket')} "
-            f"WITH PASSWORD = N{_quote_literal(new_password)} "
-            f"OLD_PASSWORD = N{_quote_literal(old_password)}"
+            f"WITH PASSWORD = N{sql_literal(new_password, engine)} "
+            f"OLD_PASSWORD = N{sql_literal(old_password, engine)}"
         )
     if engine == "postgresql":
         return (
             f"ALTER USER {_quote_identifier(username, 'double')} "
-            f"WITH PASSWORD {_quote_literal(new_password)}"
+            f"WITH PASSWORD {sql_literal(new_password, engine)}"
         )
     if engine == "oracle":
         # Oracle takes the password as an identifier, and REPLACE makes it the self-service form.
@@ -131,7 +127,7 @@ def build_change_statement(db_type: str, username: str, new_password: str, old_p
         )
     return (
         f"ALTER USER {_quote_identifier(username, 'backtick')}@'%' "
-        f"IDENTIFIED BY {_quote_literal(new_password)}"
+        f"IDENTIFIED BY {sql_literal(new_password, engine)}"
     )
 
 

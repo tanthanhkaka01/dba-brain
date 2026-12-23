@@ -155,12 +155,19 @@ def test_an_rman_00567_output_is_never_said_as_its_cut_tail_alone(duplicate):
 
 
 def test_when_no_line_says_why_it_says_where_it_looked(duplicate):
+    from datetime import datetime, timezone
+
+    from dbabrain.lib.timezone import format_display
+
     said = duplicate(STARTED + CUT, trace=_ok(""), alert=_ok("2026-12-17T00:12:33.000000+00:00\nnothing\n"))
 
+    # The step's start in the one format a person reads (52cce9f4, 2026-12-19: ``format_display``, the display zone
+    # with its offset - no longer a UTC stamp of the step's own).
+    since = format_display(datetime(2026, 12, 17, 0, 10, tzinfo=timezone.utc))
     assert said.startswith("oracle duplicate failed: RMAN was running: Alter clone database open resetlogs; - no line "
                            "says why: its output has only RMAN's banner (RMAN-00567, RMAN-00569, RMAN-00571); "
                            f"the client trace {TRACE} has none; the alert log {DIAG}/alert_FREE.log has none since "
-                           "2026-12-17 00:10:00Z. RMAN's output ends: ")
+                           f"{since}. RMAN's output ends: ")
 
 
 def test_a_trace_or_an_alert_log_that_cannot_be_read_is_said_and_hides_nothing(duplicate):

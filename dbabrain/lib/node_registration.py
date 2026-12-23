@@ -87,6 +87,10 @@ SERVER_PREFIX = "dbbu1"
 RELINK = "`dbabrain mcp connect --relink`"
 #: The states a signed status may carry; any other is refused, never read as active.
 STATUS_STATES = ("active", "expired", "revoked", "none")
+#: dbabrain.dev is asked once every ``N // CONTACT_TRIES`` seconds (``N``: the certificate's ``contact_seconds``): an ask
+#: that fails has three more tries before the last signed answer is ``N`` old. One number for whoever asks - the
+#: scheduler's watch (``jobs.key_watch``) and a running relay (``mcp.relay.contact_due``).
+CONTACT_TRIES = 4
 #: What renews a certificate - said in every refusal and every warning.
 REGISTER = ("the node's admin runs `dbabrain mcp register` (and again before each certificate's term ends - "
             "14 days at most, dbabrain.dev's policy)")
@@ -164,6 +168,20 @@ def verify_server_record(text: str, *, node_token: str, server: str | None = Non
             raise RegistrationInvalid(f"the server record from dbabrain.dev names {origin}, and this node called "
                                       f"{called} - refused")
     return {**payload, "server": origin}
+
+
+def bound_keys(text: str, *, node_token: str, public_keys: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The one signing key this node is bound to: ``{skid: public}`` of the key that signed its server record.
+
+    The operator, 2026-12-22 (ORD 577): *dbabrain MCP has two addresses with at least two private keys; a request of
+    one must never be mixed with the other's, and if it strays the node refuses it too - the key and the address are
+    wrong*. A release ships the public half of every signing key in use, and until 2.7.0.62 any of them was taken:
+    a certificate, a status or a pass of the other service would have held on this node. So whatever a linked node
+    reads after its link - its certificate, dbabrain.dev's status, every pass - is read with this one key alone, and
+    another key of the release is refused exactly as an unknown one is. Only a relink by the admin gives another."""
+    skid = str(verify_server_record(text, node_token=node_token, public_keys=public_keys).get("skid") or "")
+    keys = SIGNING_PUBLIC_KEYS if public_keys is None else public_keys
+    return {skid: keys[skid]}
 
 
 def server_of(text: str, *, node_token: str, public_keys: Mapping[str, str] | None = None) -> str:

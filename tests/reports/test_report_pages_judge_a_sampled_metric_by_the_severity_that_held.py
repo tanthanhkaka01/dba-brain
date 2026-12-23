@@ -11,6 +11,8 @@ severity the collector stored on each sample and keeps the one at least half of 
 Copying the thresholds into the page would have made a second rule to keep in step with the first.
 """
 
+from types import SimpleNamespace
+
 from dbabrain.lib import report_windows
 from dbabrain.reports.page_texts import page_rules
 from dbabrain.reports import inventory_health
@@ -34,10 +36,15 @@ def _entry(rows):
             "points": [], "tier": "primary"}
 
 
+def _items(**rows):
+    """Each item's stored rows, as the page holds them: a series that opens its rows when asked."""
+    return {item: SimpleNamespace(rows=lambda held=held: held) for item, held in rows.items()}
+
+
 def test_one_sample_over_the_line_is_a_moment_not_the_hour():
     rows = [_cpu_row(m, 20, "OK") for m in range(0, 50, 10)] + [_cpu_row(55, 96, "CRITICAL")]
     entry = _entry(rows)
-    _apply_report_window(entry, rows, {})
+    _apply_report_window(entry, _items(cpu_usage=rows))
 
     assert entry["status"] == "OK"
     area = next(a for a in build_areas([entry]) if a["key"] == "cpu")
@@ -49,7 +56,7 @@ def test_half_an_hour_over_the_line_is_the_server_even_when_the_newest_sample_is
     rows = [_cpu_row(m, 92, "CRITICAL") for m in range(0, 40, 10)] + [_cpu_row(m, 30, "OK")
                                                                        for m in (40, 50)]
     entry = _entry(rows)
-    _apply_report_window(entry, rows, {})
+    _apply_report_window(entry, _items(cpu_usage=rows))
 
     assert entry["status"] == "CRITICAL"
     assert entry["last"] == 71.33
@@ -62,7 +69,7 @@ def test_a_remap_that_silenced_the_samples_silences_the_hour():
     the remapped one, and the hour is read from those."""
     rows = [_cpu_row(m, 95, "LOGGING") for m in range(0, 60, 10)]
     entry = _entry(rows)
-    _apply_report_window(entry, rows, {})
+    _apply_report_window(entry, _items(cpu_usage=rows))
 
     assert entry["status"] == "OK"
 
@@ -104,7 +111,7 @@ def test_a_wait_finding_the_hour_did_not_sustain_is_lowered_and_never_raised():
                                                                            "WARNING")]
     newest = rows[-1]
     entry = {**_entry([newest]), "label": "Wait statistics", "unit": "seconds"}
-    _apply_report_window(entry, [newest], {"CXCONSUMER": rows[:-1], "PAGEIOLATCH_SH": [newest]})
+    _apply_report_window(entry, _items(CXCONSUMER=rows[:-1], PAGEIOLATCH_SH=[newest]))
 
     assert entry["status"] == "OK"
     assert "1 of 6 samples not OK - held OK" in entry["windowSummary"]

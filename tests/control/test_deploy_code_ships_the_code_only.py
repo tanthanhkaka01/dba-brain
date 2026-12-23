@@ -175,7 +175,9 @@ def test_without_apply_nothing_is_built_sent_or_written(worker) -> None:
     assert answer["applied"] is False and answer["image"] == "dbabrain:2.88.0"
     assert built == []
     assert [kind for kind, _ in client.calls] == ["close"]
-    assert commands == ["stat -f -c %T /run", "cat /opt/dbabrain/docker-compose.yml"]
+    # The compose file first since 2.7.0.20: the unlock folder whose file system is checked is the one that
+    # file mounts - a second node on the host has its own. Two reads, and nothing else.
+    assert commands == ["cat /opt/dbabrain/docker-compose.yml", "stat -f -c %T /run"]
 
 
 def test_with_apply_the_way_back_is_kept_before_the_compose_file_is_written(worker) -> None:
@@ -226,7 +228,9 @@ def test_the_switch_upgrades_the_configuration_in_the_new_image_before_it_starts
     order = [line if "printf" not in line else
              line.split("| ", 1)[1].split(" sh -c ")[0] + " " + line.rsplit("' sh ", 1)[1].removesuffix("; then")
              for line in lines]
-    run = "docker compose run --rm --no-deps -T dbabrain"
+    # A one-off run declines the node's pinned address (2.7.0.20): beside the running container it would
+    # not start with it.
+    run = "DBABRAIN_NODE_ADDRESS= docker compose run --rm --no-deps -T dbabrain"
     assert order == [
         f"{run} common upgrade-config '{{}}'",
         # What the new version's start would refuse in the store, read before the stop too (2.5.0.8).

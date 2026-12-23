@@ -112,8 +112,8 @@ def test_the_reference_describes_the_field_as_required_and_never_empty():
     field = next(item for item in entry["fields"] if item["field"] == "assistant_name")
     assert field["required"] is True and field["constraint"]["allow_empty"] is False
     assert field["default"] == json.dumps(SHIPPED)
-    assert [item["field"] for item in entry["fields"]][:-2] == [spec.name for spec in A.SETTINGS_FIELDS], \
-        "the reference lists the settings in the order the code states them, then prices and users"
+    assert [item["field"] for item in entry["fields"]][:-3] == [spec.name for spec in A.SETTINGS_FIELDS], \
+        "the reference lists the settings in the order the code states them, then prices, users and web_users"
     problems = shared_objects.check_value(field["constraint"], "", where="ai_assist.json", field="assistant_name")
     assert problems, "an empty name is a violation check-objects names"
 

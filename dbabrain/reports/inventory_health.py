@@ -12,14 +12,17 @@ server (e.g. lab VMs with no metrics) untouched.
 
 from __future__ import annotations
 from dbabrain.reports.server_series import QUERY_STORE_CODE  # noqa: F401 - one definition, see that module
-from dbabrain.reports.server_series import DISK_SIGNAL_CODE, DISK_SIGNAL_ITEM, OS_DISK_NOT_A_VOLUME_ITEMS, failing_disk
+from dbabrain.reports.server_series import (DISK_SIGNAL_CODE, DISK_SIGNAL_ITEM, OS_DISK_NOT_A_VOLUME_ITEMS, failing_disk,
+                                             metric_summary_items)
 from dbabrain.lib import data_sources
 from dbabrain.lib.coerce import as_float
+from dbabrain.lib.json_io import atomic_write_text
 from dbabrain.lib.inventory_render import (  # moved to common: shared with control
     _norm_mount,
     is_database_online,  # noqa: F401 - one definition, re-exported for the report builders
     merged_drives,
     merged_sql_resources,
+    named_by_folder,
 )
 
 import datetime
@@ -617,7 +620,8 @@ def build_disk_health(code_map):
                   if row["status"] else "UNKNOWN")
         drives[drive] = {"total_gb": total_gb, "free_gb": free_gb,
                          "free_percent": free_pct, "status": status,
-                         "as_of": str(row.get("collected_at") or "")}
+                         "as_of": str(row.get("collected_at") or ""),
+                         **({"named_by_folder": True} if named_by_folder(row["message"]) else {})}
 
     data_drives, log_drives, tempdb_drives, backup_paths = set(), set(), set(), set()
     rows_by_db, log_by_db = {}, {}
@@ -663,7 +667,45 @@ def build_backup_policy(code_map, server_id: str = ""):
     rows = [row for (mc, _item), row in code_map.items()
             if mc in (*backup_policy.BACKUP_LAST_RESULT_CODES, "BACKUP_AGE")]
     return backup_policy.evaluate_backup_policy(
-        rows, server_id=server_id, policy=data_sources.load_backup_policy())
+        rows, server_id=server_id, policy=data_sources.load_backup_policy(),
+        intervals=data_sources.load_collection_intervals())
+
+
+def judge_backups(store, *, days: float, as_of: str | None = None) -> dict[str, dict]:
+    """``{server_id: build_backup_policy}`` of every server a backup metric was read of in the last ``days`` - from each
+    metric's newest collection, which is what is true now. The server pages, the backup page and the restore page read
+    this one (2.7.0.46); the fleet page judges the same rows out of the snapshot it has already read."""
+    rows = store.fetch_newest_collections(codes=[*backup_policy.BACKUP_LAST_RESULT_CODES, "BACKUP_AGE"], days=days,
+                                          as_of=as_of)
+    return {server: build_backup_policy(code_map, server) for server, (_ip, code_map) in index_by_server(rows).items()}
+
+
+def leave_to_the_policy(rows: list[dict], judged: dict) -> list[dict]:
+    """A server's not-OK rows without the backup ages ``backup_policy.json`` grades (``server_health.leave_to_the_policy``
+    on the server page): the collector grades those by its own hours, and one of them turned a whole server red beside a
+    Backup column that said *Not required*. What the policy says of them reaches the status, the card and the count
+    through its verdict."""
+    return [row for row in rows if backup_policy.rule_of_row(judged, row.get("metric_code"), row.get("metric_item")) is None]
+
+
+def severity_of_problems(problems: list[dict]) -> dict:
+    """The worst severity of a server's grouped problem list (:func:`build_metric_problems`), and the metrics it comes from.
+
+    Counted from the list both pages print. It was a count of its own over the stored statuses, so a CPU at 99 % for one
+    sample of a quiet hour held a server red here while its own page, which judges the hour, called it a warning
+    (2.7.0.51)."""
+    rules = page_rules()
+    debt_codes = rule_table.debt_metrics(rules)
+    items = [(str(group["code"]), item["severity"]) for group in problems for item in group["items"]]
+    debt = [code for code, _found in items if code in debt_codes]
+    of = {severity: [code for code, found in items if found == severity and code not in debt_codes]
+          for severity in ("CRITICAL", "WARNING")}
+    worst = ("CRITICAL" if of["CRITICAL"] else "WARNING"
+             if of["WARNING"] or (debt and rules["standing_debt"]["verdict_at_most"] == "WARNING") else "OK")
+    return {"worst": worst, "critical_codes": sorted(set(of["CRITICAL"])), "warning_codes": sorted(set(of["WARNING"])),
+            "critical_rows": len(of["CRITICAL"]), "warning_rows": len(of["WARNING"]),
+            # The operator's standing debt (2.7.0.47), counted apart as on the server's page.
+            "debt_codes": sorted(set(debt)), "debt_rows": len(debt)}
 
 
 def build_backup_by_database(code_map, policy_result=None):
@@ -692,9 +734,7 @@ def build_backup_by_database(code_map, policy_result=None):
             btype = _BACKUP_TYPE_MAP.get(str(kv.get("backup_type", "")).upper())
             if not btype:
                 continue
-            when = kv.get("backup_finish_date")
-            if when in (None, "NULL"):
-                when = None
+            when = backup_policy.finish_text(kv.get("backup_finish_date")) or None
             finish[btype] = when or finish[btype]
             # metric_value of BACKUP_LAST_RESULT is hours_since_last_backup for that type.
             age = as_float(row["metric_value"])
@@ -834,8 +874,8 @@ def build_backup_evidence(code_map, policy_result=None):
     agg: dict[str, dict] = {}
     for _item, row in items_for_any(code_map, backup_policy.BACKUP_LAST_RESULT_CODES):
         kv = parse_kv(row["message"])
-        finish = kv.get("backup_finish_date")
-        if finish in (None, "", "NULL"):
+        finish = backup_policy.finish_text(kv.get("backup_finish_date"))
+        if not finish:
             continue
         btype = _BACKUP_TYPE_MAP.get((kv.get("backup_type") or "").strip().upper())
         if not btype:
@@ -861,7 +901,7 @@ def build_backup_evidence(code_map, policy_result=None):
         policy_state = (by_type.get(btype) or {}).get("state") or ""
         out[btype] = {
             "latest_finish": finish,
-            "latest_status": {"OK": "OK", "VIOLATED": "CRITICAL",
+            "latest_status": {"OK": "OK", "VIOLATED": "CRITICAL", "AT_RISK": "WARNING",
                               "NOT_REQUIRED": "NOT_REQUIRED"}.get(policy_state, "UNKNOWN"),
             "latest_age_hours": age_hours,
             "database_count": len(entry["dbs"]),
@@ -1689,6 +1729,10 @@ def build_engine_facts(code_map) -> list[dict]:
             continue
         as_of = max(str(row.get("collected_at") or "") for _item, row in every)
         named = [(item, row) for item, row in every if item not in (None, "")]
+        # A row that sums up the others is not one more of what is counted (health_model.without_sums).
+        named = [found["pair"] for found in health_model.without_sums([
+            {"code": code, "severity": health_model.severity_of(str(row.get("status") or "")), "pair": (item, row),
+             "sumsUp": health_model.sums_up(item, metric_summary_items().get(code))} for item, row in named])]
         if how == "summary":
             named = [(item, row) for item, row in named
                      if str(row.get("metric_unit") or "").lower() == "summary"] or named
@@ -1728,9 +1772,10 @@ def build_engine_facts(code_map) -> list[dict]:
     return facts
 
 
-def build_server_overlay(server_id, ip, code_map, severity=None, problems=None,
+def build_server_overlay(server_id, ip, code_map, problems=None,
                          freshness=None, workload_rows=None, environment="",
-                         edition_rule=None, vault=None, damaged=None, unwatched=None):
+                         edition_rule=None, vault=None, damaged=None, unwatched=None, policy_result=None,
+                         metrics_config=None):
     # When these blocks were true. Everything below is derived from metrics, so one stamp
     # covers them all — and a server the overlay never reaches keeps its old blocks with no
     # stamp at all, which is exactly how the report tells "live" from "last known".
@@ -1740,16 +1785,20 @@ def build_server_overlay(server_id, ip, code_map, severity=None, problems=None,
     # answers the second one per metric, because the newest metric otherwise hides every late one
     # behind it (see MetricStore.fetch_metric_freshness).
     stamps = [str(r.get("collected_at") or "") for r in code_map.values() if r.get("collected_at")]
-    policy_result = build_backup_policy(code_map, server_id)
+    if policy_result is None:
+        policy_result = build_backup_policy(code_map, server_id)
+    # What the server page's verdict counts beside the metrics, by the function that page calls (2.4.0.2, 2.7.0.51).
+    findings = server_health.build_findings(damaged=damaged, unwatched=unwatched, backup=policy_result,
+                                            metrics_config=metrics_config)
     return {
         "server_id": server_id,
         "ip": ip,
         "health_as_of": max(stamps) if stamps else "",
         "health_oldest_as_of": min(stamps) if stamps else "",
-        # The collectors' own verdict for this server, across every metric they ran - not just
-        # the ones this report builds blocks from. This is what keeps the fleet page and the
-        # per-server detail page saying the same thing about the same server.
-        "metric_severity": severity or {},
+        # The verdict across every metric the collectors ran - not just the ones this report builds blocks from -
+        # counted from the problem list below. This is what keeps the fleet page and the per-server detail page
+        # saying the same thing about the same server.
+        "metric_severity": severity_of_problems(problems or []),
         # The same grouped problem list the per-server page renders, so Priority Attention can be
         # built from what is actually wrong rather than re-derived from a hand-picked subset.
         "metric_problems": problems or [],
@@ -1786,6 +1835,10 @@ def build_server_overlay(server_id, ip, code_map, severity=None, problems=None,
         # (backup_catalog_sections.damaged_breaks), each with its sentence; and whether the OS is watched.
         "damaged_backups": [{**item, "said": server_health.damaged_said(item)} for item in damaged or []],
         "os_unwatched": ({**unwatched, "said": server_health.unwatched_said(unwatched)} if unwatched else {}),
+        "findings_beside_metrics": findings,
+        "silenced_only": server_health.all_silenced(
+            [*findings, *(item for group in problems or [] if group["code"] not in rule_table.debt_metrics(page_rules())
+                          for item in group.get("items") or [])]),
     }
 
 
@@ -1838,6 +1891,7 @@ def build_metric_problems(rows: list[dict], *, now: int | None = None, platform:
         text = str(row.get("metric_value") or "")
         unit = str(row.get("metric_unit") or "")
         item = str(row.get("metric_item") or health_model.COLLECTOR_ITEM)
+        unread = _unread(row)
         findings.append({
             "code": code,
             "label": metric_label(code),
@@ -1845,10 +1899,12 @@ def build_metric_problems(rows: list[dict], *, now: int | None = None, platform:
             # A collector-failure row has no value and no item — its message is the whole
             # finding, so it becomes the value. Without this the card read
             # "__collector__ · —", which names the problem's shape and not the problem.
-            "value": (_error_summary(row.get("message")) if item == health_model.COLLECTOR_ITEM
+            "value": (_error_summary(row.get("message")) if item == health_model.COLLECTOR_ITEM and not text
                       else (f"{text} {unit}".strip() if text else "—")),
-            "severity": health_model.current_severity(
-                code=code, item=item, status=row.get("status"), value=value, rules=page_rules()),
+            "severity": (health_model.severity_of(str(row.get("status") or "")) if unread else health_model.current_severity(
+                code=code, item=item, status=row.get("status"), value=value, rules=page_rules())),
+            "unread": unread,
+            "sumsUp": health_model.sums_up(item, metric_summary_items().get(code)),
             "message": str(row.get("message") or ""),
             "lastText": text,
             "silencedTo": (health_model.silenced_to(row.get("status"), severity_map.alert_level(
@@ -1862,11 +1918,16 @@ def build_metric_problems(rows: list[dict], *, now: int | None = None, platform:
     return health_model.group_findings(findings, now=now)
 
 
+def _unread(row: dict) -> bool:
+    return health_model.is_unread(status=row.get("status"), item=row.get("metric_item"), value=row.get("metric_value"),
+                                  error_type=row.get("error_type"))
+
+
 def _windowed(server_id: str, row: dict, history: dict) -> dict:
-    """``row`` judged on its window of stored rows, when it is one a page judges so."""
+    """``row`` judged on its window of stored rows, when it is one a page judges so - and was read at all."""
     code, item = str(row.get("metric_code") or ""), str(row.get("metric_item") or "")
     rules = page_rules()
-    if not report_windows.is_judged(code, item, rules):
+    if _unread(row) or not report_windows.is_judged(code, item, rules):
         return row
     return report_windows.rejudged_row(
         row, report_windows.history_for(history, server_id, code, item, rules), rules)
@@ -1930,19 +1991,16 @@ def _vault_thumbprints(store_source) -> dict[str, set[str]] | None:
 
 def _damaged_by_server(store_source, *, now: int) -> dict[str, list[dict]]:
     """``server_id -> damaged_breaks`` for every server with a damaged backup file (2.4.0.2): the catalog read once,
-    each such server's files and retention after. ``{}`` when the catalog could not be read - said nowhere as zero,
-    since the page then shows no column of it rather than a count it did not make."""
+    each such server's files and retention after. A read that fails stops the page (2.7.0.57): it answered ``{}``, and
+    the page then said of every server that none of its backups is damaged."""
     from dbabrain.db.backup_catalog import BackupCatalogStore  # noqa: PLC0415 - only this block reads it
 
-    try:
-        catalog = BackupCatalogStore(store_source)
-        by_server: dict[str, list[dict]] = {}
-        for row in catalog.damaged_files():
-            by_server.setdefault(str(row.get("server_id") or ""), []).append(row)
-        return {sid: backup_catalog_sections.load_damaged(catalog, rows, retention=catalog.retention_by_entry(
-                    server_id=sid), now=now) for sid, rows in by_server.items()}
-    except Exception:  # noqa: BLE001 - a store without the catalog: the page is built without the column.
-        return {}
+    catalog = BackupCatalogStore(store_source)
+    by_server: dict[str, list[dict]] = {}
+    for row in catalog.damaged_files():
+        by_server.setdefault(str(row["server_id"]), []).append(row)
+    return {sid: backup_catalog_sections.load_damaged(catalog, rows, retention=catalog.retention_by_entry(
+                server_id=sid), now=now) for sid, rows in by_server.items()}
 
 
 def _records_by_server() -> dict[str, dict]:
@@ -1982,7 +2040,6 @@ def build_inventory_health(*, sqlite_path, config=None, output_dir=None, days=2,
     workload_rows: dict[str, list[dict]] = {}
     for row in store.fetch_health_metrics(codes=workload.WORKLOAD_CODES, days=rules["read_back_seconds"]["workload"] / 86400):
         workload_rows.setdefault(str(row.get("server_id") or row.get("ip") or ""), []).append(row)
-    severity = store.fetch_severity_by_server(days=int(days))
     problem_rows = store.fetch_current_problems(days=int(days), judged_codes=rule_table.graded_codes(rules))
     # Disk latency, page life expectancy, CPU, the disk queue and the wait sample are judged here
     # on the graded window of their stored rows (page_rules), as the server page judges them - not on the newest
@@ -2013,9 +2070,11 @@ def build_inventory_health(*, sqlite_path, config=None, output_dir=None, days=2,
     damaged = _damaged_by_server(sqlite_path, now=now)
     records = _records_by_server()
     unwatched = _unwatched_by_server(records)
+    judged = {sid: build_backup_policy(code_map, sid) for sid, (_ip, code_map) in servers.items()}
+    problem_rows = {sid: leave_to_the_policy(problem_rows.get(sid, []), result) for sid, result in judged.items()}
     overlay_servers = [
         build_server_overlay(
-            sid, ip, code_map, severity.get(sid),
+            sid, ip, code_map,
             problems=build_metric_problems(
                 problem_rows.get(sid, []), now=now,
                 # The OS as the collector read it on the host, else the inventory's stated platform.
@@ -2029,6 +2088,8 @@ def build_inventory_health(*, sqlite_path, config=None, output_dir=None, days=2,
             vault=None if vault is None else vault.get(sid, set()),
             damaged=damaged.get(sid, []),
             unwatched=unwatched.get(sid.lower(), {}),
+            policy_result=judged[sid],
+            metrics_config=(records.get(sid.lower()) or {}).get("metrics"),
         )
         for sid, (ip, code_map) in sorted(servers.items())
     ]
@@ -2044,7 +2105,7 @@ def build_inventory_health(*, sqlite_path, config=None, output_dir=None, days=2,
         "days_window": int(days),
         "servers": overlay_servers,
     }
-    out_path.write_text(json.dumps(overlay, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_text(out_path, json.dumps(overlay, ensure_ascii=False, indent=2))
     return {
         "status": "SUCCESS",
         "file": str(out_path),

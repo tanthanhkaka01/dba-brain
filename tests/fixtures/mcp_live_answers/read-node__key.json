@@ -1,0 +1,52 @@
+{
+ "operation": "read-node key",
+ "samples": [
+  {
+   "called_on": "2026-12-21",
+   "call": {
+    "tool": "read-node",
+    "request": {
+     "view": "key",
+     "online": false
+    }
+   },
+   "answer": {
+    "success": true,
+    "operation": "key-status",
+    "message": "dbabrain key: active - valid until 2026-12-31T12:36:07Z; the key only links this node to dbabrain.dev ...",
+    "error": null,
+    "error_kind": null,
+    "data": {
+     "standing": {
+      "state": "active",
+      "reason": "valid until 2026-12-31T12:36:07Z",
+      "days_left": 10.21,
+      "key": {
+       "kid": "AAAAAAAAAAAAAAAA",
+       "email": "operator@example.com",
+       "plan": "free",
+       "features": [
+        "reports",
+        "backup_restore",
+        "sre"
+       ],
+       "issued_at": "2026-12-17T12:36:07Z",
+       "expires_at": "2026-12-31T12:36:07Z",
+       "node": "worker-acme-node01",
+       "srv": "https://mcp.dbabrain.dev"
+      }
+     },
+     "online": {
+      "asked": false,
+      "answer": null
+     },
+     "features": {
+      "mcp_link": true
+     },
+     "how_to_get": ""
+    },
+    "metrics": {}
+   }
+  }
+ ]
+}

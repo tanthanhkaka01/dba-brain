@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 
+from dbabrain.lib import chain_coordinates
 from dbabrain.reports import backup_catalog_sections as S
 from dbabrain.reports import restore_calendar
 
@@ -26,7 +27,7 @@ NOW = datetime(2026, 12, 3, 3, 0, tzinfo=timezone.utc)
 
 
 def _row(file_id, kind, at, run, **chain):
-    return {"file_id": file_id, "backup_run_id": run, "server_id": "RAC", "database_name": "", "engine": "oracle",
+    return {**dict.fromkeys(chain_coordinates.COLUMNS), "file_id": file_id, "backup_run_id": run, "server_id": "RAC", "database_name": "", "engine": "oracle",
             "file_type": kind, "file_name": f"{kind}_{file_id}", "ended_at": at, "verdict": "ok", "state": "present",
             "on_disk": 1, "source_deleted_at": None, "pruned_by": None, "offload_state": "verified",
             "offload_server_id": "REPO", "offload_verified_at": at,

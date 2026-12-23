@@ -23,6 +23,8 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import run_locally_as_an_admin
+from answer_samples import command_answer
+from run_sql_answer import ROWS, run_sql_envelope
 
 from dbabrain.lib import mcp_tools as M
 from dbabrain.lib import shared_objects
@@ -119,11 +121,17 @@ def ran(monkeypatch):
 
     def spawn(command, request, *, timeout_seconds=None, **_k):
         calls.append((command, request, timeout_seconds))
-        envelope = {"success": True, "operation": command, "message": f"answered with {SECRET} in it",
-                    "data": {"rows": [[1]], "echo": json.dumps(request)}, "request": request}
+        if command == "run-sql":
+            # run-sql's whole answer - run-select's is held to its model (2.7.0.25) - with the secret in its words.
+            envelope = {**run_sql_envelope(request), "message": f"answered with {SECRET} in it", "request": request}
+        else:
+            # Its least whole answer (each is held to its model, 2.7.0.27), the secret in its words.
+            envelope = {**command_answer(command), "message": f"answered with {SECRET} in it", "request": request}
         return SimpleNamespace(stdout=json.dumps(envelope), stderr="", returncode=0), ""
 
     monkeypatch.setattr(request_fill, "fill_request", fill)
+    # These servers are in no inventory: the engine is stated as the connection is.
+    monkeypatch.setattr("dbabrain.lib.mcp_calls.engine_of", lambda _request, **_k: "sqlserver")
     monkeypatch.setattr(S.common_cli, "spawn", spawn)
     return calls
 
@@ -134,7 +142,7 @@ def test_a_request_is_completed_from_its_server_id_and_run_through_transport(tmp
     assert command == "run-sql" and request["connection"]["password"] == SECRET
     # The node's limit, and the margin a SQL call has beyond its statement's (ORD 526).
     assert timeout == 600 + M.SQL_CALL_MARGIN_SECONDS
-    assert answer["success"] is True and answer["data"]["rows"] == [[1]]
+    assert answer["success"] is True and answer["data"]["rows"] == ROWS
     assert logged[0]["tool"] == "run-select" and logged[0]["server_id"] == "SRV" and logged[0]["ok"] is True
 
 
@@ -146,7 +154,7 @@ def test_no_secret_value_and_never_the_filled_request_reaches_the_model(tmp_path
 
 def test_an_answer_past_the_cap_is_cut_and_says_how_much_more_there_was(tmp_path, monkeypatch, logged):
     monkeypatch.setattr(S.common_cli, "spawn", lambda *_a, **_k: (SimpleNamespace(
-        stdout=json.dumps({"success": True, "data": "x" * 5000}), stderr="", returncode=0), ""))
+        stdout=json.dumps({**command_answer("list-targets"), "message": "x" * 5000}), stderr="", returncode=0), ""))
     text = S.call_tool(_node(tmp_path, max_chars=1000), "list-targets", {"request": {}})
     assert len(text) < 1200 and "[cut: " in text and "max_chars" in text
     short = S.call_tool(_node(tmp_path, max_chars=100000), "list-targets", {"request": {}})
@@ -294,6 +302,10 @@ class _Socket:
 
     def __init__(self, frames):
         self.frames, self.sent = list(frames), []
+        # The frames that are answered (each relayed frame carries an id): the socket closes once every one is, not
+        # after a fixed pause - 0.2 s lost tools/list's answer when the machine was busy (2.7.0.29).
+        self.expected = {json.loads(frame).get("id") for frame in self.frames
+                         if isinstance(frame, str) and frame.startswith("{")} - {None}
 
     async def __aenter__(self):
         return self
@@ -306,7 +318,11 @@ class _Socket:
 
     async def __anext__(self):
         if not self.frames:
-            await asyncio.sleep(0.2)          # the replies of the last frames go out first
+            # The replies of the last frames go out first: wait for each, never longer than a test may take.
+            deadline = asyncio.get_running_loop().time() + 10
+            while (self.expected - {reply.get("id") for reply in self.sent}
+                   and asyncio.get_running_loop().time() < deadline):
+                await asyncio.sleep(0.05)
             raise StopAsyncIteration
         return self.frames.pop(0)
 
@@ -344,7 +360,7 @@ class _PassSigner:
                    "body": sha256_hex(text), "iat": now, "exp": now + 120, "skid": self.skid,
                    "client_id": "client-of-the-test", "client_name": PASS_APP, "redirect_host": "claude.ai", "key_id": f"key-of-{user}",
                    "key_iat": now - 60, "key_exp": now + 3600, "node_id": RELAY_NODE_ID,
-                   "request_id": relay_request_of(rid)}
+                   "request_id": relay_request_of(rid), "server": "https://relay.example"}
         head = "dbbf1." + self._b64(json.dumps(payload).encode())
         signed = f"{head}.{self._b64(self.private.sign(head.encode()))}"
         return json.dumps({"id": rid, "headers": {"x-dbabrain-user": user}, "body": text, "pass": signed})
@@ -368,6 +384,7 @@ def _serve(node, monkeypatch, socket_or_connect, *, account="person@example.com"
     monkeypatch.setattr(relay, "node_id_of", lambda _node: RELAY_NODE_ID)
     monkeypatch.setattr(relay, "registration_why", lambda _node, **_k: "")
     monkeypatch.setattr(relay, "stored_account", lambda _node: account)
+    monkeypatch.setattr(relay, "bound_keys", lambda _node, *, public_keys=None: public_keys)
     node.users().accounts_answered([{"account": account, "tunnel_key_seconds": term}])
     connect = socket_or_connect if callable(socket_or_connect) else (lambda *_a, **_k: socket_or_connect)
     asyncio.run(relay.serve(node, server="https://relay.example", token="t", connect=connect, once=True,
@@ -579,6 +596,7 @@ def _serve_until_refused(tmp_path, monkeypatch, ends: int) -> list[float]:
     monkeypatch.setattr(relay, "node_id_of", lambda _node: RELAY_NODE_ID)
     monkeypatch.setattr(relay, "registration_why", lambda _node, **_k: "")
     monkeypatch.setattr(relay, "stored_account", lambda _node: "person@example.com")
+    monkeypatch.setattr(relay, "bound_keys", lambda _node, *, public_keys=None: public_keys)
     node.users().accounts_answered([{"account": "person@example.com", "tunnel_key_seconds": 1209600}])
     with pytest.raises(relay.TokenRefused):
         asyncio.run(relay.serve(node, server="https://relay.example", token="t", connect=connect, state_every=999.0,
@@ -641,11 +659,12 @@ def test_run_sql_says_whose_rights_it_runs_with_and_run_sql_write_is_its_other_h
     assert "reads only" not in S.INSTRUCTIONS
     assert "learn.microsoft.com" in tools["run-select"]["description"] and "postgresql.org" in tools["run-select"]["description"]
     node = _node(tmp_path)
-    # run-select refuses `commit` by name (ORD 526) - one stated false is no request to keep anything, and is dropped.
-    refused = json.loads(S.call_tool(node, "run-select", {"request": {"server_id": "SRV", "sql_text": "SELECT 1",
-                                                                      "commit": True}}))
-    assert refused["success"] is False and "run-sql-write" in refused["error"] and ran == []
-    S.call_tool(node, "run-select", {"request": {"server_id": "SRV", "sql_text": "SELECT 1", "commit": False}})
+    # run-select refuses `commit` by name (ORD 526) - stated false too since 2.7.0.25: its model declares none.
+    for commit in (True, False):
+        refused = json.loads(S.call_tool(node, "run-select", {"request": {"server_id": "SRV", "sql_text": "SELECT 1",
+                                                                          "commit": commit}}))
+        assert refused["success"] is False and "run-sql-write" in refused["error"] and ran == []
+    S.call_tool(node, "run-select", {"request": {"server_id": "SRV", "sql_text": "SELECT 1"}})
     S.call_tool(node, M.SQL_WRITE_TOOL, {"request": {"server_id": "SRV", "sql_text": "UPDATE t SET a = 1",
                                                      "commit": True}})
     (read_cmd, read_req, _), (write_cmd, write_req, _) = ran

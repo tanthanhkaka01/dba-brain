@@ -8,6 +8,7 @@ from dataclasses import asdict
 from pathlib import Path
 from datetime import datetime, timezone
 
+from dbabrain.lib import data_sources
 from dbabrain.lib.config import load_config, resolve_config_path
 from dbabrain.db import DbaBrainStore
 from dbabrain.logging_ops import log_command_failure, log_event, log_function_call, setup_app_logger
@@ -291,12 +292,15 @@ def _maybe_publish_web(args: argparse.Namespace, config, summary, *, policies=No
     recent_runs = [dict(row) for row in store.fetch_recent_runs(limit=WEB_HISTORY_LIMIT)]
     # The same previous-run comparison the Telegram routing uses, so the page and the alert can
     # never disagree about what changed.
+    data_dir = getattr(config, "data_dir", None)
     return publish_html(summary, recent_runs=recent_runs, out_dir=out_dir,
                         previous_state=store.fetch_previous_state(before_run_id=sla_run_id),
                         history_limit=WEB_HISTORY_LIMIT,
                         policies=policies, store=store,
                         runtime_dir=getattr(config, "runtime_dir", None),
-                        data_dir=getattr(config, "data_dir", None), tiers=tiers)
+                        data_dir=data_dir, tiers=tiers,
+                        # Each instance's system and engine are read from its record (ORD 552).
+                        inventory=data_sources.load_db_instances(data_dir))
 
 
 def _run_history(args: argparse.Namespace, config) -> int:

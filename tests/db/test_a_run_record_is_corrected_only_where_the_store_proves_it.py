@@ -88,7 +88,7 @@ def test_a_restore_whose_steps_all_finished_and_whose_only_error_is_the_old_refu
     assert "plain_deleted.recorded" in record["proof"] and "databases_ok 1" in record["proof"]
     assert record["reason"] == REASON and record["corrected_by"] == "operator"
     # What the pages read: the drill counts as done, and the file it used says so.
-    assert [r["phase"] for r in catalog.drill_runs(since="2026-12-01T00:00:00Z")] == ["done"]
+    assert [r["phase"] for r in catalog.drill_runs()] == ["done"]
     assert _row(tmp_path, "backup_files", "file_id", file_id)["last_restore_result"] == "done"
 
 

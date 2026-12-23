@@ -16,7 +16,8 @@ remains: *this row says running — is anybody actually running it?*
 | Owned by **this host**, pid alive | **Held.** Leave it, whatever its age: a task may legitimately outlive its timeout, and taking the claim away starts a second copy on top of the first — which is the loop |
 | Owned by **this host**, pid gone | **Free** once the process is gone. No waiting: a dead process will not come back |
 | Owned by **this node under a host name it no longer has** | **Free at once.** The node's identity (``node_identity``) outlives its host name; a container recreated under a new one has no process left from the old one |
-| Owned by **another host** | **Free only after a grace**, because this host cannot ask that one whether its pid is alive. The grace is long on purpose |
+| Owned by **another node** (its claim names a node identity that is not this one's) | **Never free from here** (2.7.0.20). Two nodes share the store since 2.7, and neither can see the other's processes: no age, no timeout and no lost scheduler lease proves that a backup started on a machine this one cannot reach has stopped. That node closes it - its own reaper, its daemon's stop, its next start - or the operator says the node is gone (`db scheduler-node-gone`). Until then the row stays open and the same unit is not started (`time_window.due_from_row`) |
+| Owned by **another host**, naming no node | **Free only after a grace**, because this host cannot ask that one whether its pid is alive. The grace is long on purpose |
 | **No pid recorded** (written by an older build) | Falls back to age alone, the behaviour before this module existed |
 
 **One reaper asks for more: a SQL task run past its timeout is over** (``at_timeout``, the operator,
@@ -61,6 +62,8 @@ class ReapVerdict:
     #: Closed because it is past its timeout while its owner may still be working - the one verdict
     #: after which the caller has a process to stop.
     timed_out: bool = False
+    #: Kept because it is another node's: nothing this node knows can close it, ``at_timeout`` included.
+    other_node: bool = False
 
 
 def claim_fields(*, pid: int, host: str, node: str = "", started: str = "") -> dict[str, object]:
@@ -87,6 +90,24 @@ def claim_started(metadata: dict | None) -> str:
 def claim_node(metadata: dict | None) -> str:
     """The node identity recorded on a claim, or ``""``."""
     return str((metadata or {}).get(NODE_FIELD) or "").strip()
+
+
+def another_node(metadata: dict | None, this_node: str) -> str:
+    """The node a claim names when it is **not** this one - ``""`` when it is this node's, or either is unknown.
+
+    Both identities must be present: a row that names no node, or a process that was handed none (started by
+    hand), is judged by host and pid as before - a missing identity is never evidence of another node.
+    """
+    node, here = claim_node(metadata), str(this_node or "").strip()
+    return node if node and here and node != here else ""
+
+
+def _other_nodes_verdict(node: str) -> ReapVerdict:
+    return ReapVerdict(
+        False,
+        f"claimed by node {node}, not this one: another node's run is closed by that node, or by the operator's "
+        "word that the node is gone (db scheduler-node-gone) - never from here, whatever its age",
+        other_node=True)
 
 
 def _left_by_an_earlier_host_of_this_node(metadata: dict | None, *, host: str, this_host: str,
@@ -189,7 +210,7 @@ def reap_verdict(
         timeout_seconds=timeout_seconds, pid_alive=pid_alive,
         foreign_grace_seconds=foreign_grace_seconds, this_node=this_node,
         host_fallback=host_fallback)
-    if verdict.reap or not at_timeout:
+    if verdict.reap or not at_timeout or verdict.other_node:
         return verdict
     if timeout_seconds and elapsed_seconds >= timeout_seconds:
         return ReapVerdict(
@@ -211,6 +232,12 @@ def _owner_verdict(
 ) -> ReapVerdict:
     """The table of the module docstring: who owns the row, and is that owner still there."""
     pid, host = claim_owner(metadata, host_fallback=host_fallback)
+
+    # Before the host is read at all: two nodes can carry one host name (a compose file copied with its
+    # `hostname:`), and the pid of the other machine read on this one is somebody else's process or none.
+    other = another_node(metadata, this_node)
+    if other:
+        return _other_nodes_verdict(other)
 
     if pid is not None and host and host == this_host:
         if pid_alive:
@@ -284,6 +311,9 @@ def startup_verdict(
     # read without it another host's run was "pid N is gone" here - the master's daemon closed two
     # of the worker's runs two seconds after they started, and its web host (0.27.0 item 1.96).
     pid, host = claim_owner(metadata, host_fallback=host_fallback)
+    other = another_node(metadata, this_node)
+    if other:
+        return _other_nodes_verdict(other)
     if pid is not None and host and host != this_host:
         return reap_verdict(
             metadata=metadata, this_host=this_host, elapsed_seconds=elapsed_seconds,
@@ -327,6 +357,9 @@ def ended_verdict(
     no pid to read - a missing identity is not evidence.
     """
     host, node = str(host or "").strip(), str(node or "").strip()
+    if node and str(this_node or "").strip() and node != str(this_node).strip():
+        # Said by the run itself, before the host is compared: two nodes may carry one host name.
+        return ReapVerdict(False, f"run of node {node}, not this one: left to its own node", other_node=True)
     if host and host == this_host:
         if pid is None:
             return ReapVerdict(False, f"no pid recorded on {host}: nothing to prove it ended")
@@ -349,6 +382,7 @@ __all__ = [
     "PID_FIELD",
     "STARTED_FIELD",
     "ReapVerdict",
+    "another_node",
     "claim_fields",
     "claim_node",
     "claim_owner",

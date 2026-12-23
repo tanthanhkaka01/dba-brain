@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import landing_of
+from conftest import landing_of, listing_of
 from dbabrain.backup_restore import restore_by_id
 
 FULL = {"path": "/s/APP/FULL/APP_FULL_1.bak", "first_lsn": 900, "last_lsn": 1000, "checkpoint_lsn": 950,
@@ -25,12 +25,8 @@ LOGS = [{"path": f"/s/APP/LOG/APP_LOG_{n}.trn", "first_lsn": 1000 + 100 * (n - 1
 
 
 def _plan(monkeypatch, moment: str) -> list[dict]:
-    def listed(request):
-        kind = request["kinds"][0]
-        files = [FULL] if kind == "full" else LOGS if kind == "log" else []
-        return {"files": files, "newest_finished_at": "2026-11-12 04:35:50" if files else None}
-
-    monkeypatch.setattr(restore_by_id, "_list_backup_files", listed)
+    monkeypatch.setattr(restore_by_id, "_list_backup_files",
+                        listing_of({"full": [FULL], "log": LOGS}, database="APP"))
     monkeypatch.setattr(restore_by_id, "_visible_dir", lambda job: "/s")
     monkeypatch.setattr(restore_by_id, "_sqlserver_port", lambda job, data_dir=None: 1433)
     job = SimpleNamespace(checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="APP_TO_LAB", env={"MSSQL_USER": "dba"}, landing=landing_of("APP"),
@@ -49,34 +45,32 @@ def _log_step(steps):
                                     "backup_paths": [step["request"]["backup_path"] for step in logs]}}
 
 
-@pytest.mark.parametrize("moment", ["2026-11-13 04:05:00 +00:00", "2026-11-12 07:00:00 +00:00"])
-def test_a_moment_at_or_after_the_newest_log_replays_the_chain_to_its_end(monkeypatch, moment):
-    steps = _plan(monkeypatch, moment)
+def test_a_moment_at_the_newest_logs_end_replays_the_chain_to_its_end_with_no_stopat(monkeypatch):
+    steps = _plan(monkeypatch, "2026-11-12 07:00:00 +00:00")
     log = _log_step(steps)["request"]
     assert "stopat" not in log, "a STOPAT past the last log leaves SQL Server RESTORING (Msg 4326)"
     assert log["with_recovery"] is True and len(log["backup_paths"]) == 3
-    said = [step["warning"] for step in steps if step["op"] == "warning"]
-    assert said and "newest log backup (finished 2026-11-12T07:00:00Z)" in said[0]
-    assert "restored to that log's end" in said[0]
+
+
+def test_a_moment_after_the_newest_log_is_refused_saying_the_range(monkeypatch):
+    """Since 2.7.0.11 the planner applies the one choice, and the choice refuses a moment the valid backups do not
+    restore to, saying the range - as the copy to another machine has since 1.605. Until then the planner alone
+    restored such a moment to the newest log's end with a warning. Which of the two a moment past the newest backup
+    should do is the operator's open question of 2.7.0.11; one procedure holds one answer, the copy's."""
+    with pytest.raises(restore_by_id.RestoreByIdError,
+                       match="APP: 2026-11-13 04:05:00 UTC is outside what the valid backups restore to - from "
+                             "2026-11-12 04:35:50 to 2026-11-12 07:00:00 UTC"):
+        _plan(monkeypatch, "2026-11-13 04:05:00 +00:00")
 
 
 def test_a_moment_inside_the_logs_stops_there(monkeypatch):
     steps = _plan(monkeypatch, "2026-11-12 05:30:00 +00:00")
     log = _log_step(steps)["request"]
-    assert log["stopat"] == "2026-11-12 05:30:00 +00:00"
+    # In the source's clock, read off the last log's own header against the catalog's end of it (here both UTC):
+    # STOPAT is read in the source's clock and carries no offset (2.7.0.11).
+    assert log["stopat"] == "2026-11-12 05:30:00"
     assert len(log["backup_paths"]) == 2, "every log up to the first that holds the moment"
     assert not [step for step in steps if step["op"] == "warning"]
-
-
-@pytest.mark.parametrize("files, moment, reached", [
-    (LOGS, "2026-11-12 07:00:00 +00:00", "2026-11-12T07:00:00Z"),
-    (LOGS, "2026-11-12 06:59:59 +00:00", ""),
-    (LOGS, "", ""),
-    ([], "2026-11-13 00:00:00 +00:00", ""),
-    ([{"path": "x"}], "2026-11-13 00:00:00 +00:00", ""),
-])
-def test_past_the_newest_is_the_newest_end_only_when_the_moment_reaches_it(files, moment, reached):
-    assert restore_by_id.past_the_newest(files, moment) == reached
 
 
 # --------------------------------------------------------------------------- #
@@ -87,26 +81,31 @@ SOURCE_LOGS = [{"path": f"/s/APP/LOG/APP_LOG_20261112_0{h}0000Z.trn", "first_lsn
                 "last_lsn": 1100 + 100 * i, "finished_at": f"2026-11-12T{h + 7:02d}:00:03"} for i, h in enumerate((5, 6, 7))]
 
 
-def test_the_sources_offset_is_read_off_its_own_files():
-    assert restore_by_id.source_offset_minutes(SOURCE_LOGS) == 420
-    assert restore_by_id.source_offset_minutes([{"path": "/s/APP_LOG_1.trn", "finished_at": "2026-11-12T05:00:00"}]) is None
-    # A FULL takes long; the shortest file decides, so it cannot skew the offset.
-    with_full = [{"path": "/s/F/APP_FULL_20261112_043548Z.bak", "finished_at": "2026-11-12T12:50:00"}, *SOURCE_LOGS]
-    assert restore_by_id.source_offset_minutes(with_full) == 420
-
-
 def test_a_moment_is_handed_to_sql_server_in_the_sources_clock(monkeypatch):
-    """STOPAT 06:30 in UTC on a +07 source stopped seven hours early - the random test's restore to
-    now stopped at the log of seven hours before and said done."""
+    """STOPAT 06:30 in UTC on a +07 source stopped seven hours early - the random test's restore to now stopped at the
+    log of seven hours before and said done. The offset was read off the files' names until 2.7.0.11; it is now read
+    off the line's own last file: its header's end (+07) against the catalog's end of the same backup (UTC)."""
+    from dbabrain.backup_restore import restore_script
+    from dbabrain.lib.restore import position_chain as pc
+    from dbabrain.lib.restore.moment import parse_moment
+
     full = {"path": "/s/APP/FULL/APP_FULL_20261112_043548Z.bak", "first_lsn": 900, "last_lsn": 1000,
             "checkpoint_lsn": 950, "finished_at": "2026-11-12T11:35:50"}
 
-    def listed(request):
-        kind = request["kinds"][0]
-        files = [full] if kind == "full" else SOURCE_LOGS if kind == "log" else []
-        return {"files": files, "newest_finished_at": "2026-11-12 11:35:50" if files else None}
+    def row(item, kind):
+        hour = int(item["finished_at"][11:13]) - 7
+        return {"file_name": item["path"].rsplit("/", 1)[1], "file_type": kind, "database_name": "APP",
+                "host_path": "D:/BK/" + item["path"].split("/s/", 1)[1], "verdict": "ok", "state": "present",
+                "backup_ended_at": f"2026-11-12T{hour:02d}{item['finished_at'][13:]}Z",
+                "chain_first": item["first_lsn"], "chain_last": item["last_lsn"],
+                "chain_checkpoint": item.get("checkpoint_lsn")}
 
-    monkeypatch.setattr(restore_by_id, "_list_backup_files", listed)
+    catalog = [row(full, "FULL"), *(row(item, "LOG") for item in SOURCE_LOGS)]
+    monkeypatch.setattr(restore_script, "_position_chain", lambda job, **_k: pc.choose(
+        "sqlserver", catalog, [], moment=parse_moment("2026-11-12 13:30:00 +07:00"), where=pc.SERVER,
+        server_id="SRC", root="D:/BK", databases=("APP",)))
+    monkeypatch.setattr(restore_by_id, "_list_backup_files",
+                        listing_of({"full": [full], "log": SOURCE_LOGS}, database="APP"))
     monkeypatch.setattr(restore_by_id, "_visible_dir", lambda job: "/s")
     monkeypatch.setattr(restore_by_id, "_sqlserver_port", lambda job, data_dir=None: 1433)
     job = SimpleNamespace(checkdb_timeout_seconds=3600, checkdb_jobs=1, restore_id="APP_TO_LAB", env={"MSSQL_USER": "dba"}, landing=landing_of("APP"),

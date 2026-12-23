@@ -91,8 +91,8 @@ SETTINGS_DROPPED_AT_2_6_0_5 = {
 #: What 0.38.0 adds to the file: the name, and the switch of the tool that says how to run a backup;
 #: and 1.0.0 who answers (`provider`: the own Anthropic key, or the AI through dbabrain.dev).
 SETTINGS_ADDED = {"assistant_name", "provider",
-                  # 2.6.0.5: the level read-store reads as an admin's from.
-                  "store_admin_level",
+                  # 2.7.0.75: which MCP user each console account is. store_admin_level (2.6.0.5) went with it.
+                  "web_users",
                   # 2.1 (1.569), the operator 2026-12-11: the MCP server's read-only tools, and the report pages'
                   # corner box - who may use it, how long the console waits, a reader's month, feedback's pace.
                   "mcp_read_tools_enabled", "web_min_level", "web_answer_wait_seconds", "web_user_budget_usd_month",
@@ -183,7 +183,7 @@ def test_every_setting_it_had_ships_at_the_value_it_shipped_with():
     assert shipped["users"] == []
     user = A.shipped_user("1", "x", active=True)
     assert user["budget_usd_month"] == 5.0 and set(user) == {
-        "telegram_user_id", "name", "active", "budget_usd_month", "budget_usd_day", "tokens_month", "tokens_day",
+        "telegram_user_id", "name", "active", "mcp_user_id", "budget_usd_month", "budget_usd_day", "tokens_month", "tokens_day",
         "requests_day"}
 
 
@@ -243,19 +243,18 @@ def test_the_help_still_says_what_it_can_do_and_that_it_only_reads(tmp_path):
 
 def test_upgrade_config_takes_the_dropped_tools_fields_out_of_a_nodes_file(tmp_path):
     """2.6.0.5: a file stating store_query_enabled, file_roots, run_sql_* ... runs again after one upgrade - those
-    fields taken out and said, store_admin_level written, nothing else the node stated moved."""
+    fields taken out and said, nothing else the node stated moved."""
     from dbabrain.common.config_upgrade import _stated_ai_assist
 
     old = {**A.shipped_document(), "budget_usd_month": 50.0, "store_query_enabled": True, "file_roots": ["data"],
            "run_sql_server_ids": ["X"], "backup_runbook_enabled": False}
-    del old["store_admin_level"]
     (tmp_path / A.FILE_NAME).write_text(json.dumps(old), encoding="utf-8")
 
     answer = _stated_ai_assist(tmp_path, dry_run=False, before_write=lambda path: None)
 
     document = json.loads((tmp_path / A.FILE_NAME).read_text(encoding="utf-8"))
     assert not SETTINGS_DROPPED_AT_2_6_0_5 & set(document)
-    assert document["store_admin_level"] == 100 and document["budget_usd_month"] == 50.0
+    assert document["budget_usd_month"] == 50.0
     said = {change["field"]: change["value"] for change in answer["files"][0]["changes"]}
-    assert said["run_sql_server_ids"].startswith("removed") and said["store_admin_level"] == "the shipped value"
-    assert A.parse_ai_assist(document).store_admin_level == 100
+    assert said["run_sql_server_ids"].startswith("removed")
+    assert A.parse_ai_assist(document).budget_usd_month == 50.0

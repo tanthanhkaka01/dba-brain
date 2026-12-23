@@ -106,6 +106,7 @@ One target per command: the lab, its database, and the schedule.
 ```bash
 cat > t1.json <<'EOF'
 {"sql_id": 1, "server_id": "LAB-192-0-2-49-MSSQL-1433", "database_name": "LABTEST",
+ "credential_name": "MSSQL_LAB_192_0_2_49_MSSQL_1433_MONITOR",
  "time_window": {"from_hour": 0, "to_hour": 23, "from_day": 1, "to_day": 31,
                  "repeat_interval": 10, "retry_interval": 10, "timeout": 900},
  "active": true, "logging_on_run": true, "alert_on_error": true,
@@ -114,6 +115,8 @@ EOF
 dbabrain common sql-target-add @t1.json
 ```
 
+- **`credential_name` is required**: the login in `data/users.json` the task runs with. `instance-add` names it
+  `<ENGINE>_<SERVER_ID>_MONITOR` unless its request states another; no task takes the instance's default by itself.
 - **`timeout` is above the run's length.** It is the statement budget on every engine
   (`statement_timeout` on PostgreSQL, `call_timeout` on Oracle, the query timeout on SQL Server).
   The drill used the length plus five minutes.

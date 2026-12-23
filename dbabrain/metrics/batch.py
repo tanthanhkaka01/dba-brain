@@ -3,8 +3,14 @@
 Running a metric is an operation and belongs to ``common`` (rules R03, R10); deciding what to run
 and what the answer means is this app's. So a metric is *prepared* here - the item ``common`` runs,
 and how its answer turns back into rows or the same exception the in-process code raised - and a
-target's prepared items go out in one process: one per target per pass, not one per metric, which
+target's prepared items go out as one request: one per target per pass, not one per metric, which
 was measured at 43-138 s of interpreter start-up a pass (``tests/tree/test_app_common_imports.py``).
+
+**Since 2.7.0.34 the request goes to a process the pass keeps**, not to one started for it. A pass
+was about seventeen batches, most of them one statement, and each paid for an interpreter, this
+tool's imports and a driver before it connected. :func:`keep` opens the pass's processes
+(``transport.standing``); :func:`run` sends each batch to one of them and to nothing else - a
+batch sent where no process is kept is a defect that raises, never a quiet process of its own.
 """
 
 from __future__ import annotations
@@ -12,13 +18,49 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from dbabrain.metrics.definitions import BatchWorkers
 from dbabrain.metrics.models import MetricTarget
-from dbabrain.transport import common_cli
+from dbabrain.transport import common_cli, standing
 
+#: The ``common.cli`` command a batch is, and the one a pass keeps standing processes of.
+COMMAND = "metric-batch"
 #: What a PostgreSQL per-database item may cost at most, per database, on top of its timeout.
 _CONNECT_ALLOWANCE_SECONDS = 5
-#: Headroom for the process itself: interpreter start-up, imports, a slow first connect.
+#: Headroom for the process itself: interpreter start-up, imports, a slow first connect. A batch
+#: handed a process that was already kept does not need it and still has it: the bound is only for a
+#: batch that stops answering altogether, and one number for every batch is one thing to read.
 _BATCH_HEADROOM_SECONDS = 120
+
+
+def keep(workers: BatchWorkers) -> standing.Standing:
+    """The processes one collect pass sends its batches to, until the result is closed.
+
+    None is started here: the first batch starts the first, and another is started only when a batch
+    finds none free (``transport.standing``) - never more than ``workers.processes`` at once, each
+    ended after ``workers.max_batches`` batches, each waited for ``workers.leave_seconds`` when it is
+    asked to leave. The pass closes them before it writes its run row.
+    """
+    return standing.keep(COMMAND, processes=workers.processes, max_requests=workers.max_batches,
+                         leave_seconds=workers.leave_seconds)
+
+
+def said(report: dict[str, Any]) -> str:
+    """What the kept processes did, as one line of the run message - empty when none was started.
+
+    It is how the reuse is read on a node: a pass that says ``3 started for 17 batch(es)`` paid three
+    starts where it paid seventeen. A process ended before the pass closed is said with its reason,
+    because each is a start the next batch paid again.
+    """
+    if not report.get("started"):
+        return ""
+    line = f"{COMMAND} processes: {report['started']} started for {report['served']} batch(es) answered"
+    ended = report.get("ended") or {}
+    if ended:
+        detail = report.get("detail") or {}
+        line += "; ended before the pass closed: " + "; ".join(
+            f"{count} - {why}" + (f" ({detail[why]})" if detail.get(why) else "")
+            for why, count in sorted(ended.items()))
+    return line
 
 
 @dataclass(frozen=True)
@@ -52,7 +94,7 @@ def run(target: MetricTarget | None, secrets: dict[str, str], items: list[dict[s
     request = {"target": connection_block(target, secrets), "secrets": named_secrets(target, secrets),
                "items": items}
     try:
-        data = common_cli.run("metric-batch", request, timeout_seconds=_batch_timeout(items))
+        data = standing.run(COMMAND, request, timeout_seconds=_batch_timeout(items))
     except common_cli.CommonCliError as exc:
         return [_failed(item, f"metric-batch did not answer: {exc}") for item in items]
     answers = data.get("items") if isinstance(data, dict) else None
@@ -66,8 +108,8 @@ def run_prepared(target: MetricTarget | None, secrets: dict[str, str],
                  prepared: list[Prepared]) -> list[dict[str, Any]]:
     """One answer per prepared metric, in order - each with its follow-up's answer under :data:`THEN_KEY`.
 
-    The follow-ups of one batch go out together, in one more process: they run on this node and reach no
-    host, so that process is handed no connection and no secret. One that cannot be built is its metric's
+    The follow-ups of one batch go out together, as one more request: they run on this node and reach no
+    host, so that request carries no connection and no secret. One that cannot be built is its metric's
     failure, as data, never the batch's.
     """
     answers = run(target, secrets, [entry.item for entry in prepared])
@@ -115,11 +157,12 @@ def named_secrets(target: MetricTarget | None, secrets: dict[str, str]) -> dict[
 
 
 def _batch_timeout(items: list[dict[str, Any]]) -> int:
-    """A bound on the whole process, well past what its items may take between them.
+    """A bound on the whole batch, well past what its items may take between them.
 
     Each item carries its own timeout, as it did in-process. This one is only for a batch that
     stops answering altogether - a driver hung below its own timeout - which in-process held that
-    server's worker for the rest of the pass; now it costs that batch, with the reason.
+    server's worker for the rest of the pass; now it costs that batch, with the reason, and the
+    process it hung in is ended with everything it started.
     """
     total = 0
     for item in items:

@@ -717,10 +717,11 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 
 #: The worker layout ``lib.sealed_tree.sealed_compose`` rewrites, as a public checkout stands it in: the operator's
 #: ``docker-compose.runtime.yml`` is kept out of the export (``distribution.py``: its bind mounts and subnet are the
-#: estate's), and 2.0.0's CI failed five tests that read it there. The binds, the unlock file and the image are the
-#: worker's; nothing else of that file is needed.
+#: estate's), and 2.0.0's CI failed five tests that read it there. The binds, the unlock file, the image and the network
+#: a second node joins are the worker's, and one comment holds an arrow no Windows code page has (2.7.0: nine tests of
+#: the two nodes' files asked for them); nothing else of that file is needed.
 WORKER_COMPOSE_STAND_IN = """\
-# A worker's compose, as the deploy bundle lays it out (a stand-in for the tests).
+# A worker's compose, as the deploy bundle lays it out (a stand-in for the tests): this folder → the container.
 services:
   dbabrain:
     image: dbabrain:latest
@@ -739,6 +740,13 @@ services:
       - ./assets:/app/tools/dbabrain/assets
       - ./logs:/app/tools/dbabrain/logs
       - ./runtime:/app/tools/dbabrain/runtime
+      - /var/run/docker.sock:/var/run/docker.sock
+networks:
+  default:
+    name: db_ops_default
+    ipam:
+      config:
+        - subnet: 172.30.240.0/24
 """
 
 
@@ -748,6 +756,14 @@ def worker_compose() -> str:
     ``shipped_config`` rule, for a file that is never shipped)."""
     real = _REPO_ROOT / "docker-compose.runtime.yml"
     return real.read_text(encoding="utf-8") if real.is_file() else WORKER_COMPOSE_STAND_IN
+
+
+def worker_compose_file(folder: Path) -> str:
+    """:func:`worker_compose` as a file in *folder*, for a command that takes one (``node-compose --template``): left
+    to its default the command reads the operator's file, which a public checkout does not have."""
+    path = folder / "runtime-compose.yml"
+    path.write_text(worker_compose(), encoding="utf-8", newline="\n")
+    return str(path)
 
 
 def present_copies(*copies):
@@ -940,6 +956,7 @@ DEFAULT_PATHS_TO_REDIRECT: tuple[tuple[str, str], ...] = (
 #: first test's file - whichever path it read - would answer for every later one.
 CACHES_OF_REDIRECTED_FILES: tuple[str, ...] = (
     "dbabrain.reports.server_series._METRIC_LABELS",
+    "dbabrain.reports.server_series._METRIC_SUMMARY_ITEMS",
     "dbabrain.reports.server_health._METRIC_ACTIONS",
 )
 
@@ -1094,19 +1111,44 @@ def _metric_batch_runs_in_this_process(monkeypatch):
     `json.dumps`/`loads`, because the boundary is where a value that is not JSON would break it,
     and a test must break there too. A real-process run is its own test
     (`tests/common/test_metric_batch_runs_as_its_own_process.py`).
+
+    Since 2.7.0.34 a collect pass sends its batches to the standing processes it keeps
+    (`transport.standing`), so that is the call answered here too - for the same reason, and the
+    kept processes have their own tests against real ones (`tests/transport/test_standing_*.py`,
+    `tests/common/test_a_standing_process_*.py`, `tests/common/test_metric_batch_standing_*.py`). A pass
+    also reads how many processes it keeps from the node's catalog and has no default; the suite
+    states a number here rather than read this checkout's `data/` - wide enough to cap no test's own
+    width. The tests of that reading call `definitions.load_batch_workers` themselves, or put the
+    real one back.
     """
-    from dbabrain.transport import common_cli
+    from dbabrain.transport import common_cli, standing
 
-    real_run = common_cli.run
+    real_run, real_standing_run = common_cli.run, standing.run
 
-    def run(command, request, **kwargs):
-        if command != "metric-batch":
-            return real_run(command, request, **kwargs)
+    def in_this_process(request):
         from dbabrain.common import metric_batch
 
         return json.loads(json.dumps(metric_batch.run(json.loads(json.dumps(request)))))
 
+    def run(command, request, **kwargs):
+        if command != "metric-batch":
+            return real_run(command, request, **kwargs)
+        return in_this_process(request)
+
+    def standing_run(command, request, **kwargs):
+        if command != "metric-batch":
+            return real_standing_run(command, request, **kwargs)
+        return in_this_process(request)
+
     monkeypatch.setattr(common_cli, "run", run)
+    monkeypatch.setattr(standing, "run", standing_run)
+    try:
+        from dbabrain.metrics import collector
+        from dbabrain.metrics.definitions import BatchWorkers
+    except Exception:  # noqa: BLE001 - the package is not in this distribution.
+        return
+    monkeypatch.setattr(collector, "load_batch_workers",
+                        lambda: BatchWorkers(processes=64, max_batches=200, leave_seconds=5))
 
 
 def answer_metric_items(monkeypatch, answer):
@@ -1135,6 +1177,25 @@ def answer_metric_items(monkeypatch, answer):
 #: lives in whichever of these holds the caller - ``restore_database`` re-exports every name, but a
 #: re-export is a second binding, and a patch on it reaches only the callers in that module.
 RESTORE_MODULES = ("restore_database", "restore_base", "restore_find", "restore_sql", "restore_sqlcmd")
+
+
+def listing_of(files_by_kind: dict[str, list[dict[str, Any]]], *, database: str, asked: list | None = None):
+    """A stand-in for ``restore_by_id._list_backup_files`` that answers as ``list-backup-files`` does: every kind the
+    request names, each row with its kind and the database its header carries (``database`` where the test's row says
+    none), the request's ``database_name`` kept when it names one, in the order the backups ended. The planner lists
+    the staging once for the whole plan and keeps each database's rows itself (ORD 531), so a stand-in that answers
+    the first kind only, or rows of no database, is not the command."""
+    def listed(request: dict[str, Any]) -> dict[str, Any]:
+        if asked is not None:
+            asked.append(request)
+        rows = [{"database_name": database, **item, "kind": kind}
+                for kind in request["kinds"] for item in files_by_kind.get(kind) or []]
+        wanted = str(request.get("database_name") or "").lower()
+        rows = [row for row in rows if not wanted or row["database_name"].lower() == wanted]
+        rows.sort(key=lambda row: str(row.get("finished_at") or ""))
+        return {"files": rows, "newest_finished_at": rows[-1].get("finished_at") if rows else None}
+
+    return listed
 
 
 def landing_of(*names: str):
@@ -1335,6 +1396,20 @@ def patch_sql_runner(monkeypatch, name: str, value) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_test_writes_the_credential_manager(monkeypatch):
+    """The Windows credential manager is the account's own, and it outlives the test that wrote it (2.7.0.82).
+
+    Two tests stored made-up share logins on the PC that ran them: they faked ``cmdkey``, and 2.88.31 had moved the write to
+    ``CredWriteW``. A test about the write puts its own function here; any other that reaches it fails, naming itself."""
+    from dbabrain.common import smb
+
+    reached: list[str] = []
+    monkeypatch.setattr(smb, "_credential_write", lambda target, _user, _password: reached.append(target))
+    yield
+    assert not reached, f"this test would have stored a login for {reached} in this PC's credential manager"
+
+
+@pytest.fixture(autouse=True)
 def _no_lockdown_unless_the_test_is_about_it(request, monkeypatch):
     """A lockdown (1.220) is read from the runtime store, and an unreadable store counts as ON - the
     safe answer in production, where an unknown state must never allow a delete. A test has no store
@@ -1410,6 +1485,104 @@ def _a_restore_reads_its_chain_ahead_from_its_planner(request, monkeypatch):
             engine=prep.engine)
 
     monkeypatch.setattr(restore_flow, "chain_ahead", from_the_planner)
+
+
+def _staged_catalog_rows(job: Any) -> list[dict[str, Any]]:
+    """The catalog rows of what a test stages for a SQL Server restore: each file its test's listing answers, with
+    its header LSNs as the catalog's ``chain_*`` columns and its end (the header's, read as UTC) as its catalogued
+    end - the catalog that placed exactly those files."""
+    from dbabrain.backup_restore import restore_by_id
+    from dbabrain.lib.restore.moment import stored_moment
+
+    from dbabrain.lib.restore import windows as windows_target
+
+    landing = getattr(job, "landing", None)
+    databases = [None] if landing is None or landing.all_databases else list(landing.sources)
+    # The folder the planner lists, as the engine names it (a Windows target's with backslashes).
+    folder = restore_by_id._visible_dir(job)
+    if len(folder) > 1 and folder[1] == ":":
+        folder = windows_target.sql_server_path(folder, field="target_visible_dir")
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for database in databases:
+        for kind in ("full", "diff", "log"):
+            request = {"db_type": "sqlserver", "path": folder, "target": {}, "kinds": [kind],
+                       **({"database_name": database} if database else {})}
+            for item in restore_by_id._list_backup_files(request).get("files") or []:
+                name = restore_by_id._file_name(str(item.get("path") or ""))
+                owner = str(item.get("database_name") or database or "")
+                if (owner.lower(), name.lower()) in seen:
+                    continue
+                seen.add((owner.lower(), name.lower()))
+                ended = str(item.get("finished_at_utc") or item.get("finished_at") or "")[:19].replace("T", " ")
+                rows.append({"file_name": name, "file_type": kind.upper(), "database_name": owner,
+                             "host_path": f"/staged/{len(rows)}/{name}", "verdict": "ok", "state": "present",
+                             "backup_ended_at": stored_moment(f"{ended} +00:00") if ended else None,
+                             "chain_first": item.get("first_lsn"), "chain_last": item.get("last_lsn"),
+                             "chain_checkpoint": item.get("checkpoint_lsn"),
+                             "chain_diff_base": item.get("differential_base_lsn")})
+    return rows
+
+
+@pytest.fixture(autouse=True)
+def _a_sql_server_line_is_read_from_what_its_test_stages(request, monkeypatch):
+    """A planner applies the line the one choice reads from the backup catalog by position (2.7.0.11) - and refuses
+    with no catalog. A SQL Server planner test that predates it stages its files through a fake listing and hands no
+    catalog: here the line is chosen, by the real ``position_chain.choose``, from catalog rows of exactly what the
+    test stages (:func:`_staged_catalog_rows`); an Oracle one restores one level 0 to the moment asked. A test that
+    states its chain (:func:`chain_read_by_position`) has that line. A test of the refusal is marked ``real_line``."""
+    if request.node.get_closest_marker("real_line"):
+        return
+    from dbabrain.backup_restore import restore_by_id
+    from dbabrain.lib.restore import position_chain
+    from dbabrain.lib.restore.moment import parse_moment
+
+    original = restore_by_id._chosen
+
+    def the_tests_line(job, catalog, point_in_time, *, engine):
+        from dbabrain.backup_restore import restore_script
+
+        if restore_script._position_chain is not _ORIGINAL_POSITION_CHAIN:
+            # The test states the chain itself (chain_read_by_position): that is the line, catalog or none - and a
+            # stand-in job that states no db_type is the planner's engine.
+            if not getattr(job, "db_type", ""):
+                job = _with_db_type(job, engine)
+            return original(job, object() if catalog is None else catalog, point_in_time, engine=engine)
+        if catalog is None and engine == "oracle" and getattr(job, "oracle_restore_method", "") != "imp":
+            # RMAN applies the pieces itself: a test about anything else restores one level 0, to the moment asked.
+            return stated_line(["L0.bkp"], engine="oracle", moment=(
+                f"{parse_moment(point_in_time):%Y-%m-%d %H:%M:%S}" if point_in_time else ""))
+        if catalog is not None or engine != "sqlserver":
+            return original(job, catalog, point_in_time, engine=engine)
+        landing = getattr(job, "landing", None)
+        try:
+            return position_chain.choose(
+                "sqlserver", _staged_catalog_rows(job), [],
+                moment=parse_moment(point_in_time) if point_in_time else None, where=position_chain.SERVER,
+                server_id=str(getattr(job, "server_id", "") or ""), root="/staged",
+                databases=() if landing is None or landing.all_databases else tuple(landing.sources))
+        except (position_chain.ChainNotPlaced, position_chain.ChainRefused) as exc:
+            raise restore_by_id.RestoreByIdError(str(exc)) from exc
+
+    monkeypatch.setattr(restore_by_id, "_chosen", the_tests_line)
+
+
+def _with_db_type(job: Any, engine: str) -> Any:
+    import dataclasses
+    from types import SimpleNamespace
+
+    if dataclasses.is_dataclass(job):
+        return dataclasses.replace(job, db_type=engine)
+    return SimpleNamespace(**{**vars(job), "db_type": engine})
+
+
+def _the_original_position_chain():
+    from dbabrain.backup_restore import restore_script
+
+    return restore_script._position_chain
+
+
+_ORIGINAL_POSITION_CHAIN = _the_original_position_chain()
 
 
 @pytest.fixture(autouse=True)
@@ -1541,17 +1714,47 @@ def repository_key(store: Any, key_id: int = 1) -> int:
     return int(key_id)
 
 
-def chain_read_by_position(monkeypatch, include, *, engine: str = "sqlserver"):
-    """The chain a restore reads by LSN from the backup catalog (2.2.0, 1.592), stated for a test that is about
-    something else: ``restore_script._position_chain`` answers these paths, the copy then takes exactly them."""
-    from dbabrain.backup_restore import restore_script
-    from dbabrain.lib.restore.position_chain import Chosen
+def stated_line(include, *, engine: str = "sqlserver", moment: str = ""):
+    """A ``position_chain.Chosen`` of these paths, with the line a planner applies (2.7.0.11): PostgreSQL's
+    ``base/<folder>`` entries its bases (the first the full) and ``wal/<segment>`` its WAL, in order; an Oracle
+    path a piece; a SQL Server ``<database>/FULL|DIFF|LOG/<file>`` a file of its database's line."""
+    from dbabrain.lib.restore.position_chain import Chosen, Line, LineFile
 
     paths = tuple(include)
-    monkeypatch.setattr(restore_script, "_position_chain", lambda job, **_k: Chosen(
-        engine=engine, include=paths, paths=paths, members=paths, logs=0, first_log="", last_log="", reached=False,
-        said="read by position (stated by the test)"))
-    return paths
+    stop = bool(moment)
+    if engine in ("postgresql", "postgres"):
+        bases = [p.strip("/").split("/", 1)[1] for p in paths if p.startswith("base/") and p.strip("/") != "base"]
+        wal = [p.split("/", 1)[1] for p in paths if p.startswith("wal/") and p.strip("/") != "wal"]
+        lines = (Line(database="", files=tuple(
+            LineFile(path=f"base/{name}", name=name, kind="FULL_BASE" if index == 0 else "INCR_BASE")
+            for index, name in enumerate(bases)) + tuple(
+            LineFile(path=f"wal/{name}", name=name, kind="WAL") for name in wal), moment=moment, stop=stop),)
+        members = tuple(bases)
+    elif engine == "oracle":
+        lines = (Line(database="", files=tuple(LineFile(path=p, name=p.rsplit("/", 1)[-1], kind="RMAN_L0")
+                                               for p in paths), moment=moment, stop=stop),)
+        members = paths
+    else:
+        by_db: dict[str, list[LineFile]] = {}
+        for p in paths:
+            parts = p.replace("\\", "/").split("/")
+            by_db.setdefault(parts[0] if len(parts) > 2 else "", []).append(LineFile(
+                path=p, name=parts[-1], kind=(parts[-2].upper() if len(parts) > 2 else "FULL")))
+        lines = tuple(Line(database=db, files=tuple(files), moment=moment, stop=False) for db, files in by_db.items())
+        members = paths
+    return Chosen(engine=engine, include=paths, paths=paths, members=members, logs=0, first_log="", last_log="",
+                  reached=False, said="read by position (stated by the test)", lines=lines)
+
+
+def chain_read_by_position(monkeypatch, include, *, engine: str = "sqlserver", moment: str = ""):
+    """The chain a restore reads by LSN from the backup catalog (2.2.0, 1.592), stated for a test that is about
+    something else: ``restore_script._position_chain`` answers these paths (:func:`stated_line`), the copy then takes
+    exactly them and the planner applies their line."""
+    from dbabrain.backup_restore import restore_script
+
+    chosen = stated_line(include, engine=engine, moment=moment)
+    monkeypatch.setattr(restore_script, "_position_chain", lambda job, **_k: chosen)
+    return chosen.paths
 
 
 class OracleInstance:
@@ -1805,7 +2008,7 @@ def restore_from_the_store(monkeypatch, tmp_path, restore_targets_are_lab):
         monkeypatch.setattr(restore_script, "prune_staged_backups",
                             prune or (lambda *a, **k: {"ran": True, "pruned": 0, "retention_seconds": 259200}))
         monkeypatch.setattr(restore_script, "replay_metadata_phase",
-                            replay or (lambda job, *, phase, data_dir=None, on_phase=None: (
+                            replay or (lambda job, *, phase, data_dir=None, on_phase=None, restored=None: (
                                 "", dict(metadata or {"ok": True, "target": "TGT"}))))
         monkeypatch.setattr(restore_by_id, "_execute", (lambda op, request: (ops.append(op), execute(op, request))[1])
                             if execute else sent)

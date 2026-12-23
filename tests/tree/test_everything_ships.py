@@ -76,9 +76,11 @@ def test_the_only_withheld_tests_are_the_ones_for_code_that_never_ships():
 
     The second one tests ``connector/compare_builds.py`` (2.4.0.1): the export drops a test by the
     private ``dbabrain`` package it imports, and ``connector`` is a private top-level folder, not a
-    package of ``dbabrain`` - so without its name here the public tree would fail to collect it.
+    package of ``dbabrain`` - so without its name here the public tree would fail to collect it. The third, for the
+    same reason, tests ``connector/tool_catalog.py`` and the Worker's tool catalogue (2.7.0.21).
     """
     assert sorted(PRIVATE_TESTS) == [
+        "test_dbabrain_devs_mcp_lists_the_released_tools.py",
         "test_legacy_oracle_tool_is_python2_safe.py",
         "test_the_master_compares_each_stated_build_with_pypi.py",
     ], (

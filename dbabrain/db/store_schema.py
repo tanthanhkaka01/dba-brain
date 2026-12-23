@@ -388,6 +388,54 @@ CREATE TABLE IF NOT EXISTS runtime_nodes
 CREATE INDEX IF NOT EXISTS ix_runtime_nodes_updated_at
     ON runtime_nodes (updated_at DESC);
 
+-- Schema 15 (2.7.0.20 - the operator, 2026-12-19: one node down and the other goes on; one node upgraded while the
+-- other works). Which node schedules: ONE row, taken and renewed by one conditional UPDATE each (db.scheduler_lease).
+-- expires_at is the store's clock, written and compared here by every node - a node's own clock decides nothing (the
+-- worker's is set back a minute a day). lease_number goes up when the holder changes and never comes down: a run is
+-- written only while the lease still names its node and number, so a pass an earlier holder left can claim nothing.
+-- holder_node '' is "nobody yet"; a release keeps the holder and ends expires_at, so the same node takes it again
+-- under the same number. The handover_* columns are an ask: the node named takes the lease though it has not ended.
+CREATE TABLE IF NOT EXISTS scheduler_lease
+(
+    one_row INTEGER NOT NULL PRIMARY KEY CHECK (one_row = 1),
+    lease_number INTEGER NOT NULL CHECK (lease_number >= 0),
+    holder_node VARCHAR(4000) NOT NULL DEFAULT '',
+    holder_host VARCHAR(4000) NOT NULL DEFAULT '',
+    holder_version VARCHAR(4000) NOT NULL DEFAULT '',
+    acquired_at TIMESTAMPTZ NULL,
+    renewed_at TIMESTAMPTZ NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    previous_node VARCHAR(4000) NOT NULL DEFAULT '',
+    handover_to VARCHAR(4000) NOT NULL DEFAULT '',
+    handover_asked_at TIMESTAMPTZ NULL,
+    handover_asked_by VARCHAR(4000) NOT NULL DEFAULT '',
+    handover_until TIMESTAMPTZ NULL,
+    updated_at TIMESTAMPTZ NOT NULL
+);
+
+-- One row per node that runs a daemon, keyed by the tool root's identity (lib.node_identity), holder or standby:
+-- seen_at is the store's clock at its last report. It is how the holder tells a node still working (its runs of a
+-- command are waited for) from one that is silent (its open runs stay open and hold nothing), and how a second
+-- machine started on a copy of another's runtime/node_identity is refused (daemon_instance is one process's own).
+-- Never deleted: a node that is gone is state 'gone', by the operator's word, with who said so and why.
+CREATE TABLE IF NOT EXISTS scheduler_nodes
+(
+    node_identity VARCHAR(4000) NOT NULL PRIMARY KEY,
+    host_name VARCHAR(4000) NOT NULL DEFAULT '',
+    daemon_pid INTEGER NULL,
+    daemon_instance VARCHAR(4000) NOT NULL DEFAULT '',
+    app_version VARCHAR(4000) NOT NULL DEFAULT '',
+    node_role VARCHAR(4000) NOT NULL DEFAULT '',
+    state VARCHAR(4000) NOT NULL CHECK (state IN ('running', 'stopped', 'gone')),
+    lease_seconds INTEGER NULL,
+    started_at TIMESTAMPTZ NULL,
+    seen_at TIMESTAMPTZ NOT NULL,
+    stopped_at TIMESTAMPTZ NULL,
+    gone_at TIMESTAMPTZ NULL,
+    gone_by VARCHAR(4000) NOT NULL DEFAULT '',
+    gone_reason VARCHAR(4000) NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS report_types
 (
     report_type VARCHAR(4000) NOT NULL PRIMARY KEY,
@@ -799,7 +847,7 @@ def _redacted_raw_json(raw: Any, replacement: str) -> str:
 # --------------------------------------------------------------------------- #
 #: The operator, 2026-12-17: *each time dbabrain receives an MCP request it must store the whole request ... after it
 #: runs, store its result too; each request with a primary key entirely its own, a foreign key to the users table* -
-#: and *never delete: these requests are much needed*. Nothing in dbabrain deletes from these eight tables (held by
+#: and *never delete: these requests are much needed*. Nothing in dbabrain deletes from any of these tables (held by
 #: tests/db/test_the_mcp_users_table.py); a user or role taken away is a soft delete, a tie undone keeps its row.
 #:
 #: ``mcp_requests.job_run_id`` has no foreign key on purpose: a ``job_runs`` row ages into ``job_runs_history``
@@ -1074,6 +1122,55 @@ CREATE TABLE IF NOT EXISTS mcp_user_keys
 CREATE UNIQUE INDEX IF NOT EXISTS ux_mcp_user_keys_live
     ON mcp_user_keys (binding_id, oauth_client_id) WHERE ended_at IS NULL;
 
+-- The public halves of the keys people sign their changing calls with (schema 14, 2.7.0.31 - the operator, 2026-12-14:
+-- *the node keeps the public key, the AI's side the private one*; the plan's 7.3). Added at the node by its admin, never
+-- by dbabrain.dev: a key it handed over unseen would be its own. The key is the user's, not the email's - an untie or a
+-- new tie leaves it - and it ends with the user (db.mcp_requests.user_remove).
+-- No row is ever deleted (the operator, 2026-12-22: *never deleted from, only updated - a key expired or rotated: update
+-- its status and insert the new key*): an ended key keeps its row and its last nonce, and never goes live again.
+CREATE TABLE IF NOT EXISTS mcp_signing_keys
+(
+    signing_key_id VARCHAR(36) NOT NULL,
+    user_id VARCHAR(4000) NOT NULL,
+    public_key VARCHAR(4000) NOT NULL,
+    label VARCHAR(4000) NOT NULL,
+    -- "full_access", or {"function_call": {"method_names": [tool, ...]}} - a NEAR access key's two permissions.
+    permission_json JSON NOT NULL,
+    -- INTEGER is 64-bit on both backends (PostgreSQL gets BIGINT, db.backend): a nonce goes up to 2^63 - 1.
+    last_nonce INTEGER NOT NULL,
+    last_used_at TIMESTAMPTZ NULL,
+    added_at TIMESTAMPTZ NOT NULL,
+    added_by VARCHAR(4000) NOT NULL,
+    -- NULL: it does not expire. One past it stays 'live' until a call meets it (db.mcp_signing.take_nonce).
+    expires_at TIMESTAMPTZ NULL,
+    status VARCHAR(4000) NOT NULL,
+    ended_at TIMESTAMPTZ NULL,
+    ended_by VARCHAR(4000) NULL,
+    ended_why VARCHAR(4000) NULL,
+    -- The key that took this one's place.
+    replaced_by VARCHAR(36) NULL,
+    CONSTRAINT pk_mcp_signing_keys PRIMARY KEY (signing_key_id),
+    CONSTRAINT fk_mcp_signing_keys_user FOREIGN KEY (user_id) REFERENCES mcp_users (user_id),
+    -- Over every row, the revoked ones too: a key added again would start at nonce 0 and take its old calls once more.
+    CONSTRAINT uq_mcp_signing_keys_public_key UNIQUE (public_key),
+    CONSTRAINT ck_mcp_signing_keys_public_key CHECK (public_key LIKE 'ed25519:%'),
+    CONSTRAINT ck_mcp_signing_keys_label CHECK (label <> ''),
+    CONSTRAINT ck_mcp_signing_keys_last_nonce CHECK (last_nonce >= 0),
+    CONSTRAINT ck_mcp_signing_keys_used CHECK ((last_nonce = 0) = (last_used_at IS NULL)),
+    CONSTRAINT fk_mcp_signing_keys_replaced_by FOREIGN KEY (replaced_by) REFERENCES mcp_signing_keys (signing_key_id),
+    CONSTRAINT ck_mcp_signing_keys_expires CHECK (expires_at IS NULL OR expires_at > added_at),
+    CONSTRAINT ck_mcp_signing_keys_status CHECK (status IN ('live', 'expired', 'rotated', 'revoked')),
+    CONSTRAINT ck_mcp_signing_keys_ended CHECK (
+        (status = 'live' AND ended_at IS NULL AND ended_by IS NULL AND ended_why IS NULL)
+        OR (status <> 'live' AND ended_at IS NOT NULL AND ended_by IS NOT NULL AND ended_why IS NOT NULL)),
+    CONSTRAINT ck_mcp_signing_keys_replaced CHECK ((status = 'rotated') = (replaced_by IS NOT NULL)),
+    CONSTRAINT ck_mcp_signing_keys_replaced_by CHECK (replaced_by <> signing_key_id),
+    CONSTRAINT ck_mcp_signing_keys_permission CHECK (json_valid(permission_json))
+);
+
+CREATE INDEX IF NOT EXISTS ix_mcp_signing_keys_user
+    ON mcp_signing_keys (user_id, added_at);
+
 CREATE TABLE IF NOT EXISTS mcp_requests
 (
     request_id VARCHAR(36) NOT NULL PRIMARY KEY,
@@ -1144,6 +1241,26 @@ CREATE INDEX IF NOT EXISTS ix_mcp_requests_frame
 CREATE INDEX IF NOT EXISTS ix_mcp_requests_open
     ON mcp_requests (host_name) WHERE status IN ('received', 'running');
 
+-- What a call that changes something was signed with (schema 14, 2.7.0.31): one row per call whose signature, key and
+-- nonce this node took, written in the transaction that spends the nonce. With the request's own row it proves the
+-- person's machine sent that very call, long after.
+CREATE TABLE IF NOT EXISTS mcp_request_signatures
+(
+    request_id VARCHAR(36) NOT NULL,
+    signing_key_id VARCHAR(36) NOT NULL,
+    nonce INTEGER NOT NULL,
+    deadline TIMESTAMPTZ NOT NULL,
+    payload_sha256 VARCHAR(64) NOT NULL,
+    signature VARCHAR(4000) NOT NULL,
+    CONSTRAINT pk_mcp_request_signatures PRIMARY KEY (request_id),
+    CONSTRAINT fk_mcp_request_signatures_request FOREIGN KEY (request_id) REFERENCES mcp_requests (request_id),
+    CONSTRAINT fk_mcp_request_signatures_key FOREIGN KEY (signing_key_id) REFERENCES mcp_signing_keys (signing_key_id),
+    -- last_nonce refuses a replay; this holds the same against anything that would ever set last_nonce back.
+    CONSTRAINT uq_mcp_request_signatures_nonce UNIQUE (signing_key_id, nonce),
+    CONSTRAINT ck_mcp_request_signatures_nonce CHECK (nonce > 0),
+    CONSTRAINT ck_mcp_request_signatures_sha256 CHECK (length(payload_sha256) = 64)
+);
+
 -- A frame whose email belongs to no user: refused before a request exists, so no user and no foreign key.
 CREATE TABLE IF NOT EXISTS mcp_unknown_account_frames
 (
@@ -1186,7 +1303,8 @@ STORE_WIDENED_CHECKS = (("mcp_user_keys", "ended_why", KEY_END_REASONS),)
 #: The tables :data:`MCP_SCHEMA_SQL` makes, parents first.
 MCP_TABLES = ("mcp_node_identity", "mcp_node_registration", "mcp_node_data_identity", "mcp_node_data_keys",
               "mcp_node_builds", "mcp_roles", "mcp_users", "mcp_user_changes", "mcp_user_accounts",
-              "mcp_user_invites", "mcp_user_clients", "mcp_user_keys", "mcp_requests", "mcp_unknown_account_frames")
+              "mcp_user_invites", "mcp_user_clients", "mcp_user_keys", "mcp_signing_keys", "mcp_requests",
+              "mcp_request_signatures", "mcp_unknown_account_frames")
 
 #: "The stated end is within issue + lifetime", in each backend's words (see :data:`MCP_SCHEMA_SQL`).
 _KEY_WITHIN_LIFETIME = {
@@ -1222,6 +1340,21 @@ def add_relay_request_columns(conn) -> None:
         ensure_sqlite_column(conn, table_name=table, column_name=column, column_sql=column_sql)
     for statement in RELAY_REQUEST_INDEXES:
         conn.execute(statement)
+
+
+#: Schema 14 (2.7.0.36 - the operator, 2026-12-22): the email an invite was made for, when its admin knew it - only a
+#: person signed in with it redeems the invite. NULL: the admin named none, and whoever opens it first is tied. Added as
+#: the columns above are: ADD COLUMN on a store that has the table, the same way on a new one.
+INVITE_COLUMNS = (
+    ("mcp_user_invites", "expected_account",
+     "expected_account VARCHAR(4000) NULL CHECK (expected_account IS NULL OR expected_account = lower(expected_account))"),
+)
+
+
+def add_invite_columns(conn) -> None:
+    """:data:`INVITE_COLUMNS`, on a store whose MCP tables are made - only what is missing."""
+    for table, column, column_sql in INVITE_COLUMNS:
+        ensure_sqlite_column(conn, table_name=table, column_name=column, column_sql=column_sql)
 
 
 def mcp_schema_sql(backend: str) -> str:

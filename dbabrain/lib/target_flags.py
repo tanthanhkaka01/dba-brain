@@ -45,10 +45,6 @@ def is_reports_enabled(target: Any) -> bool:
     return is_target_enabled(target) and _nested_enabled(target, "reports", default=is_metrics_enabled(target))
 
 
-def is_alerts_enabled(target: Any) -> bool:
-    return is_target_enabled(target) and _nested_enabled(target, "alerts", default=is_reports_enabled(target))
-
-
 def _nested_enabled(target: Any, key: str, *, default: bool) -> bool:
     value = _get(target, key, None)
     if value is None:

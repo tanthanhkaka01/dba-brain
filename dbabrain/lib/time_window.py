@@ -45,6 +45,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from dbabrain.lib import run_claim
 from dbabrain.lib.coerce import as_utc_datetime
 
 # Shared scheduling convention (single source of truth for all time_window users:
@@ -731,6 +732,7 @@ def due_from_row(
     timeout_default: int | None = None,
     default_repeat: int | None = None,
     running_blocks: bool = True,
+    this_node: str | None = None,
 ) -> DueVerdict:
     """**The shared entry point: one row, one clock, one verdict.**
 
@@ -744,11 +746,22 @@ def due_from_row(
     ``local_now`` must be :func:`dbabrain.lib.timezone.display_now` — see the module docstring. Left
     out, the window is not checked at all, which is what a caller that has already checked it (or
     has no window) wants.
+
+    ``this_node`` is the caller's node identity, given by a caller whose unit touches a database (a
+    backup, a restore). A run of that unit still ``running`` on **another node** is then never due -
+    not after its timeout either: the stale rule below would start a second copy of a backup whose
+    first is still writing on a machine this one cannot see (2.7.0.20, the operator's D3: *never start
+    the same entry twice*). It is due again when that node closes its row, or the operator says the
+    node is gone.
     """
     if local_now is not None:
         closed = time_window_closed_reason(time_window, local_now)
         if closed:
             return DueVerdict(False, closed, run_anchor(row))
+    if this_node and _row_status(row) == "running":
+        other = run_claim.another_node(run_claim.row_metadata(row), this_node)
+        if other:
+            return DueVerdict(False, f"running on another node ({other}): it is that node's to close", run_anchor(row))
     window = time_window or TimeWindow()
     retry = window.retry_interval if window.retry_interval is not None else retry_default
     timeout = window.timeout if window.timeout is not None else timeout_default

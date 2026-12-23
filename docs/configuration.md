@@ -83,11 +83,12 @@ declaration files it reads. It holds no threshold, target or schedule.
 | `app_name` | The name this installation reports itself as. |
 | `timezone` | **Required.** The clock this node *shows* — see §3.1. Default `UTC`. |
 | `log_dir`, `runtime_dir` | Where logs and generated output go. Relative to this file. |
-| `output_retention_days` | Days a result file under `<runtime_dir>/output` is kept - query results, xlsx and config exports, often business data. Default `7`; `0` keeps them for ever. The daemon sweeps hourly, by age (0.26.0; before it, nothing removed them - review 0.25.0, F4.3). |
+| `output_retention_days` | Days a result file under `<runtime_dir>/output` is kept - query results, xlsx and config exports, often business data. Default `7`; `0` keeps them for ever. The daemon sweeps hourly, by age (0.26.0; before it, nothing removed them - review 0.25.0). |
 | `clock.reference` | The NTP servers every instance's clock is judged against (2.1.0), nearest first - the domain controllers, then a public pool. No default; empty or absent is *not configured*: `INSTANCE_CLOCK` then stores each server's time against this node's own clock and grades nothing. See [`docs/04_metrics_engine.md`](04_metrics_engine.md) §Instance clocks. |
-| `sql_adhoc_archive_dir` | The folder where `sql_tasks run-sql-adhoc` keeps one JSON file per run - the SQL as given and as sent, what `expect` read, the answer - never the login (2.89.59). Relative to `config.json`. No default; empty or absent keeps nothing. Keep it out of `<runtime_dir>/output`, which `output_retention_days` sweeps. See [`docs/05_sql_task_runner.md`](05_sql_task_runner.md) §run-sql-adhoc. |
+| `sql_adhoc_archive_dir` | The folder where `sql_tasks run-sql-adhoc` keeps one JSON file per run - the SQL as given and as sent, what `expect` read, the answer - never the login. Relative to `config.json`. No default; empty or absent keeps nothing. Keep it out of `<runtime_dir>/output`, which `output_retention_days` sweeps. See [`docs/05_sql_task_runner.md`](05_sql_task_runner.md) §run-sql-adhoc. |
 | `console_level`, `file_level` | The two logging thresholds. |
 | `store_config_file` | Pointer to the runtime store declaration. Default `data/store_config.json`. |
+| `worker_proxy[]` | The reverse proxy in front of the two nodes of a host: `host`, `container`, `remote_dir`, `image`, `image_digest`, `publish`, `check_seconds`, `check_fall`, `check_rise`, `connect_timeout_seconds`, `idle_timeout_seconds`. No default for any; absent on an estate of one node. With `worker[]`'s per-node fields in [`docs/11_control_app.md`](11_control_app.md) (*Two nodes*, *One address for people*). |
 | `telegram_config_file` | Pointer to the delivery settings. Default `data/telegram_config.json`. |
 | `master`, `worker` | Read only by the control app, which builds an image on one machine and deploys it to another. A single-machine install can delete both. |
 
@@ -165,7 +166,7 @@ is a property of a machine, not its identity.
 | `metric_definitions.json` | **The catalogue.** Every metric the collector knows: its code, which engines and versions it applies to, which SQL or script implements it, its schedule and its timeout. The same for every operator. |
 | `metric_importance_overrides.json` | How much a metric matters **on your instances**. Kept separate from the catalogue because a metric worth waking someone for in production is noise on a sandbox. |
 | `capacity_policy.json` | When a projected exhaustion becomes a finding — "inside the time it takes to provision space" is an organisational fact, not a property of the disk. |
-| `backup_policy.json` | How old each kind of backup may be, per database. Judges data protection as the newest of FULL or DIFF (under `data_backup`, 30h warning, 48h critical) while bounding FULL (192h/240h) and LOG (90 min / 120 min - 90, not 60, because an hourly log backup is 60 minutes old just before each run), so weekly-FULL plus daily-DIFF schedules remain compliant without letting chains rest on ancient baselines. Shipped with working defaults and written by `init`: with no policy the reports report a blind spot rather than a pass, which is correct but useless, so a node is never meant to be without one. |
+| `backup_policy.json` | How old each kind of backup may be, per database. Judges data protection as the newest of FULL or DIFF (under `data_backup`, 30h warning, 48h critical) while bounding FULL (192h/240h) and LOG (90 min / 120 min - 90, not 60, because an hourly log backup is 60 minutes old just before each run), so weekly-FULL plus daily-DIFF schedules remain compliant without letting chains rest on ancient baselines. Six required fields state what a verdict may rest on: `evidence_late_after_intervals`, `evidence_late_status`, `catalog_unread_status`, `copy_failed_status`, `system_databases`, `system_databases_at_most`. Shipped with working defaults and written by `init`: with no policy the reports report a blind spot rather than a pass, which is correct but useless, so a node is never meant to be without one. |
 | `restore_drill_policy.json` | How old a successful restore drill may be before it stops counting as evidence. |
 | `sla_policies.json` | The objectives the collected metrics are graded against, with their windows, targets and error budgets. |
 
@@ -173,7 +174,7 @@ is a property of a machine, not its identity.
 
 | File | Decides |
 | --- | --- |
-| `app_commands.json` | **The scheduler's list.** Which apps run, how often, in which hours, with what timeout, on which node role. |
+| `app_commands.json` | **The scheduler's list.** Which apps run, how often, in which hours, with what timeout, on which node role - and, on an estate of two nodes, where: `on_standby` (every node runs it, not only the one that holds the scheduler lease) and `beside_another_node` (it may start while another node's run of it is still open). Both required, `true` or `false`; a record that leaves one out is not scheduled. |
 | `sql_commands.json` | Which SQL scripts exist, and their shape (one file, an ordered list, or a folder). The SQL itself is a reviewable file under `assets/`, never a string in configuration. |
 | `sql_targets.json` | Where and when each of those scripts runs, how its output comes back, and who hears about a failure. |
 | `reports_config.json` | Which reports are built, how often, and how stale a measurement may be before it stops being reported. |
@@ -197,12 +198,14 @@ is a property of a machine, not its identity.
 
 | File | Decides |
 | --- | --- |
-| `store_config.json` | **Where the toolkit keeps its own data.** SQLite or PostgreSQL, and the connection for it; `job_runs_archive_after_seconds` (2.3) - how old a `job_runs` row is before the daemon moves it to `job_runs_history` (absent: nothing moves). |
+| `store_config.json` | **Where the toolkit keeps its own data.** SQLite or PostgreSQL, and the connection for it; `job_runs_archive_after_seconds` (2.3) - how old a `job_runs` row is before the daemon moves it to `job_runs_history` (absent: nothing moves); `scheduler_lease` - `lease_seconds`, `renew_seconds`, `handover_wait_seconds`: the three numbers of the lease that says which node schedules. Each is required and none has a value in the code: a daemon whose node states no block refuses to start, naming it (`upgrade-config`, step `scheduler-lease`, writes 60 / 10 / 1800 into a node from before 2.7; two nodes of one estate state the same). |
 | `encrypted_secret_text.json` | The encrypted secret store. Generated, never hand-edited — see [`docs/security.md`](./security.md). |
 | `config_catalog.json` | Which of the files above are mirrored into the store for the web console to read and edit, and how a record inside each is identified. A file missing from here is invisible to the console. |
-| `ai_assist.json` | The AI assistant in Telegram (0.34.0): on or off (shipped on since 1.0.0 - it answers nothing until the node has a dbabrain key and, since 2.3, its registration certificate), `provider` (`dbabrain`, the relay through dbabrain.dev, shipped since 1.0.0; `anthropic` for your own key, which `ai-key` sets), its name (`assistant_name`, 0.38.0 - what it calls itself in its replies, what the console titles its page, and the word a message may address it by), the API key's secret ref, `telegram_chat` (the notify level of its chat - shipped `ai_assist`, a group's `notify_level` as for every app), the model and effort, every limit (system and per user, in USD and tokens, per day, month and question; cooldown, rate window, duplicates), the tools and their switches, the prices per model, and `users[]` - nobody is switched on unless listed with `"active": true`. Every field mandatory; `upgrade-config` (`stated-ai-assist`) writes the shipped values. See [`07_telegram_app.md`](./07_telegram_app.md#the-ai-assistant-0340). |
+| `ai_assist.json` | The AI assistant: on or off (shipped on; it answers nothing until the node holds its registration certificate), `provider` (`anthropic` for your own key, which `ai-key` sets; `dbabrain` through dbabrain.dev, for the accounts it is offered to), its name (`assistant_name`), the API key's secret ref, `telegram_chat` (the notify level of its chat), the model and effort, every limit (per system and per user, in USD and tokens, per day, month and question; cooldown, rate window, duplicates), its tools and their switches, the prices per model, and who may ask: `users[]` for Telegram, each `"active": true`. **`mcp_user_id`** on each entry is the MCP user of this node that person is: their questions' tools run with that user's level and grants. `web_users[]` says the same of each console account that asks in the report pages' box; `ai-ask` runs as `local_user_id` of `mcp_tools.json`. Nobody named: answered without tools. Every field is mandatory; `upgrade-config` writes what is missing. See [`07_telegram_app.md`](./07_telegram_app.md#the-ai-assistant-0340). |
+| `mcp_tools.json` | The MCP server: on or off, its limits, the store tables a user below the admin reads, the tools switched off, how a caller through dbabrain.dev is proved (`security_level`), the terms of keys and invitations, and `local_user_id` - the admin a call from this machine runs as. Every field: [`16_mcp_app.md`](./16_mcp_app.md#the-settings---datamcp_toolsjson). |
+| `mcp_tool_levels.json` | Optional: the level a tool needs on this node, raised above the shipped one, never below ([`16_mcp_app.md`](./16_mcp_app.md#the-level-each-tool-needs)). |
 | `sre_config.json` | How lab environments are built: hypervisor, templates, network, and per-engine install defaults. |
-| `shared_config_objects.json` | **Reference, not configuration.** Every field of the shared objects in §5 and of the records an operator edits (`sql_command`, `sql_target`, `db_instance`, `telegram_support_command`, `metric_definition` and the rest - from 0.22.0 every config file in `data/`, plus every request and answer of `common.cli`, and from 0.23.0 the reference's own shape: 244 entries in 1.3.0) — required or not, range, default, and what its number is measured against. Identical on every node; read by `common.cli describe-object` and held to the estate by `check-objects`; editing it changes nothing an app does. |
+| `shared_config_objects.json` | **Reference, not configuration.** Every field of the shared objects in §5 and of the records an operator edits (`sql_command`, `sql_target`, `db_instance`, `telegram_support_command`, `metric_definition` and the rest - from 0.22.0 every config file in `data/`, plus every request and answer of `common.cli`, and from 0.23.0 the reference's own shape) — required or not, range, default, and what its number is measured against. Identical on every node; read by `common.cli describe-object` and held to the estate by `check-objects`; editing it changes nothing an app does. |
 
 ---
 
@@ -224,7 +227,7 @@ per-app copy of any of them is a bug.
 | 8 | `integrity` | object | 6 | 6 | `lib/integrity.py` | `restore_config` (restores) |
 
 **The field-by-field reference is a file, not this page**:
-[`data/shared_config_objects.json`](../data/shared_config_objects.json) — for every field, what it
+[`data/shared_config_objects.json`](../data/shared_config_objects.example.json) — for every field, what it
 does, whether it is required, what values it takes, its default, and **what its number is measured
 against**. Ask it rather than reading it:
 
@@ -355,7 +358,7 @@ backup_restore.backup ERROR: backup_id=ACME_STORE_PG
 ACME_STORE_PG/wal: server_id not found in db_instances.json: ACME-…-PG-5433
 ```
 
-The rules are data — [`data/config_references.json`](../data/config_references.json) — and the check
+The rules are data — [`data/config_references.json`](../data/config_references.example.json) — and the check
 is one command:
 
 ```bash
@@ -466,10 +469,11 @@ else is JSON. Start from [`.env.example`](../.env.example).
 | `DBABRAIN_SSH_KNOWN_HOSTS` | A file to pin SSH host keys in (0.35.0): a host's key is written there the first time it is seen, and a different key refuses the connection before anything is sent. Unset, every key is accepted, as before. |
 | `DBABRAIN_LOG_SCOPE` | Overrides the log scope name, when one app runs under several names. |
 
-**A credential reference doubles as an environment variable name.** At use time a `password_ref`
-is resolved from the environment first and from the encrypted store only if the environment does
-not carry it — so an operator who keeps secrets in an external manager and injects them as
-environment variables never has to use the built-in store at all.
+**A database login's reference doubles as an environment variable name.** At use time the `password_ref`
+of a `users.json` login is resolved from the environment first and from the encrypted store only if the
+environment does not carry it — so an operator who keeps secrets in an external manager can inject them as
+environment variables. A host login's reference, and any a request names, is read from the encrypted store
+only ([security](./security.md#how-a-secret-is-named-and-how-it-is-resolved)).
 
 ---
 

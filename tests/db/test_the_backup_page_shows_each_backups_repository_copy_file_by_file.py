@@ -105,8 +105,8 @@ def test_a_file_deleted_as_meant_is_never_counted_missing():
 def test_a_drill_whose_entry_is_gone_is_listed_as_no_longer_configured():
     now = datetime(2026, 11, 11, 3, 0, tzinfo=timezone.utc)
     runs = [{"restore_id": "OLD_DRILL", "started_at": "2026-11-10T09:36:00Z", "phase": "error"}]
-    assert S.build_drills(runs, now=now, entries=[{"restore_id": "OTHER"}])[0]["state"] == "REMOVED"
-    assert S.build_drills(runs, now=now)[0]["state"] != "REMOVED", "without the config read, nothing is assumed"
+    assert S.build_drills(runs, now=now, entries=[{"restore_id": "OTHER"}])[0]["removed"] is True
+    assert S.build_drills(runs, now=now)[0]["removed"] is False, "without the config read, nothing is assumed"
 
 
 # --------------------------------------------------------------------------- #
@@ -178,25 +178,6 @@ def test_a_backup_never_copied_and_a_failed_copy_say_so():
     assert "copy failed" in failed and "no route" in failed and 'class="bf-main crit"' in failed
 
 
-def test_a_backup_released_at_its_source_still_covers_its_database(tmp_path):
-    """Coverage read the server's files only: once the store's FULL went to the repository and left the
-    server, its database read "a full backup missing" though the repository held it verified."""
-    from dbabrain.db.backup_catalog import BackupCatalogStore
-
-    catalog = BackupCatalogStore(tmp_path / "c.sqlite")
-    catalog.initialize()
-    file_id = catalog.record_backup_file(server_id="SRV", database_name="cluster", engine="postgresql",
-                                         file_name="F", file_type="FULL_BASE", file_path="/b/F",
-                                         checksum_after_backup="a" * 64, size_bytes=1, verdict="ok",
-                                         backup_ended_at="2026-11-11T02:13:26Z")
-    catalog.set_backup_file(file_id, offload_state="verified", offload_server_id="REPO", offload_path="/r/F",
-                            offload_run_id=restore_run(catalog, 1), offload_verified_at="2026-11-11T02:16:33Z")
-    catalog.set_backup_file(file_id, state="pruned", on_disk=0, source_deleted_at="2026-11-11T02:56:16Z")
-
-    rows = S.build_coverage(catalog.coverage())
-    assert rows[0]["newest_full"] == "2026-11-11T02:13:26Z" and "a full backup" not in rows[0]["missing"]
-    assert rows[0]["offloaded"] == 1
-
 # --------------------------------------------------------------------------- #
 # The newest differential, a backup's timeline, on the server said plainly, a restore chain (0.38.0, 1.345)
 # --------------------------------------------------------------------------- #
@@ -205,34 +186,19 @@ def test_a_backup_released_at_its_source_still_covers_its_database(tmp_path):
 # was deleted on the repository; if it is a diff or a log, can the full, diff, log chain be had; and
 # when was it written on the server, copied to the repository, encrypted, the plain copy gone there,
 # deleted on the server?* The catalog held every one of those; the opened row said a few.
-def test_coverage_says_when_the_newest_differential_was_beside_the_full_and_the_log():
+def test_what_is_held_says_when_the_newest_differential_was_beside_the_full_and_the_log():
     rows = [{"server_id": "S1", "database_name": "SALES", "engine": "sqlserver", "file_type": t, "files": 1,
-             "newest": at, "offloaded": 1, "last_restored": None}
+             "newest": at, "offloaded": 1}
             for t, at in (("FULL", "2026-11-09T18:00:00Z"), ("DIFF", "2026-11-11T20:00:00Z"), ("LOG", "2026-11-12T01:43:31Z"))]
     rows.append({"server_id": "S2", "database_name": "cluster", "engine": "postgresql", "file_type": "INCR_BASE",
-                 "files": 3, "newest": "2026-11-11T22:42:45Z", "offloaded": 3, "last_restored": None})
+                 "files": 3, "newest": "2026-11-11T22:42:45Z", "offloaded": 3})
 
-    found = {r["server_id"]: r for r in S.build_coverage(rows)}
+    held = {one["server_id"]: one["databases"][0]["held"] for one in
+            S.build_instances(rows, judged={}, proofs=[], records={})}
 
-    assert found["S1"]["newest_diff"] == "2026-11-11T20:00:00Z"
-    assert found["S2"]["newest_diff"] == "2026-11-11T22:42:45Z", "an incremental is the level between a full and a log"
-    assert (found["S1"]["newest_full"], found["S1"]["newest_log"]) == ("2026-11-09T18:00:00Z", "2026-11-12T01:43:31Z")
-
-
-def test_the_coverage_table_has_a_column_for_it(tmp_path):
-    from dbabrain.db.backup_catalog import BackupCatalogStore
-
-    catalog = BackupCatalogStore(tmp_path / "c.sqlite")
-    catalog.initialize()
-    for name, kind, at in (("F.bak", "FULL", "2026-11-09T18:00:00Z"), ("D.bak", "DIFF", "2026-11-11T20:07:00Z")):
-        catalog.record_backup_file(server_id="S1", database_name="SALES", engine="sqlserver", file_name=name, file_type=kind,
-                                   file_path=f"/b/{name}", checksum_after_backup="a" * 64, size_bytes=1, verdict="ok",
-                                   backup_ended_at=at)
-
-    html = page.render_backups(catalog, minutes=0)
-
-    assert "<th>Newest full</th><th>Newest diff / incr.</th><th>Newest log</th>" in html
-    assert ":07" in html, "the differential's own minute is on the row"
+    assert (held["S1"]["full"], held["S1"]["diff"], held["S1"]["log"]) == (
+        "2026-11-09T18:00:00Z", "2026-11-11T20:00:00Z", "2026-11-12T01:43:31Z")
+    assert held["S2"]["diff"] == "2026-11-11T22:42:45Z", "an incremental is the level between a full and a log"
 
 
 def test_a_backups_copy_reaches_a_step_when_its_last_file_does():

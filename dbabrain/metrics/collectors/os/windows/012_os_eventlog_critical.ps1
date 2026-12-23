@@ -16,6 +16,12 @@ $ErrorActionPreference = 'Stop'
 # - signal:service_crash  Service Control Manager 7031 / 7034 (a service terminated unexpectedly):
 #                      WARNING, CRITICAL when the service is a database's (its name holds one of
 #                      OS_DB_SERVICE_WORDS: SQL Server, MSSQL, SQLAgent, Oracle, postgresql, MySQL).
+# - signal:app_crash   Application log, Application Error 1000: a program ended on a fault, whoever started it.
+#                      The Service Control Manager tells only of a service: ACME-192-0-2-102, 2026-12-20, a
+#                      program run by a cluster agent crashed about once a minute for two days after a driver
+#                      update, and every run read signal:service_crash 0 OK and the log's count LOGGING. The row names
+#                      each program with the module it faulted in and the code. .NET Runtime 1026 is not
+#                      read: it is the same crash written a second time.
 # A damaged medium does not heal (2.5.0.2; ACME-192-0-2-53, 2026-12-18: 492 disk 7 "has a bad block" on
 # Harddisk2 in a day, SQL Server's read of a backup on F: failing with OS error 23, and every hourly run OK
 # because the storm was more than an hour old): a bad block (disk 7) and an NTFS structure found corrupt
@@ -76,6 +82,14 @@ function Get-DiskNote($Events) {
     catch {
         return ' disks: not read - ' + (($_.Exception.Message -replace '\s+', ' ') -replace ',', ';')
     }
+}
+
+function Get-CrashName($Event) {
+    # "app.exe in module.dll c0000409" from an Application Error 1000's insertion strings (0 the program, 3 the
+    # module, 6 the code): the message is in the host's language, the strings are not. No comma in it.
+    $values = @(@($Event.Properties) | ForEach-Object { [string]$_.Value })
+    if ($values.Count -lt 7 -or -not $values[0]) { return 'program not named' }
+    return (($values[0] + ' in ' + $values[3] + ' ' + $values[6]) -replace '\s+', ' ') -replace ',', ';'
 }
 
 function Get-EventExcerpt($Event) {
@@ -147,6 +161,7 @@ try {
         filesystem = @{ ntfs = @(50, 55, 98, 140) }
         hardware = @{ 'whea-logger' = @() }
         service_crash = @{ 'service control manager' = @(7031, 7034) }
+        app_crash = @{ 'application error' = @(1000) }
     }
     # What stays broken once logged: a subset of the classes above, read over the lasting window.
     $lasting = [ordered]@{
@@ -162,6 +177,7 @@ try {
         filesystem = 'NTFS met corruption - plan chkdsk; OS_FILESYSTEM_HEALTH says whether the dirty bit is set'
         hardware = 'the hardware reported an error (WHEA) - tell whoever owns the host; uncorrected ones end in a bug check'
         service_crash = 'a service terminated unexpectedly - the event names it; SQL Server''s own error log says why'
+        app_crash = 'a program ended on a fault - when it keeps crashing read what changed on the host just before the first one (an update; a driver; a new build)'
     }
     $fixture = [Environment]::GetEnvironmentVariable('OS_EVENT_FIXTURE')
     $now = Get-Date
@@ -181,10 +197,14 @@ try {
             # Asked by id, at every level: storport 129 and disk 153 are Warnings. WHEA by its provider
             # (an unregistered provider - Windows before 2008 - answers nothing).
             $ids = @()
-            foreach ($class in $classes.Keys) { foreach ($name in $classes[$class].Keys) { $ids += $classes[$class][$name] } }
+            foreach ($class in $classes.Keys) {
+                if ($class -eq 'app_crash') { continue }
+                foreach ($name in $classes[$class].Keys) { $ids += $classes[$class][$name] }
+            }
             $ids = @($ids | Sort-Object -Unique)
             $signals = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = $ids; StartTime = $signalSince } -MaxEvents $maxEvents -ErrorAction SilentlyContinue)
             $signals += @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = $signalSince } -MaxEvents $maxEvents -ErrorAction SilentlyContinue)
+            $signals += @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error'; Id = 1000; StartTime = $signalSince } -MaxEvents $maxEvents -ErrorAction SilentlyContinue)
             $lastingIds = @()
             foreach ($class in $lasting.Keys) { foreach ($name in $lasting[$class].Keys) { $lastingIds += $lasting[$class][$name] } }
             $lastingSignals = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = @($lastingIds | Sort-Object -Unique); StartTime = $lastingSince } -MaxEvents $maxEvents -ErrorAction SilentlyContinue)
@@ -243,8 +263,9 @@ try {
                 $database = @($hits | Where-Object { $text = [string]$_.Message; @($dbWords | Where-Object { $text -like "*$_*" }).Count -gt 0 })
                 if ($database.Count -gt 0) { $status = 'CRITICAL'; $why = " A database service is among them ($($dbWords -join ' / '))." }
             }
+            $source = if ($class -eq 'app_crash') { 'Application' } else { 'System' }
             if ($count -eq 0) {
-                $rows += New-MetricRow "signal:$class" 0 'events' 'OK' "No $class signal in the System log over the last $($signalWindow)s."
+                $rows += New-MetricRow "signal:$class" 0 'events' 'OK' "No $class signal in the $source log over the last $($signalWindow)s."
             }
             elseif ($hits.Count -eq 0) {
                 $rows += New-MetricRow "signal:$class" $count 'events' $status (
@@ -253,6 +274,11 @@ try {
             else {
                 $named = ($hits | Group-Object { "$($_.ProviderName)/$($_.Id)" } | Sort-Object Count -Descending |
                     ForEach-Object { "$($_.Name) x$($_.Count)" }) -join '; '
+                if ($class -eq 'app_crash') {
+                    # The five that crashed most: the row is read in a message, not a list of a whole host.
+                    $named += ', crashed=' + (($hits | Group-Object { Get-CrashName $_ } | Sort-Object Count -Descending |
+                        Select-Object -First 5 | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join '; ')
+                }
                 $rows += New-MetricRow "signal:$class" $count 'events' $status (
                     "$($hits.Count) event(s) in the last $($signalWindow)s, critical_from=$criticalCount, ids=$named, newest=" +
                     (Get-EventExcerpt $hits[0]) + "$diskNote.$why Next: $($advice[$class])." + $lastingNote)
@@ -260,7 +286,7 @@ try {
         }
     }
     catch {
-        $rows += New-MetricRow 'signal:storage' 'n/a' 'events' 'LOGGING' ("not read: the System log's signals could not be read here. " + $_.Exception.Message)
+        $rows += New-MetricRow 'signal:storage' 'n/a' 'events' 'LOGGING' ("not read: the event logs' signals could not be read here. " + $_.Exception.Message)
     }
     foreach ($log in $logs) {
         # Level 1 = Critical, 2 = Error. Warnings are deliberately out of scope.

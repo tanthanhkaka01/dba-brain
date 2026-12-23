@@ -68,7 +68,8 @@ import time
 import urllib.error
 import urllib.request
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine, Mapping
+from contextlib import asynccontextmanager
 from typing import Any
 
 from dbabrain.lib import dbabrain_key, errors, frame_pass, node_registration
@@ -88,6 +89,8 @@ BACKOFF_KEPT_SECONDS = 60.0
 #: A node states its accounts again at least this often, changed or not: dbabrain.dev lets a route it is not told
 #: again end after a week (connector/worker/src/routes.ts), so a node that went away does not hold an email for ever.
 ACCOUNTS_RESEND_SECONDS = 86_400
+#: After an invitation is taken here, how long the accounts are stated again each turn until dbabrain.dev routes it.
+ROUTE_AWAITED_SECONDS = 300
 _HASH = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -139,6 +142,9 @@ def link_by_key(node: Any, *, post=_post, public_keys: Any = None, name: str = "
         server = dbabrain_key.link_server(mine)
     except dbabrain_key.KeyInvalid as exc:
         raise RelayError(f"this node's dbabrain key cannot be used to link ({exc}) - nothing was sent.") from exc
+    not_ours = _other_service(node, mine.skid, "this node's dbabrain key")
+    if not_ours:
+        raise RelayError(f"{not_ours} Nothing was sent.")
     status, answer = post(f"{server}/node/link/key", {"node": name or machine_name()},
                           {"authorization": f"Bearer {key}"})
     if status in (404, 405):
@@ -153,12 +159,56 @@ def link_by_key(node: Any, *, post=_post, public_keys: Any = None, name: str = "
         raise RelayError(f"dbabrain.dev answered a link for {answer.get('email') or 'no account'}, not for this "
                          f"node's key's {mine.email} - refused; nothing was stored.")
     try:
+        # By the key that signed this node's own key, at the address that key names: another dbabrain.dev key of the
+        # release is another service's (ORD 577), and its word on this link is refused as anybody's would be.
         node_registration.verify_server_record(str(answer.get("server_record") or ""), node_token=token,
-                                               server=server, public_keys=public_keys)
+                                               server=server, public_keys=_the_keys_signer(mine, public_keys))
     except node_registration.RegistrationInvalid as exc:
         raise RelayError(f"dbabrain.dev's link carries no server record this node can keep ({exc}) - refused; "
                          "nothing was stored.") from None
     return {**answer, "server": server}
+
+
+def _the_keys_signer(key: dbabrain_key.DbabrainKey, public_keys: Any) -> dict[str, str]:
+    keys = dbabrain_key.SIGNING_PUBLIC_KEYS if public_keys is None else public_keys
+    return {key.skid: keys[key.skid]}
+
+
+def _other_service(node: Any, skid: str, what: str) -> str:
+    """Why ``skid`` is not the signing key this node may be linked by ('' when it may) - ``service_skid`` of its
+    ``mcp_tools.json``, read now.
+
+    The link itself is a row of the store, and binds the node to whichever key signed it. A store restored from before a
+    move, or another service's key left in the secret store, would so bind it to the other service without a word (the
+    review of 2026-12-22, P-03). The configuration is no part of that restore: it says which one it has to be."""
+    from dbabrain.lib.mcp_users import McpUsersError, load_relay_settings
+
+    try:
+        stated = load_relay_settings(data_dir=node.data_dir).service_skid
+    except McpUsersError as exc:
+        return f"which dbabrain.dev service this node belongs to cannot be read ({exc})."
+    if stated is None or stated == skid:
+        return ""
+    return (f"{what} is signed by the key {skid}, and this node belongs to the service that signs with {stated} "
+            "(service_skid of mcp_tools.json) - refused.")
+
+
+def service_why(node: Any, *, public_keys: Any = None) -> str:
+    """Why this node's link is not of the service it belongs to ('' when it is, or none is stated)."""
+    from dbabrain.lib import node_registration as nr
+
+    try:
+        (skid,) = bound_keys(node, public_keys=public_keys)
+    except nr.RegistrationInvalid as exc:
+        return f"{exc}."
+    return _other_service(node, skid, "this node's link")
+
+
+def bound_keys(node: Any, *, public_keys: Any = None) -> dict[str, str]:
+    """The one signing key this node is bound to by its server record (``db.node_certificate.bound_keys``)."""
+    from dbabrain.db import node_certificate
+
+    return node_certificate.bound_keys(held(node), public_keys=public_keys)
 
 
 def held(node: Any) -> Any:
@@ -209,6 +259,20 @@ def server_why(node: Any, *, public_keys: Any = None) -> str:
 # --------------------------------------------------------------------------- #
 # One frame through the SDK's own server, in this process
 # --------------------------------------------------------------------------- #
+def stated_call(body: str) -> dict[str, Any] | None:
+    """The ``params`` of the one ``tools/call`` a frame's body states - ``name``, ``arguments``, ``_meta`` - as they
+    arrived, before the SDK reads them; None for any other request, a JSON-RPC batch, or a body that cannot be read:
+    such a frame carries no signature, and a call that needs one is refused."""
+    try:
+        message = json.loads(body)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(message, dict) or message.get("method") != "tools/call":
+        return None
+    params = message.get("params")
+    return params if isinstance(params, dict) else None
+
+
 class LocalMcp:
     """The MCP server ``serve --http`` serves, called directly: a frame in, a frame out."""
 
@@ -234,13 +298,16 @@ class LocalMcp:
         return self.server.session_manager.run()
 
     async def answer(self, frame: dict[str, Any]) -> dict[str, Any]:
-        from dbabrain.mcp.server import ASKED_BY
+        from dbabrain.mcp.server import ASKED_BY, FRAME_CALL
 
         headers = {str(k).lower(): str(v) for k, v in (frame.get("headers") or {}).items()}
         headers.setdefault("content-type", "application/json")
         headers.setdefault("accept", "application/json, text/event-stream")
         body = str(frame.get("body") or "").encode()
         token = ASKED_BY.set(headers.get("x-dbabrain-user", ""))
+        # Read from the very text the SDK is handed below, in this frame's own task: the signature a call is checked
+        # against can be no other frame's, and no other body's (2.7.0.31).
+        stating = FRAME_CALL.set(stated_call(str(frame.get("body") or "")))
         sent: list[dict[str, Any]] = []
         read: list[bool] = []
         decided = asyncio.Event()
@@ -274,6 +341,7 @@ class LocalMcp:
             await self.app(scope, receive, send)
         finally:
             decided.set()
+            FRAME_CALL.reset(stating)
             ASKED_BY.reset(token)
         if streamed:
             # One frame in, one answer out: a stream has no frame to ride on. Its first part is not passed on as if
@@ -335,7 +403,24 @@ class Statements:
         self._accounts: list[dict] | None = None
         self._accounts_at = 0.0
         self._invites: dict[str, int] = {}
+        self._awaited: dict[str, float] = {}
         self._said: set[str] = set()
+
+    def await_route(self, account: str) -> None:
+        """``account`` has just taken an invitation of this node (2.7.0.80): the accounts are stated each turn until
+        dbabrain.dev answers that it routes it (:meth:`routed`).
+
+        Its key's term comes only in the answer to that statement, and the node's own list need not change by an
+        invitation - a user tied before opens one to be routed again. Nothing was stated then until the next connection
+        or the next day, and every call was refused: *has not stated this account's key term* (2026-12-23)."""
+        self._awaited[account.lower()] = self.clock() + ROUTE_AWAITED_SECONDS
+
+    def awaits(self, account: Any) -> bool:
+        return str(account or "").lower() in self._awaited
+
+    def routed(self, accounts: Any) -> None:
+        for account in accounts if isinstance(accounts, list) else []:
+            self._awaited.pop(str(account).lower(), None)
 
     def _once(self, text: str) -> None:
         if text not in self._said:
@@ -345,13 +430,18 @@ class Statements:
     def due(self, *, connected: bool = False) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         now = self.clock()
+        for account in [name for name, until in self._awaited.items() if now >= until]:
+            del self._awaited[account]
+            self._once(f"dbabrain node: dbabrain.dev did not route {account} within {ROUTE_AWAITED_SECONDS} s of its "
+                       "invitation - its calls are refused until it does")
         if self.accounts_of is not None:
             try:
                 accounts = [dict(a) for a in (self.accounts_of() or [])]
             except Exception as exc:  # noqa: BLE001 - the node's own list failed: said, nothing sent
                 self._once(f"dbabrain node: its accounts could not be read ({type(exc).__name__}: {exc}); none stated")
             else:
-                if connected or accounts != self._accounts or now - self._accounts_at >= ACCOUNTS_RESEND_SECONDS:
+                if (connected or self._awaited or accounts != self._accounts
+                        or now - self._accounts_at >= ACCOUNTS_RESEND_SECONDS):
                     out.append({"type": "accounts", "accounts": accounts})
                     self._accounts, self._accounts_at = accounts, now
         if self.pending_invites is not None:
@@ -448,7 +538,9 @@ def registration_of(node: Any, *, now: float | None = None, public_keys: Any = N
             raise node_registration.RegistrationInvalid(str(exc)) from None
     return node_registration.check_registration(
         record.certificate, node_id=node_id, account=record.account, node_token=record.node_token,
-        now=time.time() if now is None else now, status=record.status, public_keys=public_keys)
+        now=time.time() if now is None else now, status=record.status,
+        public_keys=node_registration.bound_keys(record.server_record, node_token=record.node_token,
+                                                 public_keys=public_keys))
 
 
 def certificate_of(node: Any, *, now: float | None = None, public_keys: Any = None) -> dict[str, Any]:
@@ -462,7 +554,9 @@ def certificate_of(node: Any, *, now: float | None = None, public_keys: Any = No
         raise node_registration.RegistrationInvalid(f"this node's registration cannot be read ({exc})") from None
     return node_registration.check_certificate(
         record.certificate, node_id=node_id, account=record.account, node_token=record.node_token,
-        now=time.time() if now is None else now, public_keys=public_keys)
+        now=time.time() if now is None else now,
+        public_keys=node_registration.bound_keys(record.server_record, node_token=record.node_token,
+                                                 public_keys=public_keys))
 
 
 def registration_why(node: Any, *, now: float | None = None, public_keys: Any = None,
@@ -487,6 +581,43 @@ def keep_status(node: Any, *, get: Any = None, public_keys: Any = None) -> dict[
                                             public_keys=public_keys)
     except (node_registration.RegistrationInvalid, node_certificate.RegistrationNotKept) as exc:
         raise RelayError(str(exc)) from None
+
+
+def contact_due(node: Any, *, tried_at: float | None, now: float, public_keys: Any = None) -> int:
+    """How many seconds a running relay waits between two asks (``N // CONTACT_TRIES``) when dbabrain.dev is to be asked
+    now for its word on this node's certificate; 0 when it is not (2.7.0.70).
+
+    ``connect`` asked once, before it connected, and left the rest to the scheduler's watch. A node that runs only its
+    relay has no scheduler: the test node of the public address answered for six hours and then refused every request,
+    still connected (2026-12-22 22:24Z). Due when the kept answer is that old and this process has not tried since -
+    where a scheduler keeps the answer fresh, the relay asks next to nothing. A node whose certificate cannot be read
+    is not asked about: each frame is refused with that reason."""
+    try:
+        record = held(node)
+        keys = node_registration.bound_keys(record.server_record, node_token=record.node_token, public_keys=public_keys)
+        window = node_registration.contact_seconds_of(
+            node_registration.signed_payload(record.certificate, public_keys=keys))
+    except Exception:  # noqa: BLE001 - no certificate to ask about, or a store that cannot be read: a frame says so
+        return 0
+    every = max(1, window // node_registration.CONTACT_TRIES)
+    if tried_at is not None and 0 <= now - tried_at < every:
+        return 0
+    try:
+        checked = node_registration.signed_status(record.status, public_keys=keys).get("checked_at")
+    except node_registration.RegistrationInvalid:
+        return every
+    fresh = isinstance(checked, int) and not isinstance(checked, bool) and 0 <= now - checked < every
+    return 0 if fresh else every
+
+
+@asynccontextmanager
+async def _beside(work: Coroutine[Any, Any, None]) -> Any:
+    """``work`` runs while the body does, and ends with it."""
+    task = asyncio.create_task(work)
+    try:
+        yield
+    finally:
+        task.cancel()
 
 
 def register_node(node: Any, admin_account: str, *, post: Any = _post, public_keys: Any = None,
@@ -514,6 +645,12 @@ def register_node(node: Any, admin_account: str, *, post: Any = _post, public_ke
         raise RelayError("this node does not know the account it was linked for - run `dbabrain mcp connect "
                          "--relink`, then register.")
     server = server_of(node, public_keys=public_keys)
+    not_ours = service_why(node, public_keys=public_keys)
+    if not_ours:
+        raise RelayError(f"{not_ours} Nothing was sent.")
+    # Registering again renews what this node holds and never moves it: certificate and server record by the key it is
+    # bound to. Another address, or another key, is a relink (ORD 577).
+    public_keys = bound_keys(node, public_keys=public_keys)
     node_id = node_id_of(node)
     admin = str(admin_account or "").strip().lower()
     if admin != account.lower():
@@ -620,6 +757,47 @@ def pass_clock_slack(node: Any) -> int:
         raise RelayError(f"the relay does not start - {exc}") from None
 
 
+#: Said when the node was linked anew while this process still held the link before.
+LINKED_AGAIN = ("this node was linked again, and this connection ran on the link before - it ends; the relay goes on with "
+                "the link the node holds now")
+
+
+def linked_again(node: Any, token: str) -> bool:
+    """Does the node hold another token than the one a connection runs on (2.7.0.65, ORD 577)?
+
+    dbabrain.dev ends the token of a node linked again - its own. A node moved to **another** service of dbabrain.dev
+    leaves the first with a token that service still takes: the process went on answering it, by the old key and the
+    old address, for as long as it ran. So the store is asked, for every frame and while none comes. A store that
+    cannot be read is not a new link: the registration, asked beside this, refuses then."""
+    now, _unreadable = _token_or_why(node)
+    return bool(now) and now != token
+
+
+#: Said to an account outside the node's own list (``accepted_accounts``) - whoever dbabrain.dev let through.
+NOT_ACCEPTED = "this node answers only the accounts its administrator listed (accepted_accounts)"
+
+
+def accepts(node: Any, account: str) -> bool:
+    """May ``account`` be answered by this node at all - before who they are here is even asked (ORD 577, the operator
+    2026-12-22: *only some emails named beforehand; everybody else is refused, even a user or an admin*).
+
+    ``accepted_accounts`` of the node's ``mcp_tools.json``, read for every request, so a name taken out is refused at
+    once. A file that cannot be read accepts nobody: a list that was stated must not turn into no list."""
+    from dbabrain.lib.mcp_users import load_relay_settings
+
+    try:
+        return load_relay_settings(data_dir=node.data_dir).accepts(account)
+    except Exception:  # noqa: BLE001 - unreadable is nobody
+        return False
+
+
+def frame_answered(node: Any, frame_id: str) -> bool:
+    """Does the node's store hold a call of this frame (``db.mcp_requests.frame_recorded``)? Raises when it cannot be read."""
+    from dbabrain.db import mcp_requests
+
+    return mcp_requests.frame_recorded(node.users().store(), frame_id)
+
+
 async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[], list[dict]],
                 accounts_answered: Callable[[list], None], connect: Any = None, once: bool = False,
                 clock: Any = time.time, public_keys: Any = None,
@@ -645,6 +823,8 @@ async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[],
 
     Every frame - a call or an invitation - is answered only while the node's registration holds
     (:func:`registration_of`, read again for each): a registration that lapses mid-run refuses each frame with why.
+    dbabrain.dev is asked for its word on it again in time, connected or not (:func:`contact_due`): a node that runs its
+    relay alone has nobody else to ask.
     """
     if connect is None:
         from websockets.asyncio.client import connect
@@ -654,14 +834,36 @@ async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[],
     node_id = node_id_of(node)
     slack = pass_clock_slack(node) if clock_slack_seconds is None else clock_slack_seconds
     seen = frame_pass.SeenIds()
+    #: Passes signed before this may have been answered by the process before this one: its clock's lead allowed for.
+    ours_from = clock() + slack
     refusals_said: set[str] = set()
     statements = Statements(accounts_of, pending_invites, clock=clock)
     heard: set[str] = set()
     stopped: list[RelayError] = []
 
+    # The key and the address of the link this connection runs on; `linked_again` ends the loop with that link.
+    bound = bound_keys(node, public_keys=public_keys)
+
     def check(frame: dict[str, Any]) -> dict[str, Any]:
-        return frame_pass.check_pass(frame, node_token=token, account=account, now=clock(), seen=seen,
-                                     public_keys=public_keys, node_id=node_id, clock_slack_seconds=slack)
+        passed = frame_pass.check_pass(frame, node_token=token, account=account, now=clock(), seen=seen,
+                                       public_keys=bound, server=server, node_id=node_id, clock_slack_seconds=slack)
+        if not accepts(node, str(passed.get("user") or "")):
+            raise frame_pass.PassRefused(NOT_ACCEPTED)
+        return passed
+
+    async def answered_before(passed: Mapping[str, Any]) -> bool:
+        """Was this frame answered before this process ran (2.7.0.79, P-08)?
+
+        ``seen`` is this process's own memory, and a pass outlives a restart by its term and the clock's slack - seven minutes
+        as shipped: in them a frame taken off the wire ran a second time. Every call has its row before it runs, with its
+        frame's id, so the store remembers what the process forgot. Asked only for a pass old enough to be one of those."""
+        if int(passed["iat"]) >= ours_from:
+            return False
+        try:
+            return await asyncio.to_thread(frame_answered, node, str(passed["id"]))
+        except Exception as exc:  # noqa: BLE001 - whether it ran cannot be said: it does not run
+            raise frame_pass.PassRefused("whether this frame was answered before this node started cannot be read "
+                                         f"({type(exc).__name__})") from None
 
     def hear(text: str) -> None:
         if text not in heard:
@@ -673,7 +875,10 @@ async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[],
         cannot be kept raises :class:`RelayError` - the relay stops."""
         if frame.get("type") == "accounts-ok":
             hear(f"dbabrain node: dbabrain.dev routes {len(frame.get('routed') or [])} account(s) to this node")
+            statements.routed(frame.get("routed"))
             for refused in frame.get("refused") or []:
+                if statements.awaits(refused.get("account")):
+                    continue  # its route is being made: stated again next turn
                 hear(f"dbabrain node: dbabrain.dev did not route {refused.get('account') or '(the list)'} - "
                      f"{refused.get('why')}")
             try:
@@ -699,11 +904,25 @@ async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[],
         """'' while this node's registration holds; else why - asked for every frame."""
         return await asyncio.to_thread(registration_why, node, public_keys=public_keys, node_id=node_id)
 
+    async def keep_contact() -> None:
+        tried: float | None = None
+        while True:
+            await asyncio.sleep(state_every)
+            every = await asyncio.to_thread(contact_due, node, tried_at=tried, now=clock(), public_keys=public_keys)
+            if not every:
+                continue
+            tried = clock()
+            try:
+                await asyncio.to_thread(keep_status, node, public_keys=public_keys)
+            except Exception as exc:  # noqa: BLE001 - said; the answer kept before is judged by its age, as it is
+                _say(f"dbabrain node: dbabrain.dev's word on this node's registration was not refreshed "
+                     f"({str(exc)[:200]}); asked again in {every} s")
+
     local = LocalMcp(node)
     gate = asyncio.Semaphore(MAX_IN_FLIGHT)
     backoff = 1.0
     refused: RelayError | None = None
-    async with local.running():
+    async with local.running(), _beside(keep_contact()):
         while refused is None:
             try:
                 # The node_id goes with every connection; dbabrain.dev counts it only when registered for this token.
@@ -721,6 +940,10 @@ async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[],
                         try:
                             while True:
                                 await asyncio.sleep(state_every)
+                                if await asyncio.to_thread(linked_again, node, token):
+                                    stopped.append(TokenRefused(LINKED_AGAIN))
+                                    await socket.close()
+                                    return
                                 await state()
                         except Exception:  # noqa: BLE001 - the socket closed: the next connection states it all
                             return
@@ -752,20 +975,33 @@ async def serve(node: Any, *, server: str, token: str, accounts_of: Callable[[],
                                 stopped.append(exc)
                                 await socket.close()
                                 return
+                            if await asyncio.to_thread(linked_again, node, token):
+                                # Not answered at all: who sent it is not whom this node belongs to any more.
+                                stopped.append(TokenRefused(LINKED_AGAIN))
+                                await socket.close()
+                                return
                             why = await registered()
                             if frame.get("type") == "invite-redeem":
                                 if why:
                                     await socket.send(json.dumps({"type": "invite-result", "id": frame.get("id"),
                                                                   "ok": False, "why": why[:300]}))
                                     return
-                                await socket.send(json.dumps(await redeem(frame, redeem_invite=redeem_invite,
-                                                                          check=check)))
+                                answer = await redeem(frame, redeem_invite=redeem_invite, check=check)
+                                await socket.send(json.dumps(answer))
+                                if answer["ok"]:
+                                    # dbabrain.dev makes the route from this answer; the accounts, stated after it,
+                                    # bring the account's key term - without it the person's first call is refused.
+                                    statements.await_route(str(frame.get("email") or ""))
+                                    await asyncio.sleep(min(1.0, state_every))
+                                    await state()
                                 return
                             if why:
                                 await refuse_frame(frame, f"this node's registration does not hold - {why}")
                                 return
                             try:
                                 passed = check(frame)
+                                if await answered_before(passed):
+                                    raise frame_pass.PassRefused(frame_pass.ANSWERED)
                             except frame_pass.PassRefused as exc:
                                 await refuse_frame(frame, str(exc))
                                 return
@@ -921,7 +1157,7 @@ def connect_node(node: Any, *, accounts_of: Callable[[], list[dict]], accounts_a
     def ready_here() -> str:
         # The address first: a node linked before 2.3 holds no server record and is told to relink - never connected
         # to an address nobody signed.
-        return server_why(node, public_keys=public_keys) or ready()
+        return server_why(node, public_keys=public_keys) or service_why(node, public_keys=public_keys) or ready()
 
     if wait_for_link:
         refused = ""

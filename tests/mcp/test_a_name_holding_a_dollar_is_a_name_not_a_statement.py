@@ -32,7 +32,7 @@ def test_an_oracle_view_or_a_sql_server_temp_name_is_read(sql):
 
 
 def test_the_mcp_read_half_runs_it():
-    assert read_only_request({"server_id": "ACME-192-0-2-10", "sql_text": "SELECT * FROM v$lock"})
+    assert read_only_request({"server_id": "ACME-192-0-2-10", "sql_text": "SELECT * FROM v$lock"}, "oracle")
 
 
 @pytest.mark.parametrize("sql, word", [

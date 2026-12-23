@@ -258,6 +258,7 @@ SELECT COUNT(*) AS n FROM dbo.audit_log;
 
 @'
 {"sql_id": 1, "server_id": "ACME-192-0-2-10-SQL01", "database_name": "Orders",
+ "credential_name": "SQL01_MONITOR_LOGIN",
  "time_window": {"repeat_interval": 300, "retry_interval": 60, "timeout": 900},
  "notify": {"logging_on_run": {"enabled": false, "telegram_chat": "sql"},
             "alert_on_error": {"enabled": true,  "telegram_chat": "sql"}},

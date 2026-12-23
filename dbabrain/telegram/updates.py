@@ -398,6 +398,8 @@ KNOWN_NOTIFY_LEVELS: tuple[str, ...] = (
     "sla", "backup", "restore", "sql", "control", "test",
     # 0.34.0: the chat the AI assistant answers in (data/ai_assist.json telegram_chat).
     "ai_assist",
+    # 2.7.0.84: a chat of its own for the changes of the MCP users (data/mcp_tools.json notice_level).
+    "mcp",
 )
 
 

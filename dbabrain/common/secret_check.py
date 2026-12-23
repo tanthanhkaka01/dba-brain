@@ -52,7 +52,9 @@ from typing import Any
 from dbabrain.common import db_connect, host_probe, oracle_bridge, remote_exec, sql_run
 
 from dbabrain.lib import data_sources
+from dbabrain.lib.cmd_access import resolve_cmd_credential
 from dbabrain.lib.data_sources import request_fill
+from dbabrain.lib.data_sources.target_resolve import normalize_db_type
 from dbabrain.lib import field_names
 from dbabrain.lib import sql_access
 
@@ -215,8 +217,9 @@ def resolve_check_target(
                       "remote_credentials group a host"}
 
 
-def _sql_access_target(ref: str, *, data_dir: str | Path | None = None) -> dict[str, Any] | None:
-    """The legacy-Oracle target whose ``sql_access`` names this ref, or ``None``.
+def _sql_access_target(ref: str, *, data_dir: str | Path | None = None,
+                       server_id: str = "") -> dict[str, Any] | None:
+    """The legacy-Oracle target whose ``sql_access`` names this ref, or ``None`` - ``server_id``'s alone when given.
 
     Two fields can name one: ``secret_ref``, the shared secret the bridge token is signed with,
     and ``connect_ref``, a whole connect string. Both are proven the same way - by running a
@@ -225,7 +228,7 @@ def _sql_access_target(ref: str, *, data_dir: str | Path | None = None) -> dict[
     """
     for instance in data_sources.load_db_instances(data_dir):
         access = instance.get("sql_access") or {}
-        if not sql_access.is_legacy(access):
+        if not sql_access.is_legacy(access) or (server_id and str(instance.get("server_id") or "") != server_id):
             continue
         for field, named in sql_access.secret_refs(access).items():
             if named != ref:
@@ -247,15 +250,66 @@ def _engine_from_name(ref: str) -> str:
             "PG": "postgresql", "ORACLE": "oracle", "MYSQL": "mysql"}.get(prefix, "sqlserver")
 
 
+#: A ref a request names that is no login of the ``server_ids`` it states: said the same whether the store holds it for
+#: another server or not at all, so asking tells nothing.
+NOT_OF_THESE_SERVERS = "NOT_OF_THESE_SERVERS"
+
+
+def refs_of_servers(server_ids: list[str], *, data_dir: str | Path | None = None) -> dict[str, dict[str, Any]]:
+    """``{ref: target}`` of every login the inventory gives ``server_ids``: each server's own database login, the login of
+    its host, and what its ``sql_access`` names - and nothing of any other server.
+
+    Read server by server, so what is tried is that server's own login where it belongs."""
+    wanted = {str(item) for item in server_ids}
+    found: dict[str, dict[str, Any]] = {}
+    remotes = data_sources.load_remote_credentials(data_dir)
+    for instance in data_sources.load_db_instances(data_dir):
+        server_id = str(instance.get("server_id") or "")
+        if server_id not in wanted:
+            continue
+        access = instance.get("sql_access") or {}
+        if sql_access.is_legacy(access):
+            for ref in sql_access.secret_refs(access).values():
+                target = _sql_access_target(ref, data_dir=data_dir, server_id=server_id)
+                if target:
+                    found.setdefault(ref, target)
+        try:
+            login = data_sources.find_database_credential(
+                data_sources.load_credentials(normalize_db_type(instance.get("db_type")), data_dir), server_id=server_id,
+                credential_name=str(instance.get("default_credential_name") or ""))
+        except data_sources.CredentialNotFound:  # a host has none, and its own login is read below
+            login = {}
+        if login.get("password_ref"):
+            try:
+                target = sql_run.resolve_stated_connection(
+                    {"connection": request_fill.sql_connection(server_id, data_dir=data_dir)}, what="check-secret")
+                target.update(kind="db", source="db_instances.json")
+            except Exception as exc:  # noqa: BLE001 - it is this server's all the same, and why it is not proven is said
+                target = {"kind": "unknown", "source": "db_instances.json", "detail": str(exc)}
+            found.setdefault(str(login["password_ref"]), target)
+        host = instance.get("cmd_access") or {}
+        try:
+            login = resolve_cmd_credential(host, remotes) or {}
+        except errors.DbaBrainError:  # it names a login users.json does not hold: there is no ref to prove
+            login = {}
+        if login.get("password_ref"):
+            found.setdefault(str(login["password_ref"]), {
+                "kind": "remote", "source": "db_instances.json cmd_access", "method": str(host.get("method") or ""),
+                "host": str(host.get("host") or instance.get("ip") or ""), "port": host.get("port"),
+                "username": str(login.get("username") or "")})
+    return found
+
+
 def check_ref(ref: str, *, data_dir: str | Path | None = None, key: str | None = None,
-              timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS) -> dict[str, Any]:
-    """Try to authenticate with one secret. Returns a result that never contains the value."""
+              timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS, target: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Try to authenticate with one secret. Returns a result that never contains the value. ``target``: where it is proven,
+    for a caller that has resolved it (:func:`refs_of_servers`)."""
     secrets = data_sources.load_secret_text(data_dir, key=key)
     if ref not in secrets:
         return {"password_ref": ref, "status": "UNKNOWN_REF",
                 "detail": "not present in the secret store"}
 
-    target = resolve_check_target(ref, data_dir=data_dir)
+    target = target or resolve_check_target(ref, data_dir=data_dir)
     result: dict[str, Any] = {"password_ref": ref, "kind": target.get("kind"),
                               "source": target.get("source", "")}
     if target["kind"] in ("not_a_login", "unknown"):
@@ -511,7 +565,8 @@ def _classify(message: str) -> str:
 
 def check(request: dict[str, Any], *, data_dir: str | Path | None = None,
           key: str | None = None) -> dict[str, Any]:
-    """Check every secret a request selects. ``{}`` checks the whole store."""
+    """Check every secret a request selects. ``{}`` checks the whole store; ``server_ids`` only the logins of those
+    servers - an empty list, none - and no other server is signed in to or named."""
     if not isinstance(request, dict):
         raise SecretCheckError("request must be a JSON object.")
     if request.get("allow_name_host"):
@@ -526,6 +581,10 @@ def check(request: dict[str, Any], *, data_dir: str | Path | None = None,
     if isinstance(refs, str):
         refs = [refs]
     match = str(request.get("match") or "")
+    only = request.get("server_ids")
+    if only is not None and (not isinstance(only, list) or not all(isinstance(item, str) for item in only)):
+        raise SecretCheckError("server_ids must be a list of server ids.")
+    theirs = refs_of_servers(only, data_dir=data_dir) if only is not None else {}
     if refs:
         selected = [r for r in refs]
     elif match:
@@ -536,9 +595,13 @@ def check(request: dict[str, Any], *, data_dir: str | Path | None = None,
         selected = [name for name in secrets if pattern.search(name)]
     else:
         selected = list(secrets)
+    if only is not None and not refs:
+        selected = [ref for ref in selected if ref in theirs]
 
     results = [
-        check_ref(ref, data_dir=data_dir, key=key,
+        {"password_ref": ref, "status": NOT_OF_THESE_SERVERS,
+         "detail": "the inventory gives the servers asked for no login with this ref"} if only is not None and ref not in theirs else
+        check_ref(ref, data_dir=data_dir, key=key, target=theirs.get(ref),
                   timeout_seconds=int(request.get("timeout_seconds") or DEFAULT_TIMEOUT_SECONDS))
         for ref in sorted(selected)
     ]
@@ -550,8 +613,9 @@ def check(request: dict[str, Any], *, data_dir: str | Path | None = None,
             "results": results}
 
 
-def check_credentials(requested_dir: str = "") -> dict[str, Any]:
-    """``check-credentials``: does every configured target resolve to a real login.
+def check_credentials(requested_dir: str = "", *, server_ids: list[str] | None = None) -> dict[str, Any]:
+    """``check-credentials``: does every configured target resolve to a real login. ``server_ids``: only what those servers
+    are targets of - a Telegram command names a server by its own way, so none is read then.
 
     The sibling of the ref audit above, and here for the same reason: the configuration is the
     subject, so reading it is the work (rules R09). ``common.cli check-credentials`` asks it; the
@@ -595,6 +659,8 @@ def check_credentials(requested_dir: str = "") -> dict[str, Any]:
         # records to `"host"` - four correct entries then reported "no credential" here, on the
         # command whose whole value is being believed.
         if sql_access.is_host_only(target.db_type):
+            continue
+        if server_ids is not None and str(target.server_id) not in server_ids:
             continue
         checked += 1
         access = target.sql_access or {}
@@ -641,6 +707,8 @@ def check_credentials(requested_dir: str = "") -> dict[str, Any]:
         for entry in entries:
             if str(entry.get("active", 1)) in ("0", "false", "False"):
                 continue
+            if server_ids is not None and str(entry.get("server_id") or "") not in server_ids:
+                continue
             checked += 1
             db_type = str(entry.get("db_type") or "").lower()
             try:
@@ -656,7 +724,7 @@ def check_credentials(requested_dir: str = "") -> dict[str, Any]:
                 problems.append(f"sql target {entry.get('sql_id')}/{entry.get('target_no')}: {exc}")
 
     commands_file = data_dir / "telegram_support_commands.json"
-    if commands_file.exists():
+    if commands_file.exists() and server_ids is None:
         commands = load_json_file(commands_file)
         for command in commands.get("telegram_support_commands", []):
             if str(command.get("action_type")) != "sql_execute":
