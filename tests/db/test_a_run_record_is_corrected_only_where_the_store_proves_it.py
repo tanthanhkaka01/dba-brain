@@ -3,7 +3,7 @@
 Two kinds of run rows were left wrong after the work they record was right, and the operator's rule is *everything
 through dbabrain, never by hand in the store*:
 
-- restore run 21577 (``A1A_PG_115_STORE_NOW_TO_ITDB01_NATIVE``, 2026-12-16 09:47-11:39Z) restored, checked its one
+- restore run 21577 (``PG_STORE_NOW_TO_LAB_NATIVE``, 2026-12-16 09:47-11:39Z) restored, checked its one
   database ok, deleted its 409 plain files - and keeps ``phase = error``, because its answer was then refused by
   ``output_restore_by_id`` for ``plain_deleted.recorded``, which 1.653 declared since. The pages count a failed drill.
 - backup runs 25517 and 1378 ended before they started: the worker's clock was set back at ~12:00Z while they ran.
@@ -22,7 +22,7 @@ from dbabrain.db.backup_catalog import BackupCatalogError, BackupCatalogStore
 from dbabrain.db.job_runs import JobRun
 from dbabrain.db.store import DbaBrainStore
 
-ENTRY, SOURCE, TARGET = "A1A_PG_115_STORE_NOW_TO_ITDB01_NATIVE", "ACME-192-0-2-115", "ACME-198-51-100-4-PGNATIVE"
+ENTRY, SOURCE, TARGET = "PG_STORE_NOW_TO_LAB_NATIVE", "ACME-192-0-2-115", "ACME-198-51-100-4-PGNATIVE"
 REFUSED = ("DeclarationError: dbabrain.backup_restore.workflow._restore_prepared answer: not a output_restore_by_id - "
            "plain_deleted.recorded: Extra inputs are not permitted")
 REASON = "its answer was refused by output_restore_by_id before 1.653 declared plain_deleted.recorded"
@@ -47,7 +47,7 @@ def _row(tmp_path, table, key, run_id):
 def _restore_21577(catalog, *, databases_failed=0, chain_result="applied", verdict="match", error_text=REFUSED):
     """A restore whose steps all finished - or one of them not, as asked - closed with ``error_text``."""
     catalog.record_backup_file(
-        backup_id="A1A_PG_115_STORE_FULL", server_id=SOURCE, engine="postgresql", database_name="cluster",
+        backup_id="PG_STORE_FULL", server_id=SOURCE, engine="postgresql", database_name="cluster",
         file_name="base.tar", file_type="FULL_BASE", file_path="/backup/base.tar", verdict="ok", size_bytes=10,
         checksum_after_backup="a" * 64)
     file_id = catalog.stored_files(server_id=SOURCE, file_names=["base.tar"])["base.tar"]["file_id"]

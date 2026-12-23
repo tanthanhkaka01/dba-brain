@@ -32,7 +32,7 @@ from pyrage import x25519  # noqa: E402
 PLAIN = b"TAPE" + bytes(range(256)) * 900  # > one remoting block, so the stream is cut and joined again
 TARGET = "C:/SQLBK_RESTORE/T_PRO_PIT/SALESDB_STG/FULL/SALESDB_STG_FULL_1.bak"
 ON_HOST = "C:\\SQLBK_RESTORE\\T_PRO_PIT\\SALESDB_STG\\FULL\\SALESDB_STG_FULL_1.bak"
-WINRM_LOGIN = {"method": "winrm", "host": "tpro-db.example.test", "port": 5985, "username": "corp\\dba",
+WINRM_LOGIN = {"method": "winrm", "host": "sales-db.example.test", "port": 5985, "username": "corp\\dba",
                "password": "pw", "platform": "windows"}
 
 

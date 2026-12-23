@@ -39,7 +39,7 @@ def _store(tmp_path: Path, rows: list[tuple[str, str]]) -> tuple[Path, DbaBrainS
 def _flood_then_others(flood: int = 12) -> list[tuple[str, str]]:
     return ([(FLOODED, f"ERROR|lab|drill {n} failed") for n in range(flood)]
             + [(OTHER_GROUP, "WARNING|host01|disk at 91%"), (OTHER_GROUP, "WARNING|host02|disk at 92%")]
-            + [(PRIVATE, "0.25.0 on DB-THANH")])
+            + [(PRIVATE, "0.25.0 on DB-JANE")])
 
 
 def _pending_ids(store: DbaBrainStore) -> set[int]:

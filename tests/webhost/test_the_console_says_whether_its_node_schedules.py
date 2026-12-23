@@ -290,6 +290,7 @@ def test_a_store_that_does_not_answer_is_a_503_that_says_only_unknown(tmp_path, 
     """The store is PostgreSQL and nothing listens at its address - a port of this machine the test
     held a moment ago and closed. The real store, the real driver, the real refusal: the node cannot
     know whether it still holds the lease, and says no."""
+    pytest.importorskip("pg8000")
     with socket.socket() as held:
         held.bind(("127.0.0.1", 0))
         closed_port = held.getsockname()[1]

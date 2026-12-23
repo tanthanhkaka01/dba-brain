@@ -36,7 +36,7 @@ def catalog(tmp_path):
 
 
 def _restore_failed_at(catalog, step_code, *, error="RESTORE LOG is terminating abnormally"):
-    run = catalog.start_restore_run(action="restore", restore_id="TPRO_TO_LAB", source_server_id=SERVER,
+    run = catalog.start_restore_run(action="restore", restore_id="SALES_TO_LAB", source_server_id=SERVER,
                                     target_server_id=TARGET, copy_max_retry=3, started_at=NOW)
     with catalog.connect() as conn:
         kind = FS.live_kinds(conn)["restore.sqlserver"]

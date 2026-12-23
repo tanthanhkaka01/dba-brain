@@ -32,11 +32,11 @@ def _landing(*names, all_databases=False):
     return SimpleNamespace(names=tuple(names), all_databases=all_databases)
 
 
-TPRO = _landing(("SALESDB_STG", "SALESDB_STG_20261204_0925"))
+SALES = _landing(("SALESDB_STG", "SALESDB_STG_20261204_0925"))
 
 
 def _refusal(**over):
-    values = {"label": "TPRO_PIT", "db_type": "sqlserver", "overwrite_existing": False, "landing": TPRO, **over}
+    values = {"label": "SALES_PIT", "db_type": "sqlserver", "overwrite_existing": False, "landing": SALES, **over}
     return O.refusal(**values)
 
 
@@ -87,8 +87,8 @@ def test_a_landing_name_the_instance_did_not_answer_for_is_taken():
 
 
 def _job(**over):
-    values = {"restore_id": "TPRO_PIT", "label": "TPRO_PIT (sqlserver)", "server_id": "TPRO", "db_type": "sqlserver",
-              "target_container": "", "overwrite_existing": False, "landing": TPRO, "restore_onto_source": True}
+    values = {"restore_id": "SALES_PIT", "label": "SALES_PIT (sqlserver)", "server_id": "SALES", "db_type": "sqlserver",
+              "target_container": "", "overwrite_existing": False, "landing": SALES, "restore_onto_source": True}
     values.update(over)
     return SimpleNamespace(**values)
 
@@ -166,7 +166,7 @@ def test_another_instance_without_the_field_passes_as_before(same_machine):
 # --------------------------------------------------------------------------- #
 def test_a_request_naming_databases_of_its_own_is_refused_and_pointed_at_the_entry():
     with pytest.raises(restore_by_id.RestoreByIdError, match="not databases.*register an entry"):
-        restore_by_id.prepare({"restore_id": "TPRO_PIT", "databases": {"SALESDB_STG": "SALESDB_STG_old"}},
+        restore_by_id.prepare({"restore_id": "SALES_PIT", "databases": {"SALESDB_STG": "SALESDB_STG_old"}},
                               data_dir=None, key=None, key_base64=None)
 
 
@@ -180,16 +180,16 @@ def test_an_entry_onto_its_source_copies_into_a_staging_of_its_own():
     from dbabrain.backup_restore.restore_script import ScriptRestore
 
     fields = {name: None for name in ScriptRestore.__dataclass_fields__}
-    onto = ScriptRestore(**{**fields, "server_id": "TPRO", "target_server_id": "TPRO", "restore_onto_source": True})
-    in_place = ScriptRestore(**{**fields, "server_id": "TPRO", "target_server_id": "TPRO", "restore_onto_source": False})
+    onto = ScriptRestore(**{**fields, "server_id": "SALES", "target_server_id": "SALES", "restore_onto_source": True})
+    in_place = ScriptRestore(**{**fields, "server_id": "SALES", "target_server_id": "SALES", "restore_onto_source": False})
 
     assert onto.is_remote and not in_place.is_remote
 
 
 def _source_entry(**over):
-    entry = {"restore_id": "TPRO_PIT", "db_type": "sqlserver", "server_id": "TPRO", "target_server_id": "TPRO",
+    entry = {"restore_id": "SALES_PIT", "db_type": "sqlserver", "server_id": "SALES", "target_server_id": "SALES",
              "backup_dir": "C:\\SQLBK", "source_backup_host_dir": "C:\\SQLBK", "script": "sqlserver",
-             "target_backup_dir": "C:/dbabrain_restore/TPRO_PIT", "target_visible_dir": "C:/dbabrain_restore/TPRO_PIT",
+             "target_backup_dir": "C:/dbabrain_restore/SALES_PIT", "target_visible_dir": "C:/dbabrain_restore/SALES_PIT",
              "cleanup_retention": 86400, "time_window": {"from_hour": 0, "to_hour": 23}, "env": {},
              "restore_from": "repository", "action": "restore", "overwrite_existing": False,
              "sql_runs_as": {"login": "os", "username": "Administrator", "credential_name": "remote_tpro"},

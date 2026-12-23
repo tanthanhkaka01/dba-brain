@@ -54,7 +54,7 @@ def _backup(catalog, name, file_type="LOG"):
 def _restore(catalog, file_id, name, *, phase, chain=None, error_text="", started):
     """One restore that used the file: its copy proven, its chain line (``chain`` = the file's result,
     or None for a run with no chain), and how the run ended."""
-    run = catalog.start_restore_run(action="restore", restore_id="TPRO_TO_LAB", source_server_id=SERVER,
+    run = catalog.start_restore_run(action="restore", restore_id="SALES_TO_LAB", source_server_id=SERVER,
                                     target_server_id=TARGET, copy_max_retry=3, started_at=started)
     catalog.add_run_file(restore_run_id=run, file_id=file_id, source_server_id=SERVER, target_server_id=TARGET,
                          file_name=name, file_type="LOG", source_path=f"/b/{name}", target_path=f"/t/{name}",
@@ -91,7 +91,7 @@ def test_a_file_a_failed_run_never_reached_keeps_the_mark_of_the_restore_that_ap
     for started in ("2026-11-14T04:51:49Z", "2026-11-14T05:01:17Z", "2026-11-14T05:10:21Z"):
         _restore(catalog, file_id, "SALESDB_STG_LOG_1.trn", phase="done", chain="applied", started=started)
     _restore(catalog, file_id, "SALESDB_STG_LOG_1.trn", phase="error", chain="not reached",
-             error_text=f"RestoreByIdError: TPRO_TO_LAB: {LOCKDOWN}", started="2026-11-14T05:13:36Z")
+             error_text=f"RestoreByIdError: SALES_TO_LAB: {LOCKDOWN}", started="2026-11-14T05:13:36Z")
 
     f = _file(catalog)
 

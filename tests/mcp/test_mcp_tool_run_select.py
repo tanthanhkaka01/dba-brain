@@ -156,6 +156,7 @@ def test_it_offers_its_own_request_and_both_answers_as_its_schemas():
     ('{"untrusted": "u", "success": true, "operation": "run-se\n[cut: 9 more character(s)]', False),
 ])
 def test_only_an_answer_its_model_holds_is_sent_as_structured_content(text, structured):
+    pytest.importorskip("mcp.types")
     import json
 
     from dbabrain.mcp import server as S

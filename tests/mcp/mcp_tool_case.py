@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from conftest import run_locally_as_an_admin, whole
 from answer_samples import command_answer
 from run_sql_answer import run_sql_stdout
@@ -314,6 +315,7 @@ _RETIRED_WORDS = re.compile(r"former name|\bremoved in \d|\brefused since \d", r
 def says_plainly(tool: str) -> None:
     """Its description and every field: nothing cut, no bare ``|`` between meanings, no name an agent cannot call,
     no mark of the code behind it, no field kept only to be refused or under an old name."""
+    pytest.importorskip("mcp.server")   # read off the server as a client gets it: the core install has no SDK
     assert plain_problems(tool) == []
 
 

@@ -257,7 +257,7 @@ def test_a_catalog_that_cannot_be_written_ends_the_run_as_an_error(monkeypatch, 
 
 
 def test_a_postgresql_job_is_told_where_the_wal_catalog_left_off(monkeypatch, catalog):
-    job = _job(backup_id="A1A_STORE_WAL", db_type="postgresql", job="wal", level="log")
+    job = _job(backup_id="STORE_WAL", db_type="postgresql", job="wal", level="log")
     # The earlier run catalogued an hour before: two runs of one entry are never one moment (its catalog row is
     # keyed on the entry and its start).
     backup_module.record_in_catalog(catalog, job, _result(job, [
@@ -275,7 +275,7 @@ def test_a_wal_job_whose_catalog_holds_no_segment_yet_is_given_none_rather_than_
     how a missing secret arrives - and the store's own WAL job failed its first run on the worker
     (2.87.51, 2026-10-29). Absent, the script starts from the first segment."""
     seen: dict = {}
-    _scheduled(monkeypatch, catalog, _job(backup_id="A1A_STORE_WAL", db_type="postgresql", job="wal", level="log"), [],
+    _scheduled(monkeypatch, catalog, _job(backup_id="STORE_WAL", db_type="postgresql", job="wal", level="log"), [],
                seen_env=seen)
     assert "CATALOG_AFTER" not in seen
 

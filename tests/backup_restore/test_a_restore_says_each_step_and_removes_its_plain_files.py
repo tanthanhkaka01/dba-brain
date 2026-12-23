@@ -396,7 +396,7 @@ def test_the_runs_own_rows_say_the_staged_copy_is_gone(cleanup):
 
 
 def test_a_cleanup_recorded_on_the_catalog_holds_the_restores_declared_answer(cleanup):
-    """``recorded`` was not declared (2.2, 1.653): ``A1A_PG_115_STORE_NOW_TO_ITDB01_NATIVE`` deleted its 409
+    """``recorded`` was not declared (2.2, 1.653): ``PG_STORE_NOW_TO_LAB_NATIVE`` deleted its 409
     plain files, recorded each, and was then said FAILED at step 10 - *plain_deleted.recorded: Extra inputs are
     not permitted* - a restore that worked, reported as one that did not."""
     job, _calls, _answer = cleanup

@@ -41,6 +41,8 @@ from dbabrain.metrics import batch, collector, definitions
 from dbabrain.metrics.collector import collect_metrics
 from dbabrain.transport import standing
 
+pytest.importorskip("pg8000")   # each batch must reach the server that refuses it: the core install has no driver
+
 STATUS, PROBE = "INSTANCE_STATUS", "OS_CPU_USAGE"
 HOST = "ACME-127-0-0-1-HOST"
 SHIPPED = Path(collector.__file__).parent / "catalogue" / "metric_definitions.json"

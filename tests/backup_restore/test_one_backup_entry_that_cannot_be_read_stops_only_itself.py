@@ -1,6 +1,6 @@
 """One backup entry that cannot be read stops only itself (2.2, 1.622).
 
-The operator, 2026-12-15, after ``offload_delete_source`` true on an RMAN entry (A1A_ORA_RAC01_PRIDB_DB) was
+The operator, 2026-12-15, after ``offload_delete_source`` true on an RMAN entry (ORA_SALES_DB) was
 pushed to the worker and every backup pass failed on it for 18 minutes - 267 errors, no backup, no offload:
 *the loader refuses that case; then it should not run that case, and the other backups should still run.*
 

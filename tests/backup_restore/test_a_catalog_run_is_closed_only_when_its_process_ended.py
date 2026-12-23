@@ -194,7 +194,7 @@ def test_a_restore_by_hand_closes_its_hosts_ended_run_as_abandoned_with_why(cata
     monkeypatch.setattr(BackupCatalogStore, "from_config", classmethod(lambda cls, config, **_: catalog))
     monkeypatch.setattr(process_liveness, "is_pid_alive", _no_pid)
     monkeypatch.delenv("DBABRAIN_NODE_IDENTITY", raising=False)
-    dead = _run(catalog, action="restore", restore_id="A1A_PG_TO_LAB", phase="restoring",
+    dead = _run(catalog, action="restore", restore_id="PG_TO_LAB", phase="restoring",
                 node_host=socket.gethostname(), claim_pid=69756, claim_node="", claim_started="134416865695983639")
 
     opened, log_id = cli._claim_restore_by_id(object(), SimpleNamespace(

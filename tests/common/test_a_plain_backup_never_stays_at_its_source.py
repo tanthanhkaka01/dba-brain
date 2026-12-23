@@ -240,7 +240,7 @@ def _rman(entry: dict) -> bool:
 
 
 def test_every_active_backup_entry_releases_its_catalogued_files_at_the_source():
-    # Every entry but RMAN's (2.2, 1.621): asked of A1A_ORA_RAC01_PRIDB_DB, true there was refused by the
+    # Every entry but RMAN's (2.2, 1.621): asked of ORA_SALES_DB, true there was refused by the
     # loader, and every backup pass on the worker failed on it from 2026-12-15 14:40Z until it was set back.
     broken = [line for line, entry in zip(_not_stating("offload_delete_source", every=True), _estate_entries())
               if line and not _rman(entry)]

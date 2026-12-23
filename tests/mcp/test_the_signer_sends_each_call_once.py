@@ -16,11 +16,12 @@ import textwrap
 from datetime import datetime, timezone
 from pathlib import Path
 
-import anyio
 import pytest
 
-pytest.importorskip("mcp")
+# "mcp.server", never "mcp": with tests/ on the path that name is tests/mcp.
+pytest.importorskip("mcp.server")
 
+import anyio  # noqa: E402
 import httpx2  # noqa: E402
 
 from dbabrain.lib import signed_intent  # noqa: E402

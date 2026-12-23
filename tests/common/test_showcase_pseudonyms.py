@@ -466,7 +466,7 @@ def test_a_javascript_property_chain_is_not_an_object_name():
 
 
 def test_a_term_the_operator_named_by_hand_is_rewritten_inside_a_longer_name_too():
-    """`tanthanh_dba` inside `sqlserver_113.155_MSSQLSERVER_tanthanh_dba` survived a clean scrub.
+    """`jane_dba` inside `sqlserver_113.155_MSSQLSERVER_jane_dba` survived a clean scrub.
 
     An ordinary term is matched as a whole name, which is how `identifier_scan` searches for one -
     a rewrite firing inside a longer token would be scrubbing what nothing flags. `extra_terms` is

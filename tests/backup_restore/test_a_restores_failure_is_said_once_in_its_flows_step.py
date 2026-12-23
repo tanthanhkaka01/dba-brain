@@ -1,6 +1,6 @@
 """A restore's failure is said once, under the flow's own step (2.5.0, 2.2.0.7).
 
-Read with the operator on 2026-12-17: *A1A_ORA_RAC01_PRIDB_NOW_TO_ITDB01_DOCKER: step 1 of 1 failed - RMAN DUPLICATE
+Read with the operator on 2026-12-17: *ORA_SALES_TO_DRILL: step 1 of 1 failed - RMAN DUPLICATE
 of ...: restore-full failed: oracle duplicate failed: ...* under *11. Restore process FAILED at step 5*. The line
 repeated the entry's name, which the message's header already says; it counted steps of its own (``restore_by_id``'s
 chain steps, *step 1 of 1*), which are not the flow's eleven and read as a second, contradicting number; and it said

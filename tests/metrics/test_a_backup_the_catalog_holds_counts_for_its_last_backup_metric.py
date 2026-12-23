@@ -68,7 +68,7 @@ def _script_rows() -> list[dict]:
 
 def _backup(run: int, level: str, ended: str, *, types=("FULL_BASE",), database="cluster") -> dict:
     return {"backup_run_id": run, "database_name": database, "level": level, "file_types": list(types),
-            "backup_id": "A1A_PG_STORE", "ended_at": ended, "offload_state": "verified", "offload_server_id": "REPO",
+            "backup_id": "PG_STORE", "ended_at": ended, "offload_state": "verified", "offload_server_id": "REPO",
             "newest_verified_at": ended}
 
 

@@ -18,7 +18,8 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 
-pytest.importorskip("mcp")
+# "mcp.server", never "mcp": with tests/ on the path that name is tests/mcp.
+pytest.importorskip("mcp.server")
 
 import httpx2  # noqa: E402
 

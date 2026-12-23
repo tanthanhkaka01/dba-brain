@@ -168,7 +168,7 @@ def test_two_categories_of_one_server_are_two_claims(tmp_path, wired):
 
 
 def test_a_claim_name_keeps_only_what_a_file_name_can_hold():
-    assert collector._safe_claim_name("A1A-10-0-0-1/sqlserver/TAC Time") == "A1A-10-0-0-1_sqlserver_TAC_Time"
+    assert collector._safe_claim_name("ACME-10-0-0-1/sqlserver/TAC Time") == "ACME-10-0-0-1_sqlserver_TAC_Time"
 
 
 def test_a_lock_that_does_not_wait_refuses_while_held_and_takes_it_after(tmp_path):

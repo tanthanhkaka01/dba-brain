@@ -16,13 +16,16 @@ import textwrap
 import time
 from pathlib import Path
 
-import anyio
 import pytest
 
-from dbabrain.lib import secret_text, signed_intent
-from dbabrain.lib.file_lock import FileLock
-from dbabrain.mcp import signer
-from tests.mcp.signer_case import PASSPHRASE, REQUEST, TOKEN, folder, made, run  # noqa: F401 - folder is a fixture
+pytest.importorskip("mcp.server")   # the SDK's extra: the core install holds neither it nor anyio
+
+import anyio  # noqa: E402
+
+from dbabrain.lib import secret_text, signed_intent  # noqa: E402
+from dbabrain.lib.file_lock import FileLock  # noqa: E402
+from dbabrain.mcp import signer  # noqa: E402
+from tests.mcp.signer_case import PASSPHRASE, REQUEST, TOKEN, folder, made, run  # noqa: E402, F401 - folder is a fixture
 
 ROOT = Path(__file__).resolve().parents[2]
 NEXT = json.dumps({"expires_at": None})

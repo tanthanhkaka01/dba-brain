@@ -180,6 +180,7 @@ def test_the_standing_form_takes_its_requests_on_stdin_only():
 
 # --------------------------------------------------------------------------- nothing of one batch in the next
 def test_two_targets_in_a_row_share_one_process_and_nothing_else(standing, servers, tmp_path):
+    pytest.importorskip("pg8000")   # the batch must reach the server that refuses it: the core install has no driver
     first_server, second_server = servers
     first = {"target": _target(first_server, "LAB-A", "password-of-a-5c1e"),
              "secrets": {"REF_A": "secret-of-a-9d2b"},
@@ -212,6 +213,7 @@ def test_a_target_that_refused_one_batch_is_asked_again_by_the_next(standing, se
     """Within a batch a refusal is remembered, so thirty metrics do not wait thirty timeouts (1.5.0).
     Kept from batch to batch in a process that stays, a server that was down once would never be
     asked again - and would be reported down for as long as the process lived."""
+    pytest.importorskip("pg8000")
     server = servers[0]
     request = {"target": _target(server, "LAB-A", "p"), "items": [_sql("STATUS"), _sql("SESSIONS")]}
 

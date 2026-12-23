@@ -32,7 +32,7 @@ from dbabrain.backup_restore import backup, restore_by_id, restore_script
 from dbabrain.common import backup_copy, cli_backup_copy, filecopy, filetransfer, hostcmd, remote_exec
 from dbabrain.lib.restore import windows as windows_target
 
-STAGE = "C:/SQLBK_RESTORE/TPRO_PIT"
+STAGE = "C:/SQLBK_RESTORE/SALES_PIT"
 
 
 # --------------------------------------------------------------------------- #
@@ -60,16 +60,16 @@ def test_a_windows_target_reached_by_wmi_is_refused():
 # The target's host block and login
 # --------------------------------------------------------------------------- #
 def _target(**over):
-    values = {"host": "tpro-db.example.test", "port": 5985, "username": "corp\\dba", "key_file": None,
-              "password_ref": "TPRO_WINRM", "platform": "windows", "access": "winrm", "ssl": False,
-              "container_name": "", "server_id": "TPRO"}
+    values = {"host": "sales-db.example.test", "port": 5985, "username": "corp\\dba", "key_file": None,
+              "password_ref": "SALES_WINRM", "platform": "windows", "access": "winrm", "ssl": False,
+              "container_name": "", "server_id": "SALES"}
     values.update(over)
     return SimpleNamespace(**values)
 
 
 def _job(**over):
-    values = {"restore_id": "TPRO_PIT", "label": "TPRO_PIT (sqlserver)", "db_type": "sqlserver", "server_id": "TPRO",
-              "target_server_id": "TPRO", "target_container": "", "target_backup_dir": STAGE,
+    values = {"restore_id": "SALES_PIT", "label": "SALES_PIT (sqlserver)", "db_type": "sqlserver", "server_id": "SALES",
+              "target_server_id": "SALES", "target_container": "", "target_backup_dir": STAGE,
               "target_visible_dir": "", "restore_from": "repository"}
     values.update(over)
     return SimpleNamespace(**values)
@@ -78,7 +78,7 @@ def _job(**over):
 def test_the_host_block_of_a_winrm_target_says_winrm_with_its_password_and_no_sudo(monkeypatch):
     monkeypatch.setattr(backup, "resolve_ssh_target", lambda *a, **k: _target())
 
-    block = restore_by_id._host_block(_job(), data_dir=None, load_secrets=lambda: {"TPRO_WINRM": "pw"})
+    block = restore_by_id._host_block(_job(), data_dir=None, load_secrets=lambda: {"SALES_WINRM": "pw"})
 
     assert block["access"] == "winrm" and block["runtime"] == "windows" and block["port"] == 5985
     assert block["password"] == "pw" and "sudo" not in block and "key_file" not in block
@@ -123,7 +123,7 @@ class _Session:
     """A WinRM session as WinrmFiles sees it: each command one answer, every command kept."""
 
     def __init__(self, *answers: str, exit_code: int = 0) -> None:
-        self.access = SimpleNamespace(host="tpro-db.example.test", method="winrm", platform="windows")
+        self.access = SimpleNamespace(host="sales-db.example.test", method="winrm", platform="windows")
         self.answers = list(answers)
         self.exit_code = exit_code
         self.sent: list[str] = []
@@ -137,11 +137,11 @@ class _Session:
 def test_a_folder_is_listed_with_each_entrys_kind_size_and_time():
     session = _Session("ENTRY\tF\t1024\t1765000000\ta.bak\nENTRY\tD\t0\t1765000001\tLOG\n")
 
-    entries = remote_exec.WinrmFiles(session).listdir_attr("/C:/SQLBK_RESTORE/TPRO_PIT")
+    entries = remote_exec.WinrmFiles(session).listdir_attr("/C:/SQLBK_RESTORE/SALES_PIT")
 
     assert [(e.filename, e.st_size, e.st_mtime) for e in entries] == [("a.bak", 1024, 1765000000), ("LOG", 0, 1765000001)]
     assert not entries[0].st_mode & 0o040000 and entries[1].st_mode & 0o040000
-    assert "'C:\\SQLBK_RESTORE\\TPRO_PIT'" in session.sent[0]
+    assert "'C:\\SQLBK_RESTORE\\SALES_PIT'" in session.sent[0]
 
 
 def test_a_folder_that_is_not_there_is_no_such_file_as_sftp_says_it():
@@ -159,10 +159,10 @@ def test_a_command_the_host_refuses_is_an_error_not_an_empty_folder():
 def test_a_small_file_is_written_whole_from_its_bytes():
     session = _Session("")
 
-    with remote_exec.WinrmFiles(session).open("/C:/SQLBK_RESTORE/TPRO_PIT/.dbabrain-staging", "w") as handle:
+    with remote_exec.WinrmFiles(session).open("/C:/SQLBK_RESTORE/SALES_PIT/.dbabrain-staging", "w") as handle:
         handle.write(b"dbabrain restore staging directory")
 
-    assert "WriteAllBytes('C:\\SQLBK_RESTORE\\TPRO_PIT\\.dbabrain-staging'" in session.sent[0]
+    assert "WriteAllBytes('C:\\SQLBK_RESTORE\\SALES_PIT\\.dbabrain-staging'" in session.sent[0]
     assert "ZGJhYnJhaW4gcmVzdG9yZSBzdGFnaW5nIGRpcmVjdG9yeQ==" in session.sent[0]
 
 
@@ -174,13 +174,13 @@ def test_a_file_is_never_read_over_this_way():
 def test_a_staged_file_is_given_its_backups_time_in_utc():
     session = _Session("")
 
-    remote_exec.WinrmFiles(session).utime("/C:/SQLBK_RESTORE/TPRO_PIT/a.bak", (1765000000, 1765000000))
+    remote_exec.WinrmFiles(session).utime("/C:/SQLBK_RESTORE/SALES_PIT/a.bak", (1765000000, 1765000000))
 
     assert "LastWriteTimeUtc" in session.sent[0] and "AddSeconds(1765000000)" in session.sent[0]
 
 
 def _dated(count: int) -> list[tuple[str, int]]:
-    return [(f"/C:/SQLBK_RESTORE/TPRO_PIT/{number}.trn", 1765000000 + number) for number in range(count)]
+    return [(f"/C:/SQLBK_RESTORE/SALES_PIT/{number}.trn", 1765000000 + number) for number in range(count)]
 
 
 def test_many_staged_files_are_timed_fifty_to_a_command():
@@ -190,23 +190,23 @@ def test_many_staged_files_are_timed_fifty_to_a_command():
     assert remote_exec.WinrmFiles(session).utime_many(_dated(120)) == {}
 
     assert len(session.sent) == 3
-    assert "'1765000000|C:\\SQLBK_RESTORE\\TPRO_PIT\\0.trn'" in session.sent[0]
-    assert "'1765000119|C:\\SQLBK_RESTORE\\TPRO_PIT\\119.trn'" in session.sent[2]
+    assert "'1765000000|C:\\SQLBK_RESTORE\\SALES_PIT\\0.trn'" in session.sent[0]
+    assert "'1765000119|C:\\SQLBK_RESTORE\\SALES_PIT\\119.trn'" in session.sent[2]
 
 
 def test_a_file_that_could_not_be_timed_is_named_with_its_reason_and_the_others_are_timed():
     session = _Session("TIMED\t0\nNOT\t1\tNo such file")
     files = remote_exec.WinrmFiles(session)
-    target = SimpleNamespace(access=SimpleNamespace(host="tpro-db.example.test", method="winrm", platform="windows"),
+    target = SimpleNamespace(access=SimpleNamespace(host="sales-db.example.test", method="winrm", platform="windows"),
                              staging_files=lambda: files)
 
-    answer = backup_copy.finish_staging(target, "/C:/SQLBK_RESTORE/TPRO_PIT",
+    answer = backup_copy.finish_staging(target, "/C:/SQLBK_RESTORE/SALES_PIT",
                                         [("0.trn", 1765000000), ("1.trn", 1765000001), ("2.trn", 1765000002),
                                          ("undated.trn", None)])
 
     assert answer == {"timed": 1, "not_timed": [
-        {"path": "/C:/SQLBK_RESTORE/TPRO_PIT/1.trn", "reason": "No such file"},
-        {"path": "/C:/SQLBK_RESTORE/TPRO_PIT/2.trn", "reason": "the host said nothing about it"}]}
+        {"path": "/C:/SQLBK_RESTORE/SALES_PIT/1.trn", "reason": "No such file"},
+        {"path": "/C:/SQLBK_RESTORE/SALES_PIT/2.trn", "reason": "the host said nothing about it"}]}
     assert len(session.sent) == 1 and "undated" not in session.sent[0]
 
 
@@ -259,7 +259,7 @@ class _MemFiles:
 
 class _WinrmTarget:
     def __init__(self, files: _MemFiles, free: int = 10 << 30) -> None:
-        self.access = SimpleNamespace(host="tpro-db.example.test", method="winrm", platform="windows")
+        self.access = SimpleNamespace(host="sales-db.example.test", method="winrm", platform="windows")
         self.files = files
         self.free = free
         self.scripts: list[str] = []
@@ -279,25 +279,25 @@ def test_a_winrm_staging_is_made_marked_and_measured_without_sftp():
     files = _MemFiles()
     target = _WinrmTarget(files)
 
-    result = backup_copy.prepare_target(target_session=target, target_dir="/C:/SQLBK_RESTORE/TPRO_PIT",
+    result = backup_copy.prepare_target(target_session=target, target_dir="/C:/SQLBK_RESTORE/SALES_PIT",
                                         incoming=[("SALESDB_STG/FULL/a.bak", 100), ("SALESDB_STG/LOG/b.trn", 10)])
 
-    assert "/C:/SQLBK_RESTORE/TPRO_PIT/.dbabrain-staging" in files.written
-    assert {"/C:/SQLBK_RESTORE/TPRO_PIT/SALESDB_STG/FULL", "/C:/SQLBK_RESTORE/TPRO_PIT/SALESDB_STG/LOG"} <= files.dirs
+    assert "/C:/SQLBK_RESTORE/SALES_PIT/.dbabrain-staging" in files.written
+    assert {"/C:/SQLBK_RESTORE/SALES_PIT/SALESDB_STG/FULL", "/C:/SQLBK_RESTORE/SALES_PIT/SALESDB_STG/LOG"} <= files.dirs
     assert [rel for rel, _size, _m in result.pending] == ["SALESDB_STG/FULL/a.bak", "SALESDB_STG/LOG/b.trn"]
 
 
 def test_a_winrm_targets_free_space_is_read_by_powershell_over_the_session():
     target = _WinrmTarget(_MemFiles(), free=123456789)
 
-    assert backup_copy._target_free_bytes(target, "/C:/SQLBK_RESTORE/TPRO_PIT") == 123456789
+    assert backup_copy._target_free_bytes(target, "/C:/SQLBK_RESTORE/SALES_PIT") == 123456789
     assert "GetPathRoot" in target.scripts[0]
 
 
 def test_each_staged_file_is_timed_over_winrm():
-    files = _MemFiles({"/C:/SQLBK_RESTORE/TPRO_PIT/a.bak": 100})
+    files = _MemFiles({"/C:/SQLBK_RESTORE/SALES_PIT/a.bak": 100})
 
-    answer = backup_copy.finish_staging(_WinrmTarget(files), "/C:/SQLBK_RESTORE/TPRO_PIT", [("a.bak", 1765000000)])
+    answer = backup_copy.finish_staging(_WinrmTarget(files), "/C:/SQLBK_RESTORE/SALES_PIT", [("a.bak", 1765000000)])
 
     assert answer == {"timed": 1, "not_timed": []}
 
@@ -306,15 +306,15 @@ def test_the_staging_command_opens_winrm_for_a_winrm_target(monkeypatch):
     opened = []
     monkeypatch.setattr(filecopy, "_winrm", lambda login, role: opened.append((login["host"], role)) or "session")
 
-    session = cli_backup_copy._open({"method": "winrm", "platform": "windows", "host": "tpro-db.example.test",
+    session = cli_backup_copy._open({"method": "winrm", "platform": "windows", "host": "sales-db.example.test",
                                      "username": "corp\\dba", "password": "pw"}, role="target")
 
-    assert session == "session" and opened == [("tpro-db.example.test", "target")]
+    assert session == "session" and opened == [("sales-db.example.test", "target")]
 
 
 def test_a_winrm_login_is_never_a_copys_source():
     with pytest.raises(ValueError, match="target only"):
-        cli_backup_copy._open({"method": "winrm", "platform": "windows", "host": "tpro-db.example.test",
+        cli_backup_copy._open({"method": "winrm", "platform": "windows", "host": "sales-db.example.test",
                                "username": "corp\\dba", "password": "pw"}, role="source")
 
 
@@ -347,9 +347,9 @@ def _push(monkeypatch, tmp_path, session):
     monkeypatch.setattr(filetransfer, "run", lambda host, command, **k: {
         "stdout": hashlib.sha256(pair.read_bytes()).hexdigest()})
     return pair, filetransfer.push({
-        "host": {"runtime": "windows", "access": "winrm", "host": "tpro-db.example.test", "username": "corp\\dba",
+        "host": {"runtime": "windows", "access": "winrm", "host": "sales-db.example.test", "username": "corp\\dba",
                  "password": "pw"},
-        "local_path": str(pair), "remote_path": "C:/SQLBK_RESTORE/TPRO_PIT/__dbabrain_cert/dbabrain_backup_cert.pvk"})
+        "local_path": str(pair), "remote_path": "C:/SQLBK_RESTORE/SALES_PIT/__dbabrain_cert/dbabrain_backup_cert.pvk"})
 
 
 def test_the_certificate_pair_is_streamed_to_its_path_over_winrm(monkeypatch, tmp_path):
@@ -357,7 +357,7 @@ def test_the_certificate_pair_is_streamed_to_its_path_over_winrm(monkeypatch, tm
 
     pair, answer = _push(monkeypatch, tmp_path, session)
 
-    assert session.landed == {"C:/SQLBK_RESTORE/TPRO_PIT/__dbabrain_cert/dbabrain_backup_cert.pvk": pair.read_bytes()}
+    assert session.landed == {"C:/SQLBK_RESTORE/SALES_PIT/__dbabrain_cert/dbabrain_backup_cert.pvk": pair.read_bytes()}
     assert answer["sha256"] == hashlib.sha256(pair.read_bytes()).hexdigest()
 
 

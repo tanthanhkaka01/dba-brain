@@ -232,11 +232,11 @@ def test_load_metric_targets_preserves_report_policy_disabled_metric_codes(tmp_p
 def test_target_id_takes_the_inventorys_server_id(monkeypatch):
     """G-22 (2.1): `--target-id ACME-192-0-2-197` matched no target while `--target-ip 192.0.2.197` did -
     only `<server_id>/<engine>/<service>` was read. The server_id is what the operator has in hand."""
-    targets = [metric_target("A1A-192-0-2-115/sqlserver/APP", "192.0.2.115"),
-               metric_target("A1A-192-0-2-116/sqlserver/APP", "192.0.2.116")]
+    targets = [metric_target("ACME-192-0-2-115/sqlserver/APP", "192.0.2.115"),
+               metric_target("ACME-192-0-2-116/sqlserver/APP", "192.0.2.116")]
     monkeypatch.setattr("dbabrain.metrics.targets.load_metric_targets", lambda **_: targets)
 
-    for asked in ("A1A-192-0-2-116", "a1a-192-0-2-116", "A1A-192-0-2-116/sqlserver/APP"):
-        assert resolve_metric_target(target_id=asked).target_id == "A1A-192-0-2-116/sqlserver/APP"
+    for asked in ("ACME-192-0-2-116", "acme-192-0-2-116", "ACME-192-0-2-116/sqlserver/APP"):
+        assert resolve_metric_target(target_id=asked).target_id == "ACME-192-0-2-116/sqlserver/APP"
     with pytest.raises(ValueError, match="No matching"):
-        resolve_metric_target(target_id="A1A-192-0-2")
+        resolve_metric_target(target_id="ACME-192-0-2")

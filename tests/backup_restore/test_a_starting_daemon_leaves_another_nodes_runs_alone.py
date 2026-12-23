@@ -63,7 +63,7 @@ def _worker_row(seconds_ago, log_id, pid):
 def test_a_row_naming_its_host_only_in_the_column_is_that_hosts():
     """The 08:41:54 row: two seconds old, pid in the metadata, host in the column."""
     verdict = run_claim.startup_verdict(
-        metadata={"pid": 4242}, this_host="DB-THANH", elapsed_seconds=2, timeout_seconds=3600,
+        metadata={"pid": 4242}, this_host="DB-JANE", elapsed_seconds=2, timeout_seconds=3600,
         pid_alive=None, host_fallback=WORKER_HOST)
 
     assert not verdict.reap, verdict.reason
@@ -71,7 +71,7 @@ def test_a_row_naming_its_host_only_in_the_column_is_that_hosts():
 
 def test_another_hosts_service_is_never_reaped_on_age():
     verdict = run_claim.reap_verdict(
-        metadata=run_claim.claim_fields(pid=7, host=WORKER_HOST), this_host="DB-THANH",
+        metadata=run_claim.claim_fields(pid=7, host=WORKER_HOST), this_host="DB-JANE",
         elapsed_seconds=10 * 86400, timeout_seconds=0, pid_alive=None)
 
     assert not verdict.reap
@@ -81,7 +81,7 @@ def test_another_hosts_service_is_never_reaped_on_age():
 def test_another_hosts_job_still_goes_after_its_timeout_and_grace():
     """Only the service rule is new: a job of another host is judged on age as before."""
     verdict = run_claim.reap_verdict(
-        metadata=run_claim.claim_fields(pid=7, host=WORKER_HOST), this_host="DB-THANH",
+        metadata=run_claim.claim_fields(pid=7, host=WORKER_HOST), this_host="DB-JANE",
         elapsed_seconds=3600 + run_claim.FOREIGN_HOST_GRACE_SECONDS + 1, timeout_seconds=3600,
         pid_alive=None)
 
@@ -147,7 +147,7 @@ def test_a_removed_commands_row_claimed_by_another_node_is_left_to_it():
 # --------------------------------------------------------------------------- #
 # The sweeps read the same column
 # --------------------------------------------------------------------------- #
-THIS_HOST = "DB-THANH"
+THIS_HOST = "DB-JANE"
 
 
 def _stamp(seconds_ago: int) -> str:

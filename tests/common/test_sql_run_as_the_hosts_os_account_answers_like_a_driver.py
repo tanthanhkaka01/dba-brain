@@ -26,8 +26,8 @@ import pytest
 
 from dbabrain.common import hostsql, sql_run
 
-LOGIN = {"runtime": "windows", "access": "winrm", "host": "tpro-db.example.test", "port": 5985,
-         "username": "TPRO-DB\\Administrator", "password": "pw"}
+LOGIN = {"runtime": "windows", "access": "winrm", "host": "sales-db.example.test", "port": 5985,
+         "username": "SALES-DB\\Administrator", "password": "pw"}
 
 
 def _b(text: str) -> str:
@@ -105,7 +105,7 @@ def test_a_host_that_cannot_be_asked_is_said_with_its_user():
         raise ConnectionError("WinRM refused")
 
     connection = hostsql.HostSqlConnection(LOGIN, port=1433, runner=runner)
-    with pytest.raises(hostsql.HostSqlError, match="as TPRO-DB.Administrator: ConnectionError"):
+    with pytest.raises(hostsql.HostSqlError, match="as SALES-DB.Administrator: ConnectionError"):
         connection.cursor().execute("SELECT 1")
 
 
@@ -139,5 +139,5 @@ def test_connect_without_an_os_login_is_the_driver_connection(monkeypatch):
 
 
 def test_connect_with_an_os_login_runs_on_the_host():
-    assert isinstance(hostsql.connect({"host": "tpro-db.example.test", "port": 1433, "os_login": LOGIN}),
+    assert isinstance(hostsql.connect({"host": "sales-db.example.test", "port": 1433, "os_login": LOGIN}),
                       hostsql.HostSqlConnection)

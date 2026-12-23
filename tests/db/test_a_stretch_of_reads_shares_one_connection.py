@@ -6,7 +6,9 @@ What is handed from one read to the next must be only that - never a transaction
 answer again, a lock that ends with its session, or a connection that has met an error.
 """
 
+import sys
 import threading
+import types
 from pathlib import Path
 
 import pytest
@@ -73,6 +75,11 @@ class _Cursor:
 @pytest.fixture()
 def server(monkeypatch):
     server = _Server()
+    # The driver's place is taken too: what is held here is dbabrain's, and the core install has no driver.
+    driver = types.ModuleType("pg8000")
+    driver.dbapi = types.ModuleType("pg8000.dbapi")
+    monkeypatch.setitem(sys.modules, "pg8000", driver)
+    monkeypatch.setitem(sys.modules, "pg8000.dbapi", driver.dbapi)
     monkeypatch.setattr(postgres_store, "connect", server.connect)
     return server
 
